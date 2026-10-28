@@ -394,6 +394,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - HLS continues the output timeline over lost video (a skipped segment, or an outage longer than the
     playlist) instead of a freeze with silence; a busy answer to a backup probe no longer marks the backup;
   - build version stamped into the image, shown in the sidebar and the startup log.
+  Short-form Xtream
+  addresses (`/<user>/<pass>/<id>` without `/live/`) still play as MPEG-TS: they have no known HLS form, and
+  guessing one could break streams that only look like that pattern.
 
 ---
 
