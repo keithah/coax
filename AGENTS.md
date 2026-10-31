@@ -399,7 +399,10 @@ pass record every one of them).
   a 1.0.8 state without it is never recreated). The files must stay: the
   DVR's import prune deletes an item whose file is missing, and `DELETE /dvr/files/<id>` removes the file too.
   Removed titles: `DELETE` then `PUT .../permanently_delete` per item, `DELETE /dvr/groups/<id>` per show, never
-  a DVR-wide prune. Labels: `plan()` gives each title `meta["labels"]` ("Provider · Group" for every group it is
+  a DVR-wide prune. Every write to Channels DVR (POST/PUT/DELETE) waits in `WriteGate` (2 at once, at most 4;
+  a write over 12 s or a 503 halves it and rests 15 s): more at once only queue there and stall the apps. An add
+  with no answer goes to `state["uncertain"]`; `_adopt()` reads the ids handed out since and takes in a match by
+  path, never adding it twice. Labels: `plan()` gives each title `meta["labels"]` ("Provider · Group" for every group it is
   in; an episode, its show's), sent as the item's top-level `Labels` on create. `_labels()` updates the rest with
   GET then PUT of the whole item to `/dvr/files/<id>` (a partial body fails), adding and removing only the labels
   coax set (`state["labels"]`, file id -> list), so the user's stay. Query them in a Smart Rule as

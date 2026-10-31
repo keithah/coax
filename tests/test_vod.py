@@ -645,6 +645,38 @@ class LibraryTests(unittest.TestCase):
         finally:
             vodcat.load, vodcat.episodes_for = orig
 
+    def test_an_add_that_timed_out_but_was_made_is_taken_in_not_added_twice(self):
+        dvr, calls, sections, files = self._fake_dvr()
+        cfg = {"server": {"base_url": "http://coax:7780"}, "channels_dvr": {"url": "http://dvr:8089"},
+               "providers": [self.provider]}
+        slow = ".coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02.strm"
+
+        def timeout(cfg, method, path, body=None):
+            answer = dvr(cfg, method, path, body)
+            if method == "POST" and path == "/dvr/files" and body["Path"] == slow:
+                from app import channels_dvr
+                raise channels_dvr.DvrError("could not reach Channels DVR at http://dvr:8089: Read timed out.")
+            return answer
+        lib = self._library(timeout, cfg)
+        orig = self._patched()
+        try:
+            lib.sync("p2")
+            st = lib.state["p2"]
+            rel = "TV/" + slow
+            self.assertNotIn(rel, st["files"])
+            self.assertIn(rel, st["uncertain"])
+            made = [f for f, b in files.items() if b["Path"] == slow]
+            self.assertEqual(len(made), 1)   # Channels DVR made it although coax heard nothing
+            lib._dvr_call = dvr
+            calls.clear()
+            lib.sync("p2")
+            self.assertEqual(st["files"][rel], made[0])   # taken in
+            self.assertEqual([f for f, b in files.items() if b["Path"] == slow], made)   # never added twice
+            self.assertEqual(st["uncertain"], {})
+            self.assertFalse([b for m, p, b in calls if m == "POST" and p == "/dvr/files"])
+        finally:
+            vodcat.load, vodcat.episodes_for = orig
+
     def test_earlier_scanned_layout_is_taken_out_once(self):
         old = os.path.join(self.imports, "Movies", "coax", "p2")
         os.makedirs(old)
@@ -803,3 +835,43 @@ class LibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WriteGateTests(unittest.TestCase):
+    def test_slow_or_busy_answers_halve_the_writes_and_rest_quick_ones_add_one(self):
+        now = [100.0]
+        gate = vodlib.WriteGate(maximum=4, start=2, clock=lambda: now[0])
+        self.assertEqual(gate.limit, 2)
+        for _ in range(20):
+            gate.enter()
+            gate.leave(1.0)
+        self.assertEqual(gate.limit, 3)   # 20 quick writes: one more at once
+        for _ in range(40):
+            gate.enter()
+            gate.leave(1.0)
+        self.assertEqual(gate.limit, 4)   # never past the maximum
+        gate.enter()
+        gate.leave(30.0)   # slow
+        self.assertEqual(gate.limit, 2)
+        self.assertGreater(gate.rest_until, now[0])   # and a rest before the next write
+        now[0] = gate.rest_until + 1
+        gate.enter()
+        gate.leave(0.5, refused=True)   # a 503
+        self.assertEqual(gate.limit, 1)
+        now[0] = gate.rest_until + 1
+        gate.enter()
+        gate.leave(0.5, refused=True)
+        self.assertEqual(gate.limit, 1)   # never below one
+
+    def test_a_full_gate_waits(self):
+        import threading
+        gate = vodlib.WriteGate(maximum=1, start=1)
+        gate.enter()
+        got = threading.Event()
+        t = threading.Thread(target=lambda: (gate.enter(), got.set()))
+        t.start()
+        self.assertFalse(got.wait(0.3))   # the second write waits for the first
+        gate.leave(0.1)
+        self.assertTrue(got.wait(2))
+        gate.leave(0.1)
+        t.join()

@@ -55,9 +55,13 @@ BATCH_SERIES = 300           # episode lists read before the batch goes to Chann
 BATCH_SECONDS = 600          # ...or after this long, whichever comes first
 CONTINUE_AFTER = 900         # a sync that ran out of time carries on this soon, not at the next refresh
 THROTTLE_WAIT = 3600         # after EPISODE_FAILURES failed calls in a row, the panel rests this long
-CREATE_WORKERS = 24          # items created in the DVR at once: measured on a 92,000-movie library, 6 at once
-                             # added 33 movies a minute, 12 about 50, 24 about 65 (each add waits on the others)
-CREATE_TIMEOUT = 120         # seconds one add may take with that many at once on a large, busy library
+CREATE_WORKERS = 6            # threads feeding Channels DVR; how many of their writes it gets at once is WriteGate's
+CREATE_TIMEOUT = 900         # an add is never given up early: Channels DVR finishes it anyway (giving up made copies)
+GATE_MAX = 4                 # writes (adds, labels, deletes, matches) in Channels DVR at once, at most...
+GATE_START = 2               # ...starting here
+GATE_SLOW = 12.0             # a write that took longer: halve the limit and rest
+GATE_FAST = 8.0              # a run of 20 writes quicker than this: one more at once
+GATE_REST = 15.0             # seconds without new writes after a slow or busy (503) answer
 REMOVE_BATCH = 500         # titles removed from Channels DVR between checks for new hand-picks
 DELETION_CHECKS = 300      # hand-picks checked for a deletion in Channels DVR per sync
 MATCH_WORKERS = 4            # TMDB matches through the DVR at once (each is about a second of the DVR's lookups)
@@ -561,6 +565,38 @@ def best_match(results, title, year, name_keys=("title", "original_title"), date
     return best
 
 
+class WriteGate:
+    """How many writes coax lets into Channels DVR at once, set by how it answers. Channels DVR does its writes
+    largely one after another, and each costs more on a big library: more at once only queue there, slow every app
+    until it disconnects, and draw 503s (measured: 24 adds at once took 10 minutes each and pinned 12 cores). So
+    every write waits here: a slow answer or a 503 halves the limit and rests; a run of quick ones adds one, never
+    past GATE_MAX. Reads (GET) do not wait."""
+
+    def __init__(self, maximum=GATE_MAX, start=GATE_START, clock=None):
+        self.maximum, self.limit = maximum, min(start, maximum)
+        self.busy, self.fast, self.rest_until = 0, 0, 0.0
+        self.clock = clock or time.monotonic
+        self.cond = threading.Condition()
+
+    def enter(self):
+        with self.cond:
+            while self.busy >= self.limit or self.clock() < self.rest_until:
+                self.cond.wait(timeout=max(0.05, min(1.0, self.rest_until - self.clock())))
+            self.busy += 1
+
+    def leave(self, seconds, refused=False):
+        with self.cond:
+            self.busy -= 1
+            if refused or seconds > GATE_SLOW:
+                self.limit, self.fast = max(1, self.limit // 2), 0
+                self.rest_until = self.clock() + GATE_REST
+            elif seconds < GATE_FAST:
+                self.fast += 1
+                if self.fast >= 20 and self.limit < self.maximum:
+                    self.limit, self.fast = self.limit + 1, 0
+            self.cond.notify_all()
+
+
 class _Preempted(Exception):
     """New hand-picks arrived while a long Add all import ran: the sync starts over with the picks first."""
 
@@ -576,6 +612,7 @@ class Library:
         self._lock = threading.Lock()          # one sync at a time
         self._state_lock = threading.RLock()
         self._label_failed = {}   # provider id -> {file id: when labeling it last failed}
+        self._gate = WriteGate()   # every write to Channels DVR waits its turn here
         self._wake = threading.Event()
         self._match_wake = threading.Event()
         self._wanted = set()
@@ -638,7 +675,7 @@ class Library:
         ok, why = imports_ready(self.imports_dir)
         st = dict(self.state.get(str(provider_id)) or {})
         for key in ("collections", "files", "groups", "todo", "hidden", "hidden_shows", "present", "where", "retry",
-                    "check_from", "src", "labels"):
+                    "check_from", "src", "labels", "uncertain"):
             st.pop(key, None)
         todo = (self.state.get(str(provider_id)) or {}).get("todo") or {}
         st.update(imports_ok=ok, imports_message=why, running=self.running.get(str(provider_id)),
@@ -655,11 +692,20 @@ class Library:
         if session is None:   # one kept-alive connection per worker thread: tens of thousands of calls
             session = self._local.session = requests.Session()
         url = channels_dvr.dvr_url(cfg) + path
+        gated = method != "GET"
+        if gated:
+            self._gate.enter()
+        started, refused = time.monotonic(), False
         try:
             resp = session.request(method, url, json=body, timeout=timeout,
                                    headers={"User-Agent": channels_dvr.USER_AGENT})
+            refused = resp.status_code == 503
         except requests.RequestException as exc:
+            refused = True
             raise channels_dvr.DvrError("could not reach Channels DVR at %s: %s" % (channels_dvr.dvr_url(cfg), exc))
+        finally:
+            if gated:
+                self._gate.leave(time.monotonic() - started, refused)
         if not 200 <= resp.status_code < 300:
             detail = (resp.text or "").strip()[:300] or resp.reason
             raise channels_dvr.DvrError("Channels DVR answered %s for %s %s: %s"
@@ -715,6 +761,10 @@ class Library:
                 made = self._call(cfg, "POST", "/dvr/files", body, timeout=CREATE_TIMEOUT) or {}
             except Exception as exc:  # noqa: BLE001
                 failed.append(str(exc))
+                if "could not reach" in str(exc):   # no answer: Channels DVR may still have made it
+                    with self._state_lock:
+                        st.setdefault("uncertain", {})[rel] = max(
+                            [int(v) for v in st["files"].values() if str(v).isdigit()] or [0])
                 return
             fid = str(made.get("ID") or "") if isinstance(made, dict) else ""
             if not fid:
@@ -759,6 +809,45 @@ class Library:
         self._save_state()
         if stopped[0]:
             raise _Preempted()
+
+    def _adopt(self, cfg, pid, pl):
+        """Titles whose add got no answer (timed out): Channels DVR may have made them anyway, and adding them again
+        would make a second copy. Its item ids only grow, so the ids it handed out since are read one by one (from
+        the highest id coax knew when the add failed, until 200 in a row do not exist) and an item with such a
+        title's path is taken in as that title's. The rest are added as usual."""
+        st = self._pstate(pid)
+        unsure = st.get("uncertain") or {}
+        if not unsure:
+            return
+        want = {rel.split("/", 1)[1]: rel for rel in unsure if rel not in st["files"]}
+        nid, misses, found = min(int(v or 0) for v in unsure.values()) + 1, 0, 0
+        while want and misses < 200 and nid > 1 and not self._stop.is_set():
+            try:
+                item = self._call(cfg, "GET", "/dvr/files/%d" % nid)
+            except Exception:  # noqa: BLE001 - not there (404) or not readable: count it as missing
+                item = None
+            nid += 1
+            if not (isinstance(item, dict) and item.get("ID")):
+                misses += 1
+                continue
+            misses = 0
+            rel = want.pop(item.get("Path"), None) if not item.get("Deleted") else None
+            if rel:
+                fid = str(item["ID"])
+                meta = pl.meta.get(rel) or {}
+                with self._state_lock:
+                    st["files"][rel] = fid
+                    st.setdefault("labels", {})[fid] = [x for x in item.get("Labels") or []
+                                                        if x in (meta.get("labels") or [])]
+                    if meta.get("kind") == "movie":
+                        st["todo"]["f:" + fid] = [meta.get("tmdb") or "", meta.get("title") or "",
+                                                  meta.get("year") or ""]
+                found += 1
+        st["uncertain"] = {}
+        if found:
+            log.info("VOD provider %s: %d titles whose add timed out were made after all; taken in, not added again",
+                     pid, found)
+        self._save_state()
 
     def _search_handle(self, pid):
         """A movie item of coax's to run TMDB searches through: the DVR's search takes any item's id with ?q=."""
@@ -1279,6 +1368,7 @@ class Library:
             return
         st.pop("dvr_note", None)
         removed = self._drop_missing(cfg, pid, pl)
+        self._adopt(cfg, pid, pl)
         # Newest first, so what the provider added last is in the library first (movies before episodes: _create).
         new = [rel for rel in pl.files if rel not in st["files"]]
         new.sort(key=lambda r: -(pl.meta[r].get("added") or 0))
