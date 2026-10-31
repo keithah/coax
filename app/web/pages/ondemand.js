@@ -415,9 +415,14 @@ function estimate(t, back = false) {
   const pace = S.frame?.pace || { movies_first: 125, movies_slow: 60, movies_slow_at: 92000, episodes: 145 };
   const have = Math.max(0, (S.frame?.movies_in_channels || 0) - (back ? t.movies : 0));
   const k = (pace.movies_first - pace.movies_slow) / pace.movies_slow_at;   // slowdown per movie in the library
-  const rate = (m) => Math.max(pace.movies_slow / 2, pace.movies_first - k * m);
-  // minutes for the movies: the integral of 1/rate over the movies being added
-  const movieMinutes = k > 0 ? Math.log(rate(have) / rate(have + t.movies)) / k : t.movies / pace.movies_first;
+  // minutes for the movies: the integral of 1/rate over the movies being added. The rate falls in a line from
+  // movies_first and is never taken below half of movies_slow: past that point each movie takes the same time.
+  const floor = pace.movies_slow / 2;
+  const flatFrom = k > 0 ? (pace.movies_first - floor) / k : Infinity;   // library size where the floor starts
+  const sloped = (a, b) => (b > a ? Math.log((pace.movies_first - k * a) / (pace.movies_first - k * b)) / k : 0);
+  const movieMinutes = k > 0
+    ? sloped(have, Math.min(have + t.movies, flatFrom)) + Math.max(0, have + t.movies - Math.max(have, flatFrom)) / floor
+    : t.movies / pace.movies_first;
   const minutes = Math.max(movieMinutes, 0) + (t.episodes + t.shows_unread) / pace.episodes;
   if (minutes < 1.5) return "about a minute";
   if (minutes < 90) return `about ${Math.round(minutes)} minutes`;

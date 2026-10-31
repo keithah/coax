@@ -705,6 +705,14 @@ class LibraryPickTests(unittest.TestCase):
         self.lib.sync("p2")
         self.assertNotIn("p2", self.lib.state)
 
+    def test_a_switched_off_provider_with_nothing_chosen_is_not_retried_every_minute(self):
+        self.lib.sync("p2")
+        p = self.cfg["providers"][0]
+        p["vod"].update(all={"movies": [], "series": []}, picks={"movies": [], "series": []})
+        p["enabled"] = False
+        p["refresh_hours"] = 0
+        self.assertFalse(self.lib._due(p))
+
     def test_an_urgent_mark_of_a_deleted_provider_is_forgotten(self):
         self.lib._urgent.add("gone")
         self.lib.run_once()

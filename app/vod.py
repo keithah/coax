@@ -1514,13 +1514,14 @@ class Library:
             return bool(st) and time.time() - (st.get("last_try") or 0) >= 600
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
-        if st.get("files") and not (all_m or all_s or pick_m or pick_s):
+        if st.get("files") and not (all_m or all_s or pick_m or pick_s) and provider.get("enabled", True) is not False:
             # nothing chosen any more but titles still in Channels DVR (some would not go): try again in a while
             return time.time() - (st.get("last_try") or 0) >= 600
         if st.get("continue_at") and time.time() >= st["continue_at"] and \
                 time.time() - (st.get("last_try") or 0) >= 600:
             return True   # episode lists still to read
-        if st.get("files") and "present" not in st and time.time() - (st.get("last_try") or 0) >= 600:
+        if st.get("files") and "present" not in st and provider.get("enabled", True) is not False and \
+                time.time() - (st.get("last_try") or 0) >= 600:
             return True   # an older build's library: learn which titles are in Channels DVR for the On demand page
         from app.providers import vod as vodcat
         if (provider.get("type") or "xtream") == "xtream" and provider.get("enabled", True) is not False and \
