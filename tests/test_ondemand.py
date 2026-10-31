@@ -226,13 +226,6 @@ class TwoProviderTests(unittest.TestCase):
         self.assertEqual(total[up], 2)
 
 
-class CollectionPaceTests(unittest.TestCase):
-    def test_a_big_library_updates_its_collections_less_often(self):
-        self.assertEqual(vodlib.collections_every(500), 60.0)
-        self.assertEqual(vodlib.collections_every(20000), 400.0)
-        self.assertEqual(vodlib.collections_every(130000), 600.0)
-
-
 class PreviewTests(unittest.TestCase):
     def test_the_copy_that_leaves_is_the_one_counted(self):
         vod = {"movies": [], "series": [{"id": "a", "name": "Bar (2001)", "groups": ["K1"], "modified": 9},
@@ -562,22 +555,15 @@ class LibraryPickTests(unittest.TestCase):
         self.lib.sync("p2")
         self.assertEqual(p["vod"]["picks"]["movies"], [])
 
-    def test_picks_only_and_an_emptied_trash_are_respected_by_the_collection(self):
+    def test_only_hand_picks_all_unknown_are_kept(self):
+        # nothing of coax's that is not a pick to tell this DVR from another one: keep the picks
         p = self.cfg["providers"][0]
         p["vod"]["all"] = {"movies": [], "series": []}
         p["vod"]["picks"] = {"movies": ["1", "2", "3"], "series": []}
         self.lib.sync("p2")
-        self.lib.state["p2"]["collections"] = {"movies:Action": "77"}
-        real = self.dvr
-
-        def known(cfg, method, path, body=None):
-            if path == "/dvr/collections/content/77":
-                return {"ID": "77", "Name": vodlib.group_label(p, "Action")}
-            return real(cfg, method, path, body)
-        self.lib._dvr_call = known
         self.unknown = True
         self.lib.sync("p2")
-        self.assertEqual(p["vod"]["picks"]["movies"], [])
+        self.assertEqual(p["vod"]["picks"]["movies"], ["1", "2", "3"])
 
     def test_another_dvr_with_items_of_the_same_ids_does_not_drop_picks(self):
         p = self.cfg["providers"][0]

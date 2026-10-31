@@ -110,7 +110,7 @@ Channel names, providers and logos below are made up for the demo.
   Digital 5.1 audio) on Intel or AMD graphics (VAAPI), NVIDIA (NVENC), or the CPU. It is also what makes
   automatic failover possible.
 - **Video on demand**: your providers' movies and series in Channels DVR's own library, listed in Movies and
-  TV Shows (so search finds them), with a collection for each group and a section per provider. On the **On
+  TV Shows (so search finds them), each labeled with the provider group it came from. On the **On
   demand** page you search the catalog and pick single movies and shows, or add a whole group with
   **Add all** and let it keep up with the provider. No transcoding, no remuxing, no ffmpeg: coax only relays the
   provider's file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. See
@@ -242,8 +242,8 @@ DOCKER_RUNTIME=
 
 
 # ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
-# Lets coax put your providers' movies and series into Channels DVR's library (Movies, TV Shows,
-# collections). Only needed for that; live TV works without it. See "Video on demand" in the README.
+# Lets coax put your providers' movies and series into Channels DVR's library (Movies and
+# TV Shows). Only needed for that; live TV works without it. See "Video on demand" in the README.
 # Type the Imports folder inside Channels DVR's recordings folder, as this machine sees it:
 #   1. In the Channels DVR web page, open Settings and find the storage location of your recordings.
 #   2. Inside that folder is a folder named Imports (with Movies, TV and Videos in it). Use its full path.
@@ -451,8 +451,8 @@ DOCKER_RUNTIME=
 
 
 # ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
-# Lets coax put your providers' movies and series into Channels DVR's library (Movies, TV Shows,
-# collections). Only needed for that; live TV works without it. See "Video on demand" in the README.
+# Lets coax put your providers' movies and series into Channels DVR's library (Movies and
+# TV Shows). Only needed for that; live TV works without it. See "Video on demand" in the README.
 # Type the Imports folder inside Channels DVR's recordings folder, as this machine sees it:
 #   1. In the Channels DVR web page, open Settings and find the storage location of your recordings.
 #   2. Inside that folder is a folder named Imports (with Movies, TV and Videos in it). Use its full path.
@@ -1106,7 +1106,7 @@ with a Gracenote station, or an XMLTV id the provider has programs for, keeps th
 
 Most providers also have a large library of movies and series. coax can put the ones you choose into Channels
 DVR's own library: under **Movies** and **TV Shows** next to your recordings and your own media, where Channels
-DVR's search finds them, and in collections and a section of their own. They get artwork and descriptions and
+DVR's search finds them, each labeled with its provider group. They get artwork and descriptions and
 remember where you stopped. They never appear in the guide.
 
 You choose in two ways, on the **On demand** page:
@@ -1166,8 +1166,8 @@ library stays exactly as it was.
 - **Duplicates.** The same movie is often offered more than once (HD in one group, 4K or Dolby Vision in
   another). You can pick more than one copy, for example a smaller one for a slow connection. The page tags
   them *Duplicate* and the save bar says how many of the titles to add are another copy. Channels DVR lists
-  copies as one title under Movies, and each copy stays in its own group's collection. Within *Add all* groups
-  the same title in two groups is added once and filed in both collections.
+  copies as one title under Movies, and each copy carries its own group's label. Within *Add all* groups
+  the same title in two groups is added once and labeled with both.
 - A hand-picked show brings all its episodes and keeps getting new ones; removing it removes them all.
 - Switching *Add all* on asks first, with the number of movies, shows and episodes and about how long they
   take (from the speeds measured below; movies go in more slowly as the movie library grows). The group's hand-picked titles become part of it. Switching it off asks first too: every title of
@@ -1179,8 +1179,7 @@ library stays exactly as it was.
 **How titles get into Channels DVR.** coax creates each title through Channels DVR's own API, with the
 provider's name, year, artwork, plot and TMDB id, instead of waiting for Channels DVR's folder scanner (which
 looks every title up one after another, about two seconds a movie). Hand-picked titles go first, then movies,
-newest first, then the shows and their episodes. Each title is visible and playable as soon as it is added, and the collections fill
-in as titles arrive.
+newest first, then the shows and their episodes. Each title is visible and playable as soon as it is added, with its labels.
 
 How fast depends on your Channels DVR server, which saves one title at a time. Measured on a real server:
 movies went in at about 125 a minute into an empty library, slowing steadily as the movie library grew (about
@@ -1208,9 +1207,12 @@ coax fills the gaps in two steps:
    runtime shows as 1 second. The On demand page shows how many titles are still waiting. A title with no match keeps
    the details from step 1.
 
-**How it looks in Channels DVR.** Every group with *Add all* or a hand-picked title becomes a Channels DVR
-collection named after the provider and the group (for example *My Provider · New Releases*), even when it holds
-one title, and each provider gets its own section with a row for each of its collections. The titles are also listed in Movies and TV Shows next to your own media:
+**How it looks in Channels DVR.** Every title carries a Channels DVR label named after the provider and the
+group it came from (for example *My Provider · New Releases*; an episode, its show's), so you can filter by group
+or build your own Smart Rule on it. coax makes no collections or sections: a collection of tens of thousands of
+titles is slow to open. Collections and the section an earlier version made are deleted on the first sync, and
+the titles get their labels instead. Labels you add yourself are kept. The titles are listed in Movies and TV
+Shows next to your own media:
 Channels DVR's search only finds titles listed there, and a provider with tens of thousands of titles is
 unusable without search.
 
@@ -1219,7 +1221,7 @@ unusable without search.
 Titles the provider adds to an *Add all* group appear, new episodes of a hand-picked show appear, and titles the
 provider removes are removed. A list that suddenly has less than half its titles is treated as a provider hiccup
 and ignored, unless the provider keeps answering that way for three days. Switch *Add all* off, or make a group
-unavailable on the Providers page, and its titles, collection and row go away. A hand-picked title you delete
+unavailable on the Providers page, and its titles go away. A hand-picked title you delete
 inside Channels DVR (for a show: all its episodes) is no longer picked, so coax does not add it back; titles of
 an *Add all* group you delete there are not added back either. A provider
 switched off keeps its library (watch state and resume included) but does not sync or play until it is back

@@ -223,7 +223,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   adult and foreign groups out of the catalog); nothing goes to Channels DVR until a title is hand-picked and saved
   or its group has Add all. Add all means every title, now and later: no hand-picking or single removal inside it,
   turning it on absorbs the group's picks, turning it off removes the whole group (confirm first, with the count).
-  Add all groups keep the old dedupe (one copy, filed in both collections). Hand-picked copies may be duplicates on
+  Add all groups keep the old dedupe (one copy, labeled with both groups). Groups are Channels DVR labels on the
+  titles, not collections (1.0.9-1: big collections opened slowly; old ones are deleted on the first sync). Hand-picked copies may be duplicates on
   purpose (a smaller copy for a slow connection): tag them, never block them. "Maximum quality" was proposed and
   rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
   is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds

@@ -26,8 +26,10 @@ only do one.
 Each file holds coax's own address (<Base URL>/vod/<provider>/<m|e>/<id>.<ext>), never the provider's: the login
 stays out of the DVR, and every play goes through coax, which holds a line slot for it (app/vodproxy.py).
 
-coax keeps one DVR collection per picked group and one Personal Section per provider showing them. The titles are
-always listed in the main Movies and TV Shows too: Channels DVR's search only finds titles there, and a large
+Each title carries a Channels DVR label for every provider group it came from ("Provider · Group"), so the library
+can be searched and filtered by group. Earlier versions kept a DVR collection per group and a Personal Section; a
+collection of 20,000 titles opened slowly, so coax deletes the ones it made and labels the titles instead. The titles
+are always listed in the main Movies and TV Shows too: Channels DVR's search only finds titles there, and a large
 provider is unusable without search. Titles an earlier version set to Hidden are shown again on the next sync. Removed titles are deleted from the DVR one by one, never with
 a DVR-wide prune. Nothing outside Movies/.coax and TV/.coax is written or removed, except the scanner-imported files
 of the earlier layout (Movies/coax, TV/coax), which are taken out of the DVR once.
@@ -40,7 +42,6 @@ import re
 import shutil
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 log = logging.getLogger("coax.vod")
@@ -62,16 +63,6 @@ DELETION_CHECKS = 300      # hand-picks checked for a deletion in Channels DVR p
 MATCH_WORKERS = 4            # TMDB matches through the DVR at once (each is about a second of the DVR's lookups)
 MATCH_RETRY = 600            # a match that failed on an error (not "no match") is tried again after this long
 SAVE_EVERY = 30.0            # seconds between state saves during a long run
-COLLECTIONS_EVERY = 60.0     # seconds between collection updates while titles are being added (small library)
-COLLECTIONS_EVERY_MAX = 600.0   # ...stretched as the library grows: each update re-sends every collection's items
-
-
-def collections_every(items):
-    """Seconds between collection updates during an import, for a library of this many items. An update sends each
-    collection's whole item list to Channels DVR (one of 20,000 items is a big write), so a big library updates less
-    often: every minute up to 3,000 items, then one second per 50 items, at most every 10 minutes."""
-    return max(COLLECTIONS_EVERY, min(COLLECTIONS_EVERY_MAX, items / 50.0))
-SECTION_ICON = "film"
 POSTER = "https://image.tmdb.org/t/p/w780%s"
 FANART = "https://image.tmdb.org/t/p/original%s"
 _BAD_CHARS = re.compile(r'[\\/*?"<>|\x00-\x1f]')
@@ -275,11 +266,11 @@ class Plan:
 def plan(provider, vod, episodes, base, keep=None):
     """Every file and item the provider's Add all groups and hand-picks should have in Channels DVR.
 
-    Add all groups work as they always have: every title, one copy of a title that two of them list (filed in both
-    collections). A hand-pick is one exact copy (a movie or a series id) from an available group; a pick that an Add
+    Add all groups work as they always have: every title, one copy of a title that two of them list (labeled with
+    both groups). A hand-pick is one exact copy (a movie or a series id) from an available group; a pick that an Add
     all group already carries is that group's. A pick of another copy of a title that is already there is a second
-    copy beside the first (the user picked it on purpose), in a folder named with its group. A pick goes into the
-    collection of each available group that lists it.
+    copy beside the first (the user picked it on purpose), in a folder named with its group. A pick is labeled with
+    each available group that lists it.
 
     `keep` ("m:<id>" -> path, "s:<id>" -> folder path, from the library state): a hand-pick that is already in
     Channels DVR keeps its place, so picking another copy later never moves (and replaces) the one that is there.
@@ -413,7 +404,7 @@ def plan(provider, vod, episodes, base, keep=None):
                               "plot": show.get("plot") or "", "genres": _genres(show.get("genre")),
                               "release": show.get("release") or "", "added": added}
             for group in groups:
-                out.members.setdefault(("series", group), []).append(gid)   # a show collection holds the show itself
+                out.members.setdefault(("series", group), []).append(gid)   # the show's episodes carry the label
             out.visible_shows.add(gid)
             if picked:
                 out.picked.add(gid)
@@ -437,6 +428,14 @@ def plan(provider, vod, episodes, base, keep=None):
             groups = pick_groups(show, avail_s, set(all_s))
             if groups:
                 add_show(show, groups, True)
+    # Labels: each title gets one for every group it is in ("Provider · Group"); an episode, its show's.
+    labels = {}
+    for (_kind, group), keys in out.members.items():
+        name = group_label(provider, group)
+        for key in keys:
+            labels.setdefault(key, set()).add(name)
+    for rel, meta in out.meta.items():
+        meta["labels"] = sorted(labels.get(rel if meta["kind"] == "movie" else meta["gid"]) or ())
     return out
 
 
@@ -469,6 +468,8 @@ def file_body(rel, content, meta, hidden, now=None):
             airing["OriginalDate"] = meta["air"]
     body = {"GroupID": group, "ImportGroup": group, "ImportPath": "Imports/%s" % kind,
             "Path": rest, "VideoURL": content.strip(), "Completed": True, "CreatedAt": added, "Airing": airing}
+    if meta.get("labels"):
+        body["Labels"] = list(meta["labels"])
     if hidden:
         body["VisibilityMode"] = "hidden"
     return body
@@ -565,7 +566,7 @@ class _Preempted(Exception):
 
 
 class Library:
-    """Creates the provider's items in the DVR, matches them on TMDB, keeps the collections and sections."""
+    """Creates the provider's items in the DVR, matches them on TMDB, keeps their labels."""
 
     def __init__(self, store, data_dir, imports_dir=None, dvr_call=None):
         self.store = store
@@ -636,7 +637,7 @@ class Library:
         ok, why = imports_ready(self.imports_dir)
         st = dict(self.state.get(str(provider_id)) or {})
         for key in ("collections", "files", "groups", "todo", "hidden", "hidden_shows", "present", "where", "retry",
-                    "check_from", "src"):
+                    "check_from", "src", "labels"):
             st.pop(key, None)
         todo = (self.state.get(str(provider_id)) or {}).get("todo") or {}
         st.update(imports_ok=ok, imports_message=why, running=self.running.get(str(provider_id)),
@@ -690,10 +691,9 @@ class Library:
             return list(pool.map(lambda item: None if self._stop.is_set() else func(item), items))
 
     # -- items ------------------------------------------------------------------------------------------------------
-    def _create(self, cfg, pid, pl, rels, refresh=None, preemptible=False):
-        """Create these files' items in the DVR. A new show's first episode goes alone (it creates the group), then
-        coax names the group; the rest go in parallel. `refresh` (the collections update) runs every
-        collections_every() seconds meanwhile (longer for a big library), so the collections fill as the titles arrive.
+    def _create(self, cfg, pid, pl, rels, preemptible=False):
+        """Create these files' items in the DVR, each with its labels. A new show's first episode goes alone (it
+        creates the group), then coax names the group; the rest go in parallel.
 
         `preemptible`: new hand-picks (request(pid, urgent=True)) stop this run between items with _Preempted, so a
         pick never waits behind a long Add all import; the sync then starts over with the picks first."""
@@ -701,20 +701,6 @@ class Library:
         total, done = len(rels), [0]
         stopped = [False]
         failed = []
-        refreshing = threading.Lock()
-        last = [time.monotonic()]
-
-        def tick():
-            if refresh is None or time.monotonic() - last[0] < collections_every(len(st["files"])) or \
-                    not refreshing.acquire(False):
-                return
-            try:
-                last[0] = time.monotonic()
-                refresh()
-            except Exception as exc:  # noqa: BLE001
-                log.warning("VOD provider %s: collections not updated: %s", pid, exc)
-            finally:
-                refreshing.release()
 
         def make(rel):
             if preemptible and (stopped[0] or self._urgent):   # any provider's new picks
@@ -735,6 +721,7 @@ class Library:
                 return
             with self._state_lock:
                 st["files"][rel] = fid
+                st.setdefault("labels", {})[fid] = list(body.get("Labels") or [])
                 if body.get("VisibilityMode") == "hidden":
                     st.setdefault("hidden", []).append(fid)
                 if meta["kind"] == "movie":
@@ -744,7 +731,6 @@ class Library:
                     self.running[pid] = "%s to Channels DVR (%d of %d)" % (
                         "adding" if preemptible else "adding hand-picked titles", done[0], total)
                 self._save_soon()
-            tick()
 
         new_groups, first, rest = set(), [], []
         for rel in rels:
@@ -895,64 +881,62 @@ class Library:
                 st["todo"].pop("g:" + gid, None)
         return len(gone)
 
-    def _collections(self, cfg, provider, members):
-        """One DVR collection per picked group, one Personal Section with a row for each."""
+    def _drop_collections(self, cfg, st):
+        """Delete the collections and Personal Section an earlier version of coax made (only those: by the ids it kept),
+        once. Titles are labeled instead: a collection of 20,000 titles opened slowly and each add rewrote it."""
+        cols, sid = st.get("collections") or {}, st.get("section")
+        if not cols and not sid:
+            return
+        existing = {str(c.get("ID")) for c in self._call(cfg, "GET", "/dvr/collections/content") or []}
+        for cid in cols.values():
+            if str(cid) in existing:
+                self._call(cfg, "DELETE", "/dvr/collections/content/%s" % cid)
+        if sid and sid in {str(s.get("ID")) for s in self._call(cfg, "GET", "/dvr/custom_sections") or []}:
+            self._call(cfg, "DELETE", "/dvr/custom_sections/%s" % sid)
+        st["collections"], st["section"] = {}, None
+        self._save_state()
+
+    def _labels(self, cfg, provider, pl):
+        """Each title's labels in Channels DVR: one for every group it is in. New titles get them when they are added;
+        this brings the rest up to date (a title already there from an earlier version, or one whose groups changed).
+        coax only adds and takes away its own labels (what it set is kept in the state), so the user's own stay. In
+        batches, yielding to new hand-picks like an import."""
         pid = provider["id"]
         st = self._pstate(pid)
-        existing = {str(c.get("ID")): c for c in self._call(cfg, "GET", "/dvr/collections/content") or []}
-        kept = {}
-        rows = []
-        for (kind, group), keys in members.items():
-            if kind == "movies":
-                items = list(dict.fromkeys(st["files"][k] for k in keys if st["files"].get(k)))
-            else:
-                items = [k for k in keys if k in st["groups"]]
-            key = "%s:%s" % (kind, group)
-            name = group_label(provider, group)
-            cid = (st.get("collections") or {}).get(key)
-            body = {"Name": name, "Type": "movies" if kind == "movies" else "shows", "Items": items}
-            if cid and cid in existing:
-                current = existing[cid]
-                if "Items" not in current:   # the list leaves the items out
-                    current = self._call(cfg, "GET", "/dvr/collections/content/%s" % cid) or current
-                if current.get("Name") != name or list(current.get("Items") or []) != items:
-                    merged = dict(current)
-                    merged.update(body)
-                    self._call(cfg, "PUT", "/dvr/collections/content/%s" % cid, merged)
-            else:
-                cid = str((self._call(cfg, "POST", "/dvr/collections/content/new", body) or {}).get("ID") or "")
-            if cid:
-                kept[key] = cid
-                rows.append({"ID": uuid.uuid4().hex[:16], "Title": name.split(" · ", 1)[-1],
-                             "ContentType": "collection", "ParentID": cid, "SortType": "date_added",
-                             "SortOrder": "forward", "ShowMoreButton": True})
-        for key, cid in (st.get("collections") or {}).items():
-            if key not in kept and cid in existing:
-                self._call(cfg, "DELETE", "/dvr/collections/content/%s" % cid)
-        st["collections"] = kept
-        self._section(cfg, provider, rows)
+        try:
+            self._drop_collections(cfg, st)
+        except Exception as exc:  # noqa: BLE001 - tried again next sync
+            log.warning("VOD provider %s: earlier collections not removed yet: %s", pid, exc)
+        mine = st.setdefault("labels", {})
+        with self._state_lock:   # titles no longer there
+            for fid in set(mine) - set(st["files"].values()):
+                mine.pop(fid, None)
+        todo = [(fid, pl.meta[rel].get("labels") or []) for rel, fid in list(st["files"].items())
+                if rel in pl.meta and mine.get(fid) != (pl.meta[rel].get("labels") or [])]
 
-    def _section(self, cfg, provider, rows):
-        st = self._pstate(provider["id"])
-        sections = {str(s.get("ID")): s for s in self._call(cfg, "GET", "/dvr/custom_sections") or []}
-        sid = st.get("section")
-        if not rows:
-            if sid and sid in sections:
-                self._call(cfg, "DELETE", "/dvr/custom_sections/%s" % sid)
-            st["section"] = None
-            return
-        title = provider.get("name") or provider["id"]
-        if sid and sid in sections:
-            current = sections[sid]
-            old = [(r.get("ParentID"), r.get("Title")) for r in current.get("Rows") or []]
-            if old != [(r["ParentID"], r["Title"]) for r in rows] or current.get("Title") != title:
-                body = dict(current)
-                body.update(Title=title, Rows=rows)
-                self._call(cfg, "PUT", "/dvr/custom_sections/%s" % sid, body)
-        else:
-            made = self._call(cfg, "POST", "/dvr/custom_sections/new",
-                              {"Title": title, "Icon": SECTION_ICON, "SectionType": "rows", "Rows": rows}) or {}
-            st["section"] = str(made.get("ID") or "") or None
+        def relabel(item):
+            fid, want = item
+            try:
+                cur = self._call(cfg, "GET", "/dvr/files/%s" % fid)
+                if not isinstance(cur, dict) or not cur.get("ID") or cur.get("Deleted"):
+                    return
+                old = set(mine.get(fid) or ())
+                labels = [x for x in cur.get("Labels") or [] if x not in old and x not in want] + list(want)
+                if labels != list(cur.get("Labels") or []):
+                    cur["Labels"] = labels
+                    self._call(cfg, "PUT", "/dvr/files/%s" % fid, cur, timeout=CREATE_TIMEOUT)
+            except Exception:  # noqa: BLE001 - tried again next sync
+                return
+            with self._state_lock:
+                mine[fid] = list(want)
+
+        for start in range(0, len(todo), REMOVE_BATCH):
+            if start and self._urgent:
+                self._save_state()
+                raise _Preempted()
+            self.running[pid] = "labeling titles in Channels DVR (%d of %d)" % (start, len(todo))
+            self._pool(CREATE_WORKERS, relabel, todo[start:start + REMOVE_BATCH])
+            self._save_soon()
 
     # -- TMDB matching ----------------------------------------------------------------------------------------------
     def _match_one(self, cfg, pid, key, hint):
@@ -1126,7 +1110,7 @@ class Library:
 
     # -- sync -------------------------------------------------------------------------------------------------------
     def sync(self, provider_id):
-        """Bring one provider's items, collections and section up to date. Never raises."""
+        """Bring one provider's items and their labels up to date. Never raises."""
         pid = str(provider_id)
         with self._lock:
             started = time.time()
@@ -1236,7 +1220,7 @@ class Library:
                      wait // 60)
 
     def _publish(self, cfg, provider, vod, episodes, base):
-        """Write the files for what is known now, create their items in Channels DVR, update the collections."""
+        """Write the files for what is known now, create their items in Channels DVR, bring their labels up to date."""
         pid = provider["id"]
         pl = plan(provider, vod, episodes, base, keep=self._pstate(pid).get("where") or {})
         self._titles.update(pl.titles)
@@ -1251,9 +1235,7 @@ class Library:
                 try:
                     for rel in first:
                         self._write_one(rel, pl.files[rel])
-                    self._collections(cfg, provider, pl.members)
                     self._create(cfg, pid, pl, first)
-                    self._collections(cfg, provider, pl.members)   # the picks in their collections now
                 except _Preempted:
                     raise
                 except Exception as exc:  # noqa: BLE001 - the rest of the sync still writes the files and reports
@@ -1283,16 +1265,12 @@ class Library:
         rest = [rel for rel in new if rel not in pl.picked]
         started = time.monotonic()
         try:
-            if new:
-                self._collections(cfg, provider, pl.members)   # the collections and section exist from the start...
             if picked:   # hand-picks never wait behind an Add all import
                 self.running[pid] = "adding hand-picked titles to Channels DVR (0 of %d)" % len(picked)
                 self._create(cfg, pid, pl, picked)
-                self._collections(cfg, provider, pl.members)
             if rest:
                 self.running[pid] = "adding to Channels DVR (0 of %d)" % len(rest)
-                self._create(cfg, pid, pl, rest, refresh=lambda: self._collections(cfg, provider, pl.members),
-                             preemptible=True)
+                self._create(cfg, pid, pl, rest, preemptible=True)
         finally:
             self._note_present(pid, pl)
             src = st.setdefault("src", {})
@@ -1305,8 +1283,7 @@ class Library:
         log.info("VOD provider %s: %d movies, %d episodes of %d shows; %d added to Channels DVR in %.0fs, %d removed",
                  pid, st["movies"], st["episodes"], st["shows"], sum(1 for r in new if st["files"].get(r)),
                  time.monotonic() - started, removed)
-        self.running[pid] = "updating the collections"
-        self._collections(cfg, provider, pl.members)
+        self._labels(cfg, provider, pl)
         self._save_state()
         self._match_wake.set()
 
@@ -1343,16 +1320,7 @@ class Library:
                 continue
             if isinstance(item, dict) and not item.get("Deleted") and item.get("Path") == rel.split("/", 1)[-1]:
                 return True
-        # Only hand-picks: one of coax's collections, known by its id and its exact name.
-        for key, cid in list((st.get("collections") or {}).items())[:3]:
-            try:
-                item = self._call(cfg, "GET", "/dvr/collections/content/%s" % cid)
-            except Exception:  # noqa: BLE001
-                continue
-            group = key.split(":", 1)[-1]
-            if isinstance(item, dict) and provider is not None and item.get("Name") == group_label(provider, group):
-                return True
-        return False
+        return False   # only hand-picks, all unknown: keep them (it may be another Channels DVR)
 
     def _respect_deletions(self, cfg, provider):
         """A hand-picked title the user deleted inside Channels DVR is no longer picked (it is never added back).
@@ -1443,7 +1411,8 @@ class Library:
         return True
 
     def remove(self, pid, cfg=None):
-        """Take a provider's VOD out of the DVR: its items, shows, files, collections and section."""
+        """Take a provider's VOD out of the DVR: its items, shows, files, and an earlier version's collections and
+        section."""
         cfg = cfg or self.store.get()
         pid = str(pid)
         self._urgent.discard(pid)
@@ -1480,13 +1449,7 @@ class Library:
                         self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
                     except Exception:  # noqa: BLE001
                         pass
-                existing = {str(c.get("ID")) for c in self._call(cfg, "GET", "/dvr/collections/content") or []}
-                for cid in (st.get("collections") or {}).values():
-                    if cid in existing:
-                        self._call(cfg, "DELETE", "/dvr/collections/content/%s" % cid)
-                sections = {str(s.get("ID")) for s in self._call(cfg, "GET", "/dvr/custom_sections") or []}
-                if st.get("section") in sections:
-                    self._call(cfg, "DELETE", "/dvr/custom_sections/%s" % st["section"])
+                self._drop_collections(cfg, st)
             except Exception as exc:  # noqa: BLE001
                 log.warning("VOD: could not remove provider %s from Channels DVR: %s", pid, exc)
         deleted = []

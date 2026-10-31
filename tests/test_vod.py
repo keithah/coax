@@ -1,4 +1,4 @@
-"""Video on demand: names, the Stream Files and DVR collections, and the passthrough proxy's one-connection rule."""
+"""Video on demand: names, the Stream Files and DVR labels, and the passthrough proxy's one-connection rule."""
 
 import http.client
 import os
@@ -477,6 +477,11 @@ class LibraryTests(unittest.TestCase):
                 fid = str(100 + len(files))
                 files[fid] = body
                 return dict(body, ID=fid)
+            if path.startswith("/dvr/files/") and path.count("/") == 3 and path.split("/")[3] in files:
+                fid = path.split("/")[3]
+                if method == "PUT":
+                    files[fid] = dict(body)
+                return dict(files[fid], ID=fid)
             if path.startswith("/api/v1/"):
                 return api_items or []
             if method == "GET" and "/matches/tmdb/movies?q=Heat%3A%20Redux" in path:
@@ -512,7 +517,7 @@ class LibraryTests(unittest.TestCase):
         vodcat.episodes_for = lambda provider, series, **kw: self.episodes
         return orig
 
-    def test_sync_creates_items_through_the_api_and_keeps_collections(self):
+    def test_sync_creates_items_through_the_api_and_labels_them(self):
         dvr, calls, sections, files = self._fake_dvr()
         cfg = {"server": {"base_url": "http://coax:7780"}, "channels_dvr": {"url": "http://dvr:8089"},
                "providers": [self.provider]}
@@ -549,15 +554,15 @@ class LibraryTests(unittest.TestCase):
                              ("A heist.", "tmdb/6", ["Crime", "Drama"]))
             self.assertEqual(st["todo"]["g:coax-p2-s1"][0], "1396")
             self.assertFalse([p for m, p, b in calls if p.endswith("/visibility/hidden")])
-            names = [b["Name"] for m, p, b in calls if p == "/dvr/collections/content/new"]
-            self.assertEqual(names, ["Provider B · Action", "Provider B · 4K", "Provider B · Drama"])
-            items = {}   # each collection's latest items: made at the start, filled as the titles arrive
-            for m, p, b in calls:
-                if p.startswith("/dvr/collections/content/") and b:
-                    items[b["Name"]] = b["Items"]
-            self.assertEqual(items["Provider B · Drama"], ["coax-p2-s1"])
-            self.assertEqual(len(items["Provider B · Action"]), 2)
-            self.assertEqual([r["ParentID"] for r in sections[0]["Rows"]], ["1", "2", "3"])
+            # no collections and no section: every title is labeled with its groups as it is added
+            self.assertFalse([p for m, p, b in calls if "/collections/" in p or "/custom_sections" in p])
+            self.assertEqual(sections, [])
+            labels = {b["Path"]: b.get("Labels") for b in posted}
+            self.assertEqual(labels[".coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"],
+                             ["Provider B · Drama"])
+            self.assertEqual(sorted(len(v) for k, v in labels.items() if k.startswith(".coax/p2/") and "Season" not in k),
+                             [1, 2])   # a movie in Action and 4K carries both
+            self.assertFalse([p for m, p, b in calls if m == "PUT" and p.startswith("/dvr/files/")])
             # movies and the show wait for their TMDB match
             self.assertEqual(sorted(k[0] for k in st["todo"]), ["f", "f", "g"])
             calls.clear()
@@ -576,15 +581,60 @@ class LibraryTests(unittest.TestCase):
             self.assertIn(("DELETE", "/dvr/groups/coax-p2-s1", None), calls)
             self.assertFalse([p for m, p, b in calls if "prune" in p])
             self.assertNotIn("g:coax-p2-s1", lib.state["p2"]["todo"])
-            # picks cleared: items, files, collections and section go; the user's own file stays
+            # picks cleared: items and files go; the user's own file stays
             calls.clear()
             self.provider["vod"] = {"movies": [], "series": []}
             lib.sync("p2")
             self.assertEqual(len([p for m, p, b in calls if p.endswith("/permanently_delete")]), 2)
             self.assertFalse(os.path.exists(os.path.join(self.imports, "Movies", ".coax", "p2")))
             self.assertTrue(os.path.isfile(os.path.join(self.imports, "Movies", "Mine", "Keep (2000).strm")))
-            self.assertIn(("DELETE", "/dvr/custom_sections/9", None), calls)
             self.assertNotIn("p2", lib.state)
+        finally:
+            vodcat.load, vodcat.episodes_for = orig
+
+    def test_an_earlier_versions_collections_become_labels(self):
+        dvr, calls, sections, files = self._fake_dvr()
+        cfg = {"server": {"base_url": "http://coax:7780"}, "channels_dvr": {"url": "http://dvr:8089"},
+               "providers": [self.provider]}
+        lib = self._library(dvr, cfg)
+        orig = self._patched()
+        try:
+            lib.sync("p2")
+            st = lib.state["p2"]
+            # as an earlier version left it: its collections and section, titles without labels, one the user labeled
+            st["collections"], st["section"] = {"movies:Action": "1", "series:Drama": "2"}, "9"
+            st.pop("labels")
+            sections.append({"ID": "9"})
+            for fid in files:
+                files[fid] = {k: v for k, v in files[fid].items() if k != "Labels"}
+            up = st["files"]["Movies/.coax/p2/Up (2009)/Up (2009).strm"]
+            files[up]["Labels"] = ["Mine"]
+            real = dvr
+
+            def with_old(cfg, method, path, body=None):
+                if path == "/dvr/collections/content":
+                    calls.append((method, path, body))
+                    return [{"ID": "1"}, {"ID": "2"}, {"ID": "5"}]   # 5: the user's own
+                return real(cfg, method, path, body)
+            lib._dvr_call = with_old
+            calls.clear()
+            lib.sync("p2")
+            self.assertIn(("DELETE", "/dvr/collections/content/1", None), calls)
+            self.assertIn(("DELETE", "/dvr/collections/content/2", None), calls)
+            self.assertNotIn(("DELETE", "/dvr/collections/content/5", None), calls)
+            self.assertIn(("DELETE", "/dvr/custom_sections/9", None), calls)
+            self.assertEqual((st["collections"], st["section"]), ({}, None))
+            self.assertEqual(files[up]["Labels"], ["Mine", "Provider B · 4K", "Provider B · Action"])   # the user's label stays
+            ep = st["files"]["TV/.coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"]
+            self.assertEqual(files[ep]["Labels"], ["Provider B · Drama"])
+            self.assertEqual(files[up]["Path"], ".coax/p2/Up (2009)/Up (2009).strm")   # the rest of the item kept
+            calls.clear()
+            lib.sync("p2")   # done once: nothing to label or delete now
+            self.assertFalse([p for m, p, b in calls if m in ("PUT", "DELETE")])
+            # a group dropped: its label goes, the user's stays
+            self.provider["vod"] = {"movies": ["Action"], "series": ["Drama"]}
+            lib.sync("p2")
+            self.assertEqual(files[up]["Labels"], ["Mine", "Provider B · Action"])
         finally:
             vodcat.load, vodcat.episodes_for = orig
 

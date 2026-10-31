@@ -29,7 +29,7 @@ app/
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files and orphaned caches
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
-  vod.py             video on demand: items created through Channels DVR's API, TMDB matching, collections, sections
+  vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
   tz.py              time zone (Settings, else TZ, else UTC)
   engine/
@@ -365,9 +365,9 @@ pass record every one of them).
   Helpers in `app/vod.py`: `selected`, `add_all`, `picks`, `materialize` (writes the implied `all` out before any
   edit), `quality` (DV/4K/HD from the provider's labels, else HD).
 - **Plan.** `plan()` files Add all groups first exactly as before (one copy stands for a title two of them list,
-  filed in both collections), then hand-picks of available groups. A pick an Add all group already carries is the
+  labeled with both groups), then hand-picks of available groups. A pick an Add all group already carries is the
   group's. A pick of another copy of a title already planned is a second copy, folder `<Title (year)> - <group>`
-  (numbered if needed), in its own group's collection. `Plan.picked` (paths and show ids created first),
+  (numbered if needed), labeled with its own group. `Plan.picked` (paths and show ids created first),
   `present` (`m:<id>`/`s:<id>` -> path or group id), `picked_keys`, `folders` (show id -> episode path prefix).
 - **Order and preemption.** `_publish` creates hand-picks first, then the rest with `preemptible=True`:
   `request(pid, urgent=True)` (Save, Add all off, a Providers save) puts the provider in `_urgent`; a running
@@ -399,8 +399,13 @@ pass record every one of them).
   a 1.0.8 state without it is never recreated). The files must stay: the
   DVR's import prune deletes an item whose file is missing, and `DELETE /dvr/files/<id>` removes the file too.
   Removed titles: `DELETE` then `PUT .../permanently_delete` per item, `DELETE /dvr/groups/<id>` per show, never
-  a DVR-wide prune. Collections: `/dvr/collections/content`, Items = file ids (movies) or group ids (shows); one
-  Personal Section per provider (`/dvr/custom_sections`). The earlier scanned layout (`Movies/coax/<pid>`,
+  a DVR-wide prune. Labels: `plan()` gives each title `meta["labels"]` ("Provider · Group" for every group it is
+  in; an episode, its show's), sent as the item's top-level `Labels` on create. `_labels()` updates the rest with
+  GET then PUT of the whole item to `/dvr/files/<id>` (a partial body fails), adding and removing only the labels
+  coax set (`state["labels"]`, file id -> list), so the user's stay. Query them in a Smart Rule as
+  `labels="Provider · Group"` (quoted). No collections or Personal Section: `_drop_collections()` deletes the ones
+  an earlier version made (by the ids in `state["collections"]`/`state["section"]`) on the first sync; a 20,000-title
+  collection opened slowly. The earlier scanned layout (`Movies/coax/<pid>`,
   `TV/coax/<pid>`) is taken out once (`_migrate`: its items found by path in `/api/v1/movies|episodes`).
 - **TMDB matching.** A `vod-match` thread works through `todo` (`MATCH_WORKERS` 4 at once, shows first): a movie
   with the provider's TMDB id gets `PUT /dvr/files/<id>/matches/tmdb/movies/<tmdb>`; without one, `GET

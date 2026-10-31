@@ -285,7 +285,7 @@ function drawDraft() {
     <button class="btn btn-sm btn-ghost" data-act="dismiss" ${S.busy ? "disabled" : ""}>Dismiss</button>
     <button class="btn btn-sm btn-primary" data-act="save" ${S.busy ? "disabled" : ""}>${S.busy === "save" ? "Saving…" : `${icon("check")}Save`}</button></div>`;
   const dups = draft.duplicates || 0;
-  $("#odDupNote", root).innerHTML = dups && add ? ` <span class="od-dupnote">${fmtInt(dups)} of the titles to add ${dups === 1 ? "is another copy" : "are other copies"} of a title already chosen: Channels DVR lists them as one title, and each copy stays in its own collection.</span>` : "";
+  $("#odDupNote", root).innerHTML = dups && add ? ` <span class="od-dupnote">${fmtInt(dups)} of the titles to add ${dups === 1 ? "is another copy" : "are other copies"} of a title already chosen: Channels DVR lists them as one title, and each copy keeps its own group's label.</span>` : "";
   barHeight(el);
 }
 // The sticky panes sit below the sticky bar, never under it.
@@ -458,7 +458,7 @@ function tags(r) {
   if (r.pending && r.draft !== "remove") out.push(`<span class="badge badge-info" data-pop="Pending" data-pop-sub="Saved. coax is adding it to Channels DVR (hand-picked titles go first)." data-pop-always>Pending</span>`);
   if (r.draft === "add") out.push(`<span class="badge badge-accent">To add</span>`);
   if (r.draft === "remove") out.push(`<span class="badge badge-bad">To remove</span>`);
-  if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy stays in its own collection." data-pop-always>Duplicate</span>`);
+  if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy keeps its own group's label." data-pop-always>Duplicate</span>`);
   return out.join("");
 }
 function rowHtml(which, r, i) {

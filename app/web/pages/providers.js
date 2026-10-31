@@ -315,7 +315,7 @@ async function groupsModal(p) {
 
 // ---------- Video on demand ----------
 // The provider's movie and series groups. Picked groups go to Channels DVR as Stream Files (Movies and TV Shows),
-// with a collection per group and a section for the provider; played straight from the provider through coax.
+// each labeled with its group; played straight from the provider through coax.
 async function vodModal(p) {
   const m = openModal({
     title: `On demand groups · ${p.name}`,
