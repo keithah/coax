@@ -345,18 +345,19 @@ def apply_availability(vod, groups, by_key):
 
 
 class Episodes:
-    """How many episodes each series has, from the library's episode cache (read again when it changes)."""
+    """How many episodes each series has, as the library files them (positive numbers, one per season and episode),
+    from the episode cache (Xtream) or the provider's catalog (M3U); read again when the file changes."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._by_pid = {}
 
-    def counts(self, pid):
+    def counts(self, pid, m3u=False):
         from app.providers import vod as vodcat
-        path = vodcat.cache_path(pid, "-episodes")
+        path = vodcat.cache_path(pid) if m3u else vodcat.cache_path(pid, "-episodes")
         try:
             st = os.stat(path)
-            stamp = (st.st_mtime, st.st_size)
+            stamp = (path, st.st_mtime, st.st_size)
         except OSError:
             return {}
         with self._lock:
@@ -368,51 +369,71 @@ class Episodes:
                 data = json.load(handle)
         except (OSError, ValueError):
             return {}
+        if m3u:
+            data = (data or {}).get("episodes") or {}
         out = {}
         for sid, entry in (data or {}).items():
             eps = entry.get("episodes") if isinstance(entry, dict) else entry
             if isinstance(eps, list):
-                out[str(sid)] = len(eps)
+                seen = set()
+                for ep in eps:
+                    try:
+                        key = (int(ep.get("season") or 0), int(ep.get("episode") or 0))
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                    if key[1] > 0:
+                        seen.add(key)
+                out[str(sid)] = len(seen)
         with self._lock:
             self._by_pid[pid] = (stamp, out)
         return out
 
 
 def chosen(titles, choices):
-    """What goes to Channels DVR under these choices: {(kind, title): [copies]}. Add all copies of one title are
-    one item (as the plan files them); each hand-pick beside them is one more."""
+    """What goes to Channels DVR under these choices, per title: {(kind, title): {"all": the Add all copy or None,
+    "picks": {id: Title}}}. Add all copies of one title are one item (as the plan files them); each hand-pick beside
+    them is one more."""
     out = {}
     for t in titles:
         via = choices.via(t)
         if not via:
             continue
-        copies = out.setdefault((t.kind, t.dup), {"all": None, "picks": []})
+        copies = out.setdefault((t.kind, t.dup), {"all": None, "picks": {}})
         if via == "all":
             copies["all"] = copies["all"] or t
         else:
-            copies["picks"].append(t)
-    return {k: ([v["all"]] if v["all"] else []) + v["picks"] for k, v in out.items()}
+            copies["picks"][t.id] = t
+    return out
 
 
 def difference(titles, before, after, episodes):
-    """Items (and episodes, where known) that leave and that join Channels DVR between two sets of choices. A title
-    that only moves from hand-picked to Add all (or back) neither leaves nor joins."""
+    """Items (and episodes, where known) that leave and that join Channels DVR between two sets of choices, copy by
+    copy. A hand-pick that becomes its title's only Add all copy (or the reverse) neither leaves nor joins; a pick
+    folded into an Add all copy that was already there leaves."""
     old, new = chosen(titles, before), chosen(titles, after)
+    empty = {"all": None, "picks": {}}
 
-    def tally(src, other):
-        movies, shows = 0, []
-        for key, copies in src.items():
-            extra = len(copies) - len(other.get(key, []))
-            if extra <= 0:
-                continue
-            if key[0] == "m":
-                movies += extra
-            else:
-                shows += copies[:extra]
+    def moving(src, other):
+        out = []
+        for key, mine in src.items():
+            them = other.get(key, empty)
+            for ident, t in mine["picks"].items():
+                if ident in them["picks"]:
+                    continue
+                if them["all"] is not None and them["all"].id == ident and mine["all"] is None:
+                    continue   # the pick became the title's Add all copy: the same item
+                out.append(t)
+            if mine["all"] is not None and them["all"] is None and mine["all"].id not in them["picks"]:
+                out.append(mine["all"])
+        return out
+
+    def tally(items):
+        movies = sum(1 for t in items if t.kind == "m")
+        shows = [t for t in items if t.kind == "s"]
         known = [episodes[t.id] for t in shows if t.id in episodes]
-        return {"titles": movies + len(shows), "movies": movies, "shows": len(shows), "episodes": sum(known),
+        return {"titles": len(items), "movies": movies, "shows": len(shows), "episodes": sum(known),
                 "shows_unread": len(shows) - len(known)}
-    return {"leaving": tally(old, new), "joining": tally(new, old)}
+    return {"leaving": tally(moving(old, new)), "joining": tally(moving(new, old))}
 
 
 def estimate(count, per_minute=150):

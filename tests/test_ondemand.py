@@ -233,6 +233,35 @@ class CollectionPaceTests(unittest.TestCase):
         self.assertEqual(vodlib.collections_every(130000), 600.0)
 
 
+class PreviewTests(unittest.TestCase):
+    def test_the_copy_that_leaves_is_the_one_counted(self):
+        vod = {"movies": [], "series": [{"id": "a", "name": "Bar (2001)", "groups": ["K1"], "modified": 9},
+                                        {"id": "b", "name": "Bar (2001)", "groups": ["K2"], "modified": 1}]}
+        titles = FakeCatalogs(vod).get("p2")[0]
+        p = {"id": "p2", "vod": {"movies": [], "series": ["K1", "K2"], "all": {"movies": [], "series": []},
+                                 "picks": {"movies": [], "series": ["a", "b"]}}}
+        before = ondemand.Choices(p)
+        p2 = {"id": "p2", "vod": dict(p["vod"], series=["K1"])}
+        d = ondemand.difference(titles, before, ondemand.Choices(p2), {"a": 100, "b": 7})
+        self.assertEqual((d["leaving"]["shows"], d["leaving"]["episodes"]), (1, 7))
+
+    def test_m3u_episode_counts_come_from_the_catalog(self):
+        import json
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        orig = vodcat.cache_path
+        vodcat.cache_path = lambda pid, suffix="": os.path.join(tmp, "vod-%s%s.json" % (pid, suffix))
+        try:
+            with open(vodcat.cache_path("p9"), "w") as handle:
+                json.dump({"episodes": {"s1": [{"season": 1, "episode": 1}, {"season": 1, "episode": 1},
+                                               {"season": 1, "episode": 2}, {"season": 1, "episode": 0}]}}, handle)
+            self.assertEqual(ondemand.Episodes().counts("p9", m3u=True), {"s1": 2})
+            self.assertEqual(ondemand.Episodes().counts("p9"), {})
+        finally:
+            vodcat.cache_path = orig
+            shutil.rmtree(tmp)
+
+
 class DraftRuleTests(unittest.TestCase):
     def setUp(self):
         self.cats = FakeCatalogs(VOD)
@@ -626,6 +655,34 @@ class LibraryPickTests(unittest.TestCase):
         self.assertEqual(order[0], "create")
         self.assertIn("delete", order)
 
+    def test_removing_a_whole_provider_yields_to_new_picks(self):
+        self.lib.sync("p2")
+        total = len(self.lib.state["p2"]["files"])
+        self.cfg["providers"][0]["vod"].update(all={"movies": [], "series": []}, picks={"movies": [], "series": []})
+        old = vodlib.REMOVE_BATCH
+        vodlib.REMOVE_BATCH = 1
+        real = self.dvr
+        seen = []
+
+        def dvr(cfg, method, path, body=None):
+            if method == "DELETE" and path.startswith("/dvr/files/"):
+                seen.append(path)
+                if len(seen) == 1:
+                    self.lib._urgent.add("p7")   # another provider's pick arrives during the removal
+            return real(cfg, method, path, body)
+        self.lib._dvr_call = dvr
+        try:
+            with self.assertRaises(vodlib._Preempted):
+                self.lib._sync("p2")
+            self.assertEqual(len(seen), 1)
+            self.lib._urgent.clear()
+            self.lib._sync("p2")
+        finally:
+            vodlib.REMOVE_BATCH = old
+            self.lib._dvr_call = real
+        self.assertEqual(len(seen), total)   # every item once, none twice
+        self.assertNotIn("p2", self.lib.state)
+
     def test_an_urgent_mark_of_a_deleted_provider_is_forgotten(self):
         self.lib._urgent.add("gone")
         self.lib.run_once()
@@ -788,7 +845,7 @@ class OnDemandApiTests(ApiTestCase):
     def test_preview_counts_what_really_leaves_and_joins(self):
         self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action", "4K"], "series": []},
                                                                       picks={"movies": ["4"], "series": ["s2"]}))
-        self.app.ondemand_episodes.counts = lambda pid: {"s2": 7}
+        self.app.ondemand_episodes.counts = lambda pid, m3u=False: {"s2": 7}
         st, d, _ = self.request("POST", "/api/ondemand/preview",
                              {"provider": "p1", "add_all": {"kind": "movies", "group": "4K", "on": False}})
         # Up's 4K copy is the same title Action carries: nothing leaves
@@ -805,6 +862,14 @@ class OnDemandApiTests(ApiTestCase):
                              {"provider": "p1", "available": {"movies": ["Action"], "series": []}})
         self.assertEqual((d["leaving"]["movies"], d["leaving"]["shows"]), (1, 1))   # Amelie and Lost; Up stays
         self.assertEqual(self.request("POST", "/api/ondemand/preview", {"provider": "p1"})[0], 400)
+
+    def test_preview_counts_a_pick_folded_into_an_add_all_copy_as_leaving(self):
+        # Up: copy 1 in Action (Add all), copy 2 in 4K hand-picked. Add all on for 4K folds copy 2 into the one copy.
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []},
+                                                                      picks={"movies": ["2"], "series": []}))
+        st, d, _ = self.request("POST", "/api/ondemand/preview",
+                                {"provider": "p1", "add_all": {"kind": "movies", "group": "4K", "on": True}})
+        self.assertEqual((d["leaving"]["titles"], d["joining"]["titles"]), (1, 0))
 
     def test_in_channels_filter_and_duplicates_together(self):
         self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []},

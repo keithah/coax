@@ -1396,7 +1396,7 @@ class Handler(BaseHTTPRequestHandler):
                 out.append((pid, t, choices, present, counts, changes))
         if flt == "duplicates":   # the copies of one title together, best quality first
             rank = {"DV": 0, "4K": 1, "HD": 2}
-            out.sort(key=lambda r: (r[1].dup, rank.get(r[1].quality, 3), r[1].groups, r[0]))
+            out.sort(key=lambda r: (r[1].hay, r[1].dup, rank.get(r[1].quality, 3), r[1].groups, r[0]))   # A to Z
         elif len(providers) > 1:
             out.sort(key=lambda r: -ondemand._num(r[1].added))   # newest first across providers too
         return out
@@ -1538,7 +1538,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise bad_request("add_all or available is required")
         after = ondemand.Choices(find_provider(cfg, pid))
-        return ondemand.difference(titles, before, after, self.app.ondemand_episodes.counts(pid))
+        m3u = (provider.get("type") or "xtream") != "xtream"
+        return ondemand.difference(titles, before, after, self.app.ondemand_episodes.counts(pid, m3u=m3u))
 
     def h_ondemand_add_all(self):
         """Switch a group's Add all on or off. Applies at once (the page confirms first): {provider, kind, group,

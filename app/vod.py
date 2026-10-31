@@ -880,6 +880,7 @@ class Library:
         for rel in changed:   # deleting the item took its file too; the new one needs it
             self._write_one(rel, pl.files[rel])
         if stopped:
+            self._note_present(pid, pl)   # what was removed is no longer shown as in Channels DVR
             self._save_state()
             raise _Preempted()
         for gid in [g for g in st["groups"] if g not in pl.shows]:
@@ -1240,15 +1241,23 @@ class Library:
             # Hand-picks first, before rewriting every Stream File and before any removal: on a big library both
             # take a long time, and a title picked for tonight must not wait for them.
             first = [rel for rel in pl.files if rel in pl.picked and rel not in st["files"]]
+            tried = set(first)
             if first:
                 self.running[pid] = "adding hand-picked titles to Channels DVR (0 of %d)" % len(first)
-                for rel in first:
-                    self._write_one(rel, pl.files[rel])
                 try:
+                    for rel in first:
+                        self._write_one(rel, pl.files[rel])
                     self._collections(cfg, provider, pl.members)
                     self._create(cfg, pid, pl, first)
+                    self._collections(cfg, provider, pl.members)   # the picks in their collections now
+                except _Preempted:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the rest of the sync still writes the files and reports
+                    log.warning("VOD provider %s: hand-picked titles not added yet: %s", pid, exc)
                 finally:
                     self._note_present(pid, pl)
+        else:
+            tried = set()
         self.running[pid] = "writing Stream Files"
         written, _deleted = self._write(pid, pl.files)
         st = self._pstate(pid)
@@ -1266,7 +1275,7 @@ class Library:
         # Newest first, so what the provider added last is in the library first (movies before episodes: _create).
         new = [rel for rel in pl.files if rel not in st["files"]]
         new.sort(key=lambda r: -(pl.meta[r].get("added") or 0))
-        picked = [rel for rel in new if rel in pl.picked]
+        picked = [rel for rel in new if rel in pl.picked and rel not in tried]   # tried above: next sync again
         rest = [rel for rel in new if rel not in pl.picked]
         started = time.monotonic()
         try:
@@ -1437,9 +1446,25 @@ class Library:
         st = self.state.get(pid)
         has_dvr = bool(((cfg.get("channels_dvr") or {}).get("url") or "").strip())
         if st and has_dvr:
+            # In batches, yielding to new hand-picks on any provider: the rest goes on the next run.
+            files = st.setdefault("files", {})
+            while files:
+                chunk = list(files.items())[:REMOVE_BATCH]
+                self.running[pid] = "removing titles from Channels DVR (%d left)" % len(files)
+                done = self._pool(CREATE_WORKERS, lambda item: self._delete_file(cfg, item[1]), chunk)
+                with self._state_lock:
+                    for (rel, fid), ok in zip(chunk, done):
+                        if ok is True:
+                            files.pop(rel, None)
+                if not any(ok is True for ok in done):
+                    log.warning("VOD: provider %s: %d items would not delete from Channels DVR; trying again later",
+                                pid, len(files))
+                    self._save_state()
+                    return
+                if files and self._urgent:
+                    self._save_state()
+                    raise _Preempted()
             try:
-                self._pool(CREATE_WORKERS, lambda fid: self._delete_file(cfg, fid),
-                           list((st.get("files") or {}).values()))
                 for gid in st.get("groups") or {}:
                     try:
                         self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
@@ -1520,7 +1545,12 @@ class Library:
                 return
         for pid in [p for p in self.state if p not in known]:   # a deleted provider
             with self._lock:
-                self.remove(pid, cfg)
+                try:
+                    self.remove(pid, cfg)
+                except _Preempted:
+                    return   # new picks first; the removal carries on next run
+                finally:
+                    self.running.pop(pid, None)
                 self._save_state()
             from app.providers import vod as vodcat
             vodcat.forget(pid)
