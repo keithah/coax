@@ -55,6 +55,7 @@ BATCH_SECONDS = 600          # ...or after this long, whichever comes first
 CONTINUE_AFTER = 900         # a sync that ran out of time carries on this soon, not at the next refresh
 THROTTLE_WAIT = 3600         # after EPISODE_FAILURES failed calls in a row, the panel rests this long
 CREATE_WORKERS = 6           # items created in the DVR at once
+REMOVE_BATCH = 500         # titles removed from Channels DVR between checks for new hand-picks
 DELETION_CHECKS = 300      # hand-picks checked for a deletion in Channels DVR per sync
 MATCH_WORKERS = 4            # TMDB matches through the DVR at once (each is about a second of the DVR's lookups)
 MATCH_RETRY = 600            # a match that failed on an error (not "no match") is tried again after this long
@@ -845,21 +846,33 @@ class Library:
         # match and group, goes.
         changed = {rel for rel in pl.files if rel in st["files"] and src.get(rel) not in (None, _source(pl.files[rel]))}
         gone = [(rel, fid) for rel, fid in st["files"].items() if rel not in pl.files or rel in changed]
-        done = self._pool(CREATE_WORKERS, lambda item: self._delete_file(cfg, item[1]), gone)
+        stopped = False
+        for start in range(0, len(gone), REMOVE_BATCH):
+            if start and self._urgent:   # new hand-picks: they go first, the removal carries on after them
+                stopped = True
+                changed.intersection_update(rel for rel, _fid in gone[:start])
+                break
+            self.running[pid] = "removing titles from Channels DVR (%d of %d)" % (start, len(gone))
+            chunk = gone[start:start + REMOVE_BATCH]
+            done = self._pool(CREATE_WORKERS, lambda item: self._delete_file(cfg, item[1]), chunk)
+            with self._state_lock:
+                for (rel, fid), ok in zip(chunk, done):
+                    if ok is not True:   # the old item is still there: try again next sync (never two items, no orphan)
+                        changed.discard(rel)
+                        continue
+                    st["files"].pop(rel, None)
+                    st["todo"].pop("f:" + fid, None)
+                    src.pop(rel, None)
         with self._state_lock:
-            for (rel, fid), ok in zip(gone, done):
-                if ok is not True:   # the old item is still there: try again next sync (never two items, no orphan)
-                    changed.discard(rel)
-                    continue
-                st["files"].pop(rel, None)
-                st["todo"].pop("f:" + fid, None)
-                src.pop(rel, None)
             for rel in changed:
                 gid = (pl.meta.get(rel) or {}).get("gid")
                 if gid:   # Channels DVR may drop a show with its last episode: create and name it again
                     st["groups"].pop(gid, None)
         for rel in changed:   # deleting the item took its file too; the new one needs it
             self._write_one(rel, pl.files[rel])
+        if stopped:
+            self._save_state()
+            raise _Preempted()
         for gid in [g for g in st["groups"] if g not in pl.shows]:
             try:
                 self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
@@ -1213,6 +1226,20 @@ class Library:
         pid = provider["id"]
         pl = plan(provider, vod, episodes, base, keep=self._pstate(pid).get("where") or {})
         self._titles.update(pl.titles)
+        st = self._pstate(pid)
+        if ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+            # Hand-picks first, before rewriting every Stream File and before any removal: on a big library both
+            # take a long time, and a title picked for tonight must not wait for them.
+            first = [rel for rel in pl.files if rel in pl.picked and rel not in st["files"]]
+            if first:
+                self.running[pid] = "adding hand-picked titles to Channels DVR (0 of %d)" % len(first)
+                for rel in first:
+                    self._write_one(rel, pl.files[rel])
+                try:
+                    self._collections(cfg, provider, pl.members)
+                    self._create(cfg, pid, pl, first)
+                finally:
+                    self._note_present(pid, pl)
         self.running[pid] = "writing Stream Files"
         written, _deleted = self._write(pid, pl.files)
         st = self._pstate(pid)

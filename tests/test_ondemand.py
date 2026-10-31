@@ -211,6 +211,21 @@ class SearchTests(unittest.TestCase):
         self.assertEqual((r["draft"], r["duplicate"]), ("add", True))
 
 
+class TwoProviderTests(unittest.TestCase):
+    def test_the_same_title_from_two_providers_is_a_duplicate(self):
+        cats = FakeCatalogs(VOD)
+        a = ondemand.Choices(provider(all={"movies": ["Action"], "series": []}))
+        b = ondemand.Choices(dict(provider(all={"movies": [], "series": []}, picks={"movies": ["2"], "series": []}),
+                                  id="p3"))
+        titles = cats.get("p2")[0]
+        total = {}
+        for choices in (a, b):
+            for dup, n in ondemand.wanted_counts(titles, choices).items():
+                total[dup] = total.get(dup, 0) + n
+        up = cats.get("p2")[1]["m:1"].dup
+        self.assertEqual(total[up], 2)
+
+
 class DraftRuleTests(unittest.TestCase):
     def setUp(self):
         self.cats = FakeCatalogs(VOD)
@@ -221,9 +236,9 @@ class DraftRuleTests(unittest.TestCase):
                    "gone": {"m:1": "add"}}
         kept, notes = ondemand.tidy(pending, cfg, self.cats)
         self.assertEqual(kept, {"p2": {"m:2": "add", "m:4": "remove"}})
-        self.assertEqual(len(notes), 2)
-        self.assertIn("no longer offers", notes[0])
-        self.assertTrue(notes[0].startswith("4 unsaved changes were dropped"))
+        self.assertEqual(len(notes), 3)
+        self.assertTrue(notes[0].startswith("3 unsaved changes were dropped: the provider no longer offers"))
+        self.assertTrue(notes[1].startswith("1 unsaved change was dropped: its group is no longer available"))
 
     def test_apply_writes_hand_picks(self):
         cfg = {"providers": [provider(all={"movies": [], "series": []}, picks={"movies": ["4"], "series": []})]}
@@ -558,6 +573,52 @@ class LibraryPickTests(unittest.TestCase):
         self.lib.sync("p2")
         self.assertNotEqual(self.lib.state["p2"]["files"][rel], old)
 
+    def test_a_long_removal_yields_to_new_picks(self):
+        self.lib.sync("p2")
+        p = self.cfg["providers"][0]
+        p["vod"]["all"] = {"movies": [], "series": []}   # Action and Comedy leave: 3 movies to remove
+        old = vodlib.REMOVE_BATCH
+        vodlib.REMOVE_BATCH = 1
+        real = self.dvr
+        seen = []
+
+        def dvr(cfg, method, path, body=None):
+            if method == "DELETE" and path.startswith("/dvr/files/"):
+                seen.append(path)
+                if len(seen) == 1:
+                    self.lib._urgent.add("p2")   # a pick is saved while the removal runs
+            return real(cfg, method, path, body)
+        self.lib._dvr_call = dvr
+        try:
+            with self.assertRaises(vodlib._Preempted):
+                self.lib._sync("p2")
+            self.assertEqual(len(seen), 1)   # stopped after the first batch
+            self.lib._sync("p2")             # carries on
+        finally:
+            vodlib.REMOVE_BATCH = old
+            self.lib._dvr_call = real
+        self.assertEqual(len(seen), 3)
+
+    def test_picks_are_made_before_the_rewrite_and_the_removals(self):
+        self.lib.sync("p2")
+        p = self.cfg["providers"][0]
+        p["vod"]["all"] = {"movies": [], "series": []}
+        p["vod"]["picks"] = {"movies": [], "series": ["s1"]}   # a show not in Channels DVR yet
+        order = []
+        real = self.dvr
+
+        def dvr(cfg, method, path, body=None):
+            if method == "POST" and path == "/dvr/files":
+                order.append("create")
+            if method == "DELETE" and path.startswith("/dvr/files/"):
+                order.append("delete")
+            return real(cfg, method, path, body)
+        self.lib._dvr_call = dvr
+        self.lib._sync("p2")
+        self.lib._dvr_call = real
+        self.assertEqual(order[0], "create")
+        self.assertIn("delete", order)
+
     def test_an_urgent_mark_of_a_deleted_provider_is_forgotten(self):
         self.lib._urgent.add("gone")
         self.lib.run_once()
@@ -716,6 +777,44 @@ class OnDemandApiTests(ApiTestCase):
         self.assertEqual(self.vod()["picks"]["movies"], ["404"])
         # a group made available adds nothing by itself
         self.assertEqual(self.vod()["all"]["movies"], ["Action"])
+
+    def test_preview_counts_what_really_leaves_and_joins(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action", "4K"], "series": []},
+                                                                      picks={"movies": ["4"], "series": ["s2"]}))
+        self.app.ondemand_episodes.counts = lambda pid: {"s2": 7}
+        st, d, _ = self.request("POST", "/api/ondemand/preview",
+                             {"provider": "p1", "add_all": {"kind": "movies", "group": "4K", "on": False}})
+        # Up's 4K copy is the same title Action carries: nothing leaves
+        self.assertEqual((st, d["leaving"]["titles"]), (200, 0), d)
+        st, d, _ = self.request("POST", "/api/ondemand/preview",
+                             {"provider": "p1", "add_all": {"kind": "movies", "group": "Action", "on": False}})
+        self.assertEqual((d["leaving"]["movies"], d["leaving"]["titles"]), (1, 1))   # Heat (Up stays through 4K)
+        st, d, _ = self.request("POST", "/api/ondemand/preview",
+                             {"provider": "p1", "add_all": {"kind": "series", "group": "Drama", "on": True}})
+        # Breaking Bad joins (its episode list not read yet); Lost was picked and only becomes the group's
+        self.assertEqual((d["joining"]["shows"], d["joining"]["episodes"], d["joining"]["shows_unread"]), (1, 0, 1))
+        self.assertEqual(d["leaving"]["titles"], 0)
+        st, d, _ = self.request("POST", "/api/ondemand/preview",
+                             {"provider": "p1", "available": {"movies": ["Action"], "series": []}})
+        self.assertEqual((d["leaving"]["movies"], d["leaving"]["shows"]), (1, 1))   # Amelie and Lost; Up stays
+        self.assertEqual(self.request("POST", "/api/ondemand/preview", {"provider": "p1"})[0], 400)
+
+    def test_in_channels_filter_and_duplicates_together(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []},
+                                                                      picks={"movies": ["2"], "series": []}))
+        self.lib.in_dvr = {"m:1"}
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=catalog&filter=in_channels")
+        self.assertEqual([i["key"] for i in body["items"]], ["m:1"])
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=content&filter=duplicates")
+        self.assertEqual([(i["key"], i["quality"]) for i in body["items"]], [("m:2", "4K"), ("m:1", "HD")])
+
+    def test_a_draft_change_in_a_group_made_unavailable_says_so(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": [], "series": []}))
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {"p1": {"m:4": "add"}}})
+        self.store.update(lambda c: c["providers"][0]["vod"].update(movies=["Action", "4K"]))
+        notes = self.request("GET", "/api/ondemand/draft")[1]["notes"]
+        self.assertEqual(notes, ["1 unsaved change was dropped: its group is no longer available (Providers page)."])
 
     def test_status_page_lists_video_on_demand_plays(self):
         class Plays:

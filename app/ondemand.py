@@ -236,7 +236,7 @@ def tidy(pending, cfg, catalogs):
     """The draft as it can still be saved: changes to titles the provider no longer offers (gone from its list, or
     their group no longer available), adds of titles already chosen and removes of titles not chosen are dropped.
     Returns (pending, notes): notes say what was dropped and why."""
-    out, gone, done = {}, 0, 0
+    out, gone, unavailable, done = {}, 0, 0, 0
     providers = {p.get("id"): p for p in cfg.get("providers") or []}
     for pid, changes in (pending or {}).items():
         provider = providers.get(pid)
@@ -248,8 +248,11 @@ def tidy(pending, cfg, catalogs):
         kept = {}
         for key, change in changes.items():
             t = by_key.get(key)
-            if t is None or not choices.offered(t):
+            if t is None:
                 gone += 1
+                continue
+            if not choices.offered(t):
+                unavailable += 1
                 continue
             via = choices.via(t)
             if (change == "add" and via) or (change == "remove" and via != "pick"):
@@ -262,6 +265,10 @@ def tidy(pending, cfg, catalogs):
     if gone:
         notes.append("%d unsaved %s dropped: the provider no longer offers %s." % (
             gone, "change was" if gone == 1 else "changes were", "that title" if gone == 1 else "those titles"))
+    if unavailable:
+        notes.append("%d unsaved %s dropped: %s no longer available (Providers page)." % (
+            unavailable, "change was" if unavailable == 1 else "changes were",
+            "its group is" if unavailable == 1 else "their groups are"))
     if done:
         notes.append("%d unsaved %s no longer needed (already in place)." % (
             done, "change is" if done == 1 else "changes are"))
@@ -319,6 +326,93 @@ def set_add_all(cfg, pid, kind, group, on, titles):
         provider["vod"] = vod
         return
     raise KeyError(pid)
+
+
+def apply_availability(vod, groups, by_key):
+    """The provider's vod with these groups available (in place on a materialized copy): Add all and hand-picks of
+    groups made unavailable go; a pick whose title is not in the list now (the provider left it out for a while) is
+    kept."""
+    vod.update(groups)
+    vod["all"] = {k: [g for g in vod["all"].get(k) or [] if g in groups[k]] for k in ("movies", "series")}
+
+    def kept(kind, ids):
+        avail = set(groups["movies" if kind == "m" else "series"])
+        return [i for i in ids if by_key.get("%s:%s" % (kind, i)) is None
+                or avail.intersection(by_key["%s:%s" % (kind, i)].groups)]
+    vod["picks"] = {"movies": kept("m", vod["picks"].get("movies") or []),
+                    "series": kept("s", vod["picks"].get("series") or [])}
+    return vod
+
+
+class Episodes:
+    """How many episodes each series has, from the library's episode cache (read again when it changes)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._by_pid = {}
+
+    def counts(self, pid):
+        from app.providers import vod as vodcat
+        path = vodcat.cache_path(pid, "-episodes")
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime, st.st_size)
+        except OSError:
+            return {}
+        with self._lock:
+            hit = self._by_pid.get(pid)
+            if hit and hit[0] == stamp:
+                return hit[1]
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        out = {}
+        for sid, entry in (data or {}).items():
+            eps = entry.get("episodes") if isinstance(entry, dict) else entry
+            if isinstance(eps, list):
+                out[str(sid)] = len(eps)
+        with self._lock:
+            self._by_pid[pid] = (stamp, out)
+        return out
+
+
+def chosen(titles, choices):
+    """What goes to Channels DVR under these choices: {(kind, title): [copies]}. Add all copies of one title are
+    one item (as the plan files them); each hand-pick beside them is one more."""
+    out = {}
+    for t in titles:
+        via = choices.via(t)
+        if not via:
+            continue
+        copies = out.setdefault((t.kind, t.dup), {"all": None, "picks": []})
+        if via == "all":
+            copies["all"] = copies["all"] or t
+        else:
+            copies["picks"].append(t)
+    return {k: ([v["all"]] if v["all"] else []) + v["picks"] for k, v in out.items()}
+
+
+def difference(titles, before, after, episodes):
+    """Items (and episodes, where known) that leave and that join Channels DVR between two sets of choices. A title
+    that only moves from hand-picked to Add all (or back) neither leaves nor joins."""
+    old, new = chosen(titles, before), chosen(titles, after)
+
+    def tally(src, other):
+        movies, shows = 0, []
+        for key, copies in src.items():
+            extra = len(copies) - len(other.get(key, []))
+            if extra <= 0:
+                continue
+            if key[0] == "m":
+                movies += extra
+            else:
+                shows += copies[:extra]
+        known = [episodes[t.id] for t in shows if t.id in episodes]
+        return {"titles": movies + len(shows), "movies": movies, "shows": len(shows), "episodes": sum(known),
+                "shows_unread": len(shows) - len(known)}
+    return {"leaving": tally(old, new), "joining": tally(new, old)}
 
 
 def estimate(count, per_minute=150):

@@ -222,6 +222,7 @@ class App:
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
+        self.ondemand_episodes = ondemand.Episodes()
         self.health = None          # app.feedhealth.FeedHealth, set by main
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
@@ -659,6 +660,7 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/ondemand/draft", "h_ondemand_draft_put"),
         ("POST", r"/api/ondemand/save", "h_ondemand_save"),
         ("POST", r"/api/ondemand/add-all", "h_ondemand_add_all"),
+        ("POST", r"/api/ondemand/preview", "h_ondemand_preview"),
         ("GET", r"/api/catalog/streams", "h_catalog_streams"),
         ("GET", r"/api/channels", "h_channels_list"),
         ("POST", r"/api/channels", "h_channels_create"),
@@ -1285,25 +1287,10 @@ class Handler(BaseHTTPRequestHandler):
             groups[kind] = list(dict.fromkeys(value))
         catalog, by_key = self.app.ondemand_titles.get(provider_id)   # before the config is locked
 
-        def kept(kind, ids):
-            """Picks whose title is still in an available group; a title not in the list now (the provider left
-            it out for a while) is kept."""
-            avail = set(groups["movies" if kind == "m" else "series"])
-            out = []
-            for i in ids:
-                t = by_key.get("%s:%s" % (kind, i))
-                if t is None or avail.intersection(t.groups):
-                    out.append(i)
-            return out
-
         def mutate(cfg):
             provider = find_provider(cfg, provider_id)
-            vod = ondemand.vodlib.materialize(provider.get("vod"))
-            vod.update(groups)
-            vod["all"] = {k: [g for g in vod["all"].get(k) or [] if g in groups[k]] for k in ("movies", "series")}
-            vod["picks"] = {"movies": kept("m", vod["picks"].get("movies") or []),
-                            "series": kept("s", vod["picks"].get("series") or [])}
-            provider["vod"] = vod
+            provider["vod"] = ondemand.apply_availability(ondemand.vodlib.materialize(provider.get("vod")),
+                                                          groups, by_key)
         self.app.store.update(mutate)
         log.info("provider %s: %d movie and %d series groups available for video on demand", provider_id,
                  len(groups["movies"]), len(groups["series"]))
@@ -1366,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
         if kind is None:
             raise bad_request("kind must be movies or series")
         flt = q.get("filter") or ""
-        if flt not in ("", "duplicates", "pending", "picked", "add_all", "draft", "chosen", "not_added"):
+        if flt not in ("", "duplicates", "pending", "picked", "add_all", "draft", "chosen", "not_added", "in_channels"):
             raise bad_request("unknown filter")
         group = q.get("group") or ""
         words = ondemand.query_words(q.get("q") or "")
@@ -1374,14 +1361,13 @@ class Handler(BaseHTTPRequestHandler):
         if q.get("provider"):
             providers = [p for p in providers if p["id"] == q["provider"]]
         out = []
+        counts = self._all_counts(cfg, draft_pending)   # copies across every provider: Channels DVR merges them all
         for p in providers:
             pid = p["id"]
             titles, by_key = self.app.ondemand_titles.get(pid)
             choices = ondemand.Choices(p)
             present = self.app.vod.present(pid) if self.app.vod is not None else set()
             changes = draft_pending.get(pid) or {}
-            extra = [by_key[k] for k, c in changes.items() if c == "add" and k in by_key]
-            counts = ondemand.wanted_counts(titles, choices, extra)
             for t in titles:
                 if not choices.offered(t) or not ondemand.matches(t, kind, group, words):
                     continue
@@ -1405,10 +1391,26 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     if flt == "not_added" and via:
                         continue
+                    if flt == "in_channels" and not r["in_channels"]:
+                        continue
                 out.append((pid, t, choices, present, counts, changes))
-        if len(providers) > 1:
+        if flt == "duplicates":   # the copies of one title together, best quality first
+            rank = {"DV": 0, "4K": 1, "HD": 2}
+            out.sort(key=lambda r: (r[1].dup, rank.get(r[1].quality, 3), r[1].groups, r[0]))
+        elif len(providers) > 1:
             out.sort(key=lambda r: -ondemand._num(r[1].added))   # newest first across providers too
         return out
+
+    def _all_counts(self, cfg, draft_pending):
+        """{title: copies} over every provider with something available, the draft's adds included."""
+        total = {}
+        for p in self._ondemand_providers(cfg):
+            titles, by_key = self.app.ondemand_titles.get(p["id"])
+            changes = draft_pending.get(p["id"]) or {}
+            extra = [by_key[k] for k, c in changes.items() if c == "add" and k in by_key]
+            for dup, n in ondemand.wanted_counts(titles, ondemand.Choices(p), extra).items():
+                total[dup] = total.get(dup, 0) + n
+        return total
 
     def h_ondemand_titles(self):
         """One page of the Catalog (every title of the available groups) or the Content (every title that is or
@@ -1444,17 +1446,15 @@ class Handler(BaseHTTPRequestHandler):
                     "notes": notes, "duplicates": self._draft_duplicates(cfg, pending)}
 
     def _draft_duplicates(self, cfg, pending):
-        """How many of the draft's adds are another copy of a title already chosen (or added twice)."""
+        """How many of the draft's adds are another copy of a title already chosen (on any provider) or added twice."""
+        if not any(c == "add" for changes in pending.values() for c in changes.values()):
+            return 0
+        counts = self._all_counts(cfg, pending)
         n = 0
         for p in cfg.get("providers") or []:
             changes = pending.get(p.get("id")) or {}
-            adds = [k for k, c in changes.items() if c == "add"]
-            if not adds:
-                continue
-            titles, by_key = self.app.ondemand_titles.get(p["id"])
-            extra = [by_key[k] for k in adds if k in by_key]
-            counts = ondemand.wanted_counts(titles, ondemand.Choices(p), extra)
-            n += sum(1 for t in extra if counts.get(t.dup, 0) >= 2)
+            _titles, by_key = self.app.ondemand_titles.get(p["id"])
+            n += sum(1 for k, c in changes.items() if c == "add" and k in by_key and counts.get(by_key[k].dup, 0) >= 2)
         return n
 
     def h_ondemand_draft_put(self):
@@ -1502,6 +1502,43 @@ class Handler(BaseHTTPRequestHandler):
             for pid in result:
                 self.app.vod.request(pid, urgent=True)
         return {"rev": data["rev"], "added": added, "removed": removed, "notes": notes}
+
+    def h_ondemand_preview(self):
+        """What a change would take out of (or bring into) Channels DVR, counted before the page asks to confirm:
+        {provider, add_all: {kind, group, on}} or {provider, available: {movies, series}}. Titles carried on by
+        another Add all group or still available are not counted as leaving; episodes are counted where coax has
+        read the show's episode list."""
+        body = self._body_object()
+        pid = body.get("provider")
+        if not isinstance(pid, str):
+            raise bad_request("provider is required")
+        cfg = copy.deepcopy(self.app.store.get())
+        provider = find_provider(cfg, pid)
+        titles, by_key = self.app.ondemand_titles.get(pid)
+        before = ondemand.Choices(provider)
+        change = body.get("add_all")
+        avail = body.get("available")
+        if isinstance(change, dict):
+            kind, group, on = change.get("kind"), change.get("group"), change.get("on")
+            if kind not in ("movies", "series") or not isinstance(group, str) or not isinstance(on, bool):
+                raise bad_request("add_all needs kind (movies or series), group and on")
+            try:
+                ondemand.set_add_all(cfg, pid, "m" if kind == "movies" else "s", group, on, titles)
+            except ValueError as exc:
+                raise bad_request(str(exc))
+        elif isinstance(avail, dict):
+            groups = {}
+            for kind in ("movies", "series"):
+                value = avail.get(kind, [])
+                if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+                    raise bad_request("%s must be a list of group names" % kind)
+                groups[kind] = list(dict.fromkeys(value))
+            provider["vod"] = ondemand.apply_availability(ondemand.vodlib.materialize(provider.get("vod")),
+                                                          groups, by_key)
+        else:
+            raise bad_request("add_all or available is required")
+        after = ondemand.Choices(find_provider(cfg, pid))
+        return ondemand.difference(titles, before, after, self.app.ondemand_episodes.counts(pid))
 
     def h_ondemand_add_all(self):
         """Switch a group's Add all on or off. Applies at once (the page confirms first): {provider, kind, group,
