@@ -320,6 +320,9 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .table .w-check { width: 40px; }
 .table .w-num { width: 84px; }
 .ch-table td, .ch-table th { padding-left: 8px; padding-right: 8px; }
+.ch-table tbody tr[data-id] { cursor: pointer; }
+.ch-table tbody tr[data-id] input, .ch-table tbody tr[data-id] button { cursor: auto; }
+.ch-table tbody tr[data-id] button { cursor: pointer; }
 .table .w-act { width: 1%; white-space: nowrap; text-align: right; }
 .cell-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cell-name .name { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }

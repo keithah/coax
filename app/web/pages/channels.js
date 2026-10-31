@@ -486,6 +486,8 @@ function lineupCell(c) {
 // ---------- Frame wiring ----------
 function wireFrame() {
   root.onclick = onClick;
+  // Shift-click on a row picks a range; keep the browser from selecting the text in between instead.
+  root.onmousedown = (e) => { if (e.shiftKey && e.target.closest("#chBody tr[data-id]") && !e.target.closest("input, textarea, select")) e.preventDefault(); };
   root.onchange = onChange;
   const q = $("[data-ch-q]", root);
   if (q) q.oninput = debounce(() => { S.q = q.value; renderRows(); }, 120);
@@ -502,6 +504,13 @@ function wireFrame() {
 async function onClick(e) {
   const t = e.target;
   if (t.matches("[data-sel]")) { selectRange(t, e.shiftKey); return; }
+  // A click on the row itself (not on one of its controls) selects it, as on the On demand page; Shift for a range.
+  const rowEl = t.closest("#chBody tr[data-id]");
+  if (rowEl && !t.closest("input, button, a, label, select, textarea, [data-act], [data-drag], .switch, .bchip, .sugg, .cell-btn")) {
+    const box = rowEl.querySelector("[data-sel]");
+    if (box && !window.getSelection()?.toString()) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
+    return;
+  }
   const f = t.closest("[data-filter]");
   if (f && !f.disabled) { S.filter = S.filter === f.dataset.filter && f.classList.contains("counter") ? "all" : f.dataset.filter; renderFrame(); return; }
   const a = t.closest("[data-act]");
