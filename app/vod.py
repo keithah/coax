@@ -54,7 +54,9 @@ BATCH_SERIES = 300           # episode lists read before the batch goes to Chann
 BATCH_SECONDS = 600          # ...or after this long, whichever comes first
 CONTINUE_AFTER = 900         # a sync that ran out of time carries on this soon, not at the next refresh
 THROTTLE_WAIT = 3600         # after EPISODE_FAILURES failed calls in a row, the panel rests this long
-CREATE_WORKERS = 6           # items created in the DVR at once
+CREATE_WORKERS = 24          # items created in the DVR at once: measured on a 92,000-movie library, 6 at once
+                             # added 33 movies a minute, 12 about 50, 24 about 65 (each add waits on the others)
+CREATE_TIMEOUT = 120         # seconds one add may take with that many at once on a large, busy library
 REMOVE_BATCH = 500         # titles removed from Channels DVR between checks for new hand-picks
 DELETION_CHECKS = 300      # hand-picks checked for a deletion in Channels DVR per sync
 MATCH_WORKERS = 4            # TMDB matches through the DVR at once (each is about a second of the DVR's lookups)
@@ -723,7 +725,7 @@ class Library:
                 meta = with_tmdb(meta, self._search_movie(cfg, pid, meta))
             body = file_body(rel, pl.files[rel], meta, hidden=rel not in pl.visible)
             try:
-                made = self._call(cfg, "POST", "/dvr/files", body) or {}
+                made = self._call(cfg, "POST", "/dvr/files", body, timeout=CREATE_TIMEOUT) or {}
             except Exception as exc:  # noqa: BLE001
                 failed.append(str(exc))
                 return
