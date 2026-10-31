@@ -3,6 +3,7 @@
 // suggestions (checks included) are kept on the server until you Save or Discard them; nothing is applied for you.
 import { api, ApiError } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
+import { isRowClick, keepShiftClickFromSelectingText, rangeKeys } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
 
@@ -486,8 +487,7 @@ function lineupCell(c) {
 // ---------- Frame wiring ----------
 function wireFrame() {
   root.onclick = onClick;
-  // Shift-click on a row picks a range; keep the browser from selecting the text in between instead.
-  root.onmousedown = (e) => { if (e.shiftKey && e.target.closest("#chBody tr[data-id]") && !e.target.closest("input, textarea, select")) e.preventDefault(); };
+  root.onmousedown = (e) => keepShiftClickFromSelectingText(e, "#chBody tr[data-id], #catList [data-k]");
   root.onchange = onChange;
   const q = $("[data-ch-q]", root);
   if (q) q.oninput = debounce(() => { S.q = q.value; renderRows(); }, 120);
@@ -504,11 +504,10 @@ function wireFrame() {
 async function onClick(e) {
   const t = e.target;
   if (t.matches("[data-sel]")) { selectRange(t, e.shiftKey); return; }
-  // A click on the row itself (not on one of its controls) selects it, as on the On demand page; Shift for a range.
-  const rowEl = t.closest("#chBody tr[data-id]");
-  if (rowEl && !t.closest("input, button, a, label, select, textarea, [data-act], [data-drag], .switch, .bchip, .sugg, .cell-btn")) {
+  const rowEl = t.closest("#chBody tr[data-id]");   // a click on the row itself selects it (selection.js)
+  if (rowEl && isRowClick(t)) {
     const box = rowEl.querySelector("[data-sel]");
-    if (box && !window.getSelection()?.toString()) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
+    if (box) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
     return;
   }
   const f = t.closest("[data-filter]");
@@ -593,9 +592,7 @@ let selAnchor = null;
 function selectRange(t, shift) {
   const tr = t.closest("tr[data-id]");
   const id = Number(tr.dataset.id);
-  const ids = visibleChannels().map((c) => c.id);
-  const from = ids.indexOf(selAnchor), to = ids.indexOf(id);
-  const range = shift && from >= 0 && to >= 0 ? ids.slice(Math.min(from, to), Math.max(from, to) + 1) : [id];
+  const range = rangeKeys(visibleChannels().map((c) => c.id), selAnchor, id, shift);
   for (const x of range) t.checked ? S.selected.add(x) : S.selected.delete(x);
   selAnchor = id;
   const hadBar = !!$(".selection-bar:not(.pending-bar)", root);
@@ -1357,18 +1354,16 @@ function wireCatalog() {
   q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; loadCatalog(); }, 220);
   if (S.cat.items.length || S.cat.loading) renderCatalogList();
   const list = $("#catList", root);
-  let lastIdx = null;
+  let anchor = null;   // the key of the last row clicked (selection.js)
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");
-    if (!row) return;
-    const idx = Number(row.dataset.idx);
-    const s = S.cat.items[idx];
+    if (!row || !isRowClick(e.target)) return;
     const on = !S.cat.selected.has(row.dataset.k);
-    if (e.shiftKey && lastIdx != null) {
-      const [a, b] = [Math.min(lastIdx, idx), Math.max(lastIdx, idx)];
-      for (let i = a; i <= b; i++) on ? S.cat.selected.set(refKey(S.cat.items[i]), S.cat.items[i]) : S.cat.selected.delete(refKey(S.cat.items[i]));
-    } else on ? S.cat.selected.set(row.dataset.k, s) : S.cat.selected.delete(row.dataset.k);
-    lastIdx = idx;
+    const byKey = new Map(S.cat.items.map((s) => [refKey(s), s]));
+    for (const k of rangeKeys([...byKey.keys()], anchor, row.dataset.k, e.shiftKey)) {
+      on ? S.cat.selected.set(k, byKey.get(k)) : S.cat.selected.delete(k);
+    }
+    anchor = row.dataset.k;
     e.preventDefault();
     renderCatalogList();
   });

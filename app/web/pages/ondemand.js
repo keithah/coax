@@ -4,6 +4,7 @@
 // suggestions), so a reload, another device or a restart never loses them; nothing reaches Channels DVR until Save.
 import { api } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
+import { isRowClick, keepShiftClickFromSelectingText, rangeKeys } from "../selection.js";
 import { $, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, debounce, busy, switchHtml, checkHtml, fmtInt, fmtAgo } from "../ui.js";
 
 const PER_PAGE = 100;
@@ -523,6 +524,7 @@ function wire() {
   root.onclick = onClick;
   root.onchange = onChange;
   root.onkeydown = (e) => { if ((e.key === " " || e.key === "Enter") && e.target.matches(".od-row[data-k]")) { e.preventDefault(); toggleRow(e.target, e.shiftKey); } };
+  root.onmousedown = (e) => keepShiftClickFromSelectingText(e, ".od-row[data-k]");
   const q = $("#odQ", root);
   if (q) q.oninput = debounce(() => { if (!S) return; S.q = q.value; filtersChanged(); drawPane("cat"); drawPane("con"); loadBoth(); }, 250);
   const pv = $("#odProv", root);
@@ -535,15 +537,12 @@ function toggleRow(row, shift) {
   const r = p.items[idx];
   if (!r || !selectable(r)) return;
   const on = !p.selected.has(rowKey(r));
-  const from = p.last ? p.items.findIndex((x) => rowKey(x) === p.last) : -1;
-  if (shift && from >= 0) {
-    const [a, b] = [Math.min(from, idx), Math.max(from, idx)];
-    for (let i = a; i <= b; i++) {
-      const x = p.items[i];
-      if (!selectable(x)) continue;
-      on ? p.selected.set(rowKey(x), x) : p.selected.delete(rowKey(x));
-    }
-  } else on ? p.selected.set(rowKey(r), r) : p.selected.delete(rowKey(r));
+  const byKey = new Map(p.items.map((x) => [rowKey(x), x]));
+  for (const k of rangeKeys([...byKey.keys()], p.last, rowKey(r), shift)) {
+    const x = byKey.get(k);
+    if (!selectable(x)) continue;   // Add all rows are locked
+    on ? p.selected.set(k, x) : p.selected.delete(k);
+  }
   p.last = rowKey(r);
   drawPane(which);
   const again = $(`#${which}List [data-idx="${idx}"]`, root);
@@ -573,7 +572,7 @@ async function onClick(e) {
     return;
   }
   const row = t.closest(".od-row[data-k]");
-  if (row && !t.closest("a,button")) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
+  if (row && isRowClick(t)) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
   const a = t.closest("[data-act]");
   if (!a) return;
   const which = a.dataset.pane;
