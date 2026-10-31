@@ -1175,6 +1175,8 @@ class Library:
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
         if not (all_m or all_s or pick_m or pick_s):
+            self._pstate(pid).pop("continue_at", None)   # no episode lists left to read for nothing chosen
+            self._pstate(pid).pop("series_left", None)
             if self.state.get(pid, {}).get("files") or self.state.get(pid, {}).get("collections"):
                 self.remove(pid, cfg)   # the last title was taken out: clear Channels DVR and the files
             return
@@ -1512,6 +1514,8 @@ class Library:
         if not (movie_groups or series_groups):
             # every group made unavailable: clean up (again after 10 minutes if some titles would not go)
             return bool(st) and time.time() - (st.get("last_try") or 0) >= 600
+        if provider.get("enabled", True) is False:
+            return False   # switched off is a pause: its sync does nothing, so nothing is ever due (Sync now aside)
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
         if st.get("files") and not (all_m or all_s or pick_m or pick_s) and provider.get("enabled", True) is not False:
@@ -1528,8 +1532,9 @@ class Library:
                 not st.get("last_sync") and not os.path.exists(vodcat.cache_path(provider["id"])) and \
                 time.time() - (st.get("last_try") or 0) >= 600:
             return True   # the provider's list was never read: the On demand page has nothing to show without it
-        if os.path.isdir(os.path.join(self.imports_dir, "Movies", OLD_SUBDIR, provider["id"])) or \
-                os.path.isdir(os.path.join(self.imports_dir, "TV", OLD_SUBDIR, provider["id"])):
+        if (os.path.isdir(os.path.join(self.imports_dir, "Movies", OLD_SUBDIR, provider["id"])) or
+                os.path.isdir(os.path.join(self.imports_dir, "TV", OLD_SUBDIR, provider["id"]))) and \
+                time.time() - (st.get("last_try") or 0) >= 600:
             return True   # the earlier layout is still there: move over now
         hours = vod_hours(provider)
         if hours is None:

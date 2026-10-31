@@ -713,6 +713,14 @@ class LibraryPickTests(unittest.TestCase):
         p["refresh_hours"] = 0
         self.assertFalse(self.lib._due(p))
 
+    def test_a_switched_off_provider_with_a_backlog_is_not_due(self):
+        import time as _t
+        p = self.cfg["providers"][0]
+        self.lib.state["p2"] = {"continue_at": _t.time() - 5, "files": {"x": "1"}, "present": []}
+        self.assertTrue(self.lib._due(p))
+        p["enabled"] = False
+        self.assertFalse(self.lib._due(p))
+
     def test_an_urgent_mark_of_a_deleted_provider_is_forgotten(self):
         self.lib._urgent.add("gone")
         self.lib.run_once()
