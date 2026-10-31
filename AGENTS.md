@@ -436,7 +436,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   server has this copy, one request in flight with a queued resend, retry every 5 s with one warning, a 409 goes to
   the page to take the server copy. The Channels page (suggestions) and the On demand page (adds and removes) both
   use it; never copy it into a page.
-- On demand page (`pages/ondemand.js`): Groups sidebar (Add all switches with confirms), Catalog and Content
+- `selection.js`: the one row-selection behavior for every list (Channels table and catalog, On demand panes):
+  a click on a row (not a control: `isRowClick`) or its checkbox toggles it, Shift-click a range from the last
+  row clicked by key (`rangeKeys`), Space/Enter on a focused row. Never copy it into a page.
+- On demand page (`pages/ondemand.js`): the Catalog (wider) holds the Groups list (Add all switches with confirms
+  that give title counts) on its left; Catalog and Content
   panes paged by the server (100 a page), selection Maps per pane keyed `provider|key` (Shift ranges skip locked
   Add all rows), the sticky draft bar (`#odDraft`), status line polled every 15 s (lists reload when the In
   Channels count moves). Panes are CSS containers: narrow panes wrap rows (470 px) and drop First/Last (380 px).
