@@ -220,12 +220,16 @@ function body() {
     </div>
   </div>
   <div class="od-setup">
-    <aside class="card od-groups" aria-label="Groups" id="odGroups"></aside>
-    <section class="card od-pane" aria-label="Catalog">
+    <section class="card od-pane od-catalog" aria-label="Catalog">
       <div class="od-head"><h2>Catalog</h2><span class="spacer"></span><span class="faint small num" id="catTotal"></span></div>
-      <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"]].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
-      <div class="od-list" id="catList"></div>
-      <div class="od-foot" id="catFoot"></div>
+      <div class="od-cat-body">
+        <aside class="od-groups" aria-label="Groups" id="odGroups"></aside>
+        <div class="od-cat-main">
+          <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"]].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
+          <div class="od-list" id="catList"></div>
+          <div class="od-foot" id="catFoot"></div>
+        </div>
+      </div>
     </section>
     <section class="card od-pane" aria-label="Content">
       <div class="od-head"><h2>Content</h2><span class="faint small od-sub" style="margin-left:6px">in Channels DVR</span><span class="spacer"></span><span class="faint small num" id="conTotal"></span></div>
@@ -305,7 +309,7 @@ function groupsHtml() {
         <span class="od-addall" title="Add all: every title in this group, now and later">${switchHtml("", g.add_all, "", `data-addall data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${g.picked || 0}" aria-label="Add all of ${esc(g.name)}" ${S.busy || !draft.loaded ? "disabled" : ""}`)}</span>
       </div>`).join("");
   }
-  return `<div class="od-head"><h2>Groups</h2><span class="spacer"></span><span class="faint small">Add all</span></div><div class="od-group-list">${out}</div>`;
+  return `<div class="od-groups-head"><span>Groups</span><span class="spacer"></span><span>Add all</span></div><div class="od-group-list">${out}</div>`;
 }
 function drawGroups() {
   const el = $("#odGroups", root);
@@ -340,7 +344,7 @@ async function toggleAddAll(input) {
   } else {
     ok = await confirmDialog({
       title: `Turn off Add all for ${name}?`,
-      message: `Every title from ${name} leaves Channels DVR, including any you picked by hand before Add all was on, along with its watch history. Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(count, per)}.`,
+      message: `All ${fmtInt(count)} ${what} from ${name} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history. Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(count, per)}.`,
       confirm: "Turn off and remove", danger: true,
     });
   }

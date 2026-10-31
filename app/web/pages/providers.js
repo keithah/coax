@@ -390,12 +390,14 @@ async function vodModal(p) {
         for (const g of data[k] || []) if (g.selected && !sel[k].has(g.name) && (g.add_all || g.picked)) leaving.push(g);
       }
       if (leaving.length) {
-        const whole = leaving.filter((g) => g.add_all).length;
+        const whole = leaving.filter((g) => g.add_all);
+        const fromAll = whole.reduce((n, g) => n + (g.count || 0), 0);
         const hand = leaving.reduce((n, g) => n + (g.add_all ? 0 : g.picked || 0), 0);
+        const total = fromAll + hand;
         const parts = [];
-        if (whole) parts.push(`${whole} group${whole === 1 ? "" : "s"} with Add all on`);
-        if (hand) parts.push(`${fmtInt(hand)} hand-picked title${hand === 1 ? "" : "s"}`);
-        const ok = await confirmDialog({ title: "Remove titles from Channels DVR?", message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, along with their watch history.`, confirm: "Make unavailable", danger: true });
+        if (fromAll) parts.push(`${fmtInt(fromAll)} from ${whole.length === 1 ? "a group" : `${whole.length} groups`} with Add all on`);
+        if (hand) parts.push(`${fmtInt(hand)} hand-picked`);
+        const ok = await confirmDialog({ title: `Remove ${fmtInt(total)} title${total === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${fmtInt(total)} title${total === 1 ? "" : "s"} from Channels DVR (${parts.join(", ")}), along with their watch history.`, confirm: "Make unavailable", danger: true });
         if (!ok) return;
       }
       await api.setVod(p.id, picks);
