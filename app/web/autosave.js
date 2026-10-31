@@ -11,7 +11,8 @@ export const newDraft = (extra = {}) => ({ loaded: false, rev: 0, sent: "", busy
 //   alive()          -> the page is still the one that started this (it was not left or rebuilt)
 //   current()        -> `d` is still the page's draft (a conflict or reload did not replace it)
 //   saved(r)         -> after a successful write
-//   conflict(d)      -> the server has newer work (409): the page takes the server's copy
+//   conflict(d)      -> the server has newer work (409): the page takes the server's copy and returns true;
+//                       false when it could not, and the copy is sent again in 5 s
 //   retry()          -> the page's own save, called again later
 export function keepOnServer(d, key, { send, alive, current, saved, conflict, retry, what }) {
   if (!d.loaded || key === d.sent) return;
@@ -25,7 +26,13 @@ export function keepOnServer(d, key, { send, alive, current, saved, conflict, re
     })
     .catch(async (e) => {
       if (!alive()) return;
-      if (e?.status === 409) { await conflict(d); return; }
+      if (e?.status === 409) {
+        if (!(await conflict(d)) && alive() && current()) {
+          d.again = false;
+          setTimeout(() => { if (alive() && current()) retry(); }, 5000);
+        }
+        return;
+      }
       if (!d.warned) { d.warned = true; toastError(`Could not keep the ${what} on the server; retrying`, e); }
       setTimeout(() => { if (alive()) retry(); }, 5000);
     })

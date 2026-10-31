@@ -3,7 +3,7 @@
 // suggestions (checks included) are kept on the server until you Save or Discard them; nothing is applied for you.
 import { api, ApiError } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
-import { isRowClick, keepShiftClickFromSelectingText, rangeKeys } from "../selection.js";
+import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
 
@@ -25,7 +25,7 @@ function freshState() {
     group: "",
     sort: "manual",
     q: "",
-    cat: { open: true, provider: "", group: "", q: "", offset: 0, total: 0, items: [], selected: new Map(), loading: false, groups: [] },
+    cat: { open: true, provider: "", group: "", q: "", offset: 0, total: 0, items: [], selected: new Map(), loading: false, groups: [], anchor: null },
     loading: true,
   };
 }
@@ -90,12 +90,9 @@ function saveDraft() {
       // Newer work exists elsewhere: refresh the channels first (new channels from another device must not be
       // treated as deleted), then take the server copy.
       if (await reload()) await loadDraft();
-      if (d === draft) {   // could not take the server copy: try again later instead of resending at once
-        d.again = false;
-        setTimeout(() => { if (S === st && d === draft) saveDraft(); }, 5000);
-        return;
-      }
+      if (d === draft) return false;   // could not take the server copy: autosave.js tries again later
       if (S === st) { toast("Suggestions updated", "They were changed in another window; showing the latest.", "info"); renderFrame(); watchAutoMatch(); }
+      return true;
     },
   });
 }
@@ -401,12 +398,7 @@ function renderRows() {
   empty.innerHTML = "";
   pruneSelection(rows);
   body.innerHTML = rows.map(rowHtml).join("");
-  const all = $("[data-check-all]", root);
-  if (all) {
-    const n = rows.filter((c) => S.selected.has(c.id)).length;
-    all.checked = n > 0 && n === rows.length;
-    all.indeterminate = n > 0 && n < rows.length;
-  }
+  setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
 function pruneSelection(rows) {
@@ -505,7 +497,7 @@ async function onClick(e) {
   const t = e.target;
   if (t.matches("[data-sel]")) { selectRange(t, e.shiftKey); return; }
   const rowEl = t.closest("#chBody tr[data-id]");   // a click on the row itself selects it (selection.js)
-  if (rowEl && isRowClick(t)) {
+  if (rowEl && isRowClick(t, rowEl)) {
     const box = rowEl.querySelector("[data-sel]");
     if (box) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
     return;
@@ -579,9 +571,9 @@ async function onChange(e) {
   } else if (t.matches("[data-bcheck]")) {
     const p = S.pending.get(id); p.backups[Number(t.dataset.bcheck)].checked = t.checked; t.closest(".bchip").classList.toggle("on", t.checked); refreshPendingBar();
   } else if (t.matches("[data-cat-provider]")) {
-    S.cat.provider = t.value; S.cat.group = ""; S.cat.offset = 0; renderCatalogFilters(); loadCatalog();
+    S.cat.provider = t.value; S.cat.group = ""; S.cat.offset = 0; catFiltersChanged(); renderCatalogFilters(); loadCatalog();
   } else if (t.matches("[data-cat-group]")) {
-    S.cat.group = t.value; S.cat.offset = 0; loadCatalog();
+    S.cat.group = t.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog();
   } else if (t.matches("[data-cat-all]")) {
     for (const s of S.cat.items) { const k = refKey(s); t.checked ? S.cat.selected.set(k, s) : S.cat.selected.delete(k); }
     renderCatalogList();
@@ -600,6 +592,8 @@ function selectRange(t, shift) {
   tr.classList.toggle("selected", t.checked);
   const bar = $(".selection-bar:not(.pending-bar)", root);
   if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
+  const ids = visibleChannels().map((c) => c.id);
+  setPageBox($("[data-check-all]", root), ids.filter((x) => S.selected.has(x)).length, ids.length);
 }
 function refreshPendingBar() {
   const bar = $(".pending-bar", root);
@@ -1351,24 +1345,32 @@ function renderCatalogFilters() { const f = $("#catFilters", root); if (f) f.inn
 function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
-  q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; loadCatalog(); }, 220);
+  q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog(); }, 220);
   if (S.cat.items.length || S.cat.loading) renderCatalogList();
   const list = $("#catList", root);
-  let anchor = null;   // the key of the last row clicked (selection.js)
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");
-    if (!row || !isRowClick(e.target)) return;
-    const on = !S.cat.selected.has(row.dataset.k);
-    const byKey = new Map(S.cat.items.map((s) => [refKey(s), s]));
-    for (const k of rangeKeys([...byKey.keys()], anchor, row.dataset.k, e.shiftKey)) {
-      on ? S.cat.selected.set(k, byKey.get(k)) : S.cat.selected.delete(k);
-    }
-    anchor = row.dataset.k;
+    if (!row || !isRowClick(e.target, row)) return;
     e.preventDefault();
-    renderCatalogList();
+    toggleCatalogRow(row, e.shiftKey);
   });
-  list.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && e.target.matches("[data-k]")) { e.preventDefault(); e.target.click(); } });
+  list.addEventListener("keydown", (e) => keyToggle(e, "[data-k]", toggleCatalogRow));
 }
+// A catalog row (selection.js): Shift for a range from the last row clicked; the keyboard stays on the row.
+function toggleCatalogRow(row, shift) {
+  const c = S.cat;
+  const on = !c.selected.has(row.dataset.k);
+  const byKey = new Map(c.items.map((s) => [refKey(s), s]));
+  for (const k of rangeKeys([...byKey.keys()], c.anchor, row.dataset.k, shift)) {
+    on ? c.selected.set(k, byKey.get(k)) : c.selected.delete(k);
+  }
+  c.anchor = row.dataset.k;
+  const focused = document.activeElement === row;
+  renderCatalogList();
+  if (focused) refocus($("#catList", root), "data-k", row.dataset.k);
+}
+// Bulk actions never act on streams a new search or filter hides.
+function catFiltersChanged() { S.cat.selected.clear(); S.cat.anchor = null; }
 async function loadCatalogGroups() {
   const out = [];
   await Promise.all(onProviders().map(async (p) => {
@@ -1417,7 +1419,7 @@ function renderCatalogList() {
       : `<div class="empty" style="padding:36px 16px"><h3>No providers</h3><p class="small">Add an Xtream or M3U provider to browse its streams.</p><a class="btn btn-sm btn-primary" href="#/providers">Add provider</a></div>`;
   } else {
     list.classList.toggle("busy", c.loading);
-    list.innerHTML = `<div class="cat-row cat-all"><label class="row" style="gap:10px">${checkHtml(c.items.every((s) => c.selected.has(refKey(s))), 'data-cat-all aria-label="Select page"')}<span class="faint small">Select this page</span></label>${c.total > c.items.length ? `<span class="spacer"></span><button class="btn btn-sm btn-ghost" data-act="cat-select-all">Select all ${fmtInt(c.total)}</button>` : ""}</div>` +
+    list.innerHTML = `<div class="cat-row cat-all"><label class="row" style="gap:10px">${checkHtml(false, 'data-cat-all aria-label="Select this page"')}<span class="faint small">Select this page</span></label>${c.total > c.items.length ? `<span class="spacer"></span><button class="btn btn-sm btn-ghost" data-act="cat-select-all">${SELECT_ALL_LABEL}</button>` : ""}</div>` +
       c.items.map((s, i) => {
         const k = refKey(s);
         const used = (s.channels || []).length;
@@ -1426,6 +1428,7 @@ function renderCatalogList() {
           <span class="cat-main" data-pop="${esc(s.name)}" data-pop-sub="${esc(s.group || "")}"><span class="ellip cat-name">${esc(s.name)}</span><span class="ellip faint small">${esc(s.group || "")}${S.providers.length > 1 ? ` · ${esc(providerName(S.providers, s.provider))}` : ""}</span></span>
           ${used ? `<span class="badge badge-ok" title="Already used by ${used} channel(s)">${icon("check", 'style="width:11px;height:11px"')}in use</span>` : ""}</div>`;
       }).join("");
+    setPageBox(list.querySelector("[data-cat-all]"), c.items.filter((s) => c.selected.has(refKey(s))).length, c.items.length);
   }
   if (foot) {
     const n = c.selected.size;

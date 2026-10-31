@@ -111,7 +111,7 @@ Channel names, providers and logos below are made up for the demo.
   automatic failover possible.
 - **Video on demand**: your providers' movies and series in Channels DVR's own library, listed in Movies and
   TV Shows (so search finds them), with a collection for each group and a section per provider. On the **On
-  demand** page you search the catalog and pick single movies and shows for tonight, or add a whole group with
+  demand** page you search the catalog and pick single movies and shows, or add a whole group with
   **Add all** and let it keep up with the provider. No transcoding, no remuxing, no ffmpeg: coax only relays the
   provider's file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. See
   [Video on demand](#video-on-demand).
@@ -1111,8 +1111,9 @@ remember where you stopped. They never appear in the guide.
 
 You choose in two ways, on the **On demand** page:
 
-- **Pick titles one by one.** Search the catalog, tick a movie or a show, press *Add* and *Save*. Good for a
-  movie night, or for a small server: only what you pick goes to Channels DVR, and it is there within a minute.
+- **Pick titles one by one.** Search the catalog, check a movie or a show, press *Add* and *Save*. Good for a
+  small server, or for watching one title soon: only what you pick goes to Channels DVR, ahead of anything else
+  coax is adding or removing.
 - **Add all** for a whole group. Every title in the group goes to Channels DVR, and so does everything the
   provider adds to it later. A large group takes hours to add and keeps Channels DVR busy meanwhile.
 
@@ -1133,7 +1134,7 @@ Transcode setting applies to live TV only.
    DVR or your other tools run as can still manage them. The *On demand* page says so when the folder is
    missing or not writable.
 2. Set the *Base URL* and the *DVR server URL* in coax Settings (they are needed for live TV anyway).
-3. On the **Providers** page, press **On demand groups** on a provider and tick the movie and series groups to
+3. On the **Providers** page, press **On demand groups** on a provider and check the movie and series groups to
    make available. This adds nothing to Channels DVR by itself: it decides which groups the On demand page
    shows, so the groups you never want (other languages, adult content) stay out of the catalog. Groups the
    provider adds later start unavailable.
@@ -1150,12 +1151,12 @@ library stays exactly as it was.
   group, the copy's quality (*DV*, *4K* or *HD*, from the provider's labels; a copy without one counts as HD) and
   where it stands: *In Channels*, *Pending* (saved, on its way), *Hand-picked* or *Add all*. Search ignores case,
   accents and a leading *The*, *A* or *An*, and matches the year too (`heat 1995`). Filters: Movies, TV Shows or
-  both, provider, group, and *Not added* or *Added*.
+  both, provider, group, and *Not added*, *Added* (saved, in Channels DVR or on its way) or *In Channels*.
 - The **Content** list shows everything that is or will be in Channels DVR, including every title of an
   *Add all* group. Those rows are greyed out without a checkbox: an *Add all* group is all or nothing, so to
   remove its titles switch *Add all* off. Hand-picked titles can be ticked and removed. Filters: *Hand-picked*,
   *Add all*, *Pending*, *Duplicates* and *Unsaved*.
-- Tick rows, Shift-click to tick a range, *Select this page*, or *Select all that match* for every page at
+- Check rows, click a row, Shift-click for a range, *Select this page*, or *Select all that match* for every page at
   once. *Add* and *Remove* go into your unsaved changes: a bar shows *N to add, M to remove* with **Save** and
   **Dismiss**. Nothing reaches Channels DVR until you press Save. The unsaved changes are kept in coax as you
   work, so a reload, another device or a restart never loses them; another open window shows the newest copy

@@ -43,6 +43,7 @@ export const routes = {
   ondemandDraft: () => "/api/ondemand/draft",
   ondemandSave: () => "/api/ondemand/save",
   ondemandAddAll: () => "/api/ondemand/add-all",
+  ondemandPreview: () => "/api/ondemand/preview",
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
   gracenoteBulkSuggest: () => "/api/gracenote/bulk-suggest",
@@ -160,6 +161,7 @@ export const api = {
   saveOndemandDraft: (d) => put(routes.ondemandDraft(), d),
   ondemandSave: (b) => post(routes.ondemandSave(), b, { timeout: 60000 }),
   ondemandAddAll: (b) => post(routes.ondemandAddAll(), b, { timeout: 60000 }),
+  ondemandPreview: (b) => post(routes.ondemandPreview(), b, { timeout: 60000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 

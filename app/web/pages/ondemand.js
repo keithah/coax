@@ -4,7 +4,7 @@
 // suggestions), so a reload, another device or a restart never loses them; nothing reaches Channels DVR until Save.
 import { api } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
-import { isRowClick, keepShiftClickFromSelectingText, rangeKeys } from "../selection.js";
+import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, debounce, busy, switchHtml, checkHtml, fmtInt, fmtAgo } from "../ui.js";
 
 const PER_PAGE = 100;
@@ -109,11 +109,11 @@ function saveDraft() {
     saved: (r) => { if (d.duplicates !== r.duplicates) { d.duplicates = r.duplicates; drawDraft(); } },
     conflict: async () => {   // newer work from another window: take the server's copy
       await loadDraft();
-      if (S !== st) return;
-      if (d === draft) { d.again = false; setTimeout(() => { if (S === st && d === draft) saveDraft(); }, 5000); return; }
+      if (S !== st || d === draft) return d !== draft;   // could not take it: autosave.js tries again later
       toast("Unsaved changes updated", "They were changed in another window; showing the latest.", "info");
       clearSelections();
       render(); loadBoth();
+      return true;
     },
   });
 }
@@ -225,7 +225,7 @@ function body() {
       <div class="od-cat-body">
         <aside class="od-groups" aria-label="Groups" id="odGroups"></aside>
         <div class="od-cat-main">
-          <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"]].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
+          <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"], ["in_channels", "In Channels"]].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
           <div class="od-list" id="catList"></div>
           <div class="od-foot" id="catFoot"></div>
         </div>
@@ -303,13 +303,24 @@ function groupsHtml() {
     const rows = ps.flatMap((p) => (p.groups[kind] || []).map((g) => ({ ...g, provider: p.id })));
     if (!rows.length) continue;
     out += `<div class="od-group-kind">${KINDS[kind]}</div>`;
-    out += rows.map((g) => ({ ...g, kind })).map((g) => `<div class="od-group-row ${isGroup(g) ? "on" : ""}">
+    if (multi()) {   // several providers: each provider's groups under its name, so same-named groups are told apart
+      for (const p of ps) {
+        const mine = rows.filter((g) => g.provider === p.id);
+        if (mine.length) out += `<div class="od-group-provider">${esc(p.name)}</div>` + mine.map((g) => groupRowHtml({ ...g, kind })).join("");
+      }
+      continue;
+    }
+    out += rows.map((g) => groupRowHtml({ ...g, kind })).join("");
+  }
+  return `<div class="od-groups-head"><span>Groups</span><span class="spacer"></span><span>Add all</span></div><div class="od-group-list">${out}</div>`;
+}
+function groupRowHtml(g) {
+  const kind = g.kind;
+  return `<div class="od-group-row ${isGroup(g) ? "on" : ""}">
         <button class="od-group" data-group="${esc(g.name)}" data-gkind="${kind}" data-gprovider="${esc(g.provider)}" aria-pressed="${isGroup(g)}" data-pop="${esc(g.name)}" data-pop-sub="${esc(`${fmtInt(g.count)} titles${g.add_all ? " · Add all is on" : g.picked ? ` · ${fmtInt(g.picked)} hand-picked` : ""}${multi() ? " · " + pname(g.provider) : ""}`)}">
           <span class="ellip">${esc(g.name)}</span><span class="faint small num">${fmtInt(g.count)}</span></button>
         <span class="od-addall" title="Add all: every title in this group, now and later">${switchHtml("", g.add_all, "", `data-addall data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${g.picked || 0}" aria-label="Add all of ${esc(g.name)}" ${S.busy || !draft.loaded ? "disabled" : ""}`)}</span>
-      </div>`).join("");
-  }
-  return `<div class="od-groups-head"><span>Groups</span><span class="spacer"></span><span>Add all</span></div><div class="od-group-list">${out}</div>`;
+      </div>`;
 }
 function drawGroups() {
   const el = $("#odGroups", root);
@@ -330,21 +341,26 @@ async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
   const on = input.checked;
   if (!canEdit()) { input.checked = !on; return; }
-  const count = Number(input.dataset.count) || 0;
   const per = S.frame?.per_minute || 150;
-  const what = kind === "movies" ? "movies" : "shows";
+  const where = multi() ? `${name} (${pname(provider)})` : name;
+  let diff;
+  try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on } }); }
+  catch (e) { if (S) { drawGroups(); toastError("Could not count the titles", e); } return; }
+  if (!S) return;
   let ok;
   if (on) {
+    const j = diff.joining;
     const picked = Number(input.dataset.picked) || 0;
     ok = await confirmDialog({
-      title: `Add all of ${name}?`,
-      message: `All ${fmtInt(count)} ${what} in ${name} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(count, per)}, and Channels DVR is slower while it runs. ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}Unsaved changes in this group are dropped.`,
+      title: `Add all of ${where}?`,
+      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(items(j), per)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs. ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}Unsaved changes in this group are dropped.`,
       confirm: "Add all",
     });
   } else {
+    const l = diff.leaving;
     ok = await confirmDialog({
-      title: `Turn off Add all for ${name}?`,
-      message: `All ${fmtInt(count)} ${what} from ${name} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history. Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(count, per)}.`,
+      title: `Turn off Add all for ${where}?`,
+      message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(Math.max(items(l), 1), per)}.`,
       confirm: "Turn off and remove", danger: true,
     });
   }
@@ -373,6 +389,18 @@ async function toggleAddAll(input) {
   drawStatus(); drawGroups(); drawDraft();
   loadBoth();
 }
+// "1,204 movies" or "52 shows (1,980 episodes)": what a change moves, from the server's preview.
+function sizeText(t) {
+  const parts = [];
+  if (t.movies) parts.push(`${fmtInt(t.movies)} movie${t.movies === 1 ? "" : "s"}`);
+  if (t.shows) {
+    const eps = t.episodes ? ` (${fmtInt(t.episodes)} episode${t.episodes === 1 ? "" : "s"}${t.shows_unread ? ` known so far; ${fmtInt(t.shows_unread)} show${t.shows_unread === 1 ? "'s" : "s'"} episode lists not read yet` : ""})` : t.shows_unread ? " (episode lists not read yet)" : "";
+    parts.push(`${fmtInt(t.shows)} show${t.shows === 1 ? "" : "s"}${eps}`);
+  }
+  return parts.join(" and ") || "No titles";
+}
+// Channels DVR items: a movie is one, a show is its episodes (one per show not read yet).
+const items = (t) => t.movies + t.episodes + t.shows_unread;
 function estimate(count, per) {
   const minutes = count / per;
   if (minutes < 1.5) return "about a minute";
@@ -391,9 +419,12 @@ function groupsSheet() {
 }
 function setGroup(el) {
   const name = el.dataset.group;
+  const top = $("#odGroups .od-group-list", root)?.scrollTop || 0;
   S.group = name ? { name, kind: el.dataset.gkind, provider: el.dataset.gprovider } : null;
   filtersChanged();
   render();
+  const list = $("#odGroups .od-group-list", root);
+  if (list) list.scrollTop = top;
   loadBoth();
 }
 
@@ -439,8 +470,9 @@ function drawPane(which) {
     const can = p.items.filter(selectable);
     const all = can.length > 0 && can.every((r) => p.selected.has(rowKey(r)));
     list.innerHTML = `<div class="od-row od-all">${can.length ? `<label class="row" style="gap:8px">${checkHtml(all, `data-page-all="${which}" aria-label="Select this page"`)}<span class="faint small">Select this page</span></label>` : `<span class="faint small">Titles of an Add all group cannot be picked one by one.</span>`}
-      <span class="spacer"></span>${p.total > can.length || p.total > PER_PAGE ? `<button class="btn btn-sm btn-ghost" data-act="select-matching" data-pane="${which}">Select all that match</button>` : ""}</div>` +
+      <span class="spacer"></span>${p.total > can.length || p.total > PER_PAGE ? `<button class="btn btn-sm btn-ghost" data-act="select-matching" data-pane="${which}">${SELECT_ALL_LABEL}</button>` : ""}</div>` +
       p.items.map((r, i) => rowHtml(which, r, i)).join("");
+    setPageBox(list.querySelector("[data-page-all]"), can.filter((r) => p.selected.has(rowKey(r))).length, can.length);
   }
   list.scrollTop = top;
   if (!p.loading) p.top = false;
@@ -527,7 +559,7 @@ async function selectMatching(which) {
 function wire() {
   root.onclick = onClick;
   root.onchange = onChange;
-  root.onkeydown = (e) => { if ((e.key === " " || e.key === "Enter") && e.target.matches(".od-row[data-k]")) { e.preventDefault(); toggleRow(e.target, e.shiftKey); } };
+  root.onkeydown = (e) => keyToggle(e, ".od-row[data-k]", toggleRow);
   root.onmousedown = (e) => keepShiftClickFromSelectingText(e, ".od-row[data-k]");
   const q = $("#odQ", root);
   if (q) q.oninput = debounce(() => { if (!S) return; S.q = q.value; filtersChanged(); drawPane("cat"); drawPane("con"); loadBoth(); }, 250);
@@ -576,7 +608,7 @@ async function onClick(e) {
     return;
   }
   const row = t.closest(".od-row[data-k]");
-  if (row && isRowClick(t)) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
+  if (row && isRowClick(t, row)) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
   const a = t.closest("[data-act]");
   if (!a) return;
   const which = a.dataset.pane;

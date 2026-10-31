@@ -384,21 +384,21 @@ async function vodModal(p) {
       for (const k of ["movies", "series"]) {
         picks[k] = (data[k] || []).map((g) => g.name).filter((n) => sel[k].has(n));
       }
-      // Groups made unavailable leave Channels DVR with everything chosen from them: say so first.
+      // Groups made unavailable leave Channels DVR with everything chosen from them: say so first, with the
+      // server's exact count (a title another available group still carries stays).
       const leaving = [];
       for (const k of ["movies", "series"]) {
         for (const g of data[k] || []) if (g.selected && !sel[k].has(g.name) && (g.add_all || g.picked)) leaving.push(g);
       }
       if (leaving.length) {
-        const whole = leaving.filter((g) => g.add_all);
-        const fromAll = whole.reduce((n, g) => n + (g.count || 0), 0);
-        const hand = leaving.reduce((n, g) => n + (g.add_all ? 0 : g.picked || 0), 0);
-        const total = fromAll + hand;
-        const parts = [];
-        if (fromAll) parts.push(`${fmtInt(fromAll)} from ${whole.length === 1 ? "a group" : `${whole.length} groups`} with Add all on`);
-        if (hand) parts.push(`${fmtInt(hand)} hand-picked`);
-        const ok = await confirmDialog({ title: `Remove ${fmtInt(total)} title${total === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${fmtInt(total)} title${total === 1 ? "" : "s"} from Channels DVR (${parts.join(", ")}), along with their watch history.`, confirm: "Make unavailable", danger: true });
-        if (!ok) return;
+        const l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving;
+        if (l.titles) {
+          const parts = [];
+          if (l.movies) parts.push(`${fmtInt(l.movies)} movie${l.movies === 1 ? "" : "s"}`);
+          if (l.shows) parts.push(`${fmtInt(l.shows)} show${l.shows === 1 ? "" : "s"}${l.episodes ? ` (${fmtInt(l.episodes)} episodes)` : ""}`);
+          const ok = await confirmDialog({ title: `Remove ${fmtInt(l.titles)} title${l.titles === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, along with their watch history.`, confirm: "Make unavailable", danger: true });
+          if (!ok) return;
+        }
       }
       await api.setVod(p.id, picks);
       toast("Groups saved", `${picks.movies.length} movie and ${picks.series.length} series group${picks.series.length === 1 ? "" : "s"} available. Choose titles on the On demand page.`, "ok");
