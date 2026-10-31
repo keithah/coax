@@ -60,7 +60,15 @@ DELETION_CHECKS = 300      # hand-picks checked for a deletion in Channels DVR p
 MATCH_WORKERS = 4            # TMDB matches through the DVR at once (each is about a second of the DVR's lookups)
 MATCH_RETRY = 600            # a match that failed on an error (not "no match") is tried again after this long
 SAVE_EVERY = 30.0            # seconds between state saves during a long run
-COLLECTIONS_EVERY = 60.0     # seconds between collection updates while titles are being added
+COLLECTIONS_EVERY = 60.0     # seconds between collection updates while titles are being added (small library)
+COLLECTIONS_EVERY_MAX = 600.0   # ...stretched as the library grows: each update re-sends every collection's items
+
+
+def collections_every(items):
+    """Seconds between collection updates during an import, for a library of this many items. An update sends each
+    collection's whole item list to Channels DVR (one of 20,000 items is a big write), so a big library updates less
+    often: every minute up to 3,000 items, then one second per 50 items, at most every 10 minutes."""
+    return max(COLLECTIONS_EVERY, min(COLLECTIONS_EVERY_MAX, items / 50.0))
 SECTION_ICON = "film"
 POSTER = "https://image.tmdb.org/t/p/w780%s"
 FANART = "https://image.tmdb.org/t/p/original%s"
@@ -683,7 +691,7 @@ class Library:
     def _create(self, cfg, pid, pl, rels, refresh=None, preemptible=False):
         """Create these files' items in the DVR. A new show's first episode goes alone (it creates the group), then
         coax names the group; the rest go in parallel. `refresh` (the collections update) runs every
-        COLLECTIONS_EVERY seconds meanwhile, so the collections fill as the titles arrive.
+        collections_every() seconds meanwhile (longer for a big library), so the collections fill as the titles arrive.
 
         `preemptible`: new hand-picks (request(pid, urgent=True)) stop this run between items with _Preempted, so a
         pick never waits behind a long Add all import; the sync then starts over with the picks first."""
@@ -695,7 +703,8 @@ class Library:
         last = [time.monotonic()]
 
         def tick():
-            if refresh is None or time.monotonic() - last[0] < COLLECTIONS_EVERY or not refreshing.acquire(False):
+            if refresh is None or time.monotonic() - last[0] < collections_every(len(st["files"])) or \
+                    not refreshing.acquire(False):
                 return
             try:
                 last[0] = time.monotonic()

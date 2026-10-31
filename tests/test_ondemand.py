@@ -226,6 +226,13 @@ class TwoProviderTests(unittest.TestCase):
         self.assertEqual(total[up], 2)
 
 
+class CollectionPaceTests(unittest.TestCase):
+    def test_a_big_library_updates_its_collections_less_often(self):
+        self.assertEqual(vodlib.collections_every(500), 60.0)
+        self.assertEqual(vodlib.collections_every(20000), 400.0)
+        self.assertEqual(vodlib.collections_every(130000), 600.0)
+
+
 class DraftRuleTests(unittest.TestCase):
     def setUp(self):
         self.cats = FakeCatalogs(VOD)
