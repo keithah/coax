@@ -347,8 +347,8 @@ pass record every one of them).
 - **Catalog.** Xtream: get_vod_categories/get_vod_streams/get_series_categories/get_series into
   `cache/vod-<pid>.json` plus a small `vod-<pid>-groups.json` summary the Providers dialog reads. The Library
   never keeps the full list in memory (137k movies parse to about 200 MB); the On demand page keeps a slim index
-  (`app/ondemand.py`, below). Episodes come from one get_series_info per series in picked
-  groups, cached by `last_modified` in `vod-<pid>-episodes.json`, paced, five failures in a row end the run, an
+  (`app/ondemand.py`, below). Episodes come from one get_series_info per series in Add all groups and per
+  hand-picked show, cached by `last_modified` in `vod-<pid>-episodes.json`, paced, five failures in a row end the run, an
   empty answer is a failure (panels answer empty when they throttle). M3U: `m3u_split` moves video files and
   `/movie/` `/series/` addresses out of the channel catalog; `S01E02`/`1x02` names are episodes.
 - **Preview.** `POST /api/ondemand/preview` {provider, add_all: {kind, group, on}} or {provider, available:

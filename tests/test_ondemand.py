@@ -301,13 +301,10 @@ class DraftRuleTests(unittest.TestCase):
         ondemand.set_add_all(cfg, "p2", "m", "Comedy", False, self.cats.get("p2")[0])
         self.assertEqual(cfg["providers"][0]["vod"]["all"], {"movies": ["Action", "4K"], "series": ["Drama"]})
 
-    def test_validation_and_estimate(self):
+    def test_validation(self):
         self.assertTrue(ondemand.valid_pending({"p2": {"m:1": "add", "s:x_2": "remove"}}))
         for bad in ([], {"p2": {"x:1": "add"}}, {"p2": {"m:1": "keep"}}, {"p/2": {}}, {"p2": []}):
             self.assertFalse(ondemand.valid_pending(bad), bad)
-        self.assertEqual(ondemand.estimate(96214), "about 11 hours")
-        self.assertEqual(ondemand.estimate(40), "about a minute")
-        self.assertEqual(ondemand.estimate(3000), "about 20 minutes")
 
 
 class CatalogCacheTests(unittest.TestCase):
@@ -681,6 +678,31 @@ class LibraryPickTests(unittest.TestCase):
             vodlib.REMOVE_BATCH = old
             self.lib._dvr_call = real
         self.assertEqual(len(seen), total)   # every item once, none twice
+        self.assertNotIn("p2", self.lib.state)
+
+    def test_titles_that_will_not_delete_are_reported_and_retried_later(self):
+        self.lib.sync("p2")
+        p = self.cfg["providers"][0]
+        p["vod"].update(all={"movies": [], "series": []}, picks={"movies": [], "series": []})
+        stuck = sorted(self.lib.state["p2"]["files"].values())[0]
+        real = self.dvr
+
+        def dvr(cfg, method, path, body=None):
+            if method == "DELETE" and path == "/dvr/files/%s" % stuck:
+                from app import channels_dvr
+                raise channels_dvr.DvrError("Channels DVR answered 500 for DELETE %s: busy" % path)
+            return real(cfg, method, path, body)
+        self.lib._dvr_call = dvr
+        self.lib.sync("p2")
+        st = self.lib.state["p2"]
+        self.assertEqual(list(st["files"].values()), [stuck])   # every other title went
+        self.assertIn("could not be removed", st["error"])
+        self.assertEqual(st["present"], [])
+        self.assertFalse(self.lib._due(p))   # not again every minute
+        st["last_try"] -= 601
+        self.lib._dvr_call = real
+        self.assertTrue(self.lib._due(p))
+        self.lib.sync("p2")
         self.assertNotIn("p2", self.lib.state)
 
     def test_an_urgent_mark_of_a_deleted_provider_is_forgotten(self):

@@ -436,18 +436,5 @@ def difference(titles, before, after, episodes):
     return {"leaving": tally(moving(old, new)), "joining": tally(moving(new, old))}
 
 
-def estimate(count, per_minute=150):
-    """'about 11 hours' for this many titles at the measured import pace."""
-    minutes = count / float(per_minute)
-    if minutes < 1.5:
-        return "about a minute"
-    if minutes < 90:
-        return "about %d minutes" % round(minutes)
-    hours = minutes / 60.0
-    if hours < 36:
-        return "about %d hours" % round(hours)
-    return "about %d days" % round(hours / 24.0)
-
-
 def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

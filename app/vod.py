@@ -1446,24 +1446,30 @@ class Library:
         st = self.state.get(pid)
         has_dvr = bool(((cfg.get("channels_dvr") or {}).get("url") or "").strip())
         if st and has_dvr:
-            # In batches, yielding to new hand-picks on any provider: the rest goes on the next run.
+            # In batches, yielding to new hand-picks on any provider: the rest goes on the next run. Every item is
+            # tried once per run, so a few that will not delete never hold up the others.
+            st["present"] = []   # nothing of this provider is chosen any more: the page shows none of it
             files = st.setdefault("files", {})
-            while files:
-                chunk = list(files.items())[:REMOVE_BATCH]
-                self.running[pid] = "removing titles from Channels DVR (%d left)" % len(files)
+            todo = list(files.items())
+            failed = 0
+            for start in range(0, len(todo), REMOVE_BATCH):
+                if start and self._urgent:
+                    self._save_state()
+                    raise _Preempted()
+                chunk = todo[start:start + REMOVE_BATCH]
+                self.running[pid] = "removing titles from Channels DVR (%d left)" % (len(todo) - start)
                 done = self._pool(CREATE_WORKERS, lambda item: self._delete_file(cfg, item[1]), chunk)
                 with self._state_lock:
                     for (rel, fid), ok in zip(chunk, done):
                         if ok is True:
                             files.pop(rel, None)
-                if not any(ok is True for ok in done):
-                    log.warning("VOD: provider %s: %d items would not delete from Channels DVR; trying again later",
-                                pid, len(files))
-                    self._save_state()
-                    return
-                if files and self._urgent:
-                    self._save_state()
-                    raise _Preempted()
+                        else:
+                            failed += 1
+            if failed:
+                st["last_try"] = time.time()
+                self._save_state()
+                raise RuntimeError("%d titles could not be removed from Channels DVR; coax tries again in 10 minutes"
+                                   % failed)
             try:
                 for gid in st.get("groups") or {}:
                     try:
@@ -1504,7 +1510,13 @@ class Library:
         movie_groups, series_groups = selected(provider)
         st = self.state.get(provider["id"]) or {}
         if not (movie_groups or series_groups):
-            return bool(st)   # every group made unavailable: clean up once
+            # every group made unavailable: clean up (again after 10 minutes if some titles would not go)
+            return bool(st) and time.time() - (st.get("last_try") or 0) >= 600
+        all_m, all_s = add_all(provider)
+        pick_m, pick_s = picks(provider)
+        if st.get("files") and not (all_m or all_s or pick_m or pick_s):
+            # nothing chosen any more but titles still in Channels DVR (some would not go): try again in a while
+            return time.time() - (st.get("last_try") or 0) >= 600
         if st.get("continue_at") and time.time() >= st["continue_at"] and \
                 time.time() - (st.get("last_try") or 0) >= 600:
             return True   # episode lists still to read
@@ -1545,10 +1557,15 @@ class Library:
                 return
         for pid in [p for p in self.state if p not in known]:   # a deleted provider
             with self._lock:
+                if time.time() - (self.state.get(pid, {}).get("last_try") or 0) < 600:
+                    continue   # some titles would not go: try again in a while
                 try:
                     self.remove(pid, cfg)
                 except _Preempted:
                     return   # new picks first; the removal carries on next run
+                except Exception as exc:  # noqa: BLE001 - a deleted provider's leftovers never stop the loop
+                    log.warning("VOD: removing deleted provider %s: %s", pid, exc)
+                    continue
                 finally:
                     self.running.pop(pid, None)
                 self._save_state()

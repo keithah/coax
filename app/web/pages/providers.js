@@ -115,7 +115,7 @@ async function onClick(e) {
       });
       break;
     case "delete": {
-      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams.", confirm: "Delete", danger: true });
+      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave Channels DVR, along with their watch history.", confirm: "Delete", danger: true });
       if (!ok) return;
       let r;
       try {

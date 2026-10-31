@@ -340,55 +340,63 @@ function drawGroups() {
 async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
   const on = input.checked;
-  if (!canEdit()) { input.checked = !on; return; }   // (S.busy is set below, while counting and applying)
-
+  if (!canEdit()) { input.checked = !on; return; }
   const where = multi() ? `${name} (${pname(provider)})` : name;
   const st = S;
-  S.busy = `${provider}|${kind}|${name}`;   // no other switch or change while this one is decided
+  const key = `${provider}|${kind}|${name}`;
+  const hadFocus = document.activeElement === input;
+  // While this switch is decided (counting, the confirm, applying) no other switch or change is accepted; the
+  // switch shows the asked-for position meanwhile.
+  S.busy = key;
   drawGroups(); drawDraft();
-  let diff;
-  try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on } }); }
-  catch (e) { if (S === st) { S.busy = ""; drawGroups(); drawDraft(); toastError("Could not count the titles", e); } return; }
-  if (S !== st) return;
-  let ok;
-  if (on) {
-    const j = diff.joining;
-    const picked = Number(input.dataset.picked) || 0;
-    const l = diff.leaving;
-    ok = await confirmDialog({
-      title: `Add all of ${where}?`,
-      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(j)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs (it adds movies more slowly as its movie library grows). ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
-      confirm: "Add all", danger: l.titles > 0,
-    });
-  } else {
-    const l = diff.leaving;
-    ok = await confirmDialog({
-      title: `Turn off Add all for ${where}?`,
-      message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(l, true)}.`,
-      confirm: "Turn off and remove", danger: true,
-    });
-  }
-  if (S !== st) return;
-  if (!ok) { S.busy = ""; drawGroups(); drawDraft(); return; }   // the page's own switch shows the real state again
+  const sw = () => $(`#odGroups [data-addall][data-provider="${CSS.escape(provider)}"][data-kind="${kind}"][data-name="${CSS.escape(name)}"]`, root);
+  if (sw()) sw().checked = on;
+  let changed = false;
   try {
+    let diff;
+    try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on } }); }
+    catch (e) { if (S === st) toastError("Could not count the titles", e); return; }
+    if (S !== st) return;
+    let ok;
+    if (on) {
+      const j = diff.joining, l = diff.leaving;
+      const picked = Number(input.dataset.picked) || 0;
+      ok = await confirmDialog({
+        title: `Add all of ${where}?`,
+        message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. That takes ${estimate(j)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs (it adds movies more slowly as its movie library grows). ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
+        confirm: "Add all", danger: l.titles > 0,
+      });
+    } else {
+      const l = diff.leaving;
+      ok = await confirmDialog({
+        title: `Turn off Add all for ${where}?`,
+        message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(l, true)}.`,
+        confirm: "Turn off and remove", danger: true,
+      });
+    }
+    if (S !== st || !ok) return;
     // Unsent changes go first: the server drops the ones inside this group, and the page then takes its copy.
     if (!(await flushDraft())) {
-      if (S !== st) return;
-      S.busy = ""; drawGroups(); drawDraft();
-      toast("Add all not changed", "The unsaved changes were still on their way to coax (or changed in another window). Try again.", "warn");
+      if (S === st) toast("Add all not changed", "The unsaved changes were still on their way to coax (or changed in another window). Try again.", "warn");
       return;
     }
     const r = await api.ondemandAddAll({ provider, kind, group: name, on });
     if (S !== st) return;
+    changed = true;
     if (r.dropped) await loadDraft();
     toast(on ? `Add all is on for ${name}` : `Add all is off for ${name}`, on ? "Channels DVR fills in as coax writes the titles. Hand-picked titles still go first." : "Its titles are being removed from Channels DVR.", "ok");
     await loadFrame();
-  } catch (e) { toastError("Could not change Add all", e); }
-  if (S !== st) return;
-  S.busy = "";
-  clearSelections();   // rows of that group changed what they are
-  drawStatus(); drawGroups(); drawDraft();
-  loadBoth();
+  } catch (e) {
+    if (S === st) toastError("Could not change Add all", e);
+  } finally {
+    if (S === st && S.busy === key) {
+      S.busy = "";
+      if (changed) { clearSelections(); drawStatus(); }   // rows of that group changed what they are
+      drawGroups(); drawDraft();   // the switch shows the real state
+      if (changed) loadBoth();
+      if (hadFocus) sw()?.focus({ preventScroll: true });
+    }
+  }
 }
 // "1,204 movies" or "52 shows (1,980 episodes)": what a change moves, from the server's preview.
 function sizeText(t) {
