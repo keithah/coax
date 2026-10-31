@@ -340,21 +340,25 @@ function drawGroups() {
 async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
   const on = input.checked;
-  if (!canEdit()) { input.checked = !on; return; }
+  if (!canEdit()) { input.checked = !on; return; }   // (S.busy is set below, while counting and applying)
   const per = S.frame?.per_minute || 150;
   const where = multi() ? `${name} (${pname(provider)})` : name;
+  const st = S;
+  S.busy = `${provider}|${kind}|${name}`;   // no other switch or change while this one is decided
+  drawGroups(); drawDraft();
   let diff;
   try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on } }); }
-  catch (e) { if (S) { drawGroups(); toastError("Could not count the titles", e); } return; }
-  if (!S) return;
+  catch (e) { if (S === st) { S.busy = ""; drawGroups(); drawDraft(); toastError("Could not count the titles", e); } return; }
+  if (S !== st) return;
   let ok;
   if (on) {
     const j = diff.joining;
     const picked = Number(input.dataset.picked) || 0;
+    const l = diff.leaving;
     ok = await confirmDialog({
       title: `Add all of ${where}?`,
-      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(items(j), per)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs. ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}Unsaved changes in this group are dropped.`,
-      confirm: "Add all",
+      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(items(j), per)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs. ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
+      confirm: "Add all", danger: l.titles > 0,
     });
   } else {
     const l = diff.leaving;
@@ -364,11 +368,8 @@ async function toggleAddAll(input) {
       confirm: "Turn off and remove", danger: true,
     });
   }
-  if (!S) return;
-  if (!ok || !canEdit()) { drawGroups(); return; }   // the page's own switch shows the real state again
-  const st = S;
-  S.busy = `${provider}|${kind}|${name}`;
-  drawGroups(); drawDraft();
+  if (S !== st) return;
+  if (!ok) { S.busy = ""; drawGroups(); drawDraft(); return; }   // the page's own switch shows the real state again
   try {
     // Unsent changes go first: the server drops the ones inside this group, and the page then takes its copy.
     if (!(await flushDraft())) {
@@ -458,6 +459,7 @@ function drawPane(which) {
   const top = p.top ? 0 : list.scrollTop;
   const a = document.activeElement;
   const focus = a && list.contains(a) && a.dataset.k ? a.dataset.k : null;
+  const pageBox = a && list.contains(a) && a.matches("[data-page-all]");
   if (tot) tot.textContent = p.total ? `${fmtInt(p.total)} titles` : "";
   if (p.loading && !p.items.length) {
     list.innerHTML = Array.from({ length: 8 }, (_, i) => `<div class="od-row"><span class="skel" style="width:18px;height:18px"></span><span style="flex:1"><span class="skel" style="width:${45 + ((i * 23) % 40)}%"></span></span></div>`).join("");
@@ -477,6 +479,7 @@ function drawPane(which) {
   list.scrollTop = top;
   if (!p.loading) p.top = false;
   if (focus) list.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  if (pageBox) list.querySelector("[data-page-all]")?.focus({ preventScroll: true });
   if (foot) foot.innerHTML = footHtml(which);
 }
 function emptyPane(which) {
@@ -608,7 +611,7 @@ async function onClick(e) {
     return;
   }
   const row = t.closest(".od-row[data-k]");
-  if (row && isRowClick(t, row)) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
+  if (row && isRowClick(t, row, e)) { e.preventDefault(); toggleRow(row, e.shiftKey); return; }
   const a = t.closest("[data-act]");
   if (!a) return;
   const which = a.dataset.pane;

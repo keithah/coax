@@ -1154,7 +1154,7 @@ library stays exactly as it was.
   both, provider, group, and *Not added*, *Added* (saved, in Channels DVR or on its way) or *In Channels*.
 - The **Content** list shows everything that is or will be in Channels DVR, including every title of an
   *Add all* group. Those rows are greyed out without a checkbox: an *Add all* group is all or nothing, so to
-  remove its titles switch *Add all* off. Hand-picked titles can be ticked and removed. Filters: *Hand-picked*,
+  remove its titles switch *Add all* off. Hand-picked titles can be checked and removed. Filters: *Hand-picked*,
   *Add all*, *Pending*, *Duplicates* and *Unsaved*.
 - Check rows, click a row, Shift-click for a range, *Select this page*, or *Select all that match* for every page at
   once. *Add* and *Remove* go into your unsaved changes: a bar shows *N to add, M to remove* with **Save** and

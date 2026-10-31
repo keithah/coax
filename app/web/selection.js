@@ -6,12 +6,16 @@
 // What a click is for when it lands on one of these inside a row: the control, never the row.
 export const ROW_CONTROLS = "input, button, a, label, select, textarea, [data-act], [data-drag], .switch, .bchip, .sugg, .cell-btn";
 
-// A click meant for the row: not on a control, and not the end of dragging over this row's text to copy it.
-// (A selection elsewhere on the page, or inside a text box, never blocks a row.)
-export function isRowClick(target, row) {
+// Where the last press started: a click that ends a drag (over a name, to copy it) is not a row click.
+let press = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("mousedown", (e) => { press = { x: e.clientX, y: e.clientY }; }, true);
+}
+// A click meant for the row: not on a control, and not the end of a drag. A text selection anywhere never blocks it.
+export function isRowClick(target, row, e) {
   if (target.closest(ROW_CONTROLS)) return false;
-  const sel = window.getSelection?.();
-  return !(sel && !sel.isCollapsed && row && sel.anchorNode && row.contains(sel.anchorNode) && sel.toString());
+  if (e && press && e.detail > 0 && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) return false;
+  return true;
 }
 
 // Shift+click on a row picks a range: keep the browser from selecting the text in between instead. A box being

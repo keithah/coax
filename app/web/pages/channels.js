@@ -497,7 +497,7 @@ async function onClick(e) {
   const t = e.target;
   if (t.matches("[data-sel]")) { selectRange(t, e.shiftKey); return; }
   const rowEl = t.closest("#chBody tr[data-id]");   // a click on the row itself selects it (selection.js)
-  if (rowEl && isRowClick(t, rowEl)) {
+  if (rowEl && isRowClick(t, rowEl, e)) {
     const box = rowEl.querySelector("[data-sel]");
     if (box) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
     return;
@@ -588,7 +588,12 @@ function selectRange(t, shift) {
   for (const x of range) t.checked ? S.selected.add(x) : S.selected.delete(x);
   selAnchor = id;
   const hadBar = !!$(".selection-bar:not(.pending-bar)", root);
-  if (range.length > 1 || hadBar !== S.selected.size > 0) { renderFrame(); return; }
+  if (range.length > 1 || hadBar !== S.selected.size > 0) {
+    const focused = document.activeElement === t;
+    renderFrame();
+    if (focused) $(`#chBody tr[data-id="${id}"] [data-sel]`, root)?.focus({ preventScroll: true });
+    return;
+  }
   tr.classList.toggle("selected", t.checked);
   const bar = $(".selection-bar:not(.pending-bar)", root);
   if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
@@ -1350,7 +1355,7 @@ function wireCatalog() {
   const list = $("#catList", root);
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");
-    if (!row || !isRowClick(e.target, row)) return;
+    if (!row || !isRowClick(e.target, row, e)) return;
     e.preventDefault();
     toggleCatalogRow(row, e.shiftKey);
   });

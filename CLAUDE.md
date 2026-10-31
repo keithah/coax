@@ -542,7 +542,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   the Channels page's autosave (now one shared module, `autosave.js`). Hand-picks reach Channels DVR first (a
   running Add all import yields), a picked show brings its episodes, picks deleted in Channels DVR stay deleted,
   making a group unavailable takes its titles away. 1.0.8 configs become Add all for every picked group. Status
-  shows a card per on demand play. Channels page: Shift-click ranges and "Select all N" in the catalog.
+  shows a card per on demand play. Channels page: Shift-click ranges, row clicks and "Select all that match" in the catalog
+  (one shared `selection.js` for every list).
 
 ---
 

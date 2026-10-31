@@ -351,6 +351,13 @@ pass record every one of them).
   groups, cached by `last_modified` in `vod-<pid>-episodes.json`, paced, five failures in a row end the run, an
   empty answer is a failure (panels answer empty when they throttle). M3U: `m3u_split` moves video files and
   `/movie/` `/series/` addresses out of the channel catalog; `S01E02`/`1x02` names are episodes.
+- **Preview.** `POST /api/ondemand/preview` {provider, add_all: {kind, group, on}} or {provider, available:
+  {movies, series}} answers `leaving` and `joining` (titles, movies, shows, episodes where known, shows not read yet),
+  copy by copy (`ondemand.difference`); every Add all and Providers confirm shows these numbers. Episode counts:
+  `ondemand.Episodes` (Xtream episode cache, M3U catalog; one per positive season and episode).
+- **Removals yield.** `_drop_missing` and `remove()` delete in `REMOVE_BATCH` (500) batches and raise `_Preempted`
+  when any provider has new picks; new hand-picks are created first in `_publish`, before the full Stream File
+  rewrite and the removals.
 - **Choices.** `provider.vod`: `movies`/`series` = groups made AVAILABLE on the Providers page (catalog only,
   nothing goes to Channels DVR for that); `all` = Add all groups (every title, now and later); `picks` = hand-picked
   title ids (`movies` ids, `series` ids). `config.fill_defaults` turns a vod without `all` (written before the On
@@ -420,7 +427,7 @@ pass record every one of them).
   (172k titles: about 3 s, 81 MB). Search: NFKD without accents, lower case, no punctuation, no leading
   The/A/An, every word must appear in "title year". `GET /api/ondemand` (groups with counts, Add all, picked, in
   Channels; library status), `GET /api/ondemand/titles` (`view` catalog|content, `kind`, `provider`, `group`,
-  `q`, `filter` duplicates|pending|picked|add_all|draft|chosen|not_added, `offset`, `limit` <= 500, `keys=1` for
+  `q`, `filter` duplicates|pending|picked|add_all|draft|chosen|not_added|in_channels (duplicates counted across every provider, a title's copies together A to Z), `offset`, `limit` <= 500, `keys=1` for
   select all matching: Add all titles are never selectable), `GET/PUT /api/ondemand/draft` (`/data/ondemand-
   draft.json`, `rev`, 409 on a stale rev, `tidy` drops changes the provider no longer allows, with notes; answers
   carry `duplicates`), `POST /api/ondemand/save` (applies adds/removes to `vod.picks`, clears the draft, `request(
@@ -438,7 +445,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   use it; never copy it into a page.
 - `selection.js`: the one row-selection behavior for every list (Channels table and catalog, On demand panes):
   a click on a row (not a control: `isRowClick`) or its checkbox toggles it, Shift-click a range from the last
-  row clicked by key (`rangeKeys`), Space/Enter on a focused row. Never copy it into a page.
+  row clicked by key (`rangeKeys`), Space/Enter on a focused row. `keyToggle` (Space/Enter, Shift kept), `refocus`, `setPageBox`
+  (partial state), `SELECT_ALL_LABEL`; a click that ends a drag (to copy text) is not a row click. Never copy it into
+  a page.
 - On demand page (`pages/ondemand.js`): the Catalog (wider) holds the Groups list (Add all switches with confirms
   that give title counts) on its left; Catalog and Content
   panes paged by the server (100 a page), selection Maps per pane keyed `provider|key` (Shift ranges skip locked

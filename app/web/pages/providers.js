@@ -391,8 +391,13 @@ async function vodModal(p) {
         for (const g of data[k] || []) if (g.selected && !sel[k].has(g.name) && (g.add_all || g.picked)) leaving.push(g);
       }
       if (leaving.length) {
-        const l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving;
-        if (l.titles) {
+        let l;
+        try { l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving; }
+        catch { l = null; }   // no count (the server is busy): still ask, without numbers
+        if (!l) {
+          const ok = await confirmDialog({ title: "Remove titles from Channels DVR?", message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes the titles chosen from ${leaving.length === 1 ? "it" : "them"} from Channels DVR, along with their watch history.`, confirm: "Make unavailable", danger: true });
+          if (!ok) return;
+        } else if (l.titles) {
           const parts = [];
           if (l.movies) parts.push(`${fmtInt(l.movies)} movie${l.movies === 1 ? "" : "s"}`);
           if (l.shows) parts.push(`${fmtInt(l.shows)} show${l.shows === 1 ? "" : "s"}${l.episodes ? ` (${fmtInt(l.episodes)} episodes)` : ""}`);
