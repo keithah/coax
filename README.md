@@ -1169,8 +1169,8 @@ library stays exactly as it was.
   copies as one title under Movies, and each copy stays in its own group's collection. Within *Add all* groups
   the same title in two groups is added once and filed in both collections.
 - A hand-picked show brings all its episodes and keeps getting new ones; removing it removes them all.
-- Switching *Add all* on asks first, with the number of titles and about how long they take (about 150 a
-  minute). The group's hand-picked titles become part of it. Switching it off asks first too: every title of
+- Switching *Add all* on asks first, with the number of movies, shows and episodes and about how long they
+  take (from the speeds measured below; movies go in more slowly as the movie library grows). The group's hand-picked titles become part of it. Switching it off asks first too: every title of
   the group leaves Channels DVR, including titles you had picked by hand before.
 - The page also shows the library's progress (titles being added, TMDB details still to fill in, the last
   sync), **Sync now**, and a warning when the Imports folder is not connected or Channels DVR answers with an
@@ -1183,8 +1183,11 @@ newest first, then the shows and their episodes. Each title is visible and playa
 in as titles arrive.
 
 How fast depends on your Channels DVR server, which saves one title at a time. Measured on a real server:
-about 150 to 200 titles a minute (9,000 to 12,000 an hour). A provider with about 131,000 titles took an
-estimated 11 to 14 hours to add in full.
+movies went in at about 125 a minute into an empty library, slowing steadily as the movie library grew (about
+60 a minute at 92,000 movies, about 86 a minute on average), and episodes at a steady 145 a minute. A provider
+with about 92,000 movies and 39,000 episodes took about a day to add in full, and Channels DVR then works
+through its own processing of the new titles for hours more. Hand-picking titles, or Add all for a few groups,
+keeps this short.
 
 Series need one request to the provider per show for its episode list, so they come in batches, newest shows
 first: about every 300 shows (or every 10 minutes) the batch goes to Channels DVR. A sync reads episode lists

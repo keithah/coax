@@ -341,7 +341,7 @@ async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
   const on = input.checked;
   if (!canEdit()) { input.checked = !on; return; }   // (S.busy is set below, while counting and applying)
-  const per = S.frame?.per_minute || 150;
+
   const where = multi() ? `${name} (${pname(provider)})` : name;
   const st = S;
   S.busy = `${provider}|${kind}|${name}`;   // no other switch or change while this one is decided
@@ -357,14 +357,14 @@ async function toggleAddAll(input) {
     const l = diff.leaving;
     ok = await confirmDialog({
       title: `Add all of ${where}?`,
-      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(items(j), per)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs. ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
+      message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. At about ${per} titles a minute that takes ${estimate(j)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs (it adds movies more slowly as its movie library grows). ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
       confirm: "Add all", danger: l.titles > 0,
     });
   } else {
     const l = diff.leaving;
     ok = await confirmDialog({
       title: `Turn off Add all for ${where}?`,
-      message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(Math.max(items(l), 1), per)}.`,
+      message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(l, true)}.`,
       confirm: "Turn off and remove", danger: true,
     });
   }
@@ -400,10 +400,17 @@ function sizeText(t) {
   }
   return parts.join(" and ") || "No titles";
 }
-// Channels DVR items: a movie is one, a show is its episodes (one per show not read yet).
-const items = (t) => t.movies + t.episodes + t.shows_unread;
-function estimate(count, per) {
-  const minutes = count / per;
+// How long Channels DVR takes to add these titles (S.frame.pace, measured): movies start at about 125 a minute and
+// slow in step with the movie library (about 60 a minute at 92,000 movies); episodes go at about 145 a minute, and a
+// show whose episode list is not read yet counts as one. `back`: the titles were just taken out and come back.
+function estimate(t, back = false) {
+  const pace = S.frame?.pace || { movies_first: 125, movies_slow: 60, movies_slow_at: 92000, episodes: 145 };
+  const have = Math.max(0, (S.frame?.movies_in_channels || 0) - (back ? t.movies : 0));
+  const k = (pace.movies_first - pace.movies_slow) / pace.movies_slow_at;   // slowdown per movie in the library
+  const rate = (m) => Math.max(pace.movies_slow / 2, pace.movies_first - k * m);
+  // minutes for the movies: the integral of 1/rate over the movies being added
+  const movieMinutes = k > 0 ? Math.log(rate(have) / rate(have + t.movies)) / k : t.movies / pace.movies_first;
+  const minutes = Math.max(movieMinutes, 0) + (t.episodes + t.shows_unread) / pace.episodes;
   if (minutes < 1.5) return "about a minute";
   if (minutes < 90) return `about ${Math.round(minutes)} minutes`;
   const hours = minutes / 60;

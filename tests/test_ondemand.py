@@ -751,7 +751,7 @@ class OnDemandApiTests(ApiTestCase):
         p = body["providers"][0]
         self.assertEqual([(g["name"], g["count"], g["add_all"]) for g in p["groups"]["movies"]],
                          [("Action", 2, True), ("4K", 1, True), ("Comedy", 1, True)])
-        self.assertEqual(body["per_minute"], 150)
+        self.assertEqual((body["pace"]["episodes"], body["movies_in_channels"]), (145, 0))
 
     def test_catalog_and_content_pages(self):
         self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []},

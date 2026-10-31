@@ -33,7 +33,10 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY = 16 * 1024 * 1024
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
-ONDEMAND_PACE = 150          # titles a minute Channels DVR takes in (measured), for the Add all estimate
+# How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
+# minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
+# movie is in Channels DVR's one "movies" group); episodes a steady 145 a minute. For the Add all time estimate.
+ONDEMAND_PACE = {"movies_first": 125, "movies_slow": 60, "movies_slow_at": 92000, "episodes": 145}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
@@ -1341,7 +1344,12 @@ class Handler(BaseHTTPRequestHandler):
                               "enabled": p.get("enabled", True) is not False,
                               "has_catalog": bool(titles), "groups": groups,
                               "library": self.app.vod.status(p["id"]) if self.app.vod is not None else None})
-        return {"providers": providers, "running": self.app.vod is not None, "per_minute": ONDEMAND_PACE}
+        movies_now = 0   # movies coax has in Channels DVR, every provider (the DVR has one movie library)
+        if self.app.vod is not None:
+            for p in cfg.get("providers") or []:
+                movies_now += sum(1 for k in self.app.vod.present(p["id"]) if k.startswith("m:"))
+        return {"providers": providers, "running": self.app.vod is not None, "pace": ONDEMAND_PACE,
+                "movies_in_channels": movies_now}
 
     def _ondemand_rows(self, cfg, draft_pending):
         """(provider id, Title, Choices, present, counts, draft changes) for every catalog title the filters keep."""
