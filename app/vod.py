@@ -575,6 +575,7 @@ class Library:
         self._dvr_call = dvr_call
         self._lock = threading.Lock()          # one sync at a time
         self._state_lock = threading.RLock()
+        self._label_failed = {}   # provider id -> {file id: when labeling it last failed}
         self._wake = threading.Event()
         self._match_wake = threading.Event()
         self._wanted = set()
@@ -899,8 +900,10 @@ class Library:
     def _labels(self, cfg, provider, pl):
         """Each title's labels in Channels DVR: one for every group it is in. New titles get them when they are added;
         this brings the rest up to date (a title already there from an earlier version, or one whose groups changed).
-        coax only adds and takes away its own labels (what it set is kept in the state), so the user's own stay. In
-        batches, yielding to new hand-picks like an import."""
+        coax only adds and takes away its own labels (what it set is kept in the state), so the user's own stay. One
+        label at a time through Channels DVR's label calls (PUT/DELETE /dvr/files/<id>/labels/<label>), never the
+        whole item: a whole-item PUT could write back an item the TMDB matcher had just matched. A title that fails
+        rests an hour. In batches, yielding to new hand-picks like an import."""
         pid = provider["id"]
         st = self._pstate(pid)
         try:
@@ -911,24 +914,39 @@ class Library:
         with self._state_lock:   # titles no longer there
             for fid in set(mine) - set(st["files"].values()):
                 mine.pop(fid, None)
+        resting = self._label_failed.setdefault(pid, {})
+        now = time.time()
         todo = [(fid, pl.meta[rel].get("labels") or []) for rel, fid in list(st["files"].items())
-                if rel in pl.meta and mine.get(fid) != (pl.meta[rel].get("labels") or [])]
+                if rel in pl.meta and mine.get(fid) != (pl.meta[rel].get("labels") or [])
+                and now - resting.get(fid, 0) >= 3600]
+        failed = []
+        from urllib.parse import quote
+        from app import channels_dvr
 
         def relabel(item):
             fid, want = item
             try:
                 cur = self._call(cfg, "GET", "/dvr/files/%s" % fid)
-                if not isinstance(cur, dict) or not cur.get("ID") or cur.get("Deleted"):
+                if isinstance(cur, dict) and cur.get("ID") and not cur.get("Deleted"):
+                    have = set(cur.get("Labels") or ())
+                    for label in want:
+                        if label not in have:
+                            self._call(cfg, "PUT", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+                    for label in set(mine.get(fid) or ()) - set(want):
+                        if label in have:
+                            self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+            except channels_dvr.DvrError as exc:
+                if "answered 404 " not in str(exc):   # gone from Channels DVR: nothing to label
+                    failed.append(str(exc))
+                    resting[fid] = time.time()
                     return
-                old = set(mine.get(fid) or ())
-                labels = [x for x in cur.get("Labels") or [] if x not in old and x not in want] + list(want)
-                if labels != list(cur.get("Labels") or []):
-                    cur["Labels"] = labels
-                    self._call(cfg, "PUT", "/dvr/files/%s" % fid, cur, timeout=CREATE_TIMEOUT)
-            except Exception:  # noqa: BLE001 - tried again next sync
+            except Exception as exc:  # noqa: BLE001 - tried again in an hour
+                failed.append(str(exc))
+                resting[fid] = time.time()
                 return
             with self._state_lock:
                 mine[fid] = list(want)
+                resting.pop(fid, None)
 
         for start in range(0, len(todo), REMOVE_BATCH):
             if start and self._urgent:
@@ -937,6 +955,9 @@ class Library:
             self.running[pid] = "labeling titles in Channels DVR (%d of %d)" % (start, len(todo))
             self._pool(CREATE_WORKERS, relabel, todo[start:start + REMOVE_BATCH])
             self._save_soon()
+        if failed:
+            log.warning("VOD provider %s: %d titles not labeled yet (first error: %s); tried again in an hour", pid,
+                        len(failed), failed[0])
 
     # -- TMDB matching ----------------------------------------------------------------------------------------------
     def _match_one(self, cfg, pid, key, hint):
@@ -1418,6 +1439,7 @@ class Library:
         self._urgent.discard(pid)
         st = self.state.get(pid)
         has_dvr = bool(((cfg.get("channels_dvr") or {}).get("url") or "").strip())
+        leftover = None
         if st and has_dvr:
             # In batches, yielding to new hand-picks on any provider: the rest goes on the next run. Every item is
             # tried once per run, so a few that will not delete never hold up the others.
@@ -1452,6 +1474,9 @@ class Library:
                 self._drop_collections(cfg, st)
             except Exception as exc:  # noqa: BLE001
                 log.warning("VOD: could not remove provider %s from Channels DVR: %s", pid, exc)
+                if st.get("collections") or st.get("section"):   # their ids are kept: tried again next run
+                    leftover = {"collections": st.get("collections"), "section": st.get("section"),
+                                "last_try": time.time()}
         deleted = []
         if os.path.isdir(self.imports_dir):
             _written, deleted = self._write(pid, {})
@@ -1461,6 +1486,9 @@ class Library:
             log.info("VOD provider %s removed from Channels DVR (%d items)", pid,
                      len((st or {}).get("files") or {}) or len(deleted))
         self.state.pop(pid, None)
+        if leftover:
+            self.state[pid] = leftover
+            self._save_state()
 
     # -- schedule ---------------------------------------------------------------------------------------------------
     def request(self, provider_id=None, urgent=False):

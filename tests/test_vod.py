@@ -479,9 +479,13 @@ class LibraryTests(unittest.TestCase):
                 return dict(body, ID=fid)
             if path.startswith("/dvr/files/") and path.count("/") == 3 and path.split("/")[3] in files:
                 fid = path.split("/")[3]
-                if method == "PUT":
-                    files[fid] = dict(body)
                 return dict(files[fid], ID=fid)
+            if path.startswith("/dvr/files/") and "/labels/" in path and method in ("PUT", "DELETE"):
+                from urllib.parse import unquote
+                fid, label = path.split("/")[3], unquote(path.split("/labels/", 1)[1])
+                have = [x for x in files[fid].get("Labels") or [] if x != label]
+                files[fid] = dict(files[fid], Labels=have + [label] if method == "PUT" else have)
+                return {}
             if path.startswith("/api/v1/"):
                 return api_items or []
             if method == "GET" and "/matches/tmdb/movies?q=Heat%3A%20Redux" in path:
@@ -624,17 +628,20 @@ class LibraryTests(unittest.TestCase):
             self.assertNotIn(("DELETE", "/dvr/collections/content/5", None), calls)
             self.assertIn(("DELETE", "/dvr/custom_sections/9", None), calls)
             self.assertEqual((st["collections"], st["section"]), ({}, None))
-            self.assertEqual(files[up]["Labels"], ["Mine", "Provider B · 4K", "Provider B · Action"])   # the user's label stays
+            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Provider B · 4K", "Provider B · Action"])   # the user's stays
+            # one label at a time, never the whole item (that could undo a TMDB match landing meanwhile)
+            self.assertFalse([p for m, p, b in calls if m == "PUT" and p.startswith("/dvr/files/") and "/labels/" not in p
+                              and "/matches/" not in p and "/visibility/" not in p])
             ep = st["files"]["TV/.coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"]
             self.assertEqual(files[ep]["Labels"], ["Provider B · Drama"])
             self.assertEqual(files[up]["Path"], ".coax/p2/Up (2009)/Up (2009).strm")   # the rest of the item kept
             calls.clear()
             lib.sync("p2")   # done once: nothing to label or delete now
-            self.assertFalse([p for m, p, b in calls if m in ("PUT", "DELETE")])
+            self.assertFalse([p for m, p, b in calls if m in ("PUT", "DELETE") and "/labels/" in p])
             # a group dropped: its label goes, the user's stays
             self.provider["vod"] = {"movies": ["Action"], "series": ["Drama"]}
             lib.sync("p2")
-            self.assertEqual(files[up]["Labels"], ["Mine", "Provider B · Action"])
+            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Provider B · Action"])
         finally:
             vodcat.load, vodcat.episodes_for = orig
 
