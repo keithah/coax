@@ -247,6 +247,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/:/prefs", "h_prefs", True),
         (("GET",), r"/clients", "h_clients", True),
         (("GET",), r"/status/sessions", "h_sessions", True),
+        # Live notifications (websocket or event stream): coax has none to send, and the apps refresh without them.
+        (("GET",), r"/:/(?:websockets|eventsource)/notifications", "h_no_notifications", True),
     ]
     COMPILED = [(methods, re.compile("^" + pattern + "$"), name, needs)
                 for methods, pattern, name, needs in ROUTES]
@@ -479,6 +481,10 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_clients(self):
         self._answer(container(size=0, Server=[]))
+
+    def h_no_notifications(self):
+        self.close_connection = True
+        raise Refused(404, "no live notifications")
 
     def h_sessions(self):
         self._answer(container(size=0, Metadata=[]))

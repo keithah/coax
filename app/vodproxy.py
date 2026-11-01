@@ -133,7 +133,9 @@ class Play:
         self.plays.forget(self)
         if self.hold is not None:
             self.plays.hub.vod_release(self.hold)
-        log.info("VOD: %s stopped %s (%.0f MB)", self.client_ip, self.name, self.sent / 1e6)
+        # coax's own format check of a title (OWN_READS) is reported by the Plex server, not as a play
+        log.log(logging.DEBUG if self.client_ip == OWN_READS else logging.INFO,
+                "VOD: %s stopped %s (%.0f MB)", self.client_ip, self.name, self.sent / 1e6)
 
 
 class Plays:
@@ -237,7 +239,8 @@ class Plays:
                 self.hub.vod_release(hold)
                 return other
             self._plays[key] = play
-        log.info("VOD: %s playing %s on %s / %s", client_ip, name, hold.provider_name, hold.line_name)
+        log.log(logging.DEBUG if client_ip == OWN_READS else logging.INFO,
+                "VOD: %s playing %s on %s / %s", client_ip, name, hold.provider_name, hold.line_name)
         return play
 
     # -- the provider -----------------------------------------------------------------------------------------------

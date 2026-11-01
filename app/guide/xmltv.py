@@ -346,8 +346,10 @@ def _refresh(config):
                     why = "switched off" if off else "no XMLTV URL"
                     result.update(ok=True, error=why, missing=sorted(needs.get(pid, {})))
                     if result["missing"]:
-                        log.warning("provider %s: %s; %d channels using it get no XMLTV guide",
-                                    pid, why, len(result["missing"]))
+                        # a provider switched off on purpose is not a problem worth a warning
+                        log.log(logging.INFO if off else logging.WARNING,
+                                "provider %s: %s; %d channels using it get no XMLTV guide",
+                                pid, why, len(result["missing"]))
                     continue
                 wanted = needs.get(pid, {})
                 route = {}

@@ -504,6 +504,12 @@ class FacadeTest(unittest.TestCase):
             self.service._httpd = server
             conn.close()
 
+    def test_live_notifications_are_answered_here_quietly(self):
+        with self.assertNoLogs("coax.plex", level="WARNING"):
+            for path in ("/:/websockets/notifications", "/:/eventsource/notifications"):
+                self.assertEqual(self.request(path)[0].status, 404, path)
+        self.assertEqual(self.request("/:/websockets/notifications", token=None)[0].status, 401)
+
     def test_other_routes_go_to_the_sidecar(self):
         resp, body = self.request("/myplex/account", accept="application/json")
         self.assertEqual(resp.status, 200)
