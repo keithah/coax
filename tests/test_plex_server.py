@@ -704,6 +704,19 @@ class SectionsFacadeTest(unittest.TestCase):
     def sections(self, token="good"):
         return {d["title"]: d for d in self.get("/library/sections", token)[1]["Directory"]}
 
+    def test_categories_list_each_genre_with_the_librarys_list_of_it(self):
+        movies = self.sections()["Movies"]["key"]
+        status, box = self.get("/library/sections/%s/categories" % movies)
+        self.assertEqual(status, 200)
+        self.assertTrue(box["Directory"])
+        for tile in box["Directory"]:
+            self.assertTrue(tile["key"].startswith("/library/sections/%s/all?genre=" % movies))
+            status, listed = self.get(tile["key"])
+            self.assertEqual(status, 200)
+            self.assertTrue(listed.get("Metadata"))
+        status, box = self.get("/hubs/sections/%s/top" % movies)
+        self.assertEqual((status, box.get("Metadata", [])), (200, []))   # nothing rated yet: an empty list
+
     def test_two_libraries_and_grants_go_by_kind(self):
         everything = self.sections()
         self.assertEqual(list(everything), ["Movies", "TV Shows"])

@@ -82,6 +82,7 @@ _SPAN = 10 ** 14
 RECHECK_SECONDS = 15        # how often a request looks for a changed config or catalog file
 SHOWS_KEPT = 300            # shows whose episodes stay in memory (the ones opened last)
 FETCH_REST = 60             # seconds before a show whose episode list failed is asked for again
+RANK_EVERY = 600.0   # seconds a library's ranking by rating is kept (details keep arriving)
 HUB_SIZE = 10               # titles per home or section hub (Plex apps fetch more through the hub's key)
 
 _ARTICLE = re.compile(r"^(the|a|an)\s+", re.IGNORECASE)
@@ -411,6 +412,7 @@ class PlexLibrary:
         self._episodes = OrderedDict()   # (pid, show id) -> Episodes, the shows opened last
         self._where = {}                  # season, episode or part id -> (pid, show id)
         self._leaves = {}                 # (pid, show id) -> (seasons, episodes), once known
+        self._ranks = {}                  # (snapshot generation, section id) -> (when, titles best rated first)
         self._leaves_stamp = 0            # moves when an episode list opened later changes what is known
         self._scanned = {}              # (pid, signature) -> Event set once its cached episode lists were read
 
@@ -1658,6 +1660,73 @@ class PlexLibrary:
             hub["Metadata"] = rendered
         return hub
 
+    def _rating(self, item):
+        """A title's score for Top Rated: critics' and audience ratings averaged. Both are asked for, as a title
+        rated by a handful of viewers alone (a perfect 10) is no recommendation. Adult titles are left out."""
+        meta = self._meta(item) or {}
+        critics, audience = _float(meta.get("rating")) or 0.0, _float(meta.get("audienceRating")) or 0.0
+        if not critics or not audience or "adult" in (g.lower() for g in self._genres(item)):
+            return 0.0
+        return (critics + audience) / 2
+
+    def _released(self, section):
+        """A library's titles with a known release date up to today, newest first (adult titles left out)."""
+        today = time.strftime("%Y-%m-%d")
+        dated = []
+        for t in section.items:
+            meta = self._meta(t) or {}
+            when = meta.get("originallyAvailableAt") or ""
+            if when and when <= today and "adult" not in (g.lower() for g in self._genres(t)):
+                dated.append((when, t))
+        dated.sort(key=lambda wt: wt[0], reverse=True)
+        return [t for _w, t in dated]
+
+    def _ranked(self, section):
+        """A library's titles by rating (Plex's details), best first, and by release date, newest first, worked out
+        at most every RANK_EVERY seconds:
+        details arrive in the background, and 100,000 titles take a moment to rank."""
+        snap = self._current()
+        key = (snap.generation, section.id)
+        hit = self._ranks.get(key)
+        if hit is not None and time.monotonic() - hit[0] < RANK_EVERY:
+            return hit[1]
+        rated = [(r, t) for t in section.items for r in (self._rating(t),) if r > 0]
+        rated.sort(key=lambda rt: -rt[0])
+        ranked = ([t for _r, t in rated], self._released(section))
+        self._ranks = {k: v for k, v in self._ranks.items() if k[0] == snap.generation}
+        self._ranks[key] = (time.monotonic(), ranked)
+        return ranked
+
+    def _ranked_hub(self, section, which):
+        """Recommended rows of a library, as Plex Media Server shows them: Recently Released (newest release
+        first), Top Rated, and Top Unwatched (top rated, not watched yet)."""
+        kind = section.kind
+        noun = "Movies" if kind == MOVIE else "Shows"
+        if which == "released":
+            items, title = self._ranked(section)[1], "Recently Released " + noun
+        elif which == "top":
+            items, title = self._ranked(section)[0], "Top Rated " + noun
+        else:
+            items, title = [t for t in self._ranked(section)[0][:HUB_SIZE * 20] if not self._watched(t.key)], \
+                "Top Unwatched " + noun
+        shown = items[:HUB_SIZE]
+        if not shown:
+            return None
+        self._want(shown)
+        rendered = [self._render(i, sid=section.id) for i in shown]
+        ident = "%s.%s.%d" % ("movie" if kind == MOVIE else "tv", which, section.id)
+        return {"context": "hub.%s.%s" % ("movie" if kind == MOVIE else "tv", which), "hubIdentifier": ident,
+                "key": "/hubs/sections/%d/%s" % (section.id, which), "type": kind, "title": title,
+                "size": len(rendered), "more": False, "style": "shelf", "Metadata": rendered}
+
+    def ranked_hub_container(self, section_id, which):
+        """/hubs/sections/{id}/{released|top|unwatched}: one recommended row's own list."""
+        section = self._section(section_id)
+        if section is None:
+            return None
+        hub = self._ranked_hub(section, which)
+        return self._container(section.id, hub["Metadata"] if hub else [], title1=hub["title"] if hub else "")
+
     def recently_added(self, type_, start=None, size=None):
         """/hubs/home/recentlyAdded?type=1|2: the home hub's own list, every library's newest first, paged."""
         kind = MOVIE if _int(type_, 1) == 1 else SHOW
@@ -1723,7 +1792,8 @@ class PlexLibrary:
         section = self._section(section_id)
         if section is None:
             return None
-        hubs = [self._continue_hub(section), self._recent_hub(section)]
+        hubs = [self._continue_hub(section), self._recent_hub(section)] + [
+            h for h in (self._ranked_hub(section, which) for which in ("released", "top", "unwatched")) if h]
         return {"MediaContainer": {"size": len(hubs), "allowSync": False, "identifier": IDENTIFIER,
                                    "librarySectionID": section.id, "librarySectionTitle": section.title,
                                    "librarySectionUUID": section.uuid, "Hub": hubs}}

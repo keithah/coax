@@ -35,6 +35,16 @@ class Emby(jellyfinmod.Jellyfin):
         # chapter images (as Jellyfin), video preview thumbnails, and intro and credits detection.
         options.update({"ThumbnailImagesIntervalSeconds": -1, "SaveLocalThumbnailSets": False,
                         "EnableMarkerDetection": False, "EnableMarkerDetectionDuringLibraryScan": False})
+        # A library made through Emby's API gets no metadata sources unless it names them (its setup screen turns on
+        # the defaults): without them Emby matches nothing, so no posters, summaries or genres.
+        options["TypeOptions"] = [
+            {"Type": kind, "MetadataFetchers": fetchers, "MetadataFetcherOrder": fetchers,
+             "ImageFetchers": images, "ImageFetcherOrder": images}
+            for kind, fetchers, images in (
+                ("Movie", ["TheMovieDb"], ["TheMovieDb", "FanArt"]),
+                ("Series", ["TheMovieDb", "TheTVDB"], ["TheMovieDb", "TheTVDB", "FanArt"]),
+                ("Season", ["TheMovieDb", "TheTVDB"], ["TheMovieDb", "TheTVDB", "FanArt"]),
+                ("Episode", ["TheMovieDb", "TheTVDB"], ["TheMovieDb", "TheTVDB"]))]
         return options
 
     def _add_library(self, settings, name, kind, path):

@@ -241,6 +241,25 @@ class VersionTests(LibraryCase):
                                 ("Lost (4K)", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")))])
 
 
+class RecommendedRowTests(LibraryCase):
+    def test_rows_rank_by_both_ratings_and_release_date_and_leave_out_unrated_and_future_titles(self):
+        sid = self.lib.sections()["MediaContainer"]["Directory"][0]["key"]
+        items = self.lib._section(sid).items
+        self.assertGreaterEqual(len(items), 3)
+        a, b, c = items[0], items[1], items[2]
+        meta = {a.key: {"rating": 9.0, "audienceRating": 9.0, "originallyAvailableAt": "2020-01-01"},
+                b.key: {"rating": 6.0, "audienceRating": 7.0, "originallyAvailableAt": "2024-05-01"},
+                c.key: {"audienceRating": 10.0, "originallyAvailableAt": "2999-01-01"}}
+        self.lib._meta = lambda item: meta.get(item.key)
+        rows = {h["hubIdentifier"].rsplit(".", 1)[0]: [m["ratingKey"] for m in h.get("Metadata", [])]
+                for h in self.lib.hubs(sid)["MediaContainer"]["Hub"]}
+        self.assertEqual(rows["movie.top"], [str(a.key), str(b.key)])           # c: audience only, no row
+        self.assertEqual(rows["movie.unwatched"], [str(a.key), str(b.key)])
+        self.assertEqual(rows["movie.released"], [str(b.key), str(a.key)])      # c: not released yet
+        listed = self.lib.ranked_hub_container(sid, "released")["MediaContainer"]["Metadata"]
+        self.assertEqual([m["ratingKey"] for m in listed], [str(b.key), str(a.key)])
+
+
 class GenreTests(LibraryCase):
     def test_only_groups_that_are_genres_become_genres(self):
         class Item:

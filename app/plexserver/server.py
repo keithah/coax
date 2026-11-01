@@ -408,6 +408,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/sections/(\d+)/(genre|year|firstCharacter)/([^/]+)", "h_section_index_items", True),
         (("GET",), r"/library/sections/(\d+)/(decade|contentRating|collection|location|sorts|filters)",
          "h_section_directories", True),
+        (("GET",), r"/library/sections/(\d+)/categories", "h_section_categories", True),
+        (("GET",), r"/hubs/sections/(\d+)/(released|top|unwatched)", "h_ranked_hub", True),
         (("GET",), r"/library/sections/(\d+)/allLeaves", "h_section_leaves", True),
         (("GET",), r"/library/sections/(\d+)/.*", "h_section_other", True),
         (("GET",), r"/library/metadata/([0-9,]+)", "h_metadata", True),
@@ -815,6 +817,23 @@ class PlexHandler(BaseHTTPRequestHandler):
         lister = {"genre": self.library.genres, "year": self.library.years,
                   "firstCharacter": self.library.first_characters}[index]
         self._answer(lister(sid))
+
+    def h_ranked_hub(self, sid, which):
+        """A recommended row's own list (Recently Released, Top Rated, Top Unwatched)."""
+        self._answer(self.library.ranked_hub_container(self._need_section(sid), which))
+
+    def h_section_categories(self, sid):
+        """The Categories tab of Plex's apps and Plezy: one tile per genre, its key the library's list of that genre
+        (/library/sections/<id>/all?genre=<id>), as Plex Media Server answers it."""
+        sid = self._need_section(sid)
+        doc = self.library.genres(sid)
+        box = dict(doc["MediaContainer"])
+        tiles = []
+        for d in box.get("Directory") or []:
+            key = d.get("fastKey") or "/library/sections/%s/all?genre=%s" % (sid, d.get("key"))
+            tiles.append({"key": key, "title": d.get("title"), "type": "genre", "size": d.get("size")})
+        box.update(Directory=tiles, size=len(tiles), viewGroup="secondary")
+        self._answer({"MediaContainer": box})
 
     def h_section_index_items(self, sid, index, value):
         """One genre, year or letter opened: that section's /all with the filter."""
