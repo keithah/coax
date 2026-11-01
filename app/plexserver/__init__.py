@@ -13,4 +13,5 @@ coax's own.
 - auth.py: client tokens checked against the sidecar, cached.
 - tls.py: the sidecar's identity and certificate.
 - playback.py: media facts (ffprobe), play queues and the watched state.
+- transcode.py: the universal transcoder for apps that cannot play a file as is (one ffmpeg per session).
 """

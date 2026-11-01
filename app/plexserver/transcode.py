@@ -1,0 +1,531 @@
+"""Plex's universal transcoder, for the apps that cannot play a provider file as it is.
+
+Plex Web in a browser (MKV, DTS, TrueHD, E-AC-3, HEVC, Dolby Vision) and some desktop apps ask the server to
+convert. coax answers their decision with a conversion (decision_for) and then serves
+/video/:/transcode/universal/start.m3u8 (HLS) or start.mpd (DASH) itself: one ffmpeg per session writes segments
+into <data>/cache/plex-transcode/<session>/, and the app reads them under .../session/<session>/...
+
+- Direct stream first: the video is copied when the app takes its codec (H.264 always, HEVC when the app says so)
+  and fits the asked resolution and bitrate; the audio is copied when it is AAC (or AC-3 the app takes), else it
+  becomes AAC stereo. Only a picture that cannot be copied is converted to H.264, on the GPU when coax has one (the
+  live engines' detection: VAAPI on /dev/dri/renderD128, then NVENC, else libx264 veryfast on the CPU). HDR and
+  Dolby Vision are tone mapped to SDR when converted; when a tone mapping (or the GPU) fails at the start, the next
+  try goes without it, and a CPU conversion is the last try, so a title never fails for a filter.
+- ffmpeg reads coax's own /vod/ address of the part, so the play takes ONE counted provider line through vodproxy
+  like any other; it names the Plex app's address (vodproxy.VIEWER_HEADER, honored from 127.0.0.1 only), so a
+  viewer's own takeover of their line keeps working.
+- Never more than one ffmpeg per session: a new start for the session (a seek is a new start at `offset`) kills the
+  old one and waits for it to be gone before the new one opens. Stop ends it; ping keeps it; a session nobody asked
+  anything of for IDLE seconds is killed.
+"""
+
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+log = logging.getLogger("coax.plex")
+
+IDLE = 60.0                 # a session nobody asked a segment (or a ping) of this long is killed
+READY_WAIT = 30.0           # a playlist or segment request waits this long for ffmpeg to write it
+FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first output, is retried the next way
+SEGMENT = 4                 # seconds per segment
+HW_CACHE = "/tmp/hlsloop-hw.txt"   # the live engines' GPU detection, shared
+RENDER_NODE = "/dev/dri/renderD128"
+BROWSERS = ("chrome", "firefox", "safari", "edge", "opera", "microsoft edge", "chromium")
+BROWSER_PLAY = {"containers": {"mp4", "m4v", "mov", "webm"}, "video": {"h264", "vp8", "vp9", "av1"},
+                "audio": {"aac", "mp3", "opus", "vorbis", "flac"}}
+HDR_TRC = ("smpte2084", "arib-std-b67")
+QUALITY_BITRATES = (64, 96, 208, 320, 720, 1500, 2000, 3000, 4000, 8000, 10000, 12000, 20000)
+_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+# ---------------------------------------------------------------- what the app can take
+
+def _words(text):
+    return {w.strip().lower() for w in re.split(r"[,\s]+", text or "") if w.strip()}
+
+
+def profile_codecs(extra, kind):
+    """Codecs an app's X-Plex-Client-Profile-Extra names for `kind` ("videoCodec" or "audioCodec") in its
+    transcode targets and direct play profiles (append-transcode-target-codec, add-transcode-target, ...)."""
+    found = set()
+    for match in re.finditer(r"%s=([A-Za-z0-9_,.-]+)" % kind, extra or ""):
+        found |= _words(match.group(1))
+    return found
+
+
+def is_browser(fields):
+    product = (fields.get("X-Plex-Product") or "").lower()
+    platform = (fields.get("X-Plex-Platform") or "").lower()
+    return product == "plex web" or platform in BROWSERS
+
+
+def client_fields(query, headers):
+    """The X-Plex-* fields an app sends, from the query or the headers (apps use either)."""
+    out = {}
+    for name in ("X-Plex-Product", "X-Plex-Platform", "X-Plex-Client-Profile-Extra", "X-Plex-Device-Name",
+                 "X-Plex-Client-Identifier"):
+        value = query.get(name) or (headers.get(name) if headers is not None else None)
+        if value:
+            out[name] = value
+    return out
+
+
+def can_direct_play(query, fields, media):
+    """False when the request says the app cannot play the file as it is: directPlay=0, or a browser that does not
+    take the container or a codec."""
+    if str(query.get("directPlay", "1")) == "0":
+        return False
+    if not is_browser(fields):
+        return True
+    extra = fields.get("X-Plex-Client-Profile-Extra") or ""
+    containers = BROWSER_PLAY["containers"]
+    video = BROWSER_PLAY["video"] | {c for c in profile_codecs(extra, "videoCodec") if c == "hevc" and
+                                     "add-direct-play-profile" in extra}
+    audio = BROWSER_PLAY["audio"]
+    container = (media.get("container") or "").lower()
+    if container and container not in containers:
+        return False
+    if (media.get("videoCodec") or "").lower() not in video | {""}:
+        return False
+    if (media.get("audioCodec") or "").lower() not in audio | {""}:
+        return False
+    return True
+
+
+def _height_of(resolution):
+    match = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", resolution or "")
+    return int(match.group(2)) if match else None
+
+
+def _video_stream(streams):
+    return next((s for s in streams or [] if s.get("streamType") == 1), None)
+
+
+def _audio_stream(streams, wanted=None):
+    audio = [s for s in streams or [] if s.get("streamType") == 2]
+    if wanted:
+        for stream in audio:
+            if str(stream.get("id")) == str(wanted):
+                return stream
+    return next((s for s in audio if s.get("selected")), None) or (audio[0] if audio else None)
+
+
+def plan(facts, query, fields):
+    """What to do with a part: {"video": "copy"|"transcode", "audio": "copy"|"aac"|None, "height", "bitrate"
+    (kbps), "tonemap", "video_index", "audio_index", "source_video", "source_audio", "hdr"}."""
+    facts = facts or {}
+    streams = facts.get("streams") or []
+    video = _video_stream(streams) or {}
+    audio = _audio_stream(streams, query.get("audioStreamID"))
+    extra = fields.get("X-Plex-Client-Profile-Extra") or ""
+    takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
+    takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())
+    codec = (video.get("codec") or facts.get("videoCodec") or "").lower()
+    source_height = video.get("height") or facts.get("height")
+    asked_height = _height_of(query.get("videoResolution"))
+    max_rate = _int(query.get("maxVideoBitrate"))
+    if max_rate is None and query.get("videoQuality") not in (None, "", "100"):
+        quality = _int(query.get("videoQuality"))
+        if quality is not None and 0 <= quality < len(QUALITY_BITRATES):
+            max_rate = QUALITY_BITRATES[quality]
+    source_rate = facts.get("bitrate")
+    hdr = bool(video.get("DOVIPresent")) or (video.get("colorTrc") or "") in HDR_TRC
+    ten_bit = "10" in (video.get("pixelFormat") or "") or (video.get("bitDepth") or 8) > 8
+    copy_video = (str(query.get("directStream", "1")) != "0" and codec in takes_video
+                  and not (codec == "h264" and ten_bit)
+                  and not (asked_height and source_height and asked_height < source_height)
+                  and not (max_rate and source_rate and max_rate < source_rate))
+    height = source_height or 1080
+    if asked_height:
+        height = min(height, asked_height)
+    height = max(int(height) // 2 * 2, 144)
+    bitrate = max_rate or {2160: 20000, 1080: 8000, 720: 4000, 576: 2000, 480: 1500}.get(
+        next((h for h in (2160, 1080, 720, 576, 480) if height >= h), 480), 1500)
+    audio_codec = (audio or {}).get("codec") or ""
+    if audio is None:
+        audio_mode = None
+    elif str(query.get("directStreamAudio", "1")) != "0" and audio_codec in takes_audio:
+        audio_mode = "copy"
+    else:
+        audio_mode = "aac"
+    width = video.get("width") or facts.get("width") or 0
+    # Re-encoding 4K, HDR or Dolby Vision video is the heavy kind of conversion (Settings decides if coax may).
+    heavy = not copy_video and (hdr or (source_height or 0) >= 1600 or width >= 3000)
+    return {"video": "copy" if copy_video else "transcode", "audio": audio_mode, "height": height, "heavy": heavy,
+            "bitrate": int(bitrate), "tonemap": hdr and not copy_video, "hdr": hdr,
+            "video_index": video.get("index"), "audio_index": (audio or {}).get("index"),
+            "audio_id": (audio or {}).get("id"), "source_video": codec, "source_audio": audio_codec,
+            "fps": video.get("frameRate") or 24.0}
+
+
+def session_id(text):
+    """A session id as it is used in addresses and folder names."""
+    return _SAFE.sub("_", text or "")[:80]
+
+
+def _int(value, default=None):
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------- the GPU and the ffmpeg command
+
+def detect_hw(ff):
+    """"vaapi", "nvenc" or "cpu": the live engines' answer when they have one (cached an hour), else the same test."""
+    try:
+        if time.time() - os.path.getmtime(HW_CACHE) < 3600:
+            with open(HW_CACHE) as handle:
+                value = handle.read().strip()
+            if value in ("vaapi", "nvenc", "cpu"):
+                return value
+    except OSError:
+        pass
+    test = ["-f", "lavfi", "-i", "color=s=320x240:d=0.3", "-frames:v", "5", "-f", "null", "-"]
+    value = "cpu"
+    try:
+        if os.path.exists(RENDER_NODE) and subprocess.run(
+                [ff, "-hide_banner", "-loglevel", "error", "-vaapi_device", RENDER_NODE] + test[:4]
+                + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"] + test[4:],
+                capture_output=True, timeout=15).returncode == 0:
+            value = "vaapi"
+        elif subprocess.run([ff, "-hide_banner", "-loglevel", "error"] + test[:4] + ["-c:v", "h264_nvenc"] + test[4:],
+                            capture_output=True, timeout=15).returncode == 0:
+            value = "nvenc"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        with open(HW_CACHE, "w") as handle:
+            handle.write(value)
+    except OSError:
+        pass
+    return value
+
+
+def attempts(the_plan, hw):
+    """The ways to try, best first: [(hw, tonemap)]. A copy needs no encoder at all."""
+    if the_plan["video"] == "copy":
+        return [("copy", False)]
+    out = []
+    for way in ([hw] if hw in ("vaapi", "nvenc") else []) + ["cpu"]:
+        if the_plan["tonemap"]:
+            out.append((way, True))
+        out.append((way, False))
+    return out
+
+
+def video_args(the_plan, way, tonemap):
+    """(input options, output options) for the picture."""
+    if way == "copy":
+        return [], ["-c:v", "copy"]
+    height, rate = the_plan["height"], the_plan["bitrate"]
+    gop = str(max(int(round(SEGMENT * float(the_plan.get("fps") or 24))), 1))
+    rc = ["-b:v", "%dk" % rate, "-maxrate", "%dk" % rate, "-bufsize", "%dk" % (2 * rate), "-g", gop,
+          "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEGMENT]
+    if way == "vaapi":
+        chain = ("tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709," if tonemap else "") + \
+            "scale_vaapi=w=-2:h=%d:format=nv12" % height
+        return (["-hwaccel", "vaapi", "-hwaccel_device", RENDER_NODE, "-hwaccel_output_format", "vaapi"],
+                ["-vf", chain, "-c:v", "h264_vaapi", "-bf", "0"] + rc)
+    if way == "nvenc":
+        chain = "scale_cuda=w=-2:h=%d" % height + \
+            (",tonemap_cuda=tonemap=bt2390:t=bt709:m=bt709:p=bt709:format=nv12" if tonemap else ":format=nv12")
+        return (["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+                ["-vf", chain, "-c:v", "h264_nvenc", "-preset", "p4", "-bf", "0"] + rc)
+    chain = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+             "zscale=t=bt709:m=bt709:r=tv," if tonemap else "") + "scale=-2:%d,format=yuv420p" % height
+    return [], ["-vf", chain, "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high"] + rc
+
+
+def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tonemap):
+    """The ffmpeg command for one try. HLS writes index.m3u8 and NNNNN.ts; DASH writes manifest.mpd,
+    init-<n>.m4s and chunk-<n>-NNNNN.m4s."""
+    pre, vout = video_args(the_plan, way, tonemap)
+    cmd = [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
+    if the_plan["audio"] == "aac":
+        cmd += ["-drc_scale:a", "0"]   # Dolby at its own levels, as the live engines decode it
+    cmd += ["-headers", "X-Coax-Viewer: %s\r\n" % viewer, "-reconnect", "1", "-reconnect_on_network_error", "1",
+            "-reconnect_delay_max", "5"]
+    if offset and offset > 0:
+        cmd += ["-ss", "%.3f" % offset]
+    cmd += ["-i", url]
+    vmap = "0:%d" % the_plan["video_index"] if the_plan.get("video_index") is not None else "0:v:0"
+    cmd += ["-map", vmap]
+    if the_plan["audio"] is not None:
+        amap = "0:%d" % the_plan["audio_index"] if the_plan.get("audio_index") is not None else "0:a:0"
+        cmd += ["-map", amap]
+    cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"] + vout
+    if the_plan["audio"] == "copy":
+        cmd += ["-c:a", "copy"]
+    elif the_plan["audio"] == "aac":
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000"]
+    if protocol == "dash":
+        sets = "id=0,streams=v" + (" id=1,streams=a" if the_plan["audio"] is not None else "")
+        cmd += ["-f", "dash", "-seg_duration", str(SEGMENT), "-use_template", "1", "-use_timeline", "1",
+                "-window_size", "0", "-adaptation_sets", sets,
+                "-init_seg_name", "init-$RepresentationID$.m4s",
+                "-media_seg_name", "chunk-$RepresentationID$-$Number%05d$.m4s",
+                os.path.join(outdir, "manifest.mpd")]
+    else:
+        cmd += ["-f", "hls", "-hls_time", str(SEGMENT), "-hls_list_size", "0", "-hls_playlist_type", "event",
+                "-hls_flags", "temp_file+independent_segments", "-start_number", "0",
+                "-hls_segment_filename", os.path.join(outdir, "%05d.ts"), os.path.join(outdir, "index.m3u8")]
+    return cmd
+
+
+def describe(the_plan, way):
+    """The log's words for a conversion: "copy video, AAC audio", "GPU H.264 720p", "CPU H.264 1080p"."""
+    if the_plan["video"] == "copy":
+        video = "copy video"
+    else:
+        video = "%s H.264 %dp" % ("CPU" if way == "cpu" else "GPU", the_plan["height"])
+        if the_plan["tonemap"]:
+            video += " SDR"
+    audio = {"copy": "copy audio", "aac": "AAC audio", None: "no audio"}[the_plan["audio"]]
+    return "%s, %s" % (video, audio)
+
+
+# ---------------------------------------------------------------- sessions
+
+class Session:
+    def __init__(self, sid, outdir, protocol, title, client, viewer, kind, plan_, duration):
+        self.id = sid
+        self.dir = outdir
+        self.protocol = protocol
+        self.title = title
+        self.client = client
+        self.viewer = viewer
+        self.kind = kind           # "movie" or "episode", for the grant check of a segment request
+        self.plan = plan_
+        self.duration = duration   # ms, or None
+        self.proc = None
+        self.way = None
+        self.started = time.time()
+        self.last = time.monotonic()
+        self.ended = False
+        self.cond = threading.Condition()
+
+    def touch(self):
+        self.last = time.monotonic()
+
+    def done(self):
+        return self.proc is None or self.proc.poll() is not None
+
+
+def _kill(proc, wait=5.0):
+    """Stop an ffmpeg and wait until it is gone (its /vod/ connection with it)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError:
+        pass
+
+
+class Transcoder:
+    """Every conversion session. ffmpeg, hw and popen are for tests."""
+
+    def __init__(self, root, ffmpeg=None, hw=None, popen=subprocess.Popen, idle=IDLE, clock=time.monotonic):
+        self.root = root
+        self.ffmpeg = ffmpeg or shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
+        self._hw = hw
+        self.popen = popen
+        self.idle = idle
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._sessions = {}
+        self._janitor = None
+        self._stopping = threading.Event()
+
+    def hw(self):
+        if self._hw is None:
+            self._hw = detect_hw(self.ffmpeg)
+        return self._hw
+
+    def count(self):
+        with self._lock:
+            return sum(1 for s in self._sessions.values() if not s.ended)
+
+    def get(self, sid):
+        with self._lock:
+            session = self._sessions.get(sid)
+        return session if session is not None and not session.ended else None
+
+    def _ensure_janitor(self):
+        if self._janitor is None:
+            self._janitor = threading.Thread(target=self._sweep, name="plex-transcode", daemon=True)
+            self._janitor.start()
+
+    def _sweep(self):
+        while not self._stopping.wait(1.0):
+            self.sweep()
+
+    def sweep(self):
+        now = self.clock()
+        with self._lock:
+            idle = [s for s in self._sessions.values() if not s.ended and now - s.last > self.idle]
+        for session in idle:
+            log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
+            self.stop(session.id, quiet=True)
+
+    def start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration=None):
+        """Start (or restart, for a seek) a session's ffmpeg. The old one is gone before the new one opens."""
+        sid = safe = session_id(sid) or "session"
+        old = None
+        with self._lock:
+            self._ensure_janitor()
+            old = self._sessions.pop(sid, None)
+        if old is not None:
+            self._end(old)
+        outdir = os.path.join(self.root, safe)
+        shutil.rmtree(outdir, ignore_errors=True)
+        os.makedirs(outdir, exist_ok=True)
+        session = Session(sid, outdir, protocol, title, client, viewer, kind, the_plan, duration)
+        with self._lock:
+            self._sessions[sid] = session
+        ways = attempts(the_plan, self.hw())
+        self._launch(session, url, offset, ways)
+        if old is None:
+            log.info("Plex: converting %s for %s (%s)", title, client, describe(the_plan, session.way))
+        return session
+
+    def _launch(self, session, url, offset, ways):
+        way, tonemap = ways[0]
+        cmd = build_command(self.ffmpeg, url, session.viewer, session.dir, session.plan, session.protocol, offset,
+                            way, tonemap)
+        with session.cond:
+            if session.ended:
+                return
+            session.way = way
+            session.proc = self.popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE, start_new_session=True)
+            proc = session.proc
+        threading.Thread(target=self._watch, args=(session, proc, url, offset, ways), name="plex-ffmpeg",
+                         daemon=True).start()
+
+    def _watch(self, session, proc, url, offset, ways):
+        started = time.monotonic()
+        try:
+            _out, err = proc.communicate()
+        except (OSError, ValueError):
+            err = b""
+        with session.cond:
+            session.cond.notify_all()
+        if session.ended or session.proc is not proc:
+            return
+        if proc.returncode not in (0, None):
+            lines = (err or b"").decode("utf-8", "replace").strip().splitlines()
+            reason = lines[-1] if lines else "exit %s" % proc.returncode
+            if len(ways) > 1 and time.monotonic() - started < FALLBACK_WINDOW and not self._wrote(session):
+                log.warning("Plex: converting %s did not start (%s); trying %s", session.title, reason,
+                            describe(session.plan, ways[1][0]) + ("" if ways[1][1] else " without tone mapping"
+                                                                  if session.plan["tonemap"] else ""))
+                return self._launch(session, url, offset, ways[1:])
+            log.warning("Plex: converting %s failed: %s", session.title, reason)
+
+    @staticmethod
+    def _wrote(session):
+        try:
+            return any(name.endswith((".ts", ".m4s")) for name in os.listdir(session.dir))
+        except OSError:
+            return False
+
+    def _end(self, session):
+        with session.cond:
+            session.ended = True
+            proc = session.proc
+            session.cond.notify_all()
+        _kill(proc)
+        shutil.rmtree(session.dir, ignore_errors=True)
+
+    def stop(self, sid, quiet=False):
+        with self._lock:
+            session = self._sessions.pop(sid, None)
+        if session is None:
+            return False
+        self._end(session)
+        if not quiet:
+            log.info("Plex: %s stopped watching %s", session.client, session.title)
+        return True
+
+    def stop_all(self):
+        self._stopping.set()
+        with self._lock:
+            sessions, self._sessions = list(self._sessions.values()), {}
+        for session in sessions:
+            self._end(session)
+
+    # -- files
+    def wait_for(self, session, name, ready, timeout=READY_WAIT):
+        """The path of a session file once ready(path) holds, or None after `timeout` (or once ffmpeg is gone and
+        the file never came)."""
+        path = os.path.join(session.dir, name)
+        deadline = time.monotonic() + timeout
+        gone_since = None
+        while not session.ended:
+            if os.path.isfile(path) and ready(path):
+                return path
+            now = time.monotonic()
+            if session.done():
+                gone_since = gone_since or now
+                if now - gone_since > 1.0:   # a fallback try had its moment to take over: it never comes
+                    return None
+            else:
+                gone_since = None
+            if now > deadline:
+                return None
+            with session.cond:
+                session.cond.wait(0.1)
+        return None
+
+    def segment_ready(self, session, name):
+        """A segment is whole once the playlist lists it (HLS), once a later one of its stream exists (DASH), or
+        once ffmpeg is done."""
+        def ready(path):
+            if session.done():
+                return True
+            if session.protocol != "dash":
+                try:
+                    with open(os.path.join(session.dir, "index.m3u8")) as handle:
+                        return name in handle.read().split()
+                except OSError:
+                    return False
+            if name.startswith("init-"):
+                return os.path.isfile(os.path.join(session.dir, "manifest.mpd"))
+            match = re.match(r"^chunk-(\d+)-(\d+)\.m4s$", name)
+            if not match:
+                return False
+            later = "chunk-%s-%05d.m4s" % (match.group(1), int(match.group(2)) + 1)
+            return os.path.isfile(os.path.join(session.dir, later))
+        return ready
+
+
+def master_playlist(session):
+    """start.m3u8: one variant, pointing at ffmpeg's playlist under the session's address."""
+    the_plan = session.plan
+    bandwidth = the_plan["bitrate"] * 1000 + (192000 if the_plan["audio"] else 0)
+    codecs = "avc1.640028" if the_plan["video"] == "transcode" or the_plan["source_video"] == "h264" else "hvc1"
+    if the_plan["audio"]:
+        codecs += ",mp4a.40.2" if the_plan["audio"] == "aac" or the_plan["source_audio"] == "aac" else ",ac-3"
+    return ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"%s\"\nsession/%s/base/index.m3u8\n"
+            % (bandwidth, codecs, session.id)).encode("utf-8")
+
+
+def dash_manifest(session, text):
+    """ffmpeg's manifest with every segment address under the session's (start.mpd's neighbors)."""
+    prefix = "session/%s/base/" % session.id
+    return re.sub(r'\b(initialization|media)="(?!session/)', lambda m: '%s="%s' % (m.group(1), prefix), text)

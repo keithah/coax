@@ -1626,6 +1626,21 @@ show libraries or both. Plex apps play the provider's file as it is (Direct Play
 every other on demand play, through the VPN if you use one, and it counts against your provider's lines (live TV
 and recordings come first). Where you stopped and what you watched are kept by coax.
 
+**Converting for apps that cannot play a file as is.** Some Plex apps cannot play every file directly: Plex in a
+web browser does not take MKV, DTS, TrueHD, E-AC-3, HEVC or Dolby Vision, and a desktop app may ask for a
+conversion too. coax converts for them itself, as a Plex Media Server would: it keeps the picture as it is when the
+app can take it (H.264, or HEVC when the app says so) and only turns the sound into AAC stereo; the picture is
+converted to H.264 only when it has to be (a codec the app cannot play, or a lower quality picked in the app), on
+the graphics card when coax has one (the same Intel/AMD or NVIDIA detection as live TV transcoding), else on the
+CPU. HDR and Dolby Vision become SDR when the picture is converted. A conversion still reads the title once,
+through coax, on one provider line like any other play; a seek restarts it at the new point, and one that nobody
+watches for a minute is stopped. Apps that play the file directly (Apple TV and most TV apps) are not affected.
+
+Direct play always comes first, then a conversion of the sound only, and only then of the picture. Converting the
+picture of a 4K, HDR or Dolby Vision title is heavy work for the server, so it is off until you switch on
+*Convert 4K, HDR and Dolby Vision video* on the Plex card in Settings. While it is off, an app that cannot play such
+a title as it is says so instead of converting it.
+
 **Setting it up**
 
 1. **Start `coax-plex`.** In the `.env`, set `PLEX=1` and run `docker compose up -d` (with
@@ -1736,6 +1751,10 @@ Jellyfin to scan its libraries, at most once every five minutes.
 With the VPN compose, coax reaches Jellyfin on your LAN through `LAN_SUBNETS`, like Channels DVR. Jellyfin and its
 apps play the files from coax's Base URL, so that address must work from wherever Jellyfin and its apps run.
 
+Jellyfin decides how each title plays: directly when the app can, otherwise it converts the title itself, on its
+own hardware. Whether and how it converts (hardware acceleration, who may transcode) is set in Jellyfin's
+dashboard, not in coax.
+
 ### Uninstalling (Jellyfin)
 
 1. In coax *Settings*, under **Jellyfin**, switch it off and save. Switched off is a pause: the files and
@@ -1776,6 +1795,9 @@ Emby's own apps on phones and game consoles need Emby Premiere for full playback
 
 With the VPN compose, coax reaches Emby on your LAN through `LAN_SUBNETS`, like Channels DVR. Emby and its apps
 play the files from coax's Base URL, so that address must work from wherever Emby and its apps run.
+
+Emby decides how each title plays: directly when the app can, otherwise it converts the title itself, on its own
+hardware. Whether and how it converts is set in Emby's dashboard, not in coax.
 
 ### Uninstalling (Emby)
 

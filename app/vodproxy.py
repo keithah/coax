@@ -25,6 +25,7 @@ each get their own play and line. A viewer who starts another title takes the li
 no request open) when the provider has no free line, so backing out of one movie into another never waits.
 """
 
+import ipaddress
 import logging
 import re
 import socket
@@ -44,6 +45,7 @@ DEBOUNCE = 0.35              # ...and wait this long, so only the newest one con
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
 OWN_READS = "127.0.0.1"   # coax's own reads of a title (the Plex server probes it through /vod/ on this address)
+VIEWER_HEADER = "X-Coax-Viewer"   # coax's own converter names the Plex app it reads for (from OWN_READS only)
 STOP_WAIT = 2.5              # a tune taking the line waits at most this long for the movie's connection to go
 CLOSE_WAIT = 20.0            # longest wait for an older connection of the play to open or close (slow panels: 5 s)
 TIMEOUT = (5, 30)
@@ -72,6 +74,20 @@ def parse_range(value):
     if start is not None and end is not None and end < start:
         return None
     return start, end
+
+
+def viewer_of(handler):
+    """The viewer a request plays for: its client address, or, for coax's own reads from this machine (the Plex
+    server's converter), the Plex app's address in VIEWER_HEADER, so that viewer's takeover of their own line still
+    works. The header is honored only from 127.0.0.1; anyone else's is ignored."""
+    address = handler.client_address[0]
+    named = (handler.headers.get(VIEWER_HEADER) or "").strip()
+    if address == OWN_READS and named:
+        try:
+            return str(ipaddress.ip_address(named))
+        except ValueError:
+            pass
+    return address
 
 
 def _hard_close(resp):
@@ -332,7 +348,7 @@ class Plays:
         if provider.get("enabled", True) is False:
             return handler.send_error(503, "provider is switched off")
         item = ("episode" if kind == "e" else "movie", str(item_id), (ext or "mp4").lower())
-        play = self._play_for(handler.client_address[0], provider, item)
+        play = self._play_for(viewer_of(handler), provider, item)
         if play is None:
             return handler.send_error(503, "no free provider line")
         head = handler.command == "HEAD"

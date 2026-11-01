@@ -1093,13 +1093,13 @@ class OnDemandApiTests(ApiTestCase):
     def test_plex_settings_are_kept_by_a_settings_save(self):
         cfg = self.store.get()
         self.assertEqual(cfg["plex"], {"enabled": False, "port": 32499, "identity_dir": "/plex-identity",
-                                       "identity_url": ""})
+                                       "identity_url": "", "convert_heavy": False})
         status, body, _ = self.request("PUT", "/api/config", {"plex": {"identity_url": "http://10.0.0.9:33400/"}})
         self.assertEqual(status, 200, body)
         status, body, _ = self.request("PUT", "/api/config", {"plex": {"enabled": True}})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.store.get()["plex"], {"enabled": True, "port": 32499, "identity_dir": "/plex-identity",
-                                                    "identity_url": "http://10.0.0.9:33400"})
+                                                    "identity_url": "http://10.0.0.9:33400", "convert_heavy": False})
         status, body, _ = self.request("PUT", "/api/config", {"timezone": ""})   # a save without plex keeps it
         self.assertTrue(self.store.get()["plex"]["enabled"])
         self.assertEqual(self.request("PUT", "/api/config", {"plex": {"identity_url": ""}})[0], 400)   # required when on

@@ -9,8 +9,10 @@ sharing and settings stay a real Plex Media Server's business.
   every movie library, the TV one every TV library (the library tells each section's kind). A title outside the
   client's grant answers 404, a sidecar that cannot answer 503.
 - XML or JSON by the Accept header, as the apps ask (PMS answers XML unless JSON is preferred).
-- Decisions are always Direct Play: coax never transcodes a movie. The part's media facts are read once (ffprobe,
-  playback.py) so the app knows what it is about to play.
+- Decisions are Direct Play when the app can play the file as it is. The part's media facts are read once
+  (ffprobe, playback.py) so the app knows what it is about to play. An app that cannot (directPlay=0, or a browser
+  without the container or a codec) gets a conversion decision and plays through coax's own universal transcoder
+  (transcode.py: start.m3u8/start.mpd, session segments, ping, stop).
 - The bytes come through coax's own VOD proxy (vodproxy.Plays): one provider connection per play, the line counted
   like a tune, ranges answered from memory where it can.
 - The listener starts only once the sidecar is claimed and its certificate opens; until then the status says why
@@ -47,7 +49,10 @@ from app.plexserver import connect as connectmod
 from app.plexserver import metadata as metamod
 from app.plexserver import playback
 from app.plexserver import tls as tlsmod
+from app.plexserver import transcode as transcodemod
 
+HEAVY_OFF = ("This title is 4K, HDR or Dolby Vision and this app cannot play it as it is. Converting such video "
+             "is off in coax Settings, Plex.")
 log = logging.getLogger("coax.plex")
 
 DEFAULT_PORT = 32499
@@ -199,6 +204,21 @@ def _int(value, default=None):
         return default
 
 
+def _num(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
 # ---------------------------------------------------------------- request handler
 
 class PlexHandler(BaseHTTPRequestHandler):
@@ -237,6 +257,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/photo/:/transcode", "h_photo_transcode", True),
         (("GET",), r"/photo/coax/([A-Za-z]+)/([0-9A-Za-z_:-]+)", "h_photo", True),
         (("GET",), r"/video/:/transcode/universal/decision", "h_decision", True),
+        (("GET",), r"/video/:/transcode/universal/start\.(m3u8|mpd)", "h_transcode_start", True),
+        (("GET",), r"/video/:/transcode/universal/session/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.$-]+)",
+         "h_transcode_file", False),   # checked in the handler: the token, or the address that started it
+        (("GET",), r"/video/:/transcode/universal/ping", "h_transcode_ping", True),
+        (("GET",), r"/video/:/transcode/universal/stop", "h_transcode_stop", True),
         (("POST",), r"/playQueues", "h_queue_create", True),
         (("GET", "PUT"), r"/playQueues/(\d+)(?:/.*)?", "h_queue", True),
         (("DELETE",), r"/playQueues/(\d+)(?:/.*)?", "h_ack", True),
@@ -469,8 +494,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(
             size=2, allowCameraUpload=False, allowChannelAccess=False, allowSharing=True, allowSync=False,
             claimed=identity.claimed, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
-            myPlex=True, myPlexSigninState="ok", platform="Linux", platformVersion="", transcoderActiveVideoSessions=0,
-            transcoderAudio=False, transcoderVideo=False, updatedAt=int(time.time()), version=self.service.version(),
+            myPlex=True, myPlexSigninState="ok", platform="Linux", platformVersion="",
+            transcoderActiveVideoSessions=self.service.transcoder.count(), transcoderAudio=True, transcoderVideo=True,
+            transcoderVideoBitrates=",".join(str(b) for b in transcodemod.QUALITY_BITRATES),
+            transcoderVideoQualities=",".join(str(i) for i in range(len(transcodemod.QUALITY_BITRATES))),
+            transcoderVideoResolutions="128,128,160,240,320,480,768,720,720,1080,1080,1080,1080", updatedAt=int(time.time()), version=self.service.version(),
             Directory=[{"count": 1, "key": "hubs", "title": "hubs"}, {"count": 1, "key": "library", "title": "library"}]))
 
     def h_prefs(self):
@@ -690,6 +718,18 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not items:
             raise Refused(404, "Not Found")
         item = copy.deepcopy(items[0])
+        fields = transcodemod.client_fields(self.query, self.headers)
+        media0 = dict(((item.get("Media") or [{}])[0]))
+        media0.setdefault("container", (part.get("container") or ""))
+        if not transcodemod.can_direct_play(self.query, fields, media0):
+            facts = self.service.facts.get(part.get("id")) or {}
+            the_plan = transcodemod.plan(facts, self.query, fields)
+            if self._heavy_refused(the_plan):
+                return self._answer(container(
+                    size=0, generalDecisionCode=2000, generalDecisionText=HEAVY_OFF, directPlayDecisionCode=3000,
+                    directPlayDecisionText="This app cannot play the file as it is.", transcodeDecisionCode=4005,
+                    transcodeDecisionText=HEAVY_OFF))
+            return self._answer(self._conversion(item, the_plan))
         audio = self.query.get("audioStreamID")
         for index, media in enumerate(item.get("Media") or []):
             if index:
@@ -715,6 +755,161 @@ class PlexHandler(BaseHTTPRequestHandler):
             generalDecisionText="Direct play OK.", directPlayDecisionCode=1000,
             directPlayDecisionText="Direct play OK.", mdeDecisionCode=1000, mdeDecisionText="Direct play OK.",
             Metadata=[item]))
+
+    def _heavy_refused(self, the_plan):
+        """A full conversion of 4K, HDR or Dolby Vision video while Settings does not allow it."""
+        return bool(the_plan.get("heavy")) and not self.service.settings().get("convert_heavy")
+
+    def _protocol(self):
+        return "dash" if (self.query.get("protocol") or "").lower() == "dash" else "hls"
+
+    def _session_id(self):
+        return transcodemod.session_id(self.query.get("session") or self.query.get("X-Plex-Session-Identifier") or "")
+
+    def _conversion(self, item, the_plan):
+        """The decision for an app that cannot play the file as it is: convert (1001), stream by stream."""
+        protocol = self._protocol()
+        copy_all = the_plan["video"] == "copy" and the_plan["audio"] in ("copy", None)
+        decision = "copy" if copy_all else "transcode"
+        video_codec = the_plan["source_video"] if the_plan["video"] == "copy" else "h264"
+        audio_codec = the_plan["source_audio"] if the_plan["audio"] == "copy" else "aac"
+        session = self._session_id()
+        media = (item.get("Media") or [{}])[0]
+        media = dict(media, selected=True, protocol=protocol, container="mp4" if protocol == "dash" else "mpegts",
+                     videoCodec=video_codec, audioCodec=audio_codec if the_plan["audio"] else None)
+        if the_plan["audio"] == "aac":
+            media["audioChannels"] = 2
+        if the_plan["video"] == "transcode":
+            media.update(height=the_plan["height"], videoResolution=str(the_plan["height"]),
+                         bitrate=the_plan["bitrate"])
+            media.pop("width", None)
+        parts = []
+        for part_index, entry in enumerate(media.get("Part") or []):
+            if part_index:
+                continue
+            entry = dict(entry, decision=decision, selected=True, protocol=protocol)
+            streams = []
+            for stream in entry.get("Stream") or []:
+                stream = dict(stream)
+                kind = stream.get("streamType")
+                if kind == 1:
+                    if str(stream.get("index")) != str(the_plan.get("video_index")) and \
+                            the_plan.get("video_index") is not None:
+                        continue
+                    stream.update(decision=the_plan["video"], location="segments-video")
+                    if the_plan["video"] == "transcode":
+                        stream.update(codec="h264", height=the_plan["height"], bitrate=the_plan["bitrate"])
+                elif kind == 2:
+                    if str(stream.get("id")) != str(the_plan.get("audio_id")):
+                        continue
+                    stream.update(decision="copy" if the_plan["audio"] == "copy" else "transcode",
+                                  location="segments-audio", selected=True)
+                    if the_plan["audio"] == "aac":
+                        stream.update(codec="aac", channels=2, bitrate=192)
+                else:
+                    continue   # subtitles are not converted
+                streams.append(stream)
+            entry["Stream"] = streams
+            parts.append(entry)
+        media["Part"] = parts
+        item["Media"] = [media]
+        section = _int(item.get("librarySectionID"), 0)
+        transcode_session = {
+            "key": "/transcode/sessions/" + session, "throttled": False, "complete": False, "progress": 0,
+            "speed": 0, "duration": media.get("duration"), "context": "streaming", "protocol": protocol,
+            "container": media["container"], "sourceVideoCodec": the_plan["source_video"],
+            "sourceAudioCodec": the_plan["source_audio"], "videoDecision": the_plan["video"],
+            "audioDecision": "copy" if the_plan["audio"] == "copy" else "transcode", "videoCodec": video_codec,
+            "audioCodec": audio_codec, "audioChannels": 2 if the_plan["audio"] == "aac" else None,
+            "transcodeHwRequested": the_plan["video"] == "transcode", "subtitleDecision": "ignore"}
+        text = "Direct play not available; Conversion OK."
+        return container(
+            size=1, allowSync=False, identifier="com.plexapp.plugins.library", librarySectionID=section,
+            librarySectionTitle=item.get("librarySectionTitle") or self._section_title(section),
+            mediaTagPrefix="/system/bundle/media/flags/", mediaTagVersion=1, resourceSession=session,
+            generalDecisionCode=1001, generalDecisionText=text, directPlayDecisionCode=3000,
+            directPlayDecisionText="App cannot direct play this item. Direct play is disabled.",
+            transcodeDecisionCode=1001, transcodeDecisionText=text, mdeDecisionCode=1000,
+            mdeDecisionText="Conversion OK.", TranscodeSession=transcode_session, Metadata=[item])
+
+    def _client_name(self, fields):
+        return fields.get("X-Plex-Device-Name") or fields.get("X-Plex-Product") or self.client_address[0]
+
+    def h_transcode_start(self, extension):
+        key = _key_of(self.query.get("path"))
+        item, part = self._playable(key)
+        sid = self._session_id()
+        if not sid:
+            raise Refused(400, "no session")
+        info = self.library.part(int(part.get("id")))
+        if not info:
+            raise Refused(404, "Not Found")
+        facts = self.service.facts.ensure(part.get("id"), wait=True) or {}
+        fields = transcodemod.client_fields(self.query, self.headers)
+        the_plan = transcodemod.plan(facts, self.query, fields)
+        if self._heavy_refused(the_plan):
+            raise Refused(403, HEAVY_OFF)
+        protocol = "dash" if extension == "mpd" else "hls"
+        offset = max(float(_num(self.query.get("offset")) or 0.0), 0.0)
+        title = item.get("title") or info.get("title") or "a title"
+        if item.get("grandparentTitle"):
+            title = "%s %s" % (item["grandparentTitle"], title)
+        session = self.service.transcoder.start(
+            sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
+            self._client_name(fields), item.get("type"), facts.get("duration"))
+        if protocol == "hls":
+            # the app reads index.m3u8 next; it waits there for ffmpeg's first segment
+            return self._send(200, transcodemod.master_playlist(session), "application/vnd.apple.mpegurl",
+                              (("Cache-Control", "no-cache"),))
+        path = self.service.transcoder.wait_for(session, "manifest.mpd", lambda p: os.path.getsize(p) > 0)
+        if path is None:
+            raise Refused(500, "the conversion did not start")
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            body = transcodemod.dash_manifest(session, handle.read()).encode("utf-8")
+        self._send(200, body, "application/dash+xml", (("Cache-Control", "no-cache"),))
+
+    def h_transcode_file(self, sid, _stream, name):
+        session = self.service.transcoder.get(sid)
+        if session is None:
+            raise Refused(404, "Not Found")
+        if authmod.token_of(self.headers, self.query):
+            self._authorize()
+            if not self._kind_allowed({"type": session.kind}):
+                raise Refused(404, "Not Found")
+        elif self.client_address[0] != session.viewer:
+            raise Refused(401, "Unauthorized")   # segment addresses carry no token: only the app that started it
+        session.touch()
+        transcoder = self.service.transcoder
+        if name == "index.m3u8" and session.protocol == "hls":
+            path = transcoder.wait_for(session, name, lambda p: "#EXTINF" in _read_text(p))
+            content_type = "application/vnd.apple.mpegurl"
+        elif name == "manifest.mpd" and session.protocol == "dash":
+            path = transcoder.wait_for(session, name, lambda p: os.path.getsize(p) > 0)
+            if path is not None:
+                body = transcodemod.dash_manifest(session, _read_text(path)).encode("utf-8")
+                return self._send(200, body, "application/dash+xml", (("Cache-Control", "no-cache"),))
+            content_type = "application/dash+xml"
+        elif name.endswith((".ts", ".m4s")):
+            path = transcoder.wait_for(session, name, transcoder.segment_ready(session, name))
+            content_type = "video/mp2t" if name.endswith(".ts") else "video/iso.segment"
+        else:
+            raise Refused(404, "Not Found")
+        session.touch()
+        if path is None:
+            raise Refused(404, "Not Found")
+        with open(path, "rb") as handle:
+            body = handle.read()
+        self._send(200, body, content_type, (("Cache-Control", "no-cache"),))
+
+    def h_transcode_ping(self):
+        session = self.service.transcoder.get(self._session_id())
+        if session is not None:
+            session.touch()
+        self._answer(container())
+
+    def h_transcode_stop(self):
+        self.service.transcoder.stop(self._session_id())
+        self._answer(container())
 
     def h_part(self, part_id):
         info = self.library.part(int(part_id))
@@ -925,6 +1120,7 @@ class PlexService:
                                     resolve=self._part, after=self._probe_done)
         self.views = playback.ViewState(os.path.join(cache, "plex-viewstate.json"))
         self.queues = playback.PlayQueues()
+        self.transcoder = transcodemod.Transcoder(os.path.join(cache, "plex-transcode"))
         self.data_dir = data_dir
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
@@ -990,6 +1186,10 @@ class PlexService:
         return "%s/vod/%s/%s/%s.%s" % (base, info["provider_id"], info["kind"],
                                                          info["item_id"], info.get("ext") or "mkv")
 
+    def vod_url(self, info):
+        """coax's own /vod/ address of a part, for the converter: one counted provider line, like any play."""
+        return self._probe_url(info)
+
     def _probe_done(self, info):
         if self.plays is not None and hasattr(self.plays, "stop_idle"):
             self.plays.stop_idle("127.0.0.1", info.get("provider_id"))
@@ -1035,6 +1235,7 @@ class PlexService:
         self._stopping.set()
         self._wake.set()
         self.metadata.stop()
+        self.transcoder.stop_all()
         self._close()
 
     def _details_token(self):
