@@ -77,6 +77,7 @@ TAG_PREFIX = "/system/bundle/media/flags/"
 
 # Id namespaces: the leading digit of a 15-digit id.
 NS_MOVIE, NS_SHOW, NS_SEASON, NS_EPISODE, NS_MEDIA, NS_PART, NS_VIDEO, NS_AUDIO, NS_SUB = range(1, 10)
+NS_COLLECTION = 10   # a genre collection: NS_COLLECTION * _SPAN + section id * 10**7 + genre id
 _SPAN = 10 ** 14
 
 RECHECK_SECONDS = 15        # how often a request looks for a changed config or catalog file
@@ -1259,6 +1260,8 @@ class PlexLibrary:
         # Plex's types: 1 movie, 2 show, 3 season, 4 episode, 18 collection, ... A type this library does not hold
         # lists nothing (a syncing app asks for collections, type 18, in every library: answering the movies again
         # breaks its index).
+        if type_ == 18:
+            return self.collections(section.id, start, size)
         if type_ and type_ not in ((1,) if section.kind == MOVIE else (2, 3, 4)):
             return self._container(section.id, [], title1=section.title, title2="All " + section.title,
                                    viewGroup=section.kind, totalSize=0, offset=_int(start, 0) or 0)
@@ -1380,6 +1383,75 @@ class PlexLibrary:
     def _all_genres(self, items):
         return {g for t in items for g in self._genres(t)}
 
+    # -- genre collections --
+
+    def _genre_counts(self, section):
+        """{genre: titles} of a library (with .newest, {genre: its newest title}), worked out at most every
+        RANK_EVERY seconds (details keep arriving)."""
+        snap = self._current()
+        key = (snap.generation, "genres", section.id)
+        hit = self._ranks.get(key)
+        if hit is not None and time.monotonic() - hit[0] < RANK_EVERY:
+            return hit[1]
+        counts, newest = Counter(), {}
+        for item in section.items:   # newest first: a genre's first title is its newest, the collection's picture
+            for g in self._genres(item):
+                counts[g] += 1
+                newest.setdefault(g, item)
+        counts.newest = newest
+        self._ranks[key] = (time.monotonic(), counts)
+        return counts
+
+    def _collection_entry(self, section, name, count):
+        """A genre as a Plex collection (type collection, subtype movie or show) in its library."""
+        gid = genre_id(name)
+        key = NS_COLLECTION * _SPAN + section.id * 10 ** 7 + gid
+        out = {"ratingKey": str(key), "key": "/library/collections/%d/children" % key, "guid": "collection://%d" % key,
+               "type": "collection", "title": name, "titleSort": name, "subtype": section.kind,
+               "summary": "%s %s" % (name, "movies" if section.kind == MOVIE else "TV shows"),
+               "index": gid, "childCount": count, "maxYear": None, "smart": "0", "collectionMode": "-1",
+               "collectionSort": "0", "librarySectionID": section.id, "librarySectionTitle": section.title,
+               "librarySectionKey": "/library/sections/%d" % section.id, "addedAt": int(section.items[0].added)
+               if section.items and getattr(section.items[0], "added", None) else None}
+        first = getattr(self._genre_counts(section), "newest", {}).get(name)
+        if first is not None:
+            shown = self._render(first, sid=section.id)
+            for name_ in ("thumb", "art"):
+                if shown.get(name_):
+                    out[name_] = shown[name_]
+        return {k: v for k, v in out.items() if v is not None}
+
+    def collections(self, sid, start=None, size=None):
+        """/library/sections/{sid}/collections and /all?type=18: one collection per genre, A to Z, paged."""
+        section = self._section(sid)
+        if section is None:
+            return None
+        counts = self._genre_counts(section)
+        names = sorted(counts, key=str.lower)
+        window, page = _window(names, start, size)
+        entries = [self._collection_entry(section, n, counts[n]) for n in window]
+        return self._container(section.id, entries, title1=section.title, title2="Collections",
+                               viewGroup="collection", **_page_fields(page))
+
+    def collection(self, rating_key, children=False, start=None, size=None):
+        """/library/collections/{k} and /library/metadata/{k} (the collection), or their /children (its titles,
+        newest first, paged); None for an unknown key."""
+        key = _int(rating_key, 0) - NS_COLLECTION * _SPAN
+        section = self._section(key // 10 ** 7)
+        if section is None:
+            return None
+        gid = key % 10 ** 7
+        counts = self._genre_counts(section)
+        name = next((g for g in counts if genre_id(g) == gid), None)
+        if name is None:
+            return None
+        if not children:
+            return self._container(section.id, [self._collection_entry(section, name, counts[name])])
+        doc = self.section_all(section.id, start, size, sort="addedAt:desc", filters={"genre": str(gid)})
+        if doc is not None:
+            doc["MediaContainer"].update(title1=section.title, title2=name, key=str(_int(rating_key, 0)))
+        return doc
+
     def genres(self, sid):
         """/library/sections/{sid}/genre: one Directory per genre, keyed by a stable id the /all filter takes."""
         section = self._section(sid)
@@ -1466,6 +1538,8 @@ class PlexLibrary:
     def metadata(self, rating_key, children=False, start=None, size=None):
         """/library/metadata/{k} and /library/metadata/{k}/children (paged by start and size), or None for an
         unknown key. A show's children may ask the provider for that one show's episode list; nothing else does."""
+        if _int(rating_key, 0) // _SPAN == NS_COLLECTION:
+            return self.collection(rating_key, children, start, size)
         item = self._lookup(rating_key)
         if item is None:
             return None

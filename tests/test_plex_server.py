@@ -717,6 +717,26 @@ class SectionsFacadeTest(unittest.TestCase):
         status, box = self.get("/hubs/sections/%s/top" % movies)
         self.assertEqual((status, box.get("Metadata", [])), (200, []))   # nothing rated yet: an empty list
 
+    def test_each_genre_is_a_collection_of_its_library(self):
+        movies = self.sections()["Movies"]["key"]
+        status, box = self.get("/library/sections/%s/collections" % movies)
+        self.assertEqual(status, 200)
+        self.assertTrue(box["Metadata"])
+        self.assertEqual(self.get("/library/sections/%s/all?type=18" % movies)[1]["Metadata"], box["Metadata"])
+        genres = {d["title"]: d for d in self.get("/library/sections/%s/genre" % movies)[1]["Directory"]}
+        for entry in box["Metadata"]:
+            self.assertEqual((entry["type"], entry["subtype"]), ("collection", "movie"))
+            self.assertEqual(entry["childCount"], genres[entry["title"]]["size"])
+            status, one = self.get("/library/metadata/%s" % entry["ratingKey"])
+            self.assertEqual((status, one["Metadata"][0]["title"]), (200, entry["title"]))
+            self.assertEqual(self.get("/library/collections/%s" % entry["ratingKey"])[0], 200)
+            status, kids = self.get(entry["key"])
+            self.assertEqual(status, 200)
+            self.assertEqual(len(kids["Metadata"]), entry["childCount"])
+            for title in kids["Metadata"]:
+                self.assertIn(entry["title"], [g["tag"] for g in title.get("Genre", [])])
+        self.assertEqual(self.get("/library/metadata/%d" % (10 * 10 ** 14 + 999 * 10 ** 7 + 123456))[0], 404)
+
     def test_two_libraries_and_grants_go_by_kind(self):
         everything = self.sections()
         self.assertEqual(list(everything), ["Movies", "TV Shows"])

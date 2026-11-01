@@ -409,9 +409,12 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/sections/(\d+)/(decade|contentRating|collection|location|sorts|filters)",
          "h_section_directories", True),
         (("GET",), r"/library/sections/(\d+)/categories", "h_section_categories", True),
+        (("GET",), r"/library/sections/(\d+)/collections", "h_section_collections", True),
         (("GET",), r"/hubs/sections/(\d+)/(released|top|unwatched)", "h_ranked_hub", True),
         (("GET",), r"/library/sections/(\d+)/allLeaves", "h_section_leaves", True),
         (("GET",), r"/library/sections/(\d+)/.*", "h_section_other", True),
+        (("GET",), r"/library/collections/(\d+)", "h_metadata", True),
+        (("GET",), r"/library/collections/(\d+)/children", "h_children", True),
         (("GET",), r"/library/metadata/([0-9,]+)", "h_metadata", True),
         (("GET",), r"/library/metadata/(\d+)/children", "h_children", True),
         (("GET",), r"/library/metadata/(\d+)/(?:allLeaves|grandchildren)", "h_leaves", True),
@@ -581,6 +584,8 @@ class PlexHandler(BaseHTTPRequestHandler):
             return bool(self.grant and self.grant.movies)
         if kind in ("show", "season", "episode"):
             return bool(self.grant and self.grant.tv)
+        if kind == "collection":
+            return self._kind_allowed({"type": item.get("subtype")})
         return False
 
     def _item(self, rating_key, children=False):
@@ -817,6 +822,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         lister = {"genre": self.library.genres, "year": self.library.years,
                   "firstCharacter": self.library.first_characters}[index]
         self._answer(lister(sid))
+
+    def h_section_collections(self, sid):
+        """A library's collections: one per genre."""
+        start, size = self._paging()
+        self._answer(self.library.collections(self._need_section(sid), start, size))
 
     def h_ranked_hub(self, sid, which):
         """A recommended row's own list (Recently Released, Top Rated, Top Unwatched)."""
