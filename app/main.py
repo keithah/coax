@@ -79,6 +79,10 @@ def start_plex(store, plays):
     """The Plex facade. It always runs its watcher, which listens only while Settings has Plex switched on and the
     sidecar is claimed, so switching it on (or claiming the sidecar) needs no restart."""
     try:
+        importlib.import_module("app.plexserver.control").ensure()   # the two tiny videos coax-plex needs
+    except Exception:  # noqa: BLE001 - never stops coax
+        log.exception("the Plex control videos were not made")
+    try:
         plexserver = importlib.import_module("app.plexserver.server")
         service = plexserver.PlexService(store.get, store.data_dir, plays=plays)
     except Exception:  # noqa: BLE001 - coax works without Plex

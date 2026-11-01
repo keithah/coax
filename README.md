@@ -163,6 +163,7 @@ services:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
       - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
@@ -189,7 +190,7 @@ services:
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
     volumes:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
-      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
 ```
 
@@ -454,6 +455,7 @@ services:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
       - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
@@ -482,7 +484,7 @@ services:
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
     volumes:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
-      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
 ```
 
@@ -858,7 +860,6 @@ where coax should keep its files. Leave out the `coax-plex` lines (and `PLEX=1`)
 TZ=America/New_York   # your time zone
 PLEX=1                # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 
-mkdir -p data coax-plex/config coax-plex/control-media
 docker network create coax
 
 docker run -d --name coax --network coax --restart unless-stopped \
@@ -866,6 +867,7 @@ docker run -d --name coax --network coax --restart unless-stopped \
   -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
+  -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/mackid1993/coax:latest
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
@@ -893,7 +895,6 @@ VPN_SERVICE_PROVIDER=      # for example mullvad, windscribe or custom
 WIREGUARD_PRIVATE_KEY=     # from your VPN provider
 WIREGUARD_ADDRESSES=       # from your VPN provider
 
-mkdir -p data coax-plex/config coax-plex/control-media
 docker network create coax
 
 docker run -d --name coax-gluetun --network coax --restart unless-stopped \
@@ -909,6 +910,7 @@ docker run -d --name coax --network container:coax-gluetun --restart unless-stop
   -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
+  -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/mackid1993/coax:latest
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
@@ -1594,38 +1596,24 @@ and recordings come first). Where you stopped and what you watched are kept by c
 
 **Setting it up**
 
-1. **Start `coax-plex`.** In the `.env`, set `PLEX=1`. Its files go in a `coax-plex` folder inside `HOST_DIR`,
-   next to coax's `data` folder. Make its folders first, as yourself, so you can copy into them later (Docker
-   would make missing ones owned by root). In `HOST_DIR` (the compose file's folder if `HOST_DIR` is empty):
-   `mkdir -p coax-plex/config "coax-plex/control-media/movies" "coax-plex/control-media/tv/Coax Control/Season 01"`.
-   Then run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN compose). This also publishes
-   port 32499 (`PLEX_PORT`) for coax.
-2. **Make the two control videos.** Each control library needs one tiny video so Plex keeps it. coax's image
-   has ffmpeg, so make a 5-second black clip with it and copy it into place (run these in `HOST_DIR`; on the VPN compose the
-   coax container has the same name):
-
-   ```sh
-   docker exec coax ffmpeg -v error -f lavfi -i color=c=black:s=640x360:r=30 -f lavfi -i anullsrc=r=48000:cl=stereo \
-     -t 5 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest -y /data/coax-control.mp4
-   cp data/coax-control.mp4 "coax-plex/control-media/movies/Coax Control.mp4"
-   cp data/coax-control.mp4 "coax-plex/control-media/tv/Coax Control/Season 01/Coax Control - S01E01.mp4"
-   ```
-
-   Any short MP4 works just as well, laid out the same way.
-3. **Switch it on in coax.** In coax *Settings*, under **Plex**, fill in the identity server URL
+1. **Start `coax-plex`.** In the `.env`, set `PLEX=1` and run `docker compose up -d` (with
+   `-f docker-compose.vpn.yml` for the VPN compose). Its files go in a `coax-plex` folder inside `HOST_DIR`, next
+   to coax's `data` folder; Docker and coax make everything in it, including the two tiny control videos the
+   Coax Movies and Coax TV Shows libraries need. This also publishes port 32499 (`PLEX_PORT`) for coax.
+2. **Switch it on in coax.** In coax *Settings*, under **Plex**, fill in the identity server URL
    (`http://<this-host>:33400`), keep the identity folder `/plex-identity` and the port 32499, switch on
    *Serve on demand titles to Plex* and save.
-4. **Connect to Plex.** On the same card, press **Connect to Plex**. A Plex sign-in page opens in a new tab: sign
+3. **Connect to Plex.** On the same card, press **Connect to Plex**. A Plex sign-in page opens in a new tab: sign
    in with your Plex account and allow coax. Back in coax the card says *Connected* within a few seconds (it
    waits up to five minutes for you). coax then claims `coax-plex` for your account, names it **Coax** and
    creates its two control libraries, **Coax Movies** (`/control-media/movies`) and **Coax TV Shows**
    (`/control-media/tv`). Your Plex sign-in is used for these steps only and is never stored or logged. Pressing
    it again on a server that is already claimed only checks the name and the control libraries.
-5. **Share it, if you like.** The two control libraries are the keys: an account that can see *Coax Movies* sees
+4. **Share it, if you like.** The two control libraries are the keys: an account that can see *Coax Movies* sees
    every movie library of the Coax server, and one that can see *Coax TV Shows* sees every TV show library. To
    share with your household, share these two libraries with them (or grant them to managed users in Plex
    Home), as with any Plex server.
-6. **Pick titles.** On the **On demand** page, check *Plex* next to *Add* and add titles, or switch on a group's
+5. **Pick titles.** On the **On demand** page, check *Plex* next to *Add* and add titles, or switch on a group's
    *Plex* *Add all*. Save, and they are in the Coax server in your Plex apps.
 
 The status line on the Plex card shows whether coax's Plex server is running and on which port, whether the

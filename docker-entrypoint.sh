@@ -31,6 +31,11 @@ if [ -n "$(find "$DATA" \( ! -user "$COAX_UID" -o ! -group "$COAX_GID" \) -print
     chown -R "$COAX_UID:$COAX_GID" "$DATA" || echo "coax: warning: could not chown $DATA; coax may not be able to write it" >&2
 fi
 
+# The Plex control videos folder (coax-plex's /control-media), when mounted: Docker makes it owned by root.
+if [ -d /plex-control ] && [ "$(stat -c %u /plex-control)" != "$COAX_UID" ]; then
+    chown -R "$COAX_UID:$COAX_GID" /plex-control || echo "coax: warning: could not chown /plex-control" >&2
+fi
+
 groups="$(id -G coax 2>/dev/null || true) $(id -G)"
 for node in /dev/dri/renderD* /dev/dri/card*; do
     [ -e "$node" ] && groups="$groups $(stat -c %g "$node")"
