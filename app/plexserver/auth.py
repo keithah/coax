@@ -1,0 +1,130 @@
+"""Who may see Coax's libraries: each client token is checked by the identity sidecar itself.
+
+A Plex app sends its token (X-Plex-Token header or query). coax asks the sidecar for /library/sections with that
+token, as WonkVOD does: the sidecar answers 401 to a stranger, and to a user it shared libraries with it lists only
+those. The movies control library visible (section 1, "Coax Movies") grants every movie library coax serves, the TV
+one (section 2, "Coax TV Shows") every TV library, so sharing in Plex works the usual way. Answers are cached by the token's SHA-256 (never the token): 2 minutes for a valid one, 30 seconds
+for a refused one, so a revoked share ends quickly and a request burst asks the sidecar once.
+
+Tokens are never logged.
+"""
+
+import collections
+import hashlib
+import logging
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+import requests
+
+log = logging.getLogger("coax.plex")
+
+VALID_TTL = 120.0
+INVALID_TTL = 30.0
+CACHE_LIMIT = 4096
+TIMEOUT = 3.0
+
+Grant = collections.namedtuple("Grant", "valid movies tv")
+DENIED = Grant(False, False, False)
+
+
+class Unavailable(Exception):
+    """The sidecar could not answer: the client gets 503, never a 401 that would make it sign out."""
+
+
+def token_of(headers, query):
+    return ((headers.get("X-Plex-Token") or "").strip() or (query.get("X-Plex-Token") or "").strip())
+
+
+class Authorizer:
+    def __init__(self, get_url, session=None, clock=time.monotonic):
+        self.get_url = get_url              # the sidecar's address (config plex.identity_url), read each time
+        self.clock = clock
+        self.http = session or requests.Session()
+        self.http.trust_env = False         # straight to the sidecar on the LAN, never through a proxy
+        self._lock = threading.Lock()
+        self._cache = collections.OrderedDict()   # sha256 -> (Grant, expires)
+        self._flights = {}                        # sha256 -> [Event, Grant | None, error | None]
+
+    def authorize(self, token):
+        """Grant for a token. Raises Unavailable when the sidecar cannot be asked."""
+        if not token:
+            return DENIED
+        key = hashlib.sha256(token.encode("utf-8")).digest()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None and self.clock() < hit[1]:
+                self._cache.move_to_end(key)
+                return hit[0]
+            self._cache.pop(key, None)
+            flight = self._flights.get(key)
+            leader = flight is None
+            if leader:
+                flight = self._flights[key] = [threading.Event(), None, None]
+        if not leader:   # the same token is being checked right now: wait for that answer
+            if not flight[0].wait(TIMEOUT + 1):
+                raise Unavailable("the Plex sidecar did not answer")
+            if flight[2] is not None:
+                raise flight[2]
+            return flight[1]
+        grant = error = None
+        try:
+            grant = self._ask(token)
+        except Unavailable as exc:
+            error = exc
+        with self._lock:
+            del self._flights[key]
+            flight[1], flight[2] = grant, error
+            if grant is not None:
+                self._cache[key] = (grant, self.clock() + (VALID_TTL if grant.valid else INVALID_TTL))
+                while len(self._cache) > CACHE_LIMIT:
+                    self._cache.popitem(last=False)
+        flight[0].set()
+        if error is not None:
+            raise error
+        return grant
+
+    def _ask(self, token):
+        base = (self.get_url() or "").strip().rstrip("/")
+        if not base.startswith(("http://", "https://")):
+            raise Unavailable("the Plex sidecar address is not set")
+        headers = {"Accept": "application/xml", "X-Plex-Token": token,
+                   "X-Plex-Client-Identifier": "coax-authorization", "X-Plex-Product": "coax"}
+        try:
+            resp = self.http.get(base + "/library/sections", headers=headers, timeout=TIMEOUT,
+                                 allow_redirects=False, stream=True)
+        except requests.RequestException as exc:
+            raise Unavailable("the Plex sidecar did not answer (%s)" % exc.__class__.__name__) from None
+        try:
+            if resp.status_code == 401:
+                return DENIED
+            if resp.status_code != 200:
+                raise Unavailable("the Plex sidecar answered %d" % resp.status_code)
+            body = resp.raw.read(1024 * 1024, decode_content=True)
+        except (requests.RequestException, OSError) as exc:
+            raise Unavailable("the Plex sidecar answer broke off (%s)" % exc.__class__.__name__) from None
+        finally:
+            resp.close()
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError:
+            raise Unavailable("the Plex sidecar answered something that is not a section list") from None
+        if root.tag != "MediaContainer":
+            raise Unavailable("the Plex sidecar answered something that is not a section list")
+        return grant_of(root.iter("Directory"))
+
+    def forget(self):
+        with self._lock:
+            self._cache.clear()
+
+
+def grant_of(directories):
+    """The grant a sidecar section list gives: the movies control library (section 1, or titled "Coax Movies" when
+    other libraries took the first ids) grants every movie library, the TV one every TV library."""
+    movies = tv = False
+    for d in directories:
+        key, title = (d.get("key") or "").strip(), (d.get("title") or "").strip()
+        movies = movies or key == "1" or title == "Coax Movies"
+        tv = tv or key == "2" or title == "Coax TV Shows"
+    return Grant(True, movies, tv)

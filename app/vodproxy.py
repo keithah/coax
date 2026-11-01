@@ -43,6 +43,7 @@ BURST = 1.0                  # requests closer together than this are a burst of
 DEBOUNCE = 0.35              # ...and wait this long, so only the newest one connects
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
+OWN_READS = "127.0.0.1"   # coax's own reads of a title (the Plex server probes it through /vod/ on this address)
 STOP_WAIT = 2.5              # a tune taking the line waits at most this long for the movie's connection to go
 CLOSE_WAIT = 20.0            # longest wait for an older connection of the play to open or close (slow panels: 5 s)
 TIMEOUT = (5, 30)
@@ -160,6 +161,24 @@ class Plays:
         out.sort(key=lambda x: x["started"])
         return out
 
+    def stop_idle(self, client_ip, provider_id=None, wait=2.0):
+        """Stop a viewer's plays once they have nothing open, at once instead of after LINGER, waiting up to `wait`
+        seconds for a request still winding down. For coax's own reads (the Plex facade's ffprobe), whose line the
+        viewer's play that follows needs on a one-line provider."""
+        deadline = time.monotonic() + wait
+        stopped = 0
+        while True:
+            with self._lock:
+                mine = [p for (ip, pid, _i), p in self._plays.items()
+                        if ip == client_ip and (provider_id is None or pid == provider_id) and not p.stopped]
+            for play in mine:
+                if play.active == 0:
+                    play.stop()
+                    stopped += 1
+            if all(p.stopped for p in mine) or time.monotonic() > deadline:
+                return stopped
+            time.sleep(0.05)
+
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
         with self._lock:
@@ -191,12 +210,14 @@ class Plays:
         if hold is None:
             # No free line: this viewer's own play of another title gives its line up once it is idle (nothing
             # open). The player closes the old title's connection as it starts the new one, so wait a moment for it.
+            # coax's own reads (the Plex server's probe of a title, from this machine) always give way to a viewer.
             deadline = time.monotonic() + TAKEOVER_WAIT
             while hold is None:
                 with self._lock:
                     mine = [p for (ip, pid, _i), p in self._plays.items()
-                            if ip == client_ip and pid == provider["id"] and not p.stopped]
-                idle = [p for p in mine if p.active == 0]
+                            if (ip == client_ip or (ip == OWN_READS and client_ip != OWN_READS))
+                            and pid == provider["id"] and not p.stopped]
+                idle = [p for p in mine if p.active == 0 or p.client_ip == OWN_READS]
                 for old in idle:
                     log.info("VOD: %s moved on from %s to %s", client_ip, old.name, name)
                     old.stop()
@@ -408,8 +429,8 @@ class Plays:
                         _hard_close(resp)
                         resp = None
                 play.cond.notify_all()
-        if head and play.size is not None and resp is None:
-            return self._send_head(handler, 200, play, play.size)
+        if head and resp is None:
+            return self._send_head(handler, 200, play, play.size)   # without a length when the provider gave none
         if span is not None:
             return self._serve(handler, provider, play, item, head, wanted)   # now from memory
         if resp is None:

@@ -294,12 +294,26 @@ def group_counts(vod):
     return out
 
 
-def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max_fetch=None, info=None):
+def _store_episodes(provider_id, path, fresh, keep=None):
+    """Add newly read episode lists to the cache file. The file is read again under a lock first: the Channels DVR
+    sync, Plex and Jellyfin each read lists for their own shows, and none may drop what another just read.
+    `keep`: the only series ids left in the file (the series the provider still lists)."""
+    with _lock_for(str(provider_id) + "-episodes"):
+        current = dict(_load_json(path) or {})
+        current.update(fresh)
+        if keep is not None:
+            current = {k: v for k, v in current.items() if k in keep}
+        catalog.atomic_write_json(path, current)
+
+
+def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max_fetch=None, info=None,
+                 keep=None):
     """Episodes of these series ({series id: [episodes]}), from the cache where the panel's last_modified has not
     moved, else asked for one series at a time (Xtream), in the order given. An M3U provider's come with its catalog.
 
     fetch=False answers from the cache only; max_fetch stops after that many calls. `info`, when given, is filled
-    with {"fetched", "left" (series still to ask for), "throttled" (stopped after EPISODE_FAILURES in a row)}."""
+    with {"fetched", "left" (series still to ask for), "throttled" (stopped after EPISODE_FAILURES in a row)}.
+    `keep`: series ids the cache may hold (the provider's whole list), the rest are dropped; None keeps all."""
     pid = provider.get("id")
     if info is not None:
         info.update(fetched=0, left=0, throttled=False)
@@ -308,6 +322,7 @@ def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max
         return {s["id"]: stored.get(s["id"]) or [] for s in series}
     path = cache_path(pid, "-episodes")
     cache = dict(_load_json(path) or {})
+    fresh = {}
     out, fetched, failed, in_row, left = {}, 0, 0, 0, 0
     for index, show in enumerate(series):
         hit = cache.get(show["id"])
@@ -334,16 +349,15 @@ def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max
             left += 1
             continue
         in_row = 0
-        cache[show["id"]] = {"modified": show.get("modified") or 0, "episodes": eps}
+        cache[show["id"]] = fresh[show["id"]] = {"modified": show.get("modified") or 0, "episodes": eps}
         out[show["id"]] = eps
         fetched += 1
         if progress is not None:
             progress(index + 1, len(series))
         if fetched % 100 == 0:
-            catalog.atomic_write_json(path, cache)
+            _store_episodes(pid, path, fresh)
     if fetched:
-        keep = {s["id"] for s in series}
-        catalog.atomic_write_json(path, {k: v for k, v in cache.items() if k in keep})
+        _store_episodes(pid, path, fresh, keep=keep)
     if fetched or failed:
         log.info("provider %s: episodes read for %d series (%d failed, %d still to read)", pid, fetched, failed, left)
     if info is not None:

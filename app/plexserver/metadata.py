@@ -1,0 +1,345 @@
+"""Plex's own details for coax's titles: posters, summaries, ratings, cast, from Plex's metadata service.
+
+A provider's catalog has a name, a year, maybe a plot and a small poster. Plex apps look bare with only that, so a
+background worker matches every movie and show that is in coax's Plex libraries on metadata.provider.plex.tv (by
+TMDB id when the provider gives one, else by title and year) and keeps what the library answers need in
+<data>/cache/plex-metadata.json. It signs in with the identity sidecar's own online token (its Preferences.xml), so
+it needs nothing from the user and only runs once the sidecar is claimed.
+
+- Entries are keyed by what was asked (kind plus TMDB id, or kind plus title and year), so the same title from two
+  providers is asked for once.
+- A title with no match is remembered and asked for again after 7 days; a matched one is kept.
+- What a Plex app opens (a title's details, the page of a library it shows) jumps the queue.
+- At most 4 requests at once, a short pause between batches, and a growing pause after 429 or a server error, so a
+  92,000-title catalog trickles in without hammering Plex.
+- The file is written whole and swapped in (atomic), at most every few seconds, and read back at start.
+
+Episodes keep the provider's data; their show carries Plex's poster and art.
+"""
+
+import concurrent.futures
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections import deque
+
+import requests
+
+log = logging.getLogger("coax.plex")
+
+SERVICE = "https://metadata.provider.plex.tv"
+WORKERS = 4
+PAUSE = 1.0                   # seconds between batches
+RETRY_NONE = 7 * 86400        # a title with no match is asked for again after a week
+RETRY_ERROR = 3600            # one that failed for another reason, after an hour
+BACKOFF_FIRST, BACKOFF_MAX = 30.0, 900.0
+SAVE_EVERY = 60.0   # the whole store is rewritten: often enough to lose little, rarely enough to stay cheap
+IDLE_WAIT = 600.0             # an idle worker looks for due retries this often
+TIMEOUT = 15
+ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT = 10, 5, 8
+SCALARS = ("summary", "tagline", "studio", "contentRating", "rating", "ratingImage", "audienceRating",
+           "audienceRatingImage", "originallyAvailableAt", "year", "duration")
+_SPACE = re.compile(r"\s+")
+
+
+class Busy(Exception):
+    """Plex's service asked us to slow down (429) or failed (5xx)."""
+
+
+def key_for(kind, title, year=0, tmdb=""):
+    """The cache key of a title: 'movie|tmdb:949', or 'show|t:breaking bad|2008' without a TMDB id."""
+    tmdb = str(tmdb or "").strip()
+    if tmdb.isdigit() and tmdb != "0":
+        return "%s|tmdb:%s" % (kind, tmdb)
+    return "%s|t:%s|%s" % (kind, _SPACE.sub(" ", (title or "").strip().lower()), int(year or 0) or "")
+
+
+def _https(url):
+    url = (url or "").strip() if isinstance(url, str) else ""
+    return url if url.startswith("https://") else ""
+
+
+def extract(item):
+    """What the library merges, from one Metadata entry of Plex's service: small and flat."""
+    out = {k: item[k] for k in SCALARS if item.get(k) not in (None, "")}
+    images = {i.get("type"): _https(i.get("url")) for i in item.get("Image") or [] if isinstance(i, dict)}
+    thumb = _https(item.get("thumb")) or images.get("coverPoster") or ""
+    art = _https(item.get("art")) or images.get("background") or ""
+    if thumb:
+        out["thumb"] = thumb
+    if art:
+        out["art"] = art
+    genres = [g.get("tag") for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+    if genres:
+        out["Genre"] = genres[:GENRES_KEPT]
+    roles = []
+    for r in item.get("Role") or []:
+        if isinstance(r, dict) and r.get("tag"):
+            roles.append({k: r[k] for k in ("tag", "role") if r.get(k)})
+            if _https(r.get("thumb")):
+                roles[-1]["thumb"] = r["thumb"]
+        if len(roles) >= ROLES_KEPT:
+            break
+    if roles:
+        out["Role"] = roles
+    directors = [{"tag": d["tag"], **({"thumb": d["thumb"]} if _https(d.get("thumb")) else {})}
+                 for d in item.get("Director") or [] if isinstance(d, dict) and d.get("tag")]
+    if directors:
+        out["Director"] = directors[:DIRECTORS_KEPT]
+    guids = [g.get("id") for g in item.get("Guid") or [] if isinstance(g, dict)
+             and re.match(r"^(imdb|tmdb|tvdb)://\w+$", str(g.get("id") or ""))]
+    if guids:
+        out["Guid"] = guids
+    if str(item.get("guid") or "").startswith("plex://"):
+        out["plex_guid"] = item["guid"]
+    return out
+
+
+def best(found, kind, year):
+    """The match to keep: the right kind, the year when the provider gave one (a year either side for release
+    dates that differ by country), else the service's first answer."""
+    items = [m for m in found if isinstance(m, dict) and m.get("type") == kind]
+    if not items:
+        return None
+    if year:
+        for m in items:
+            if abs(int(m.get("year") or 0) - int(year)) <= 1:
+                return m
+        return None   # a remake or another title of the same name: no answer beats a wrong poster
+    return items[0]
+
+
+class MetadataSync:
+    def __init__(self, path, get_token, session=None, service=SERVICE, client_id="coax-metadata", pause=PAUSE,
+                 clock=time.time):
+        self.path = path
+        self.get_token = get_token       # the sidecar's online token, or "" while it is not claimed
+        self.http = session or requests.Session()
+        self.http.trust_env = False
+        self.service = service.rstrip("/")
+        self.client_id = client_id
+        self.pause = pause
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._items = self._load()        # key -> {"at": ts, "m": fields | None, "err": bool}
+        self._catalog = {}                # key -> {"kind", "title", "year", "tmdb"}
+        self._todo = deque()
+        self._front = deque()
+        self._in_front = set()
+        self._dirty = False
+        self._saved = 0.0
+        self._backoff = 0.0
+        self._thread = None
+        self.running = False
+
+    # -- the store
+
+    def _load(self):
+        try:
+            with open(self.path) as handle:
+                data = json.load(handle)
+            items = data.get("items") if isinstance(data, dict) else None
+            return items if isinstance(items, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            log.warning("Plex details: %s not read (%s); starting over", self.path, exc)
+            return {}
+
+    def save(self, force=False):
+        with self._lock:
+            if not self._dirty or (not force and self.clock() - self._saved < SAVE_EVERY):
+                return
+            items = dict(self._items)   # a shallow copy: entries are replaced, never changed in place
+            self._dirty, self._saved = False, self.clock()
+        # Serialized outside the lock, so a title opened in an app or the Settings page never waits on it.
+        body = json.dumps({"version": 1, "items": items}, separators=(",", ":"))
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as handle:
+            handle.write(body)
+        os.replace(tmp, self.path)
+
+    def get(self, key):
+        """The stored fields for a title key, or None (not matched, or not asked yet)."""
+        hit = self._items.get(key)
+        return hit.get("m") if hit else None
+
+    def _due(self, key, now):
+        hit = self._items.get(key)
+        if hit is None:
+            return True
+        if hit.get("m"):
+            return False
+        return now - (hit.get("at") or 0) > (RETRY_ERROR if hit.get("err") else RETRY_NONE)
+
+    # -- what to ask for
+
+    def set_catalog(self, catalog):
+        """Every title the library holds: {key: {"kind", "title", "year", "tmdb"}}. Rebuilds the queue."""
+        with self._lock:
+            self._catalog = dict(catalog)
+        self._requeue()
+        self._wake.set()
+
+    def _requeue(self):
+        now = self.clock()
+        with self._lock:
+            self._todo = deque(k for k in self._catalog if self._due(k, now))
+
+    def want(self, keys):
+        """Titles a Plex app is looking at: asked for before the rest."""
+        now, added = self.clock(), False
+        with self._lock:
+            for key in keys:
+                if key in self._catalog and key not in self._in_front and self._due(key, now):
+                    self._front.append(key)
+                    self._in_front.add(key)
+                    added = True
+        if added:
+            self._wake.set()
+
+    def _next(self, count):
+        now, out = self.clock(), []
+        with self._lock:
+            for queue in (self._front, self._todo):
+                while queue and len(out) < count:
+                    key = queue.popleft()
+                    self._in_front.discard(key)
+                    if key in self._catalog and key not in out and self._due(key, now):
+                        out.append(key)
+            return [(k, dict(self._catalog[k])) for k in out]
+
+    def status(self):
+        with self._lock:
+            total = len(self._catalog)
+            done = sum(1 for k in self._catalog if k in self._items)
+            matched = sum(1 for k in self._catalog if (self._items.get(k) or {}).get("m"))
+        return {"total": total, "done": done, "matched": matched, "running": self.running}
+
+    # -- asking Plex
+
+    def _get(self, path, params, token):
+        headers = {"Accept": "application/json", "X-Plex-Token": token, "X-Plex-Product": "coax",
+                   "X-Plex-Client-Identifier": self.client_id}
+        resp = self.http.get(self.service + path, params=params, headers=headers, timeout=TIMEOUT)
+        try:
+            if resp.status_code in (401, 429) or resp.status_code >= 500:
+                # 401: the sidecar's token is not accepted (yet); no title is marked, the worker only waits
+                raise Busy("Plex's metadata service answered %d" % resp.status_code)
+            if resp.status_code == 404:
+                return {}
+            if resp.status_code != 200:
+                raise requests.RequestException("Plex's metadata service answered %d" % resp.status_code)
+            return (resp.json() or {}).get("MediaContainer") or {}
+        finally:
+            resp.close()
+
+    def lookup(self, query, token):
+        """Plex's fields for one title, {} when there is no match. Raises Busy or RequestException."""
+        kind = query.get("kind") or "movie"
+        number = 1 if kind == "movie" else 2
+        year = int(query.get("year") or 0)
+        found = []
+        if str(query.get("tmdb") or "").isdigit():
+            found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % query["tmdb"]},
+                              token).get("Metadata") or []
+            year = 0   # an id match is the title, whatever year the provider wrote
+        if not found and query.get("title"):
+            params = {"type": number, "title": query["title"]}
+            if year:
+                params["year"] = year
+            found = self._get("/library/metadata/matches", params, token).get("Metadata") or []
+        match = best(found, kind, year)
+        if match is None:
+            return {}
+        if not (match.get("Genre") or match.get("Role")) and match.get("ratingKey"):
+            # the matches answer usually carries everything already; when it is short, ask for the full entry
+            detail = self._get("/library/metadata/%s" % match["ratingKey"], None, token).get("Metadata") or []
+            if detail:
+                match = dict(match, **detail[0])
+        return extract(match)
+
+    def run_batch(self, token):
+        """Ask for the next few titles at once. Returns how many were asked; raises Busy to slow down."""
+        batch = self._next(WORKERS)
+        if not batch:
+            return 0
+        busy = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            futures = {pool.submit(self.lookup, query, token): key for key, query in batch}
+            for future in concurrent.futures.as_completed(futures):
+                key = futures[future]
+                try:
+                    fields, err = future.result(), False
+                except Busy as exc:
+                    busy = exc
+                    with self._lock:
+                        self._front.appendleft(key)   # asked again first, after the pause
+                        self._in_front.add(key)
+                    continue
+                except (requests.RequestException, ValueError) as exc:
+                    log.debug("Plex details: %s not read: %s", key, exc.__class__.__name__)
+                    fields, err = None, True
+                except Exception as exc:  # noqa: BLE001 - an odd answer for one title never loses the others
+                    log.info("Plex details: %s not read: %s", key, exc.__class__.__name__)
+                    fields, err = None, True
+                with self._lock:
+                    self._items[key] = {"at": int(self.clock()), "m": fields or None, **({"err": True} if err else {})}
+                    self._dirty = True
+        self.save()
+        if busy is not None:
+            raise busy
+        return len(batch)
+
+    # -- the worker
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="plex-metadata", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            token = ""
+            try:
+                token = self.get_token() or ""
+            except Exception as exc:  # noqa: BLE001 - an unreadable identity means not claimed yet
+                log.debug("Plex details: no sidecar token: %s", exc)
+            self.running = bool(token)
+            if not token:
+                self._wait(60)
+                continue
+            try:
+                asked = self.run_batch(token)
+                self._backoff = 0.0
+            except Busy as exc:
+                self._backoff = min(BACKOFF_MAX, self._backoff * 2 or BACKOFF_FIRST)
+                log.info("Plex details: %s; waiting %d seconds", exc, self._backoff)
+                self._stop.wait(self._backoff)
+                continue
+            except Exception:  # noqa: BLE001 - the worker keeps going
+                log.exception("Plex details: a batch failed")
+                asked = 0
+                self._stop.wait(30)
+            if asked:
+                self._stop.wait(self.pause)
+            else:
+                self.save(force=True)
+                self._wait(IDLE_WAIT)
+                self._requeue()   # titles whose retry came due go back in the queue
+        self.save(force=True)
+
+    def _wait(self, seconds):
+        self._wake.wait(seconds)
+        self._wake.clear()

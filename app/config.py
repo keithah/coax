@@ -77,6 +77,15 @@ def default_config():
         "timezone": "",
         "backups": {"enabled": True, "time": "03:30", "keep": 14},
         "autosave_minutes": 2,
+        # coax's own Plex server for on demand titles. identity_dir is the Plex identity container's config folder,
+        # mounted read-only (its certificate and machine id); identity_url is that container's address, which
+        # checks each Plex client's token. No address is guessed: the user types it in Settings.
+        "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": ""},
+        # Jellyfin plays coax's .strm files from a folder both containers mount: `folder` is where coax writes it,
+        # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
+        # Jellyfin's API, which coax uses to make and remove one library per group.
+        "jellyfin": {"enabled": False, "url": "", "api_key": "", "token": "", "user": "", "folder": "/jellyfin",
+                     "jellyfin_folder": "/media/coax"},
         "next_channel_id": 1,
         "next_provider_id": 1,
     }
@@ -87,7 +96,11 @@ def default_provider():
         "id": "", "name": "", "type": "xtream", "server": "", "m3u_url": "", "xmltv_url": "",
         "user_agent": "", "format": "hls", "refresh_hours": 24, "lines": [], "auto_add": False, "groups": [],
         "max_streams": 0, "enabled": True, "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
-                                                    "picks": {"movies": [], "series": []}},
+                                                    "picks": {"movies": [], "series": []},
+                                                    "plex_all": {"movies": [], "series": []},
+                                                    "plex_picks": {"movies": [], "series": []},
+                                                    "jellyfin_all": {"movies": [], "series": []},
+                                                    "jellyfin_picks": {"movies": [], "series": []}},
     }
 
 
@@ -207,6 +220,12 @@ def fill_defaults(cfg):
         cfg["backups"] = {}
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
+    if not isinstance(cfg.get("plex"), dict):
+        cfg["plex"] = {}
+    _fill(cfg["plex"], default_config()["plex"])
+    if not isinstance(cfg.get("jellyfin"), dict):
+        cfg["jellyfin"] = {}
+    _fill(cfg["jellyfin"], default_config()["jellyfin"])
     for source in cfg.get("xmltv_sources") or []:
         if isinstance(source, dict):
             _fill(source, default_xmltv_source())
@@ -281,6 +300,33 @@ def validate(cfg):
     al = cfg.get("audio_language", "")
     _require(isinstance(al, str) and (al == "" or re.fullmatch(r"[A-Za-z]{2,3}", al) is not None),
              "audio_language must be empty or a 2 or 3 letter language code")
+    plex = cfg.get("plex")
+    _require(isinstance(plex, dict), "plex must be an object")
+    _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
+    _int_in(plex.get("port"), 1, 65535, "plex.port")
+    _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
+    _str(plex.get("identity_dir"), "plex.identity_dir")
+    _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
+    if plex["enabled"]:
+        _require(plex["identity_dir"].startswith("/"), "plex.identity_dir must be a full path, like /plex-identity")
+    jellyfin = cfg.get("jellyfin")
+    _require(isinstance(jellyfin, dict), "jellyfin must be an object")
+    _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
+    _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
+    _str(jellyfin.get("api_key"), "jellyfin.api_key")
+    _str(jellyfin.get("token"), "jellyfin.token")
+    _str(jellyfin.get("user"), "jellyfin.user")
+    if jellyfin["enabled"]:
+        _require(jellyfin["api_key"].strip() != "" or jellyfin["token"].strip() != "",
+                 "Connect to Jellyfin (Quick Connect) or enter an API key (Jellyfin Dashboard, API Keys)")
+    for key, example in (("folder", "/jellyfin"), ("jellyfin_folder", "/media/coax")):
+        _str(jellyfin.get(key), "jellyfin." + key)
+        # Never the root: coax deletes the folders it made in here, so it must be a folder of its own.
+        _require(jellyfin[key].startswith("/") and jellyfin[key].strip("/") != "",
+                 "jellyfin.%s must be a full path of its own folder, like %s" % (key, example))
+    folder = jellyfin["folder"].rstrip("/")
+    _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
+             "jellyfin.folder must not be coax's own data folder (%s)" % DATA_DIR)
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")
@@ -313,7 +359,9 @@ def validate(cfg):
         _require(isinstance(vod, dict) and all(isinstance(vod.get(k, []), list) and all(isinstance(g, str) for g in vod.get(k, []))
                                                for k in ("movies", "series")),
                  label + ": vod must hold lists of movie and series group names")
-        for key, what in (("library", "group names"), ("all", "group names"), ("picks", "title ids")):
+        for key, what in (("library", "group names"), ("all", "group names"), ("picks", "title ids"),
+                          ("plex_all", "group names"), ("plex_picks", "title ids"),
+                          ("jellyfin_all", "group names"), ("jellyfin_picks", "title ids")):
             part = vod.get(key, {})
             _require(isinstance(part, dict) and all(isinstance(part.get(k, []), list) and
                                                     all(isinstance(g, str) for g in part.get(k, []))
@@ -441,13 +489,23 @@ def _line_index(cfg):
     return index
 
 
+def plex_available():
+    """True when the PLEX environment variable switches Plex on (1; 0 or unset is off). It is the same switch that starts
+    the coax-plex container in the compose files (and is given to coax with -e PLEX=1 in a plain docker run). Off:
+    Plex never starts and the web page shows no Plex option; the saved Plex settings are kept for when it is on."""
+    return (os.environ.get("PLEX") or "").strip() == "1"   # compose reads it as a container count: 0 or 1
+
+
 def mask(cfg):
-    """Deep copy with every line password replaced by MASK (empty passwords stay empty)."""
+    """Deep copy with every line password and the Jellyfin API key replaced by MASK (empty ones stay empty)."""
     out = copy.deepcopy(cfg)
     for provider in out.get("providers") or []:
         for line in provider.get("lines") or []:
             if line.get("password"):
                 line["password"] = MASK
+    for key in ("api_key", "token"):
+        if isinstance(out.get("jellyfin"), dict) and out["jellyfin"].get(key):
+            out["jellyfin"][key] = MASK
     return out
 
 
@@ -466,6 +524,10 @@ def unmask(new_cfg, old_cfg):
                     raise ConfigError("line %s of provider %s has a masked password but no stored password; "
                                       "enter the password again" % (line.get("id"), provider.get("id")))
                 line["password"] = previous.get("password", "")
+    jellyfin = new_cfg.get("jellyfin")
+    for key in ("api_key", "token"):
+        if isinstance(jellyfin, dict) and jellyfin.get(key) == MASK:
+            jellyfin[key] = (old_cfg.get("jellyfin") or {}).get(key, "")
     return new_cfg
 
 

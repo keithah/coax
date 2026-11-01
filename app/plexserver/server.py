@@ -1,0 +1,1227 @@
+"""The Plex facade: HTTPS on plex.port (32499) in the identity sidecar's name, coax's titles in its libraries.
+
+The sidecar advertises this port (ADVERTISE_IP), so plex.tv hands it to the Plex apps as the server's address.
+coax answers the library routes itself (sections 1 and 2, metadata, hubs, search, artwork, decisions, play queues,
+timelines, the media parts) and passes every other route to the sidecar unchanged, as WonkVOD does: account,
+sharing and settings stay a real Plex Media Server's business.
+
+- Every route coax answers needs a client token the sidecar accepts (auth.py); the movies control library grants
+  every movie library, the TV one every TV library (the library tells each section's kind). A title outside the
+  client's grant answers 404, a sidecar that cannot answer 503.
+- XML or JSON by the Accept header, as the apps ask (PMS answers XML unless JSON is preferred).
+- Decisions are always Direct Play: coax never transcodes a movie. The part's media facts are read once (ffprobe,
+  playback.py) so the app knows what it is about to play.
+- The bytes come through coax's own VOD proxy (vodproxy.Plays): one provider connection per play, the line counted
+  like a tune, ranges answered from memory where it can.
+- The listener starts only once the sidecar is claimed and its certificate opens; until then the status says why
+  and coax looks again every 30 seconds, so claiming it needs no restart.
+
+Tokens are never logged: request lines are logged without their query.
+
+Two environment variables exist for testing only and are never set in a real install:
+- COAX_PLEX_VOD_BASE: hand players and the prober to another coax's /vod/ (its VPN and its line count) instead of
+  this one's, so the facade can be tried next to a running coax.
+- COAX_PLEX_DEBUG: log every answered request (path, status, a few harmless query fields) and failed TLS handshakes.
+"""
+
+import copy
+import ipaddress
+import importlib
+import json
+import logging
+import os
+import re
+import socket
+import ssl
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
+from app import USER_AGENT
+from app.plexserver import auth as authmod
+from app.plexserver import connect as connectmod
+from app.plexserver import metadata as metamod
+from app.plexserver import playback
+from app.plexserver import tls as tlsmod
+
+log = logging.getLogger("coax.plex")
+
+DEFAULT_PORT = 32499
+DEFAULT_IDENTITY_DIR = "/plex-identity"
+HANDSHAKE_TIMEOUT = 10
+IDLE_TIMEOUT = 120             # an app keeps its connection open between requests; a silent one is closed
+DISCONNECTED = "disconnected from Plex; press Connect to serve again"
+RETRY_EVERY = 30.0             # looks again for a claimed sidecar and its certificate
+FALLBACK_VERSION = "1.41.0.0"  # reported only while the sidecar's own version is unknown
+SIDECAR_HINT = "Start the Plex container: set PLEX=1 in .env and run docker compose up -d"
+# Plex's metadata service answers pictures (posters, cast) on these hosts; the photo transcoder fetches them for apps
+# that ask through it. Any other address a client names is refused.
+PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.tv", "artworks.thetvdb.com")
+MAX_BODY = 1024 * 1024
+IMAGE_LIMIT = 20 * 1024 * 1024
+PLAYABLE = ("movie", "episode")
+FORWARD_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "User-Agent", "If-None-Match",
+                   "If-Modified-Since")
+RETURN_HEADERS = ("Content-Type", "Content-Range", "Accept-Ranges", "Cache-Control", "ETag", "Last-Modified",
+                  "Location", "X-Plex-Protocol")
+COMMON_HEADERS = (("X-Plex-Protocol", "1.0"), ("Access-Control-Allow-Origin", "*"),
+                  ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"),
+                  ("Access-Control-Allow-Headers", "*"),
+                  ("Access-Control-Allow-Private-Network", "true"))   # Chrome asks before a web page reaches a LAN address
+
+
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# ---------------------------------------------------------------- answers
+
+def wants_json(accept):
+    """True when the Accept header prefers JSON over XML (the highest quality wins; ties go to the first)."""
+    best, best_q = None, -1.0
+    for item in (accept or "").split(","):
+        media, _, params = item.strip().partition(";")
+        media = media.strip().lower()
+        quality = 1.0
+        for param in params.split(";"):
+            name, _, value = param.strip().partition("=")
+            if name.strip() == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = -1
+        if quality <= 0:
+            continue
+        if media == "application/json" or media.endswith("+json"):
+            kind = "json"
+        elif media in ("application/xml", "text/xml") or media.endswith("+xml"):
+            kind = "xml"
+        else:
+            continue
+        if quality > best_q:
+            best, best_q = kind, quality
+    return best == "json"
+
+
+def _xml_value(value):
+    if value is True:
+        return "1"
+    if value is False:
+        return "0"
+    return str(value)
+
+
+def _item_tag(item):
+    return "Video" if item.get("type") in ("movie", "episode", "clip", "trailer") else "Directory"
+
+
+def _xml_element(tag, obj):
+    element = ET.Element(tag)
+    for key, value in obj.items():
+        if value is None:
+            continue
+        if isinstance(value, dict):
+            element.append(_xml_element(key, value))
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    element.append(_xml_element(_item_tag(item) if key == "Metadata" else key, item))
+        else:
+            element.set(key, _xml_value(value))
+    return element
+
+
+def to_xml(doc):
+    """A PMS JSON document ({"MediaContainer": {...}}) as PMS XML: scalars are attributes, lists are child
+    elements named by their key (Metadata items become Video or Directory, as PMS writes them)."""
+    container = doc.get("MediaContainer", doc) if isinstance(doc, dict) else {}
+    body = ET.tostring(_xml_element("MediaContainer", container), encoding="utf-8")
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + body
+
+
+def container(**fields):
+    fields.setdefault("size", 0)
+    return {"MediaContainer": fields}
+
+
+def _local_host(url):
+    """True when an artwork address points at this machine or a private network (never fetched for an app)."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host.lower() in ("localhost", "") or host.lower().endswith(".local"):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        return True
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0].split("%")[0])
+        if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or \
+                address.is_multicast or address.is_unspecified:
+            return True
+    return False
+
+
+def _key_of(value):
+    """The ratingKey in a /library/metadata/<key>[/...] address (or a library:// URI holding one), else ""."""
+    text = urllib.parse.unquote(value or "")
+    marker = "/library/metadata/"
+    at = text.rfind(marker)
+    if at < 0:
+        return ""
+    return text[at + len(marker):].strip("/").split("/")[0].split("?")[0]
+
+
+def _metadata(doc):
+    if not isinstance(doc, dict):
+        return []
+    return (doc.get("MediaContainer") or {}).get("Metadata") or []
+
+
+def _first_part(item):
+    for media in item.get("Media") or []:
+        for part in media.get("Part") or []:
+            if part.get("id") is not None:
+                return part
+    return None
+
+
+def _int(value, default=None):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------- request handler
+
+class PlexHandler(BaseHTTPRequestHandler):
+    server_version = "coax"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = IDLE_TIMEOUT
+
+    # (methods, regex, handler, needs a token). The first match wins; anything else goes to the sidecar.
+    ROUTES = [
+        (("GET",), r"/identity", "h_identity", False),
+        (("GET",), r"/", "h_root", True),
+        (("GET",), r"/media/providers", "h_providers", True),
+        (("GET",), r"/library/sections", "h_sections", True),
+        (("GET",), r"/library/sections/(\d+)", "h_section", True),
+        (("GET",), r"/library/sections/(\d+)/all", "h_section_all", True),
+        (("GET",), r"/library/sections/(\d+)/prefs", "h_section_prefs", True),
+        (("GET",), r"/library/sections/(\d+)/search", "h_section_search", True),
+        (("GET",), r"/library/sections/(\d+)/.*", "h_section_other", True),
+        (("GET",), r"/library/metadata/([0-9,]+)", "h_metadata", True),
+        (("GET",), r"/library/metadata/(\d+)/children", "h_children", True),
+        (("GET",), r"/library/metadata/(\d+)/allLeaves", "h_leaves", True),
+        (("GET",), r"/library/metadata/(\d+)/(thumb|art|banner|poster|clearLogo|theme)(?:/\d+)?", "h_item_image", True),
+        (("GET",), r"/library/metadata/(\d+)/.*", "h_empty", True),
+        (("GET",), r"/library/parts/(\d+)(?:/.*)?", "h_part", True),
+        (("PUT",), r"/library/parts/(\d+)(?:/.*)?", "h_ack", True),
+        (("GET",), r"/library/(?:search|sections/search)", "h_search", True),
+        (("GET",), r"/search", "h_search", True),
+        (("GET",), r"/library/.*", "h_empty", True),
+        (("GET",), r"/hubs", "h_hubs", True),
+        (("GET",), r"/hubs/promoted", "h_hubs", True),
+        (("GET",), r"/hubs/search", "h_search", True),
+        (("GET",), r"/hubs/sections/(\d+)(?:/.*)?", "h_section_hubs", True),
+        (("GET",), r"/hubs/home/recentlyAdded", "h_recent", True),
+        (("GET",), r"/hubs/.*", "h_empty_hubs", True),
+        (("GET",), r"/photo/:/transcode", "h_photo_transcode", True),
+        (("GET",), r"/photo/coax/([A-Za-z]+)/([0-9A-Za-z_:-]+)", "h_photo", True),
+        (("GET",), r"/video/:/transcode/universal/decision", "h_decision", True),
+        (("POST",), r"/playQueues", "h_queue_create", True),
+        (("GET", "PUT"), r"/playQueues/(\d+)(?:/.*)?", "h_queue", True),
+        (("DELETE",), r"/playQueues/(\d+)(?:/.*)?", "h_ack", True),
+        (("GET", "POST", "PUT"), r"/:/timeline", "h_timeline", True),
+        (("GET", "POST", "PUT"), r"/:/progress", "h_timeline", True),
+        (("GET", "POST", "PUT"), r"/:/scrobble", "h_scrobble", True),
+        (("GET", "POST", "PUT"), r"/:/unscrobble", "h_unscrobble", True),
+        (("GET",), r"/:/prefs", "h_prefs", True),
+        (("GET",), r"/clients", "h_clients", True),
+        (("GET",), r"/status/sessions", "h_sessions", True),
+    ]
+    COMPILED = [(methods, re.compile("^" + pattern + "$"), name, needs)
+                for methods, pattern, name, needs in ROUTES]
+
+    @property
+    def service(self):
+        return self.server.service
+
+    @property
+    def library(self):
+        library = self.service.library
+        if library is None:
+            raise Refused(503, "the Plex library is not available")
+        return library
+
+    def log_message(self, fmt, *args):
+        pass   # request lines carry tokens in their query; _dispatch logs the path alone
+
+    def log_error(self, fmt, *args):
+        pass
+
+    # -- dispatch
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("HEAD")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def do_OPTIONS(self):
+        self._send(204, b"", None)
+
+    def _dispatch(self, method):
+        parsed = urllib.parse.urlsplit(self.path)
+        self.route_path = parsed.path or "/"
+        self.raw_query = parsed.query
+        self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+        self.grant = None
+        self._items = {}
+        self._kinds = None
+        self.body = b""
+        try:
+            length = _int(self.headers.get("Content-Length"), 0)
+            if length > MAX_BODY:
+                raise Refused(413, "request body is too large")
+            if length > 0:
+                self.body = self.rfile.read(length)   # read even when unused: the connection is kept alive
+            if getattr(self.service, "_httpd", self.server) is not self.server:
+                # Plex switched off or disconnected since this connection opened: kept-alive app connections end
+                # here instead of being served until they close.
+                self.close_connection = True
+                raise Refused(503, "Coax is switched off")
+            lookup = "GET" if method == "HEAD" else method
+            for methods, pattern, name, needs in self.COMPILED:
+                match = pattern.match(self.route_path)
+                if match and lookup in methods:
+                    if needs:
+                        self._authorize()
+                    log.debug("Plex: %s %s", method, self.route_path)
+                    return getattr(self, name)(*match.groups())
+            return self._passthrough(method)
+        except Refused as exc:
+            self._send(exc.status, (exc.message + "\n").encode("utf-8"), "text/plain; charset=utf-8")
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, ssl.SSLError):
+            self.close_connection = True
+        except Exception:  # noqa: BLE001 - one bad request never takes the listener down
+            log.exception("Plex: error answering %s %s", method, self.route_path)
+            try:
+                self._send(500, b"internal error\n", "text/plain; charset=utf-8")
+            except OSError:
+                self.close_connection = True
+
+    def _authorize(self):
+        token = authmod.token_of(self.headers, self.query)
+        if not token:
+            raise Refused(401, "Unauthorized")
+        try:
+            grant = self.service.auth.authorize(token)
+        except authmod.Unavailable as exc:
+            if time.monotonic() - self.service.auth_warned > 60:   # an app retries many routes at once: once a minute
+                self.service.auth_warned = time.monotonic()
+                log.warning("Plex: cannot check a client: %s", exc)
+            raise Refused(503, "Authorization service unavailable")
+        if not grant.valid:
+            raise Refused(401, "Unauthorized")
+        self.grant = grant
+
+    def _sections(self):
+        """{section id: Directory} of the library, read once per request."""
+        if self._kinds is None:
+            doc = self.library.sections()
+            self._kinds = {str(d.get("key")): d for d in (doc.get("MediaContainer") or {}).get("Directory") or []}
+        return self._kinds
+
+    def _allowed(self, section_id):
+        directory = self._sections().get(str(section_id))
+        if not self.grant or directory is None:
+            return False
+        return self.grant.movies if directory.get("type") == "movie" else self.grant.tv
+
+    def _need_section(self, section_id):
+        if not self._allowed(section_id):
+            raise Refused(404, "Not Found")
+        return int(section_id)
+
+    def _section_title(self, section_id):
+        return (self._sections().get(str(section_id)) or {}).get("title") or ""
+
+    def _kind_allowed(self, item):
+        kind = item.get("type")
+        if kind == "movie":
+            return bool(self.grant and self.grant.movies)
+        if kind in ("show", "season", "episode"):
+            return bool(self.grant and self.grant.tv)
+        return False
+
+    def _item(self, rating_key, children=False):
+        """The Metadata entry for a ratingKey, if the client may see it; else 404."""
+        key = (str(rating_key), children)
+        if key not in self._items:
+            self._items[key] = self.library.metadata(str(rating_key), children=children)
+        doc = self._items[key]
+        items = _metadata(doc)
+        head = items[0] if items and not children else ((doc or {}).get("MediaContainer") if doc else None)
+        if not head:
+            raise Refused(404, "Not Found")
+        if not children and not self._kind_allowed(head):
+            raise Refused(404, "Not Found")
+        return doc
+
+    def send_response(self, code, message=None):
+        if os.environ.get("COAX_PLEX_DEBUG"):
+            keys = sorted(k for k in getattr(self, "query", {}) if "token" not in k.lower())
+            q = {k: self.query[k][:120] for k in keys if k in ("path", "directPlay", "directStream", "protocol",
+                                                                "mediaIndex", "partIndex", "type", "uri", "key")}
+            log.info("Plex debug: %s %s %s -> %s %s", self.client_address[0], self.command,
+                     getattr(self, "route_path", self.path.split("?")[0]), code, q)
+        super().send_response(code, message)
+
+    # -- answers
+    def _send(self, status, body, content_type, headers=()):
+        self.send_response(status)
+        for key, value in COMMON_HEADERS:
+            self.send_header(key, value)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD" and body:
+            self.wfile.write(body)
+
+    def _answer(self, doc, status=200):
+        if wants_json(self.headers.get("Accept")):
+            body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return self._send(status, body, "application/json", (("Cache-Control", "no-cache"),))
+        self._send(status, self.service.render_xml(doc), "text/xml;charset=utf-8", (("Cache-Control", "no-cache"),))
+
+    def _paging(self):
+        def value(name):
+            if name in self.query:
+                return self.query[name]
+            return self.headers.get(name)
+        start, size = _int(value("X-Plex-Container-Start")), _int(value("X-Plex-Container-Size"))
+        return max(start or 0, 0), (max(size, 0) if size is not None else None)
+
+    def _filter(self, doc):
+        """Drop what the client's grant does not cover from a hub or search answer."""
+        def visible(item):
+            kind = item.get("type")
+            if kind == "movie":
+                return self.grant.movies
+            if kind in ("show", "season", "episode"):
+                return self.grant.tv
+            return True
+        if not isinstance(doc, dict) or self.grant is None or (self.grant.movies and self.grant.tv):
+            return doc
+        doc = copy.deepcopy(doc)
+        box = doc.get("MediaContainer") or {}
+        for name in ("Metadata", "Directory"):
+            if isinstance(box.get(name), list):
+                box[name] = [i for i in box[name] if visible(i)]
+        if isinstance(box.get("Hub"), list):
+            hubs = []
+            for hub in box["Hub"]:
+                if not visible(hub):
+                    continue
+                for name in ("Metadata", "Directory"):
+                    if isinstance(hub.get(name), list):
+                        hub[name] = [i for i in hub[name] if visible(i)]
+                        hub["size"] = len(hub[name])
+                hubs.append(hub)
+            box["Hub"] = hubs
+        if isinstance(box.get("SearchResult"), list):
+            box["SearchResult"] = [r for r in box["SearchResult"] if visible(r.get("Metadata") or {})]
+        for name in ("Hub", "Metadata", "SearchResult"):
+            if isinstance(box.get(name), list):
+                box["size"] = len(box[name])
+        return doc
+
+    # -- server
+    def h_identity(self):
+        identity = self.service.identity()
+        self._answer(container(claimed=identity.claimed, machineIdentifier=identity.machine_id,
+                               version=self.service.version()))
+
+    def h_root(self):
+        identity = self.service.identity()
+        self._answer(container(
+            size=2, allowCameraUpload=False, allowChannelAccess=False, allowSharing=True, allowSync=False,
+            claimed=identity.claimed, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
+            myPlex=True, myPlexSigninState="ok", platform="Linux", platformVersion="", transcoderActiveVideoSessions=0,
+            transcoderAudio=False, transcoderVideo=False, updatedAt=int(time.time()), version=self.service.version(),
+            Directory=[{"count": 1, "key": "hubs", "title": "hubs"}, {"count": 1, "key": "library", "title": "library"}]))
+
+    def h_prefs(self):
+        name = self.service.identity().friendly_name
+        self._answer(container(size=1, Setting=[{"id": "FriendlyName", "label": "Friendly name", "type": "text",
+                                                 "default": "", "value": name, "hidden": False, "advanced": False,
+                                                 "group": "general"}]))
+
+    def h_clients(self):
+        self._answer(container(size=0, Server=[]))
+
+    def h_sessions(self):
+        self._answer(container(size=0, Metadata=[]))
+
+    def h_ack(self, *_args):
+        self._answer(container())
+
+    def h_empty(self, *_args):
+        self._answer(container(size=0, Metadata=[]))
+
+    def h_empty_hubs(self, *_args):
+        self._answer(container(size=0, Hub=[]))
+
+    def _directories(self):
+        doc = self.library.sections()
+        return [d for d in (doc.get("MediaContainer") or {}).get("Directory") or []
+                if self._allowed(d.get("key"))], doc
+
+    def h_providers(self):
+        directories = []
+        for directory in self._directories()[0]:
+            directory = dict(directory)
+            sid = str(directory.get("key"))
+            directory.setdefault("id", sid)
+            directory["key"] = "/library/sections/" + sid
+            directory.setdefault("hubKey", "/hubs/sections/" + sid)
+            directory.setdefault("Pivot", [
+                {"id": "recommended", "key": "/hubs/sections/" + sid, "type": "hub", "title": "Recommended",
+                 "context": "content.discover", "symbol": "star"},
+                {"id": "library", "key": "/library/sections/%s/all?type=%s" % (
+                    sid, 1 if directory.get("type") == "movie" else 2),
+                 "type": "list", "title": "Library", "context": "content.library", "symbol": "library"}])
+            directories.append(directory)
+        if directories:
+            directories.insert(0, {"hubKey": "/hubs", "title": "Home"})
+        identity = self.service.identity()
+        self._answer(container(
+            size=1, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
+            version=self.service.version(), platform="Linux", myPlex=True, myPlexSigninState="ok",
+            MediaProvider=[{"identifier": "com.plexapp.plugins.library", "title": "Library", "types": "video",
+                            "protocols": "stream", "Feature": [
+                                {"key": "/library/sections", "type": "content", "Directory": directories},
+                                {"key": "/hubs/search", "type": "search"},
+                                {"key": "/library/metadata", "type": "metadata"},
+                                {"key": "/hubs/promoted", "type": "promoted"},
+                                {"flavor": "universal", "key": "/playQueues", "type": "playqueue"},
+                                {"key": "/:/timeline", "type": "timeline", "scrobbleKey": "/:/scrobble",
+                                 "unscrobbleKey": "/:/unscrobble"},
+                                {"key": "/library/search", "type": "universalsearch"}]}]))
+
+    # -- library
+    def h_sections(self):
+        directories, doc = self._directories()
+        box = dict(doc.get("MediaContainer") or {})
+        box.update(Directory=directories, size=len(directories))
+        self._answer({"MediaContainer": box})
+
+    def h_section(self, sid):
+        self._answer(self.library.section(self._need_section(sid)))
+
+    def h_section_all(self, sid):
+        sid = self._need_section(sid)
+        start, size = self._paging()
+        filters = {k: v for k, v in self.query.items()
+                   if not k.startswith("X-Plex-") and k not in ("sort", "type", "includeCollections", "includeMeta",
+                                                                "includeAdvanced", "includeExternalMedia")}
+        type_ = _int(self.query.get("type"))
+        self._answer(self.library.section_all(sid, start, size, sort=self.query.get("sort") or None, type_=type_,
+                                              filters=filters or None))
+
+    def h_section_prefs(self, sid):
+        self._need_section(sid)
+        self._answer(container(size=0, Setting=[]))
+
+    def h_section_search(self, sid):
+        sid = self._need_section(sid)
+        query = self.query.get("query") or self.query.get("title") or ""
+        if hasattr(self.library, "section_search"):   # only that library's titles
+            start, size = self._paging()
+            doc = self.library.section_search(sid, query, start if size is not None else None, size)
+            if doc is None:
+                raise Refused(404, "Not Found")
+            return self._answer(doc)
+        doc = self.library.search(query, limit=_int(self.query.get("limit"), 20) or 20)
+        movies = self._sections()[str(sid)].get("type") == "movie"
+        wanted = ("movie",) if movies else ("show", "season", "episode")
+        items = [i for i in _flatten_results(doc) if i.get("type") in wanted]
+        self._answer(container(size=len(items), librarySectionID=sid, Metadata=items))
+
+    def h_section_other(self, sid):
+        sid = self._need_section(sid)
+        kind = self._sections()[str(sid)].get("type") or "movie"
+        self._answer(container(size=0, librarySectionID=sid, librarySectionTitle=self._section_title(sid),
+                               viewGroup=kind, Metadata=[]))
+
+    def h_metadata(self, keys):
+        found, base = [], None
+        for key in [k for k in keys.split(",") if k][:100]:
+            try:
+                doc = self._item(key)
+            except Refused:
+                if "," in keys:
+                    continue   # a list asks for what it can see; a single title answers 404
+                raise
+            items = _metadata(doc)
+            base = base or doc
+            for item in items:
+                if "," not in keys and item.get("type") in PLAYABLE:
+                    part = _first_part(item)
+                    if part is not None:   # read the facts while the viewer looks at the details
+                        self.service.facts.ensure(part.get("id"), wait=False)
+            found.extend(items)
+        if base is None:
+            raise Refused(404, "Not Found")
+        box = dict(base["MediaContainer"])
+        box.update(Metadata=found, size=len(found))
+        self._answer({"MediaContainer": box})
+
+    def h_children(self, key):
+        self._item(key)
+        self._answer(self._item(key, children=True))
+
+    def h_leaves(self, key):
+        self._item(key)
+        start, size = self._paging()
+        doc = self.library.grandchildren(str(key), start, size)
+        if doc is None:
+            raise Refused(404, "Not Found")
+        self._answer(doc)
+
+    def h_hubs(self):
+        self._answer(self._filter(self.library.hubs(None)))
+
+    def h_section_hubs(self, sid):
+        self._answer(self.library.hubs(self._need_section(sid)))
+
+    def h_recent(self):
+        """The home screen's "Recently Added" hub, opened: every library's newest titles of one kind."""
+        finder = getattr(self.library, "recently_added", None)
+        if finder is None:
+            return self.h_empty_hubs()
+        type_ = _int(self.query.get("type"), 1)
+        if not (self.grant.movies if type_ == 1 else self.grant.tv):
+            return self._answer(container(size=0, Metadata=[]))
+        start, size = self._paging()
+        self._answer(finder(type_, start if size is not None else None, size))
+
+    def h_search(self):
+        query = self.query.get("query") or self.query.get("title") or ""
+        limit = _int(self.query.get("limit"), 20) or 20
+        self._answer(self._filter(self.library.search(query, limit=limit)))
+
+    # -- artwork
+    def h_item_image(self, key, which):
+        self._item(key)
+        self._image(key, which)
+
+    def h_photo(self, which, key):
+        self._item(key)   # a title outside the libraries shared with this user has no artwork either
+        self._image(key, which)
+
+    def h_photo_transcode(self):
+        source = urllib.parse.unquote(self.query.get("url") or "")
+        path = urllib.parse.urlsplit(source).path   # apps add their own query (a token, a size) to the url
+        match = re.match(r"^/photo/coax/([A-Za-z]+)/([0-9A-Za-z_:-]+)$", path)
+        if match:
+            self._item(match.group(2))
+            return self._image(match.group(2), match.group(1))
+        match = re.match(r"^/library/metadata/(\d+)/(thumb|art|banner|poster|clearLogo)(?:/\d+)?$", path)
+        if match:
+            self._item(match.group(1))
+            return self._image(match.group(1), match.group(2))
+        parsed = urllib.parse.urlsplit(source)
+        if parsed.scheme == "https" and (parsed.hostname or "") in PLEX_IMAGE_HOSTS:
+            # a cast photo or poster from Plex's metadata service, answered as Plex Media Server does
+            body, content_type = self.service.fetch_image(source)
+            return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
+        raise Refused(404, "Not Found")   # never fetches any other address a client names
+
+    def _image(self, key, which):
+        finder = getattr(self.library, "image_url", None)
+        target = finder(key, which) if callable(finder) else None
+        if not target or not str(target).startswith(("http://", "https://")):
+            raise Refused(404, "Not Found")
+        body, content_type = self.service.fetch_image(target)
+        self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
+
+    # -- playback
+    def _playable(self, key):
+        doc = self._item(key)
+        item = _metadata(doc)[0]
+        part = _first_part(item) if item.get("type") in PLAYABLE else None
+        if part is None:
+            raise Refused(404, "Not Found")
+        return item, part
+
+    def h_decision(self):
+        key = _key_of(self.query.get("path"))
+        _item, part = self._playable(key)
+        self.service.facts.ensure(part.get("id"), wait=True)
+        doc = self.library.metadata(str(key))   # again, now with the facts in it
+        items = _metadata(doc)
+        if not items:
+            raise Refused(404, "Not Found")
+        item = copy.deepcopy(items[0])
+        audio = self.query.get("audioStreamID")
+        for index, media in enumerate(item.get("Media") or []):
+            if index:
+                continue
+            media["selected"] = True
+            for part_index, part_entry in enumerate(media.get("Part") or []):
+                if part_index:
+                    continue
+                part_entry["decision"] = "directplay"
+                part_entry["selected"] = True
+                for stream in part_entry.get("Stream") or []:
+                    stream["location"] = "direct"
+                    if audio and stream.get("streamType") == 2:
+                        stream["selected"] = str(stream.get("id")) == str(audio)
+        item["Media"] = (item.get("Media") or [])[:1]
+        section = _int(item.get("librarySectionID"), 0)
+        session = self.query.get("X-Plex-Session-Identifier") or self.query.get("session") or ""
+        self._answer(container(
+            size=1, allowSync=False, identifier="com.plexapp.plugins.library", librarySectionID=section,
+            librarySectionTitle=item.get("librarySectionTitle") or self._section_title(section),
+            mediaTagPrefix="/system/bundle/media/flags/",
+            mediaTagVersion=1, resourceSession=session, generalDecisionCode=1000,
+            generalDecisionText="Direct play OK.", directPlayDecisionCode=1000,
+            directPlayDecisionText="Direct play OK.", mdeDecisionCode=1000, mdeDecisionText="Direct play OK.",
+            Metadata=[item]))
+
+    def h_part(self, part_id):
+        info = self.library.part(int(part_id))
+        if not info:
+            raise Refused(404, "Not Found")
+        if not self._kind_allowed({"type": "movie" if info.get("kind") == "m" else "episode"}):
+            raise Refused(404, "Not Found")
+        vod_base = os.environ.get("COAX_PLEX_VOD_BASE", "").rstrip("/")
+        if vod_base:   # test only (see the top of this file): hand the player to another coax's /vod/
+            self.send_response(302)
+            self.send_header("Location", "%s/vod/%s/%s/%s.%s" % (vod_base, info["provider_id"], info["kind"],
+                                                                 info["item_id"], info.get("ext") or "mkv"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        plays = self.service.plays
+        if plays is None:
+            raise Refused(503, "video on demand is not running")
+        try:
+            self.connection.settimeout(60)   # like /vod/: a vanished player must not hold the line
+        except OSError:
+            pass
+        plays.serve(self, info["provider_id"], info["kind"], str(info["item_id"]), info.get("ext") or "mkv")
+
+    def _queue_doc(self, queue_id, selected, context_key):
+        doc = self.library.metadata(selected)
+        items = _metadata(doc)
+        if not items:
+            raise Refused(404, "Not Found")
+        item = dict(items[0], playQueueItemID=1)
+        return container(size=1, identifier="com.plexapp.plugins.library", playQueueID=queue_id,
+                         playQueueSelectedItemID=1, playQueueSelectedItemOffset=0,
+                         playQueueSelectedMetadataItemID=str(selected), playQueueShuffled=False,
+                         playQueueSourceURI="library://x/item/" + urllib.parse.quote("/library/metadata/" + context_key, safe=""),
+                         playQueueTotalCount=1, playQueueVersion=1, Metadata=[item])
+
+    def h_queue_create(self):
+        uri_key = _key_of(self.query.get("uri"))
+        chosen = _key_of(self.query.get("key")) or uri_key
+        if not chosen:
+            raise Refused(400, "no title to play")
+        doc = self._item(chosen)
+        item = _metadata(doc)[0]
+        if item.get("type") == "show":
+            first = _metadata(self.library.grandchildren(str(chosen), 0, 1))
+            chosen = str(first[0]["ratingKey"]) if first else ""
+        elif item.get("type") == "season":
+            first = _metadata(self.library.metadata(str(chosen), children=True))
+            chosen = str(first[0]["ratingKey"]) if first else ""
+        if not chosen:
+            raise Refused(404, "Not Found")
+        self._playable(chosen)
+        context_key = uri_key or chosen
+        queue_id = self.service.queues.create(chosen, context_key)
+        self._answer(self._queue_doc(queue_id, chosen, context_key))
+
+    def h_queue(self, queue_id):
+        queue = self.service.queues.get(int(queue_id))
+        if queue is None:
+            raise Refused(404, "Not Found")
+        self._playable(queue[0])
+        self._answer(self._queue_doc(int(queue_id), queue[0], queue[1]))
+
+    def _state_key(self):
+        key = self.query.get("ratingKey") or _key_of(self.query.get("key")) or self.query.get("key") or ""
+        if not key.isdigit():
+            return None
+        try:
+            self._playable(key)
+        except Refused:
+            return None
+        return key
+
+    def h_timeline(self):
+        key = self._state_key()
+        if key is not None:
+            self.service.views.timeline(key, self.query.get("state"), _int(self.query.get("time")),
+                                        _int(self.query.get("duration")))
+        self._answer(container())
+
+    def h_scrobble(self):
+        key = self._state_key()
+        if key is not None:
+            self.service.views.scrobble(key)
+        self._answer(container())
+
+    def h_unscrobble(self):
+        key = self._state_key()
+        if key is not None:
+            self.service.views.unscrobble(key)
+        self._answer(container())
+
+    # -- everything else: the sidecar
+    def _passthrough(self, method):
+        base = self.service.identity_url()
+        if not base:
+            raise Refused(503, "the Plex sidecar address is not set")
+        url = base + self.route_path + ("?" + self.raw_query if self.raw_query else "")
+        headers = {k: self.headers[k] for k in FORWARD_HEADERS if self.headers.get(k)}
+        headers.update({k: v for k, v in self.headers.items() if k.lower().startswith("x-plex-")})
+        try:
+            resp = self.service.http.request(method, url, headers=headers, data=self.body or None, stream=True,
+                                             allow_redirects=False, timeout=(5, 60))
+        except requests.RequestException as exc:
+            log.warning("Plex: the sidecar did not answer %s %s (%s)", method, self.route_path, exc.__class__.__name__)
+            raise Refused(502, "the Plex sidecar did not answer")
+        try:
+            self.send_response(resp.status_code)
+            for key, value in COMMON_HEADERS:
+                if key not in resp.headers:
+                    self.send_header(key, value)
+            for key in RETURN_HEADERS:
+                if resp.headers.get(key):
+                    self.send_header(key, resp.headers[key])
+            length = resp.headers.get("Content-Length")
+            encoded = resp.headers.get("Content-Encoding") not in (None, "", "identity")
+            if length and not encoded and method != "HEAD":
+                self.send_header("Content-Length", length)
+            elif method == "HEAD":
+                if length:
+                    self.send_header("Content-Length", length)
+            else:
+                self.close_connection = True   # length unknown (or decompressed): the end of the body is the close
+                self.send_header("Connection", "close")
+            self.end_headers()
+            if method != "HEAD":
+                for chunk in resp.iter_content(64 * 1024):
+                    self.wfile.write(chunk)
+        finally:
+            resp.close()
+
+
+def _flatten_results(doc):
+    """Every Metadata entry in a search answer, whether in Hubs, SearchResults or a flat list."""
+    box = (doc or {}).get("MediaContainer") or {}
+    items = list(box.get("Metadata") or [])
+    for hub in box.get("Hub") or []:
+        items.extend(hub.get("Metadata") or [])
+        items.extend(hub.get("Directory") or [])
+    for result in box.get("SearchResult") or []:
+        if result.get("Metadata"):
+            items.append(result["Metadata"])
+    return items
+
+
+# ---------------------------------------------------------------- listener
+
+class PlexHTTPSServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, address, service):
+        self.service = service
+        super().__init__(address, PlexHandler)
+
+    def server_bind(self):
+        import socketserver   # skip HTTPServer's reverse DNS lookup of the host name, as coax's own server does
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+    def finish_request(self, request, client_address):
+        # The handshake runs here, in the connection's own thread, so a slow client never holds up accept().
+        context = self.service.certs.context()
+        if context is None:
+            return
+        try:
+            request.settimeout(HANDSHAKE_TIMEOUT)
+            conn = context.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError) as exc:
+            if os.environ.get("COAX_PLEX_DEBUG"):
+                log.info("Plex debug: TLS handshake from %s failed: %s", client_address[0], exc)
+            return
+        try:
+            self.RequestHandlerClass(conn, client_address, self)
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (OSError, ssl.SSLError)):
+            return
+        log.exception("Plex: unhandled error from %s", client_address[0] if client_address else "?")
+
+
+# ---------------------------------------------------------------- the service
+
+class PlexService:
+    """Owns the facade: listener, auth, facts, watched state. main starts it; config changes are followed."""
+
+    def __init__(self, get_config, data_dir, plays=None, library=None, prober=playback.ffprobe, session=None,
+                 host=""):
+        self.get_config = get_config
+        self.plays = plays
+        self.library = library
+        self.host = host
+        self.http = session or requests.Session()
+        self.http.trust_env = False
+        cache = os.path.join(data_dir, "cache")
+        self.certs = tlsmod.CertStore(lambda: self.settings().get("identity_dir") or DEFAULT_IDENTITY_DIR)
+        self.auth = authmod.Authorizer(self.identity_url, session=self.http)
+        self.facts = playback.Facts(os.path.join(cache, "plex-facts.json"), prober=prober, url_for=self._probe_url,
+                                    resolve=self._part, after=self._probe_done)
+        self.views = playback.ViewState(os.path.join(cache, "plex-viewstate.json"))
+        self.queues = playback.PlayQueues()
+        self.data_dir = data_dir
+        self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
+                                              get_config=self.get_config, on_disconnect=self._disconnected)
+        self.metadata = metamod.MetadataSync(os.path.join(cache, "plex-metadata.json"), self._details_token,
+                                             client_id=connectmod.client_id(data_dir))
+        self._httpd = None
+        self._port = None
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stopping = threading.Event()
+        self._refresh = threading.Event()
+        self._thread = None
+        self._version = (None, 0.0)
+        self._sections = (None, 0.0)
+        self._sidecar = (None, 0.0)
+        self.auth_warned = -1e9
+        self._advertised = ("", True)   # (address last set on the sidecar or tried, whether it worked)
+        self.reason = "not started"
+
+    # -- settings
+    def settings(self):
+        plex = (self.get_config() or {}).get("plex")
+        return plex if isinstance(plex, dict) else {}
+
+    def identity_url(self):
+        url = (self.settings().get("identity_url") or "").strip().rstrip("/")
+        return url if url.startswith(("http://", "https://")) else ""
+
+    def identity(self):
+        self.certs.context()   # refreshes the identity with the certificate, at most every few seconds
+        return self.certs.identity
+
+    def render_xml(self, doc):
+        render = None
+        if self.library is not None:
+            module = importlib.import_module(type(self.library).__module__)
+            render = getattr(module, "to_xml", None)
+        return (render or to_xml)(doc)
+
+    def version(self):
+        """The sidecar's own version (apps decide features by it), asked at most every 10 minutes."""
+        value, asked = self._version
+        if value is None or time.monotonic() - asked > 600:
+            value = value or FALLBACK_VERSION
+            base = self.identity_url()
+            if base:
+                try:
+                    resp = self.http.get(base + "/identity", headers={"Accept": "application/xml"}, timeout=3)
+                    found = ET.fromstring(resp.content).get("version") if resp.status_code == 200 else None
+                    value = found or value
+                except (requests.RequestException, ET.ParseError):
+                    pass
+            self._version = (value, time.monotonic())
+        return value
+
+    # -- media facts
+    def _part(self, part_id):
+        return self.library.part(part_id) if self.library is not None else None
+
+    def _probe_url(self, info):
+        port = int(((self.get_config() or {}).get("server") or {}).get("port") or 7780)
+        base = os.environ.get("COAX_PLEX_VOD_BASE", "").rstrip("/") or "http://127.0.0.1:%d" % port
+        return "%s/vod/%s/%s/%s.%s" % (base, info["provider_id"], info["kind"],
+                                                         info["item_id"], info.get("ext") or "mkv")
+
+    def _probe_done(self, info):
+        if self.plays is not None and hasattr(self.plays, "stop_idle"):
+            self.plays.stop_idle("127.0.0.1", info.get("provider_id"))
+
+    def fetch_image(self, url):
+        """(bytes, content type) of an artwork address from the catalog. Raises Refused."""
+        try:
+            resp = None
+            for _hop in range(4):   # redirects are followed by hand: none may lead to this network
+                if _local_host(url):
+                    raise Refused(404, "artwork unavailable")
+                if resp is not None:
+                    resp.close()
+                resp = self.http.get(url, headers={"User-Agent": USER_AGENT}, timeout=(5, 20), stream=True,
+                                     allow_redirects=False)
+                if resp.status_code not in (301, 302, 303, 307, 308) or not resp.headers.get("Location"):
+                    break
+                url = urllib.parse.urljoin(url, resp.headers["Location"])
+        except requests.RequestException:
+            if resp is not None:
+                resp.close()
+            raise Refused(502, "artwork unavailable")
+        try:
+            if resp.status_code != 200:
+                raise Refused(404 if resp.status_code in (403, 404, 410) else 502, "artwork unavailable")
+            body = resp.raw.read(IMAGE_LIMIT + 1, decode_content=True)
+            if len(body) > IMAGE_LIMIT:
+                raise Refused(502, "artwork too large")
+            kind = resp.headers.get("Content-Type") or ""
+            return body, kind if kind.lower().startswith("image/") else "image/jpeg"
+        finally:
+            resp.close()
+
+    # -- lifecycle
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._supervise, name="plex", daemon=True)
+            self._thread.start()
+            self.metadata.start()
+        return self
+
+    def stop(self):
+        self._stopping.set()
+        self._wake.set()
+        self.metadata.stop()
+        self._close()
+
+    def _details_token(self):
+        """The sidecar's own token for Plex's metadata service, while Plex is switched on (else the worker rests)."""
+        return self.identity().online_token if self.settings().get("enabled") and self.connected() else ""
+
+    def connected(self, identity=None):
+        """Claimed, and not disconnected with the Disconnect button since."""
+        identity = identity or self.identity()
+        return identity.claimed and connectmod.disconnected_machine(self.data_dir) != identity.machine_id
+
+    def _connected(self):
+        """After Connect: the sidecar may be newly claimed. Look again for its certificate and libraries now."""
+        self.auth.forget()
+        self._sections = (None, 0.0)
+        self._sidecar = (None, 0.0)
+        self._advertised = ("", True)
+        self._wake.set()
+
+    def _disconnected(self):
+        """After Disconnect: stop serving at once (reconcile keeps it stopped until the next Connect)."""
+        self.auth.forget()
+        self._sections = (None, 0.0)
+        with self._lock:
+            self.reason = DISCONNECTED
+            self._close_locked()
+        self._wake.set()
+
+    def on_config(self, _old, _new):
+        """Config listener: a switch, port or sidecar change takes effect at once; the library is rebuilt."""
+        self.auth.forget()
+        self._refresh.set()
+        self._wake.set()
+
+    def refresh_library(self):
+        self._refresh.set()
+        self._wake.set()
+
+    def _supervise(self):
+        while not self._stopping.is_set():
+            if self._refresh.is_set():
+                self._refresh.clear()
+                if self.library is not None:
+                    try:
+                        self.library.refresh()
+                    except Exception:  # noqa: BLE001 - the old indexes keep serving
+                        log.exception("Plex: could not rebuild the library")
+            try:
+                self.reconcile()
+            except Exception:  # noqa: BLE001
+                log.exception("Plex: could not start or stop the listener")
+            self.advertise()
+            self._wake.wait(RETRY_EVERY)
+            self._wake.clear()
+
+    def reconcile(self):
+        """Start, stop or move the listener to match the config and the sidecar."""
+        plex = self.settings()
+        port = _int(plex.get("port"), DEFAULT_PORT) or DEFAULT_PORT
+        with self._lock:
+            if not plex.get("enabled"):
+                self.reason = "switched off in Settings"
+                self._close_locked()
+                return
+            machine = self.certs.identity.machine_id
+            if machine and connectmod.disconnected_machine(self.data_dir) == machine:
+                self.reason = DISCONNECTED
+                self._close_locked()
+                return
+            if self._httpd is not None and self._port != port:
+                self._close_locked()
+            if self._httpd is not None:
+                self.reason = ""
+                return
+            if self.certs.context(force=True) is None:
+                self.reason = self.certs.error
+                return
+            try:
+                httpd = PlexHTTPSServer((self.host, port), self)
+            except OSError as exc:
+                self.reason = "cannot listen on port %d: %s" % (port, exc)
+                log.error("Plex: %s", self.reason)
+                return
+            self._httpd, self._port, self.reason = httpd, port, ""
+            threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, name="plex-https",
+                             daemon=True).start()
+            log.info("Plex: serving %s on port %d", self.certs.identity.friendly_name, port)
+
+    def _close(self):
+        with self._lock:
+            self._close_locked()
+
+    def _close_locked(self):
+        httpd, self._httpd, self._port = self._httpd, None, None
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+            log.info("Plex: stopped listening")
+
+    def advertise(self):
+        """Keep the sidecar's customConnections on http://<Base URL host>:<plex.port> while Plex is on and connected:
+        set after Connect, at startup and whenever Base URL or the port changes; a failure is retried each round."""
+        if not self.settings().get("enabled") or not self.identity_url() or not self.connected():
+            return
+        url = connectmod.advertised(self.get_config())["url"]
+        last, ok = self._advertised
+        if not url or (url == last and ok):
+            return
+        try:
+            self.connector.advertise(url)
+            self._advertised = (url, True)
+        except connectmod.ConnectError as exc:
+            if url != last or ok:
+                log.warning("Plex: could not set the address the Plex apps use (%s): %s", url, exc)
+            self._advertised = (url, False)
+
+    @property
+    def port(self):
+        return self._port
+
+    # -- status
+    def _section_check(self, identity):
+        """The sidecar's own section list, with its online token: are the two control libraries there?"""
+        value, asked = self._sections
+        if value is not None and time.monotonic() - asked < 60:
+            return value
+        value = {"sections_ok": False, "control_sections": []}
+        base = self.identity_url()
+        if base and identity.online_token:
+            try:
+                resp = self.http.get(base + "/library/sections", timeout=3, allow_redirects=False,
+                                     headers={"Accept": "application/xml", "X-Plex-Token": identity.online_token})
+                if resp.status_code == 200:
+                    dirs = list(ET.fromstring(resp.content).iter("Directory"))
+                    value["control_sections"] = sorted(({"id": d.get("key") or "", "title": d.get("title") or ""}
+                                                        for d in dirs), key=lambda d: d["id"])
+                    grant = authmod.grant_of(dirs)
+                    value["sections_ok"] = grant.movies and grant.tv
+                else:
+                    value["sections_error"] = "the sidecar answered %d" % resp.status_code
+            except (requests.RequestException, ET.ParseError) as exc:
+                value["sections_error"] = "the sidecar did not answer (%s)" % exc.__class__.__name__
+        self._sections = (value, time.monotonic())
+        return value
+
+    def _sidecar_check(self, identity):
+        """Is the coax-plex container there? True when the identity server URL answers at all, False when it does
+        not, or when there is no URL and no identity in the folder either; None when only the folder is known."""
+        value, asked = self._sidecar
+        if asked and time.monotonic() - asked < 30:
+            return value
+        base = self.identity_url()
+        value = None if identity.machine_id else False
+        if base:
+            try:
+                self.http.get(base + "/identity", timeout=3, allow_redirects=False).close()
+                value = True
+            except requests.RequestException:
+                value = False
+        self._sidecar = (value, time.monotonic())
+        return value
+
+    def status(self):
+        """For /api/plex/status (the Settings page). `connected`: the sidecar is claimed (Connect worked);
+        `sections`: coax's own libraries with their title counts; `metadata`: how far Plex's details have come
+        ({total, done, matched, running})."""
+        plex = self.settings()
+        identity = self.identity()
+        out = {"enabled": bool(plex.get("enabled")), "running": self._httpd is not None, "port": self._port,
+               "reason": self.reason, "identity_url_set": bool(self.identity_url()),
+               "identity_ok": bool(identity.machine_id), "identity_error": identity.error,
+               "claimed": identity.claimed, "connected": self.connected(identity),
+               "machine_identifier": identity.machine_id,
+               "friendly_name": identity.friendly_name, "library": self.library is not None, "sections": [],
+               "metadata": self.metadata.status()}
+        lister = getattr(self.library, "section_list", None)
+        if callable(lister):
+            try:
+                out["sections"] = lister()
+            except Exception:  # noqa: BLE001 - the rest of the status still answers
+                log.exception("Plex: could not list the libraries")
+        address = connectmod.advertised(self.get_config())
+        last, ok = self._advertised
+        shown = address["url"].split("//", 1)[-1]
+        out.update(advertised=shown, address_warning=address["warning"],
+                   address_set=bool(shown) and last == address["url"] and ok)
+        out.update(self.certs.status())
+        out.update(self._section_check(identity))
+        out["sidecar_reachable"] = self._sidecar_check(identity)
+        if out["sidecar_reachable"] is False:
+            out["sidecar_hint"] = SIDECAR_HINT
+        return out
+
+
+def start(get_config, data_dir, plays=None, library=None):
+    return PlexService(get_config, data_dir, plays=plays, library=library).start()

@@ -1,0 +1,691 @@
+"""The Plex facade: TLS from the sidecar's PKCS#12, token checks against a fake sidecar, the routes in XML and
+JSON over real HTTPS, the Direct Play decision, part streaming through the VOD proxy and the watched state."""
+
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import shutil
+import socket
+import ssl
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.x509.oid import NameOID
+
+from app.plexserver import auth as authmod
+from app.plexserver import playback
+from app.plexserver import server as plexserver
+from app.plexserver import tls as tlsmod
+from tests.fake_plex_library import FakePlexLibrary
+
+MACHINE = "4f1c0ffee0ddba11"
+DATA = bytes(range(256)) * 64
+PROBE = {"format": {"format_name": "matroska,webm", "duration": "5400.5", "bit_rate": "8000000", "size": "5400000000"},
+         "streams": [
+             {"index": 0, "codec_type": "video", "codec_name": "hevc", "profile": "Main 10", "width": 3840,
+              "height": 2160, "avg_frame_rate": "24000/1001", "pix_fmt": "yuv420p10le", "disposition": {"default": 1}},
+             {"index": 1, "codec_type": "audio", "codec_name": "dts", "channels": 6, "sample_rate": "48000",
+              "channel_layout": "5.1(side)", "tags": {"language": "eng"}, "disposition": {"default": 0}},
+             {"index": 2, "codec_type": "audio", "codec_name": "eac3", "channels": 6, "sample_rate": "48000",
+              "tags": {"language": "eng", "title": "Atmos"}, "disposition": {"default": 1}},
+             {"index": 3, "codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "spa"},
+              "disposition": {"forced": 1}},
+             {"index": 4, "codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}]}
+
+
+def make_p12(password, name="*.abc.plex.direct", days=30):
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=days)).sign(key, hashes.SHA256()))
+    return pkcs12.serialize_key_and_certificates(b"plex", key, cert, None,
+                                                 serialization.BestAvailableEncryption(password.encode()))
+
+
+def write_identity(root, machine=MACHINE, token="servertoken", p12=True, days=30):
+    pms = os.path.join(root, tlsmod.PMS_SUBDIR)
+    os.makedirs(os.path.join(pms, "Cache"), exist_ok=True)
+    with open(os.path.join(pms, "Preferences.xml"), "w") as handle:
+        handle.write('<?xml version="1.0" encoding="utf-8"?>\n<Preferences ProcessedMachineIdentifier="%s" '
+                     'FriendlyName="Coax" PlexOnlineToken="%s"/>\n' % (machine, token))
+    if p12:
+        with open(os.path.join(pms, tlsmod.CERT_NAME), "wb") as handle:
+            handle.write(make_p12(tlsmod.derive_password(machine), days=days))
+    return pms
+
+
+class SidecarHandler(BaseHTTPRequestHandler):
+    """The identity sidecar: /library/sections by token, /identity, and an echo for passed-through routes."""
+
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, status, body, ctype="text/xml"):
+        body = body.encode() if isinstance(body, str) else body
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        token = self.headers.get("X-Plex-Token") or ""
+        self.server.hits.append((path, hashlib.sha256(token.encode()).hexdigest()[:8]))
+        if path == "/library/sections":
+            if token in ("good", "servertoken"):
+                dirs = '<Directory key="1" title="Coax Movies"/><Directory key="2" title="Coax TV Shows"/>'
+            elif token == "movies":
+                dirs = '<Directory key="1" title="Coax Movies"/>'
+            elif token == "boom":
+                return self._reply(500, "no")
+            else:
+                return self._reply(401, "<html>Unauthorized</html>", "text/html")
+            return self._reply(200, '<MediaContainer size="1">%s</MediaContainer>' % dirs)
+        if path == "/identity":
+            return self._reply(200, '<MediaContainer claimed="1" machineIdentifier="%s" version="1.42.1.1"/>' % MACHINE)
+        if path == "/poster.jpg":
+            return self._reply(200, b"\xff\xd8poster", "image/jpeg")
+        return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
+
+
+class Sidecar(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), SidecarHandler)
+        self.hits = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d" % self.server_address[1]
+
+
+class FakePlays:
+    """vodproxy.Plays as far as the facade sees it: serve() answers the range from DATA."""
+
+    def __init__(self):
+        self.served = []
+        self.released = []
+
+    def serve(self, handler, provider_id, kind, item_id, ext):
+        self.served.append((provider_id, kind, item_id, ext, handler.headers.get("Range")))
+        handler.close_connection = True
+        start, _, end = (handler.headers.get("Range") or "bytes=0-").replace("bytes=", "").partition("-")
+        start, end = int(start or 0), int(end) if end else len(DATA) - 1
+        body = DATA[start:end + 1]
+        handler.send_response(206 if handler.headers.get("Range") else 200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(DATA)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def stop_idle(self, client_ip, provider_id=None):
+        self.released.append((client_ip, provider_id))
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class TLSTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_password_is_sha512_of_plex_and_the_processed_machine_id(self):
+        expected = hashlib.sha512(("plex" + MACHINE).encode()).hexdigest()
+        self.assertEqual(tlsmod.derive_password(MACHINE), expected)
+        self.assertEqual(len(expected), 128)
+        context, expires = tlsmod.load_context(make_p12(expected), expected)
+        self.assertIsInstance(context, ssl.SSLContext)
+        with self.assertRaises(ValueError):
+            tlsmod.load_context(make_p12(expected), tlsmod.derive_password("other"))
+
+    def test_store_reads_identity_and_reloads_a_renewed_certificate(self):
+        pms = write_identity(self.root, days=30)
+        store = tlsmod.CertStore(lambda: self.root)
+        self.assertIsNotNone(store.context())
+        self.assertEqual(store.identity.machine_id, MACHINE)
+        self.assertTrue(store.identity.claimed)
+        self.assertNotIn("servertoken", repr(store.identity))
+        first = store.expires
+        path = os.path.join(pms, tlsmod.CERT_NAME)
+        with open(path, "wb") as handle:
+            handle.write(make_p12(tlsmod.derive_password(MACHINE), days=90))
+        os.utime(path, ns=(os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 10 ** 9))
+        self.assertIsNotNone(store.context(force=True))
+        self.assertGreater(store.expires, first)
+        # A half-written renewal keeps the last good certificate.
+        with open(path, "wb") as handle:
+            handle.write(b"\x30\x82garbage")
+        self.assertIsNotNone(store.context(force=True))
+        self.assertTrue(store.error)
+
+    def test_no_certificate_yet_says_to_claim(self):
+        write_identity(self.root, p12=False, token="")
+        store = tlsmod.CertStore(lambda: self.root)
+        self.assertIsNone(store.context())
+        self.assertIn("claim", store.error)
+        self.assertFalse(store.identity.claimed)
+
+
+class AuthTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sidecar = Sidecar()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sidecar.shutdown()
+        cls.sidecar.server_close()
+
+    def setUp(self):
+        self.now = [1000.0]
+        self.auth = authmod.Authorizer(lambda: self.sidecar.url, clock=lambda: self.now[0])
+        self.sidecar.hits.clear()
+
+    def test_grants_follow_the_visible_sections(self):
+        self.assertEqual(self.auth.authorize("good"), authmod.Grant(True, True, True))
+        self.assertEqual(self.auth.authorize("movies"), authmod.Grant(True, True, False))
+        self.assertEqual(self.auth.authorize("stranger"), authmod.DENIED)
+        self.assertEqual(self.auth.authorize(""), authmod.DENIED)
+
+    def test_cache_two_minutes_valid_thirty_seconds_invalid(self):
+        for _ in range(5):
+            self.auth.authorize("good")
+            self.auth.authorize("stranger")
+        self.assertEqual(len(self.sidecar.hits), 2)
+        self.now[0] += 31
+        self.auth.authorize("good")
+        self.auth.authorize("stranger")
+        self.assertEqual(len(self.sidecar.hits), 3)   # only the refused token was asked again
+        self.now[0] += 90
+        self.auth.authorize("good")
+        self.assertEqual(len(self.sidecar.hits), 4)
+
+    def test_sidecar_failure_is_unavailable_and_not_cached(self):
+        with self.assertRaises(authmod.Unavailable):
+            self.auth.authorize("boom")
+        with self.assertRaises(authmod.Unavailable):
+            self.auth.authorize("boom")
+        self.assertEqual(len(self.sidecar.hits), 2)
+        down = authmod.Authorizer(lambda: "http://127.0.0.1:%d" % free_port())
+        with self.assertRaises(authmod.Unavailable):
+            down.authorize("good")
+        with self.assertRaises(authmod.Unavailable):
+            authmod.Authorizer(lambda: "").authorize("good")
+
+    def test_concurrent_checks_of_one_token_ask_once(self):
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.auth.authorize("good"))) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(results), 8)
+        self.assertLessEqual(len(self.sidecar.hits), 2)
+
+
+class FactsTest(unittest.TestCase):
+    def test_probe_becomes_plex_facts(self):
+        facts = playback.facts_from_probe(PROBE, {"provider_id": "p1", "kind": "m", "item_id": "42", "ext": "mkv"})
+        self.assertEqual(facts["container"], "mkv")
+        self.assertEqual(facts["duration"], 5400500)
+        self.assertEqual(facts["bitrate"], 8000)
+        self.assertEqual((facts["videoCodec"], facts["videoResolution"], facts["videoFrameRate"]), ("hevc", "4k", "24p"))
+        self.assertEqual((facts["audioCodec"], facts["audioChannels"]), ("eac3", 6))   # the default track
+        streams = facts["streams"]
+        self.assertEqual([s["streamType"] for s in streams], [1, 2, 2, 3])   # cover art left out
+        self.assertEqual(streams[1]["codec"], "dca")
+        self.assertEqual(streams[3]["codec"], "srt")
+        self.assertTrue(streams[3]["forced"])
+        self.assertEqual([s.get("selected", False) for s in streams if s["streamType"] == 2], [False, True])
+        again = playback.facts_from_probe(PROBE, {"provider_id": "p1", "kind": "m", "item_id": "42", "ext": "mkv"})
+        self.assertEqual([s["id"] for s in streams], [s["id"] for s in again["streams"]])
+
+    def test_failed_probe_rests(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        calls = []
+
+        def prober(url, timeout):
+            calls.append(url)
+            raise playback.ProbeError("nope")
+        facts = playback.Facts(os.path.join(root, "f.json"), prober=prober, url_for=lambda i: "u",
+                               resolve=lambda pid: {"provider_id": "p", "kind": "m", "item_id": str(pid)})
+        self.assertIsNone(facts.ensure(5))
+        self.assertIsNone(facts.ensure(5))
+        self.assertEqual(len(calls), 1)
+
+
+class ViewStateTest(unittest.TestCase):
+    def test_timeline_scrobble_unscrobble_persist(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "cache", "plex-viewstate.json")
+        views = playback.ViewState(path)
+        views.timeline("101", "playing", 60000, 100000)
+        self.assertEqual(playback.ViewState(path).get("101")["viewOffset"], 60000)
+        for offset in (91000, 95000, 99000):   # past 90%: watched once, not once per report
+            views.timeline("101", "playing", offset, 100000)
+        state = playback.ViewState(path).get("101")
+        self.assertEqual(state["viewCount"], 1)
+        self.assertNotIn("viewOffset", state)
+        views.scrobble("101")
+        self.assertEqual(views.get("101")["viewCount"], 2)
+        views.unscrobble("101")
+        self.assertEqual(playback.ViewState(path).get("101"), {})
+
+
+class NegotiationTest(unittest.TestCase):
+    def test_accept(self):
+        self.assertTrue(plexserver.wants_json("application/json"))
+        self.assertTrue(plexserver.wants_json("application/xml;q=0.5, application/json"))
+        self.assertFalse(plexserver.wants_json("application/json;q=0.4, text/xml"))
+        self.assertFalse(plexserver.wants_json(""))
+        self.assertFalse(plexserver.wants_json("*/*"))
+
+    def test_xml_shape(self):
+        doc = {"MediaContainer": {"size": 2, "allowSync": False, "Metadata": [
+            {"type": "movie", "ratingKey": "1", "Media": [{"id": 3, "Part": [{"id": 4, "key": "/x"}]}]},
+            {"type": "show", "ratingKey": "2", "title": "A & B"}]}}
+        root = ET.fromstring(plexserver.to_xml(doc))
+        self.assertEqual(root.tag, "MediaContainer")
+        self.assertEqual(root.get("allowSync"), "0")
+        self.assertEqual([c.tag for c in root], ["Video", "Directory"])
+        self.assertEqual(root.find("Video/Media/Part").get("key"), "/x")
+        self.assertEqual(root.find("Directory").get("title"), "A & B")
+
+
+class FacadeTest(unittest.TestCase):
+    """The whole facade over HTTPS: a claimed fake sidecar, the stub library and a fake VOD proxy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sidecar = Sidecar()
+        cls.root = tempfile.mkdtemp()
+        write_identity(os.path.join(cls.root, "identity"))
+        cls.port = free_port()
+        cls.cfg = {"server": {"port": 7780},
+                   "plex": {"enabled": True, "port": cls.port, "identity_dir": os.path.join(cls.root, "identity"),
+                            "identity_url": cls.sidecar.url}}
+        cls.probes = []
+
+        def prober(url, timeout):
+            cls.probes.append(url)
+            return PROBE
+        cls.plays = FakePlays()
+        cls.service = plexserver.PlexService(lambda: cls.cfg, os.path.join(cls.root, "data"), plays=cls.plays,
+                                             prober=prober, host="127.0.0.1")
+        cls.library = FakePlexLibrary(lambda: cls.cfg, lambda: "", facts=cls.service.facts.get,
+                                      view_state=cls.service.views)
+        cls.library.images[("101", "thumb")] = cls.sidecar.url + "/poster.jpg"
+        cls.service.library = cls.library
+        cls.service.reconcile()
+        cls.client_ctx = ssl.create_default_context()
+        cls.client_ctx.check_hostname = False
+        cls.client_ctx.verify_mode = ssl.CERT_NONE
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.service.stop()
+        cls.sidecar.shutdown()
+        cls.sidecar.server_close()
+        shutil.rmtree(cls.root, True)
+
+    def request(self, path, token="good", accept=None, method="GET", headers=None):
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.client_ctx, timeout=10)
+        all_headers = dict(headers or {})
+        if token:
+            all_headers["X-Plex-Token"] = token
+        if accept:
+            all_headers["Accept"] = accept
+        conn.request(method, path, headers=all_headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        return resp, body
+
+    def xml(self, path, token="good"):
+        resp, body = self.request(path, token)
+        self.assertEqual(resp.status, 200, body)
+        self.assertTrue(resp.getheader("Content-Type").startswith("text/xml"))
+        return ET.fromstring(body)
+
+    def json(self, path, token="good"):
+        resp, body = self.request(path, token, accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        return json.loads(body)["MediaContainer"]
+
+    def test_running_and_status(self):
+        status = self.service.status()
+        self.assertTrue(status["running"])
+        self.assertTrue(status["cert_ok"])
+        self.assertTrue(status["claimed"])
+        self.assertTrue(status["sections_ok"])
+        self.assertEqual(status["machine_identifier"], MACHINE)
+        self.assertNotIn("servertoken", json.dumps(status))
+
+    def test_identity_without_token_and_root_with_one(self):
+        root = self.xml("/identity", token=None)
+        self.assertEqual(root.get("machineIdentifier"), MACHINE)
+        self.assertEqual(root.get("version"), "1.42.1.1")
+        self.assertEqual(self.request("/", token=None)[0].status, 401)
+        self.assertEqual(self.request("/", token="stranger")[0].status, 401)
+        self.assertEqual(self.json("/")["friendlyName"], "Coax")
+
+    def test_sections_follow_the_grant(self):
+        self.assertEqual([d.get("key") for d in self.xml("/library/sections").iter("Directory")], ["1", "2"])
+        self.assertEqual([d["key"] for d in self.json("/library/sections", token="movies")["Directory"]], ["1"])
+        self.assertEqual(self.request("/library/sections/2/all", token="movies")[0].status, 404)
+        self.assertEqual(self.request("/library/metadata/303", token="movies")[0].status, 404)
+        providers = self.json("/media/providers", token="movies")
+        dirs = providers["MediaProvider"][0]["Feature"][0]["Directory"]
+        self.assertEqual([d.get("key") for d in dirs], [None, "/library/sections/1"])
+        hubs = self.json("/hubs", token="movies")["Hub"]
+        self.assertEqual([h["type"] for h in hubs], ["movie"])
+
+    def test_lists_and_metadata(self):
+        root = self.xml("/library/sections/1/all?X-Plex-Container-Start=0&X-Plex-Container-Size=50&sort=titleSort")
+        self.assertEqual(root.find("Video").get("ratingKey"), "101")
+        self.assertEqual(self.library.calls[-1][:5], ("all", 1, 0, 50, "titleSort"))
+        self.assertEqual(self.xml("/library/sections/2/all").find("Directory").get("type"), "show")
+        self.assertEqual(self.json("/library/metadata/301/children")["Metadata"][0]["ratingKey"], "302")
+        self.assertEqual(self.json("/library/metadata/301/allLeaves")["Metadata"][0]["ratingKey"], "303")
+        self.assertEqual(len(self.json("/library/metadata/101,303")["Metadata"]), 2)
+        self.assertEqual(self.request("/library/metadata/999")[0].status, 404)
+        self.assertEqual(self.json("/library/metadata/101/related")["size"], 0)
+        hubs = self.xml("/hubs/search?query=cat")
+        self.assertEqual(len(hubs.findall("Hub")), 2)
+        self.assertEqual(self.json("/library/sections/2/search?query=cat")["Metadata"][0]["type"], "show")
+
+    def test_decision_is_direct_play_with_facts(self):
+        path = urllib.parse.quote("/library/metadata/303", safe="")
+        box = self.json("/video/:/transcode/universal/decision?path=%s&X-Plex-Session-Identifier=s1" % path)
+        self.assertEqual(box["generalDecisionCode"], 1000)
+        self.assertEqual(box["librarySectionID"], 2)
+        media = box["Metadata"][0]["Media"][0]
+        part = media["Part"][0]
+        self.assertTrue(media["selected"])
+        self.assertEqual(part["decision"], "directplay")
+        self.assertEqual(media["videoCodec"], "hevc")
+        self.assertTrue(all(s["location"] == "direct" for s in part["Stream"]))
+        self.assertIn("http://127.0.0.1:7780/vod/p1/e/77.mp4", self.probes)
+        self.assertIn(("127.0.0.1", "p1"), self.plays.released)
+        count = len(self.probes)
+        root = self.xml("/video/:/transcode/universal/decision?path=%s" % path)
+        self.assertEqual(root.find("Video/Media/Part").get("decision"), "directplay")
+        self.assertEqual(len(self.probes), count)   # cached
+        with open(os.path.join(self.root, "data", "cache", "plex-facts.json")) as handle:
+            self.assertIn("p1:e:77", json.load(handle))
+
+    def test_part_streams_through_the_vod_proxy(self):
+        resp, body = self.request("/library/parts/201/file.mkv", headers={"Range": "bytes=10-19"})
+        self.assertEqual(resp.status, 206)
+        self.assertEqual(body, DATA[10:20])
+        self.assertEqual(self.plays.served[-1], ("p1", "m", "42", "mkv", "bytes=10-19"))
+        self.assertEqual(self.request("/library/parts/401/file.mp4", token="movies")[0].status, 404)
+        self.assertEqual(self.request("/library/parts/201", method="PUT")[0].status, 200)
+
+    def test_play_queue_from_a_show_starts_its_first_episode(self):
+        uri = urllib.parse.quote("library://x/item/%2Flibrary%2Fmetadata%2F301", safe="")
+        resp, body = self.request("/playQueues?type=video&uri=%s" % uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        box = json.loads(body)["MediaContainer"]
+        self.assertEqual(box["playQueueSelectedMetadataItemID"], "303")
+        again = self.json("/playQueues/%d" % box["playQueueID"])
+        self.assertEqual(again["Metadata"][0]["ratingKey"], "303")
+        self.assertEqual(self.request("/playQueues/1", accept="application/json")[0].status, 404)
+
+    def test_timeline_and_scrobble_reach_the_view_state(self):
+        self.assertEqual(self.request("/:/timeline?ratingKey=101&key=%2Flibrary%2Fmetadata%2F101&state=paused"
+                                      "&time=120000&duration=6000000")[0].status, 200)
+        self.assertEqual(self.json("/library/metadata/101")["Metadata"][0]["viewOffset"], 120000)
+        self.request("/:/scrobble?key=101&identifier=com.plexapp.plugins.library")
+        self.assertEqual(self.service.views.get("101")["viewCount"], 1)
+        self.request("/:/unscrobble?key=101&identifier=com.plexapp.plugins.library")
+        self.assertEqual(self.service.views.get("101"), {})
+        with open(os.path.join(self.root, "data", "cache", "plex-viewstate.json")) as handle:
+            self.assertEqual(json.load(handle), {})
+
+    def test_artwork_is_proxied_and_never_an_arbitrary_address(self):
+        # The fake artwork host runs on this machine, which the real check refuses: allowed for this test only.
+        saved = plexserver._local_host
+        plexserver._local_host = lambda url: False
+        try:
+            self._artwork_checks()
+        finally:
+            plexserver._local_host = saved
+
+    def test_artwork_never_comes_from_this_network(self):
+        for url in ("http://127.0.0.1/x.jpg", "http://192.168.1.5/x.jpg", "http://10.0.0.2/x.jpg",
+                    "http://169.254.169.254/latest", "http://localhost/x.jpg", "http://[::1]/x.jpg"):
+            self.assertTrue(plexserver._local_host(url), url)
+        self.assertEqual(self.request("/library/metadata/101/thumb/1")[0].status, 404)
+
+    def _artwork_checks(self):
+        resp, body = self.request("/library/metadata/101/thumb/1")
+        self.assertEqual((resp.status, body), (200, b"\xff\xd8poster"))
+        url = urllib.parse.quote("/library/metadata/101/thumb/1", safe="")
+        self.assertEqual(self.request("/photo/:/transcode?width=300&height=450&url=%s" % url)[1], b"\xff\xd8poster")
+        evil = urllib.parse.quote(self.sidecar.url + "/poster.jpg", safe="")
+        self.assertEqual(self.request("/photo/:/transcode?url=%s" % evil)[0].status, 404)
+
+    def test_a_kept_alive_connection_ends_once_plex_is_switched_off(self):
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.client_ctx, timeout=10)
+        conn.request("GET", "/library/sections", headers={"X-Plex-Token": "good"})
+        first = conn.getresponse()
+        first.read()
+        self.assertEqual(first.status, 200)
+        server, self.service._httpd = self.service._httpd, None   # what switching off does first
+        try:
+            conn.request("GET", "/library/sections", headers={"X-Plex-Token": "good"})
+            second = conn.getresponse()
+            second.read()
+            self.assertEqual(second.status, 503)
+        finally:
+            self.service._httpd = server
+            conn.close()
+
+    def test_other_routes_go_to_the_sidecar(self):
+        resp, body = self.request("/myplex/account", accept="application/json")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(json.loads(body), {"path": "/myplex/account", "token": True})
+        for route in ("/:/prefs", "/clients", "/status/sessions"):
+            self.assertEqual(self.request(route)[0].status, 200, route)
+
+    def test_sidecar_down_is_503_not_401(self):
+        saved = self.cfg["plex"]["identity_url"]
+        self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+        try:
+            self.assertEqual(self.request("/library/sections", token="fresh-token")[0].status, 503)
+        finally:
+            self.cfg["plex"]["identity_url"] = saved
+
+
+class SectionsFacadeTest(unittest.TestCase):
+    """The facade with the real library: one library per group, the control libraries' grants, home hubs."""
+
+    @classmethod
+    def setUpClass(cls):
+        from app.plexserver.library import PlexLibrary
+        from app.providers import vod as vodcat
+        from tests.test_plex_library import VOD, provider
+        cls.vodcat = vodcat
+        cls.saved = vodcat.catalog.DATA_DIR
+        cls.sidecar = Sidecar()
+        cls.root = tempfile.mkdtemp()
+        vodcat.catalog.DATA_DIR = cls.root
+        vodcat.save("p2", VOD)
+        write_identity(os.path.join(cls.root, "identity"))
+        cls.port = free_port()
+        cls.cfg = {"server": {"port": 7780}, "providers": [provider()],
+                   "plex": {"enabled": True, "port": cls.port, "identity_dir": os.path.join(cls.root, "identity"),
+                            "identity_url": cls.sidecar.url}}
+        cls.service = plexserver.PlexService(lambda: cls.cfg, os.path.join(cls.root, "data"), plays=FakePlays(),
+                                             prober=lambda url, timeout: PROBE, host="127.0.0.1")
+        cls.service.library = PlexLibrary(lambda: cls.cfg, lambda: "", facts=cls.service.facts.get,
+                                          view_state=cls.service.views, details=cls.service.metadata)
+        cls.service.reconcile()
+        cls.ctx = ssl.create_default_context()
+        cls.ctx.check_hostname = False
+        cls.ctx.verify_mode = ssl.CERT_NONE
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.service.stop()
+        cls.sidecar.shutdown()
+        cls.sidecar.server_close()
+        cls.vodcat.catalog.DATA_DIR = cls.saved
+        shutil.rmtree(cls.root, True)
+
+    def get(self, path, token="good"):
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ctx, timeout=10)
+        conn.request("GET", path, headers={"X-Plex-Token": token, "Accept": "application/json"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        is_json = (resp.getheader("Content-Type") or "").startswith("application/json")
+        return resp.status, (json.loads(body)["MediaContainer"] if resp.status == 200 and is_json else body)
+
+    def sections(self, token="good"):
+        return {d["title"]: d for d in self.get("/library/sections", token)[1]["Directory"]}
+
+    def test_each_group_is_a_library_and_grants_go_by_kind(self):
+        everything = self.sections()
+        self.assertEqual(list(everything), ["Action", "Comedy", "Drama"])
+        self.assertEqual(list(self.sections("movies")), ["Action", "Comedy"])
+        drama = everything["Drama"]["key"]
+        self.assertEqual(self.get("/library/sections/%s/all" % drama, "movies")[0], 404)
+        status, box = self.get("/library/sections/%s/all" % drama)
+        self.assertEqual((status, [m["title"] for m in box["Metadata"]]), (200, ["Breaking Bad", "Lost"]))
+        self.assertEqual(self.get("/library/sections/1/all")[0], 404)   # the control libraries are not ours
+        action = everything["Action"]["key"]
+        status, box = self.get("/library/sections/%s/search?query=heat" % action)
+        self.assertEqual([m["title"] for m in box["Metadata"]], ["Heat"])
+        provider = self.get("/media/providers", "movies")[1]["MediaProvider"][0]["Feature"][0]["Directory"]
+        self.assertEqual([d.get("title") for d in provider], ["Home", "Action", "Comedy"])
+
+    def test_home_recently_added_opens_across_libraries(self):
+        hubs = self.get("/hubs")[1]["Hub"]
+        self.assertEqual(hubs[1]["key"], "/hubs/home/recentlyAdded?type=1")
+        status, box = self.get("/hubs/home/recentlyAdded?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=2")
+        self.assertEqual(([m["title"] for m in box["Metadata"]], box["totalSize"]), (["Amélie", "Up"], 3))
+        self.assertEqual(self.get("/hubs/home/recentlyAdded?type=2", "movies")[1]["size"], 0)
+
+    def test_decision_names_the_titles_library(self):
+        action = self.sections()["Action"]["key"]
+        heat = next(m for m in self.get("/library/sections/%s/all" % action)[1]["Metadata"] if m["title"] == "Heat")
+        path = urllib.parse.quote("/library/metadata/%s" % heat["ratingKey"], safe="")
+        box = self.get("/video/:/transcode/universal/decision?path=%s" % path)[1]
+        self.assertEqual((box["librarySectionID"], box["librarySectionTitle"]), (int(action), "Action"))
+
+    def test_plex_pictures_pass_the_photo_transcoder_and_nothing_else(self):
+        fetched = []
+        saved = self.service.fetch_image
+        self.service.fetch_image = lambda url: (fetched.append(url), (b"img", "image/jpeg"))[1]
+        try:
+            cast = "https://metadata-static.plex.tv/a/people/x.jpg"
+            status, _body = self.get("/photo/:/transcode?width=100&url=%s" % urllib.parse.quote(cast, safe=""))
+            self.assertEqual((status, fetched), (200, [cast]))
+            for bad in ("http://metadata-static.plex.tv/a.jpg", "https://evil.example/a.jpg",
+                        "https://metadata-static.plex.tv.evil.example/a.jpg"):
+                self.assertEqual(self.get("/photo/:/transcode?url=%s" % urllib.parse.quote(bad, safe=""))[0], 404)
+            self.assertEqual(fetched, [cast])
+        finally:
+            self.service.fetch_image = saved
+
+    def test_status_lists_libraries_and_details(self):
+        status = self.service.status()
+        self.assertTrue(status["connected"])
+        self.assertEqual([(s["title"], s["type"], s["count"]) for s in status["sections"]],
+                         [("Action", "movie", 2), ("Comedy", "movie", 1), ("Drama", "show", 2)])
+        self.assertEqual(status["metadata"]["total"], 5)
+        self.assertEqual(status["metadata"]["running"], False)
+        self.assertTrue(status["sections_ok"])
+
+
+class LifecycleTest(unittest.TestCase):
+    def test_waits_for_a_claim_then_follows_the_switch(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        cfg = {"plex": {"enabled": True, "port": free_port(), "identity_dir": root, "identity_url": ""}}
+        service = plexserver.PlexService(lambda: cfg, root, host="127.0.0.1")
+        self.addCleanup(service.stop)
+        service.reconcile()
+        self.assertFalse(service.status()["running"])
+        self.assertIn("Preferences.xml", service.status()["identity_error"])
+        write_identity(root)
+        service.reconcile()
+        self.assertTrue(service.status()["running"])
+        cfg["plex"]["enabled"] = False
+        service.reconcile()
+        self.assertFalse(service.status()["running"])
+        self.assertEqual(service.reason, "switched off in Settings")
+
+    def test_hint_to_start_the_plex_container(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        cfg = {"plex": {"enabled": True, "port": free_port(), "identity_dir": root, "identity_url": ""}}
+        service = plexserver.PlexService(lambda: cfg, root, host="127.0.0.1")
+        status = service.status()   # no identity in the folder, no URL: the container is not there
+        self.assertIs(status["sidecar_reachable"], False)
+        self.assertEqual(status["sidecar_hint"],
+                         "Start the Plex container: set PLEX=1 in .env and run docker compose up -d")
+        cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()   # nothing listens there
+        service._sidecar = (None, 0.0)
+        self.assertIn("sidecar_hint", service.status())
+        cfg["plex"]["identity_url"] = ""
+        self.addCleanup(service.stop)
+        write_identity(root)
+        service.reconcile()
+        service._sidecar = (None, 0.0)
+        status = service.status()   # the folder has an identity, no URL to ask: no hint
+        self.assertIsNone(status["sidecar_reachable"])
+        self.assertNotIn("sidecar_hint", status)
+
+    def test_switched_off_stops_serving_at_once(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        write_identity(root)
+        port = free_port()
+        cfg = {"plex": {"enabled": True, "port": port, "identity_dir": root, "identity_url": ""}}
+        service = plexserver.PlexService(lambda: cfg, root, host="127.0.0.1")
+        self.addCleanup(service.stop)
+        service.start()
+        deadline = time.monotonic() + 5
+        while not service.status()["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(service.status()["running"])
+        cfg["plex"]["enabled"] = False
+        service.on_config({}, cfg)   # what a Settings save does
+        deadline, refused = time.monotonic() + 3, False
+        while not refused and time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                time.sleep(0.05)
+            except OSError:
+                refused = True
+        self.assertTrue(refused)   # the listener is closed within a moment: the Plex apps lose Coax at once
+        self.assertFalse(service.status()["running"])
+
+
+if __name__ == "__main__":
+    unittest.main()

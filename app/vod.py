@@ -166,6 +166,41 @@ def picks(provider):
     return ({str(i) for i in chosen.get("movies") or []}, {str(i) for i in chosen.get("series") or []})
 
 
+def plex_all(provider):
+    """Groups whose every title is in coax's Plex server, now and later: (movie groups, series groups) as sets,
+    each limited to the available groups. Unlike `add_all` there is no implied default: an older config sends
+    nothing to Plex until the user turns a group on."""
+    movies, series = selected(provider)
+    chosen = _vod_of(provider).get("plex_all")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    return ({g for g in chosen.get("movies") or [] if g in movies},
+            {g for g in chosen.get("series") or [] if g in series})
+
+
+def plex_picks(provider):
+    """Titles hand-picked for Plex: (movie ids, series ids) as strings."""
+    chosen = _vod_of(provider).get("plex_picks")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    return ({str(i) for i in chosen.get("movies") or []}, {str(i) for i in chosen.get("series") or []})
+
+
+def jellyfin_all(provider):
+    """Groups whose every title is in Jellyfin, now and later: (movie groups, series groups) as sets, each limited
+    to the available groups. Like Plex, nothing is implied: an older config sends nothing to Jellyfin."""
+    movies, series = selected(provider)
+    chosen = _vod_of(provider).get("jellyfin_all")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    return ({g for g in chosen.get("movies") or [] if g in movies},
+            {g for g in chosen.get("series") or [] if g in series})
+
+
+def jellyfin_picks(provider):
+    """Titles hand-picked for Jellyfin: (movie ids, series ids) as strings."""
+    chosen = _vod_of(provider).get("jellyfin_picks")
+    chosen = chosen if isinstance(chosen, dict) else {}
+    return ({str(i) for i in chosen.get("movies") or []}, {str(i) for i in chosen.get("series") or []})
+
+
 def materialize(vod):
     """The same choices with `all` and `picks` written out (an older config's implied Add all made explicit), so a
     change to one of them never changes what the others mean."""
@@ -174,6 +209,9 @@ def materialize(vod):
         vod["all"] = {"movies": list(vod.get("movies") or []), "series": list(vod.get("series") or [])}
     if not isinstance(vod.get("picks"), dict):
         vod["picks"] = {"movies": [], "series": []}
+    for key in ("plex_all", "plex_picks", "jellyfin_all", "jellyfin_picks"):
+        if not isinstance(vod.get(key), dict):
+            vod[key] = {"movies": [], "series": []}
     vod.pop("library", None)   # the old per-group "show in Movies" choice: every title is listed now
     return vod
 
@@ -1358,8 +1396,11 @@ class Library:
             def progress(done, total):
                 self.running[pid] = "reading episodes (%d of %d series)" % (done, total)
             info = {}
+            # The cache keeps every series the provider still lists, not only Channels DVR's: Plex and Jellyfin read
+            # theirs into the same file, and dropping them would have each read them again.
             episodes = vodcat.episodes_for(provider, shows, progress=progress, max_fetch=BATCH_SERIES, info=info,
-                                           deadline=started + min(BATCH_SECONDS, EPISODE_BUDGET - spent))
+                                           deadline=started + min(BATCH_SECONDS, EPISODE_BUDGET - spent),
+                                           keep={s.get("id") for s in vod.get("series") or []})
             spent += time.monotonic() - started
             if info.get("fetched"):
                 self._publish(cfg, provider, vod, episodes, base)

@@ -5,6 +5,8 @@ import shutil
 import tempfile
 import unittest
 
+os.environ.setdefault("PLEX", "1")   # these tests run with Plex on (PlexOffTests switch it off)
+from app import config as configmod
 from app import ondemand
 from app import vod as vodlib
 from app.providers import vod as vodcat
@@ -27,7 +29,7 @@ EPISODES = {"s1": [{"id": "e1", "season": 1, "episode": 1, "ext": "mkv"}],
 def provider(**vod):
     base = {"movies": ["Action", "4K", "Comedy"], "series": ["Drama"]}
     base.update(vod)
-    return {"id": "p2", "name": "Provider B", "type": "xtream", "lines": [], "vod": base}
+    return {"id": "p2", "name": "Second", "type": "xtream", "lines": [], "vod": base}
 
 
 class FakeCatalogs:
@@ -926,6 +928,259 @@ class OnDemandApiTests(ApiTestCase):
         self.assertEqual((play["name"], play["line_name"]), ("Heat (1995)", "Line 1"))
         self.assertGreaterEqual(play["seconds"], 64)
         self.assertNotIn("started", play)
+
+    # ---------------------------------------------------------------- Plex as a destination
+    def test_plex_helpers_only_count_available_groups_and_an_upgrade_sends_nothing_to_plex(self):
+        p = self.store.get()["providers"][0]
+        self.assertEqual((vodlib.plex_all(p), vodlib.plex_picks(p)), ((set(), set()), (set(), set())))
+        p = {"vod": {"movies": ["Action"], "series": [], "plex_all": {"movies": ["Action", "Gone"], "series": ["X"]},
+                     "plex_picks": {"movies": [3], "series": ["s1"]}}}
+        self.assertEqual(vodlib.plex_all(p), ({"Action"}, set()))
+        self.assertEqual(vodlib.plex_picks(p), ({"3"}, {"s1"}))
+        vod = vodlib.materialize({"movies": ["Action"], "series": []})
+        self.assertEqual((vod["plex_all"], vod["plex_picks"]),
+                         ({"movies": [], "series": []}, {"movies": [], "series": []}))
+
+    def test_plex_draft_saves_plex_picks_and_leaves_channels_alone(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []}))
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        # Heat (Action, Add all to Channels DVR) can still go to Plex; Amelie to both
+        status, put, _ = self.request("PUT", "/api/ondemand/draft", {
+            "rev": rev, "pending": {"p1": {"m:4": "add"}}, "plex": {"p1": {"m:3": "add", "m:4": "add"}}})
+        self.assertEqual(status, 200, put)
+        d = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual((d["pending"], d["plex"]), ({"p1": {"m:4": "add"}}, {"p1": {"m:3": "add", "m:4": "add"}}))
+        # a page that only sends Channels DVR changes keeps the Plex ones
+        put = self.request("PUT", "/api/ondemand/draft", {"rev": d["rev"], "pending": {"p1": {"m:4": "add"}}})[1]
+        status, saved, _ = self.request("POST", "/api/ondemand/save", {"rev": put["rev"]})
+        self.assertEqual((status, saved["added"], saved["plex_added"]), (200, 1, 2), saved)
+        vod = self.vod()
+        self.assertEqual((vod["picks"]["movies"], sorted(vod["plex_picks"]["movies"])), (["4"], ["3", "4"]))
+        self.assertEqual(self.lib.requests, [("p1", True)])   # only Channels DVR has an import to run
+        d = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual((d["pending"], d["plex"]), ({}, {}))
+        status, body, _ = self.request("GET", "/api/ondemand/titles?view=content&kind=movies")
+        rows = {i["key"]: (i["via"], i["in_plex"], i["plex_pick"]) for i in body["items"]}
+        self.assertEqual(rows, {"m:1": ("all", False, False), "m:3": ("all", True, True), "m:4": ("pick", True, True)})
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=catalog&filter=in_plex")
+        self.assertEqual(sorted(i["key"] for i in body["items"]), ["m:3", "m:4"])
+        # a Plex remove takes the title out of Plex only
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        rev = self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {}, "plex": {"p1": {"m:4": "remove"}}})[1]["rev"]
+        saved = self.request("POST", "/api/ondemand/save", {"rev": rev})[1]
+        self.assertEqual((saved["removed"], saved["plex_removed"]), (0, 1))
+        self.assertEqual((self.vod()["picks"]["movies"], self.vod()["plex_picks"]["movies"]), (["4"], ["3"]))
+        bad = self.request("PUT", "/api/ondemand/draft", {"rev": saved["rev"], "pending": {}, "plex": {"p1": {"m:4": "x"}}})
+        self.assertEqual(bad[0], 400)
+
+    def test_plex_add_all_is_its_own_switch(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": [], "series": []},
+                                                                      picks={"movies": ["3"], "series": []},
+                                                                      plex_picks={"movies": ["1"], "series": []}))
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {"p1": {"m:1": "add"}},
+                                                    "plex": {"p1": {"m:3": "add", "m:4": "add"}}})
+        st, d, _ = self.request("POST", "/api/ondemand/preview", {
+            "provider": "p1", "add_all": {"kind": "movies", "group": "Action", "on": True, "dest": "plex"}})
+        self.assertEqual((st, d["joining"]["titles"], d["leaving"]["titles"]), (200, 1, 0), d)   # Heat joins Plex
+        status, body, _ = self.request("POST", "/api/ondemand/add-all", {
+            "provider": "p1", "kind": "movies", "group": "Action", "on": True, "dest": "plex"})
+        self.assertEqual((status, body["dropped"]), (200, 1), body)   # the Plex add of Heat
+        vod = self.vod()
+        self.assertEqual((vod["plex_all"]["movies"], vod["plex_picks"]["movies"]), (["Action"], []))
+        self.assertEqual((vod["all"]["movies"], vod["picks"]["movies"]), ([], ["3"]))   # Channels DVR untouched
+        d = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual((d["pending"], d["plex"]), ({"p1": {"m:1": "add"}}, {"p1": {"m:4": "add"}}))
+        self.assertEqual(self.lib.requests, [])   # nothing for the Channels DVR import to do
+        frame = self.request("GET", "/api/ondemand")[1]
+        action = frame["providers"][0]["groups"]["movies"][0]
+        self.assertEqual((action["add_all"], action["plex_all"], action["in_plex"]), (False, True, 2))
+        self.assertEqual(frame["plex"], {"enabled": False, "available": True})
+        # select all: Plex's Add all titles are not selectable for Plex, still are for Channels DVR
+        keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=movies&group=Action&keys=1&dest=plex")[1]
+        self.assertEqual(keys["keys"], [])
+        keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=movies&group=Action&keys=1")[1]
+        self.assertEqual(sorted(k["key"] for k in keys["keys"]), ["m:1", "m:3"])
+        self.assertEqual(self.request("POST", "/api/ondemand/add-all", {
+            "provider": "p1", "kind": "movies", "group": "Action", "on": True, "dest": "tv"})[0], 400)
+        # making the group unavailable takes Plex's Add all and picks away too
+        from unittest import mock
+        self.store.update(lambda c: c["providers"][0]["vod"]["plex_picks"].update(movies=["4"]))
+        with mock.patch.object(vodcat, "summary", lambda pid: {}):
+            self.request("PUT", "/api/providers/p1/vod", {"movies": ["4K"], "series": ["Drama"]})
+        self.assertEqual((self.vod()["plex_all"]["movies"], self.vod()["plex_picks"]["movies"]), ([], []))
+
+    # ---------------------------------------------------------------- Jellyfin as a destination
+    def test_jellyfin_draft_save_add_all_and_filters_leave_the_others_alone(self):
+        class Sync:
+            requests = 0
+
+            def request(self):
+                Sync.requests += 1
+        self.app.jellyfin = Sync()
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []}))
+        p = self.store.get()["providers"][0]
+        self.assertEqual((vodlib.jellyfin_all(p), vodlib.jellyfin_picks(p)), ((set(), set()), (set(), set())))
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        status, put, _ = self.request("PUT", "/api/ondemand/draft", {
+            "rev": rev, "pending": {}, "plex": {"p1": {"m:3": "add"}}, "jellyfin": {"p1": {"m:4": "add", "s:s1": "add"}}})
+        self.assertEqual(status, 200, put)
+        d = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual((d["plex"], d["jellyfin"]), ({"p1": {"m:3": "add"}}, {"p1": {"m:4": "add", "s:s1": "add"}}))
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=content&filter=draft")
+        self.assertEqual(sorted((i["key"], i["jellyfin_draft"]) for i in body["items"]),
+                         [("m:3", ""), ("m:4", "add"), ("s:s1", "add")])
+        # a page that sends only Channels DVR and Plex changes keeps the Jellyfin ones
+        put = self.request("PUT", "/api/ondemand/draft", {"rev": d["rev"], "pending": {}, "plex": {"p1": {"m:3": "add"}}})[1]
+        status, saved, _ = self.request("POST", "/api/ondemand/save", {"rev": put["rev"]})
+        self.assertEqual((status, saved["added"], saved["plex_added"], saved["jellyfin_added"]), (200, 0, 1, 2), saved)
+        vod = self.vod()
+        self.assertEqual((vod["jellyfin_picks"], vod["plex_picks"]["movies"], vod["picks"]["movies"]),
+                         ({"movies": ["4"], "series": ["s1"]}, ["3"], []))
+        self.assertEqual((self.lib.requests, Sync.requests), ([], 1))   # no Channels DVR import, one Jellyfin sync
+        self.assertEqual(self.request("GET", "/api/ondemand/draft")[1]["jellyfin"], {})
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=catalog&filter=in_jellyfin")
+        rows = {i["key"]: (i["in_jellyfin"], i["jellyfin_pick"], i["jellyfin_via"]) for i in body["items"]}
+        self.assertEqual(rows, {"m:4": (True, True, "pick"), "s:s1": (True, True, "pick")})
+        st, body, _ = self.request("GET", "/api/ondemand/titles?view=catalog&filter=picked")
+        self.assertEqual(sorted(i["key"] for i in body["items"]), ["m:3", "m:4", "s:s1"])   # every destination
+        # Add all to Jellyfin: its own switch, its picks inside the group fold in, the others untouched
+        st, pv, _ = self.request("POST", "/api/ondemand/preview", {
+            "provider": "p1", "add_all": {"kind": "series", "group": "Drama", "on": True, "dest": "jellyfin"}})
+        self.assertEqual((st, pv["joining"]["shows"]), (200, 1), pv)   # Lost joins; Breaking Bad was picked
+        status, body, _ = self.request("POST", "/api/ondemand/add-all", {
+            "provider": "p1", "kind": "series", "group": "Drama", "on": True, "dest": "jellyfin"})
+        self.assertEqual(status, 200, body)
+        vod = self.vod()
+        self.assertEqual((vod["jellyfin_all"], vod["jellyfin_picks"]["series"]),
+                         ({"movies": [], "series": ["Drama"]}, []))
+        self.assertEqual((vod["all"]["series"], vod["plex_all"]["series"], Sync.requests), ([], [], 2))
+        frame = self.request("GET", "/api/ondemand")[1]
+        drama = frame["providers"][0]["groups"]["series"][0]
+        self.assertEqual((drama["jellyfin_all"], drama["in_jellyfin"], drama["jellyfin_picked"], drama["add_all"]),
+                         (True, 2, 0, False))
+        comedy = frame["providers"][0]["groups"]["movies"][2]
+        self.assertEqual((comedy["jellyfin_picked"], comedy["in_jellyfin"]), (1, 1))
+        self.assertEqual(frame["jellyfin"], {"enabled": False})
+        keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=series&keys=1&dest=jellyfin")[1]
+        self.assertEqual(keys["keys"], [])   # Jellyfin's Add all titles are not selectable for Jellyfin
+        keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=series&keys=1&dest=channels,jellyfin")[1]
+        self.assertEqual(sorted(k["key"] for k in keys["keys"]), ["s:s1", "s:s2"])
+        self.assertEqual(keys["keys"][0]["jellyfin_via"], "all")
+        bad = self.request("PUT", "/api/ondemand/draft", {"rev": 99, "pending": {}, "jellyfin": {"p1": {"m:4": "x"}}})
+        self.assertEqual(bad[0], 400)
+
+    def test_jellyfin_settings_are_kept_and_the_api_key_is_masked(self):
+        cfg = self.store.get()
+        self.assertEqual(cfg["jellyfin"], {"enabled": False, "url": "", "api_key": "", "token": "", "user": "",
+                                           "folder": "/jellyfin", "jellyfin_folder": "/media/coax"})
+        self.assertEqual(self.request("PUT", "/api/config", {"jellyfin": {"enabled": True}})[0], 400)   # url, key
+        status, body, _ = self.request("PUT", "/api/config", {"jellyfin": {
+            "enabled": True, "url": "http://10.0.0.9:8096/", "api_key": "abc123", "jellyfin_folder": "/media/coax/"}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["jellyfin"]["api_key"], "********")
+        self.assertEqual(self.request("GET", "/api/config")[1]["jellyfin"]["api_key"], "********")
+        # the page sends the masked key back with other changes: the stored key stays
+        status, body, _ = self.request("PUT", "/api/config", {"jellyfin": dict(body["jellyfin"], folder="/jf")})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.store.get()["jellyfin"], {"enabled": True, "url": "http://10.0.0.9:8096",
+                                                        "api_key": "abc123", "token": "", "user": "", "folder": "/jf",
+                                                        "jellyfin_folder": "/media/coax"})
+        self.request("PUT", "/api/config", {"timezone": ""})   # a save without jellyfin keeps it
+        self.assertEqual(self.store.get()["jellyfin"]["api_key"], "abc123")
+        self.assertEqual(self.request("PUT", "/api/config", {"jellyfin": {"folder": "/"}})[0], 400)
+
+    def test_plex_settings_are_kept_by_a_settings_save(self):
+        cfg = self.store.get()
+        self.assertEqual(cfg["plex"], {"enabled": False, "port": 32499, "identity_dir": "/plex-identity",
+                                       "identity_url": ""})
+        status, body, _ = self.request("PUT", "/api/config", {"plex": {"identity_url": "http://10.0.0.9:33400/"}})
+        self.assertEqual(status, 200, body)
+        status, body, _ = self.request("PUT", "/api/config", {"plex": {"enabled": True}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.store.get()["plex"], {"enabled": True, "port": 32499, "identity_dir": "/plex-identity",
+                                                    "identity_url": "http://10.0.0.9:33400"})
+        status, body, _ = self.request("PUT", "/api/config", {"timezone": ""})   # a save without plex keeps it
+        self.assertTrue(self.store.get()["plex"]["enabled"])
+        self.assertEqual(self.request("PUT", "/api/config", {"plex": {"identity_url": ""}})[0], 400)   # required when on
+        self.assertEqual(self.request("PUT", "/api/config", {"plex": {"port": 7780}})[0], 400)
+
+
+class PlexOffTests(OnDemandApiTests.__bases__[0]):
+    """PLEX not set (or 0): Plex never shows. The page learns it from the config and the frame, a save never changes
+    the hidden Plex settings, and nothing can be chosen for Plex."""
+
+    def setUp(self):
+        self.saved_env = os.environ.get("PLEX")
+        os.environ["PLEX"] = "0"
+        super().setUp()
+        self.add_provider()
+        self.app.ondemand_titles = FakeCatalogs(VOD)
+        self.app.vod = FakeLibrary()
+        self.store.update(lambda c: c["providers"][0].__setitem__("vod", {
+            "movies": ["Action"], "series": [], "plex_all": {"movies": ["Action"], "series": []},
+            "plex_picks": {"movies": ["4"], "series": []}}))
+        self.store.update(lambda c: c["plex"].update(enabled=True, identity_url="http://10.0.0.9:33400"))
+
+    def tearDown(self):
+        super().tearDown()
+        if self.saved_env is None:
+            os.environ.pop("PLEX", None)
+        else:
+            os.environ["PLEX"] = self.saved_env
+
+    def test_values_that_switch_plex_on(self):
+        for value, on in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False), ("on", False)):
+            os.environ["PLEX"] = value
+            self.assertIs(configmod.plex_available(), on, value)
+        del os.environ["PLEX"]
+        self.assertFalse(configmod.plex_available())
+
+    def test_page_hides_plex_and_saves_keep_its_settings(self):
+        status, cfg, _ = self.request("GET", "/api/config")
+        self.assertEqual((status, cfg["plex_available"]), (200, False))
+        status, cfg, _ = self.request("PUT", "/api/config", {"plex": {"enabled": False, "identity_url": ""},
+                                                             "plex_available": True, "timezone": ""})
+        self.assertEqual((status, cfg["plex_available"]), (200, False), cfg)
+        self.assertEqual((self.store.get()["plex"]["enabled"], self.store.get()["plex"]["identity_url"]),
+                         (True, "http://10.0.0.9:33400"))   # kept for when PLEX=1
+        frame = self.request("GET", "/api/ondemand")[1]
+        self.assertEqual(frame["plex"], {"enabled": False, "available": False})
+        status, body, _ = self.request("GET", "/api/plex/status")
+        self.assertEqual((status, body["available"], body["running"]), (200, False, False))
+
+    def test_unsaved_plex_changes_wait_while_plex_is_off(self):
+        os.environ["PLEX"] = "1"
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        st, body, _ = self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {},
+                                                                  "plex": {"p1": {"m:1": "add", "m:4": "remove"}}})
+        self.assertEqual(st, 200, body)
+        os.environ["PLEX"] = "0"
+        draft = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual(draft["plex"], {})   # hidden from the page
+        st, body, _ = self.request("POST", "/api/ondemand/save", {"rev": draft["rev"]})
+        self.assertEqual((st, body["plex_added"], body["plex_removed"]), (200, 0, 0), body)
+        vod = self.store.get()["providers"][0]["vod"]
+        self.assertEqual(vod["plex_picks"]["movies"], ["4"])   # nothing applied
+        self.assertEqual(self.app.ondemand_draft.changes("plex"), {"p1": {"m:1": "add", "m:4": "remove"}})   # kept
+
+    def test_nothing_is_chosen_for_plex(self):
+        content = self.request("GET", "/api/ondemand/titles?view=content")[1]
+        self.assertEqual([i for i in content["items"] if i.get("plex_via")], [])   # Plex's choices are not shown
+        for path, body in (("/api/ondemand/add-all", {"provider": "p1", "kind": "movies", "group": "Action",
+                                                      "on": False, "dest": "plex"}),
+                           ("/api/ondemand/preview", {"provider": "p1", "add_all": {
+                               "kind": "movies", "group": "Action", "on": False, "dest": "plex"}})):
+            self.assertEqual(self.request("POST", path, body)[0], 400, path)
+        self.assertEqual(self.request("GET", "/api/ondemand/titles?view=catalog&keys=1&dest=plex")[0], 400)
+        self.assertEqual(self.request("POST", "/api/plex/connect", {})[0], 409)
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        status, body, _ = self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {},
+                                                                      "plex": {"p1": {"m:1": "add"}}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.request("GET", "/api/ondemand/draft")[1]["plex"], {})   # not taken
+        vod = self.store.get()["providers"][0]["vod"]
+        self.assertEqual((vod["plex_all"]["movies"], vod["plex_picks"]["movies"]), (["Action"], ["4"]))   # kept
 
 
 if __name__ == "__main__":

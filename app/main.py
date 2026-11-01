@@ -75,6 +75,28 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
+def start_plex(store, plays):
+    """The Plex facade. It always runs its watcher, which listens only while Settings has Plex switched on and the
+    sidecar is claimed, so switching it on (or claiming the sidecar) needs no restart."""
+    try:
+        plexserver = importlib.import_module("app.plexserver.server")
+        service = plexserver.PlexService(store.get, store.data_dir, plays=plays)
+    except Exception:  # noqa: BLE001 - coax works without Plex
+        log.exception("the Plex server failed to start")
+        return None
+    try:
+        library = importlib.import_module("app.plexserver.library")
+        service.library = library.PlexLibrary(
+            store.get, lambda: (store.get().get("server") or {}).get("base_url") or "",
+            facts=service.facts.get, view_state=service.views, details=service.metadata)
+    except Exception:  # noqa: BLE001 - the listener still answers, with 503 on the library routes
+        log.exception("the Plex library failed to load")
+    store.listeners.append(service.on_config)
+    if service.settings().get("enabled"):
+        service.refresh_library()   # builds the indexes in the Plex thread, not in the way of startup
+    return service.start()
+
+
 def set_data_dir(path):
     """Point every module that keeps files under /data at the directory holding config.json."""
     data_dir = os.path.dirname(os.path.abspath(path))
@@ -138,6 +160,18 @@ def main(argv=None):
         app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
     except Exception:  # noqa: BLE001 - live TV works without video on demand
         log.exception("video on demand failed to start")
+    app.plex = start_plex(store, app.vod_plays) if configmod.plex_available() else None
+    try:
+        jellyfin = importlib.import_module("app.jellyfin")
+        vod_lib = app.vod
+        # The Channels DVR sync and Jellyfin read episode lists from the same panel: never both at once.
+        app.jellyfin = jellyfin.Jellyfin(store, os.path.dirname(os.path.abspath(path)),
+                                         busy=lambda pid: bool(vod_lib is not None and vod_lib.running.get(pid)))
+        store.listeners.append(app.jellyfin.on_config)
+        app.jellyfin.start()
+    except Exception:  # noqa: BLE001 - coax works without Jellyfin
+        log.exception("Jellyfin on demand failed to start")
+        app.jellyfin = None
     try:
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
@@ -171,6 +205,10 @@ def main(argv=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         httpd.server_close()
+        if app.plex is not None:
+            app.plex.stop()
+        if app.jellyfin is not None:
+            app.jellyfin.stop()
         try:
             scheduler = sys.modules.get("app.providers.scheduler")
             if scheduler is not None and callable(getattr(scheduler, "stop", None)):

@@ -1,0 +1,351 @@
+"""Connect to Plex: one button in Settings instead of claiming the sidecar and making its libraries by hand.
+
+The flow is plex.tv's PIN sign-in, the one Plex's own apps use:
+1. coax asks plex.tv for a PIN (POST /api/v2/pins) under its own client identifier (a random id kept in
+   <data>/cache/plex-client-id, so plex.tv lists one "coax" device however often Connect is pressed) and hands the
+   browser app.plex.tv's sign-in page for it.
+2. The page polls; once the user signs in, the PIN carries the user's token.
+3. With that token coax claims the identity sidecar if it is not claimed yet (a claim code from plex.tv, posted to
+   the sidecar's /myplex/claim), names it "Coax", and creates the two control libraries it is missing ("Coax Movies"
+   and "Coax TV Shows"). Whoever the sidecar shares those with may use coax's libraries (auth.py).
+4. coax tells the sidecar where the Plex apps reach Coax (customConnections = http://<host of Base URL>:<plex.port>),
+   on Connect and again whenever Base URL or the Plex port changes, so ADVERTISE_IP is only an optional override.
+
+Disconnect undoes it: the sidecar's own device entry is deleted from the plex.tv account (found in devices.xml by its
+ProcessedMachineIdentifier, deleted with its own PlexOnlineToken), coax remembers that machine as disconnected
+(<data>/cache/plex-disconnected) and stops serving it; the next Connect claims it again.
+
+The user's token is used for these calls only: it is never stored, logged or returned. Error messages name what
+failed, never an address that could carry a code.
+"""
+
+import logging
+import os
+import threading
+import time
+import urllib.parse
+import ipaddress
+import uuid
+import xml.etree.ElementTree as ET
+
+import requests
+
+from app.plexserver import tls as tlsmod
+
+log = logging.getLogger("coax.plex")
+
+PLEX_TV = "https://plex.tv"
+AUTH_PAGE = "https://app.plex.tv/auth#?"
+PRODUCT = "coax"
+TIMEOUT = 15
+DEFAULT_PORT = 32499
+PIN_LIFETIME = 30 * 60        # plex.tv's PINs live about this long; older ones are forgotten
+CLAIM_WAIT = 15.0             # seconds the sidecar gets to report itself claimed
+CONTROL_LIBRARIES = (
+    # (title, type, agent, scanner, folder inside the sidecar)
+    ("Coax Movies", "movie", "tv.plex.agents.movie", "Plex Movie", "/control-media/movies"),
+    ("Coax TV Shows", "show", "tv.plex.agents.series", "Plex TV Series", "/control-media/tv"),
+)
+NOT_AUTHORIZED_HINT = ("the Plex sidecar refused coax (\"Not authorized\"): start it with "
+                       "ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 so coax may reach it before it "
+                       "is claimed")
+
+
+class ConnectError(Exception):
+    pass
+
+
+def advertised(cfg):
+    """Where the Plex apps reach Coax: {"host", "port", "url", "warning"} from Settings > Base URL's host and the Plex
+    port. `url` is empty when Base URL is; `warning` says why the apps may not get through."""
+    port = DEFAULT_PORT
+    try:
+        port = int(((cfg or {}).get("plex") or {}).get("port") or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        pass
+    base = (((cfg or {}).get("server") or {}).get("base_url") or "").strip()
+    try:
+        host = (urllib.parse.urlsplit(base).hostname or "") if base else ""
+    except ValueError:
+        host = ""
+    if not host:
+        return {"host": "", "port": port, "url": "",
+                "warning": "Set Settings > Base URL so coax can tell the Plex apps where Coax is."}
+    shown = "[%s]" % host if ":" in host else host
+    out = {"host": host, "port": port, "url": "http://%s:%d" % (shown, port), "warning": ""}
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host.lower() == "localhost" or host.lower().endswith(".localhost")
+    if loopback:
+        out["warning"] = ("Base URL is %s, which only this machine reaches: set it to this machine's LAN address so "
+                          "the Plex apps can reach Coax." % host)
+    return out
+
+
+def _marker(data_dir):
+    return os.path.join(data_dir, "cache", "plex-disconnected")
+
+
+def disconnected_machine(data_dir):
+    """The machine identifier Disconnect removed from plex.tv ("" when none)."""
+    try:
+        with open(_marker(data_dir)) as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def client_id(data_dir):
+    """coax's stable client identifier for plex.tv, made once."""
+    path = os.path.join(data_dir, "cache", "plex-client-id")
+    try:
+        with open(path) as handle:
+            value = handle.read().strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    value = "coax-" + uuid.uuid4().hex
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as handle:
+        handle.write(value + "\n")
+    os.replace(tmp, path)
+    return value
+
+
+class Connector:
+    """The Connect button's server side. `get_settings()` is config["plex"]; `on_done()` runs after a successful
+    connect (the service looks again for the claimed sidecar and its certificate), `on_disconnect()` after a
+    Disconnect. `get_config()` is the whole config (Base URL for the advertised address)."""
+
+    def __init__(self, get_settings, data_dir, session=None, plex_tv=PLEX_TV, on_done=None, sleep=time.sleep,
+                 get_config=None, on_disconnect=None):
+        self.get_settings = get_settings
+        self.get_config = get_config
+        self.on_disconnect = on_disconnect
+        self.data_dir = data_dir
+        self.http = session or requests.Session()
+        self.http.trust_env = False
+        self.plex_tv = plex_tv.rstrip("/")
+        self.on_done = on_done
+        self.sleep = sleep
+        self._lock = threading.Lock()
+        self._pins = {}   # pin id -> {"created", "state", "message", "busy"}
+
+    # -- plex.tv
+
+    def _headers(self, token=None, accept="application/json"):
+        headers = {"Accept": accept, "X-Plex-Product": PRODUCT, "X-Plex-Client-Identifier": client_id(self.data_dir)}
+        if token:
+            headers["X-Plex-Token"] = token
+        return headers
+
+    def start(self):
+        """A new PIN: {"pin_id", "auth_url"}. Raises ConnectError."""
+        try:
+            resp = self.http.post(self.plex_tv + "/api/v2/pins", params={"strong": "true"}, headers=self._headers(),
+                                  timeout=TIMEOUT)
+        except requests.RequestException as exc:
+            raise ConnectError("plex.tv did not answer (%s)" % exc.__class__.__name__) from None
+        if resp.status_code not in (200, 201):
+            raise ConnectError("plex.tv answered %d to a sign-in request" % resp.status_code)
+        try:
+            pin = resp.json()
+            pin_id, code = str(pin["id"]), str(pin["code"])
+        except (ValueError, KeyError, TypeError):
+            raise ConnectError("plex.tv answered something that is not a sign-in code") from None
+        now = time.time()
+        with self._lock:
+            for old in [k for k, v in self._pins.items() if now - v["created"] > PIN_LIFETIME]:
+                del self._pins[old]
+            self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False}
+        query = urllib.parse.urlencode({"clientID": client_id(self.data_dir), "code": code,
+                                        "context[device][product]": PRODUCT})
+        return {"pin_id": pin_id, "auth_url": AUTH_PAGE + query}
+
+    def poll(self, pin_id):
+        """{"state": "waiting"|"done"|"error", "message"}. When the PIN carries the user's token, the sidecar is set
+        up right here (one poll does it; polls meanwhile answer waiting)."""
+        pin_id = str(pin_id)
+        with self._lock:
+            pin = self._pins.get(pin_id)
+            if pin is None:
+                return {"state": "error", "message": "This sign-in is unknown or expired. Press Connect again."}
+            if pin["state"] != "waiting" or pin["busy"]:
+                return {"state": pin["state"], "message": pin["message"]}
+            if time.time() - pin["created"] > PIN_LIFETIME:
+                pin.update(state="error", message="The sign-in expired. Press Connect again.")
+                return {"state": "error", "message": pin["message"]}
+            pin["busy"] = True
+        try:
+            token = self._pin_token(pin_id)
+            if not token:
+                return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
+            message, state = self.finish(token), "done"
+        except ConnectError as exc:
+            state, message = "error", str(exc)
+        finally:
+            with self._lock:
+                pin["busy"] = False
+        log.info("Plex: Connect %s: %s", "finished" if state == "done" else "failed", message)
+        with self._lock:
+            pin.update(state=state, message=message)
+        if state == "done" and self.on_done is not None:
+            try:
+                self.on_done()
+            except Exception:  # noqa: BLE001 - the connect itself worked
+                log.exception("Plex: could not look again for the sidecar after Connect")
+        return {"state": state, "message": message}
+
+    def _pin_token(self, pin_id):
+        try:
+            resp = self.http.get(self.plex_tv + "/api/v2/pins/" + urllib.parse.quote(pin_id, safe=""),
+                                 headers=self._headers(), timeout=TIMEOUT)
+        except requests.RequestException:
+            return None   # a missed poll; the page asks again
+        if resp.status_code == 404:
+            raise ConnectError("The sign-in expired. Press Connect again.")
+        if resp.status_code != 200:
+            return None
+        try:
+            return (resp.json() or {}).get("authToken") or None
+        except ValueError:
+            return None
+
+    # -- the sidecar
+
+    def _sidecar(self):
+        settings = self.get_settings() or {}
+        base = (settings.get("identity_url") or "").strip().rstrip("/")
+        if not base.startswith(("http://", "https://")):
+            raise ConnectError("Set the Plex sidecar address (identity URL) in Settings first.")
+        return base, settings.get("identity_dir") or "/plex-identity"
+
+    def _request(self, method, url, what, token=None, params=None, accept="application/xml"):
+        try:
+            resp = self.http.request(method, url, params=params, headers=self._headers(token, accept),
+                                     timeout=TIMEOUT, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise ConnectError("%s: no answer (%s)" % (what, exc.__class__.__name__)) from None
+        if resp.status_code == 401 and not token:
+            raise ConnectError(NOT_AUTHORIZED_HINT)
+        if resp.status_code not in (200, 201, 204):
+            raise ConnectError("%s: the answer was %d" % (what, resp.status_code))
+        return resp
+
+    def _claimed(self, base, identity_dir):
+        """Is the sidecar claimed? Its /identity says so without a token; its Preferences.xml is the fallback."""
+        try:
+            resp = self.http.get(base + "/identity", headers=self._headers(accept="application/xml"),
+                                 timeout=TIMEOUT)
+            if resp.status_code == 200:
+                return ET.fromstring(resp.content).get("claimed") in ("1", "true")
+        except (requests.RequestException, ET.ParseError):
+            pass
+        return tlsmod.read_identity(identity_dir).claimed
+
+    def finish(self, token):
+        """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
+        base, identity_dir = self._sidecar()
+        did = []
+        gone = disconnected_machine(self.data_dir)
+        reclaim = bool(gone) and gone == tlsmod.read_identity(identity_dir).machine_id
+        if reclaim or not self._claimed(base, identity_dir):
+            resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
+                                 accept="application/json")
+            try:
+                code = (resp.json() or {}).get("token") or ""
+            except ValueError:
+                code = ""
+            if not code:
+                raise ConnectError("plex.tv gave no claim code")
+            self._request("POST", base + "/myplex/claim", "claiming the Plex sidecar", params={"token": code})
+            deadline = time.monotonic() + CLAIM_WAIT
+            while not self._claimed(base, identity_dir):
+                if time.monotonic() > deadline:
+                    raise ConnectError("the Plex sidecar did not report itself claimed; check its log")
+                self.sleep(1.0)
+            did.append("claimed the Plex sidecar")
+        self._request("PUT", base + "/:/prefs", "naming the Plex sidecar", token=token,
+                      params={"FriendlyName": "Coax"})
+        made = self._libraries(base, token)
+        if made:
+            did.append("created " + " and ".join(made))
+        if self.get_config is not None:
+            address = advertised(self.get_config())
+            if address["url"]:
+                self.advertise(address["url"], token)
+        self._forget_disconnect()
+        return ("Connected: " + ", ".join(did) + ".") if did else "Connected. The Plex sidecar was already set up."
+
+    def _libraries(self, base, token):
+        """Create the control libraries the sidecar is missing; [titles created]."""
+        resp = self._request("GET", base + "/library/sections", "listing the sidecar's libraries", token=token)
+        try:
+            titles = {(d.get("title") or "").strip() for d in ET.fromstring(resp.content).iter("Directory")}
+        except ET.ParseError:
+            raise ConnectError("the Plex sidecar's library list could not be read") from None
+        made = []
+        for title, kind, agent, scanner, folder in CONTROL_LIBRARIES:
+            if title in titles:
+                continue
+            self._request("POST", base + "/library/sections", "creating " + title, token=token,
+                          params={"name": title, "type": kind, "agent": agent, "scanner": scanner,
+                                  "language": "en-US", "location": folder})
+            made.append(title)
+        return made
+
+    # -- address and disconnect
+
+    def advertise(self, url, token=None):
+        """Tell the sidecar the address the Plex apps reach Coax at (plex.tv lists it as the server's connection).
+        Uses the sidecar's own token unless one is given. Raises ConnectError."""
+        base, identity_dir = self._sidecar()
+        token = token or tlsmod.read_identity(identity_dir).online_token
+        if not token:
+            raise ConnectError("the Plex sidecar is not claimed yet; press Connect")
+        self._request("PUT", base + "/:/prefs", "setting the address the Plex apps use", token=token,
+                      params={"customConnections": url})
+        log.info("Plex: the Plex apps reach Coax at %s", url)
+
+    def _forget_disconnect(self):
+        try:
+            os.remove(_marker(self.data_dir))
+        except FileNotFoundError:
+            pass
+
+    def disconnect(self):
+        """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own
+        token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError."""
+        _base, identity_dir = self._sidecar()
+        identity = tlsmod.read_identity(identity_dir)
+        if not identity.machine_id:
+            raise ConnectError(identity.error or "the Plex sidecar's identity was not found")
+        if disconnected_machine(self.data_dir) == identity.machine_id or not identity.online_token:
+            return "Coax is not connected to Plex."
+        resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
+                             token=identity.online_token)
+        try:
+            device = next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
+                           if d.get("clientIdentifier") == identity.machine_id), None)
+        except ET.ParseError:
+            raise ConnectError("plex.tv's device list could not be read") from None
+        if device:
+            self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
+                          "removing Coax from your Plex account", token=identity.online_token)
+        path = _marker(self.data_dir)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as handle:
+            handle.write(identity.machine_id + "\n")
+        os.replace(path + ".tmp", path)
+        log.info("Plex: Disconnect: %s", "Coax removed from the Plex account" if device
+                 else "Coax was no longer on the Plex account")
+        if self.on_disconnect is not None:
+            try:
+                self.on_disconnect()
+            except Exception:  # noqa: BLE001 - the disconnect itself worked
+                log.exception("Plex: could not stop serving after Disconnect")
+        return ("Disconnected: Coax left your Plex account." if device
+                else "Disconnected: Coax was no longer on your Plex account.")

@@ -266,6 +266,20 @@ class ProxyTests(unittest.TestCase):
         self.assertIsNone(play)
         conn.close()
 
+    def test_coaxs_own_probe_gives_its_line_to_a_viewer(self):
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        probe = plays._play_for(vodproxy.OWN_READS, provider, ("movie", "7", "mkv"))
+        self.assertIsNotNone(probe)
+        probe.active = 1   # still reading
+        viewer = plays._play_for("10.0.0.9", provider, ("movie", "8", "mkv"))
+        self.assertIsNotNone(viewer)
+        self.assertTrue(probe.stopped)
+        # another viewer's play is never taken
+        self.assertIsNone(plays._play_for("10.0.0.10", provider, ("movie", "9", "mkv")))
+        self.assertFalse(viewer.stopped)
+        viewer.stop()
+
     def test_tune_takes_the_line_from_a_movie(self):
         _s, _b, conn, resp = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
         session = self.hub.open("uuid-1", "dvr", "ua")
@@ -381,6 +395,24 @@ class EpisodeTests(unittest.TestCase):
         out = vodcat.episodes_for(provider, shows)       # the next run asks again for every failed one
         self.assertEqual(out["j"][0]["id"], "j")
 
+    def test_one_callers_shows_never_drop_anothers_from_the_cache(self):
+        calls = []
+
+        def answer(provider, sid):
+            calls.append(sid)
+            return [{"id": sid + "1", "season": 1, "episode": 1, "ext": "mp4"}]
+        vodcat.xtream.get_series_episodes = answer
+        provider = {"id": "p9", "type": "xtream"}
+        shows = [{"id": sid, "modified": 5} for sid in "abc"]
+        vodcat.episodes_for(provider, shows[:2])            # the Channels DVR sync's shows
+        vodcat.episodes_for(provider, shows[2:])            # Jellyfin's (or one Plex opens)
+        vodcat.episodes_for(provider, shows)
+        self.assertEqual(calls, ["a", "b", "c"])            # every list read once, none dropped by the other
+        # the Channels DVR sync drops only series the provider no longer lists
+        vodcat.episodes_for(provider, [{"id": "d", "modified": 5}], keep={"a", "c", "d"})
+        stored = vodcat._load_json(vodcat.cache_path("p9", "-episodes"))
+        self.assertEqual(sorted(stored), ["a", "c", "d"])
+
 
 class ShrinkTests(unittest.TestCase):
     def setUp(self):
@@ -415,7 +447,7 @@ class LibraryTests(unittest.TestCase):
         os.makedirs(os.path.join(self.imports, "Movies", "Mine"))
         with open(os.path.join(self.imports, "Movies", "Mine", "Keep (2000).strm"), "w") as handle:
             handle.write("x")
-        self.provider = {"id": "p2", "name": "Provider B", "type": "xtream", "lines": [],
+        self.provider = {"id": "p2", "name": "Second", "type": "xtream", "lines": [],
                          "vod": {"movies": ["Action", "4K"], "series": ["Drama"]}}
         self.vod = {
             "movies": [
@@ -563,7 +595,7 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(sections, [])
             labels = {b["Path"]: b.get("Labels") for b in posted}
             self.assertEqual(labels[".coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"],
-                             ["Provider B · Drama"])
+                             ["Second · Drama"])
             self.assertEqual(sorted(len(v) for k, v in labels.items() if k.startswith(".coax/p2/") and "Season" not in k),
                              [1, 2])   # a movie in Action and 4K carries both
             self.assertFalse([p for m, p, b in calls if m == "PUT" and p.startswith("/dvr/files/")])
@@ -628,12 +660,12 @@ class LibraryTests(unittest.TestCase):
             self.assertNotIn(("DELETE", "/dvr/collections/content/5", None), calls)
             self.assertIn(("DELETE", "/dvr/custom_sections/9", None), calls)
             self.assertEqual((st["collections"], st["section"]), ({}, None))
-            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Provider B · 4K", "Provider B · Action"])   # the user's stays
+            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Second · 4K", "Second · Action"])   # the user's stays
             # one label at a time, never the whole item (that could undo a TMDB match landing meanwhile)
             self.assertFalse([p for m, p, b in calls if m == "PUT" and p.startswith("/dvr/files/") and "/labels/" not in p
                               and "/matches/" not in p and "/visibility/" not in p])
             ep = st["files"]["TV/.coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"]
-            self.assertEqual(files[ep]["Labels"], ["Provider B · Drama"])
+            self.assertEqual(files[ep]["Labels"], ["Second · Drama"])
             self.assertEqual(files[up]["Path"], ".coax/p2/Up (2009)/Up (2009).strm")   # the rest of the item kept
             calls.clear()
             lib.sync("p2")   # done once: nothing to label or delete now
@@ -641,7 +673,7 @@ class LibraryTests(unittest.TestCase):
             # a group dropped: its label goes, the user's stays
             self.provider["vod"] = {"movies": ["Action"], "series": ["Drama"]}
             lib.sync("p2")
-            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Provider B · Action"])
+            self.assertEqual(sorted(files[up]["Labels"]), ["Mine", "Second · Action"])
         finally:
             vodcat.load, vodcat.episodes_for = orig
 

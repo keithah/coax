@@ -115,15 +115,34 @@ def _num(value):
         return 0.0
 
 
-class Choices:
-    """One provider's choices, read from its config: available groups, Add all groups, hand-picks."""
+DESTS = ("channels", "plex", "jellyfin")
 
-    def __init__(self, provider):
+# Where each destination keeps its choices in provider["vod"]: (Add all groups, hand-picks).
+_FIELDS = {"channels": ("all", "picks"), "plex": ("plex_all", "plex_picks"),
+           "jellyfin": ("jellyfin_all", "jellyfin_picks")}
+
+# Each destination's reader of those choices in app/vod.py: (Add all groups, hand-picks).
+_READERS = {"channels": (vodlib.add_all, vodlib.picks), "plex": (vodlib.plex_all, vodlib.plex_picks),
+            "jellyfin": (vodlib.jellyfin_all, vodlib.jellyfin_picks)}
+
+# The name of each destination in notes and the log.
+LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin"}
+
+
+class Choices:
+    """One provider's choices for one destination, read from its config: available groups (shared by all),
+    Add all groups, hand-picks. Channels DVR, coax's Plex server and Jellyfin are chosen apart: a title can go to
+    any of them."""
+
+    def __init__(self, provider, dest="channels"):
         m, s = vodlib.selected(provider)
         self.avail = {"m": set(m), "s": set(s)}
-        am, as_ = vodlib.add_all(provider)
+        read_all, read_picks = _READERS[dest]
+        am, as_ = read_all(provider)
+        pm, ps = read_picks(provider)
+        if dest == "plex" and not configmod.plex_available():
+            am, as_, pm, ps = (), (), type(pm)(), type(ps)()   # Plex is off (PLEX not set): nothing is chosen for it
         self.all = {"m": set(am), "s": set(as_)}
-        pm, ps = vodlib.picks(provider)
         self.picks = {"m": pm, "s": ps}
 
     def offered(self, t):
@@ -166,12 +185,15 @@ def matches(t, kind, group, words):
     return all(w in t.hay for w in words)
 
 
-def row(pid, t, choices, present, counts, draft):
+def row(pid, t, choices, present, counts, draft, plex_choices=None, plex_draft=None, jellyfin_choices=None,
+        jellyfin_draft=None):
     via = choices.via(t)
     change = draft.get(t.key, "")
     in_dvr = t.key in present
     wanted = bool(via)
     n = counts.get(t.dup, 0)
+    plex_via = plex_choices.via(t) if plex_choices is not None else ""
+    jellyfin_via = jellyfin_choices.via(t) if jellyfin_choices is not None else ""
     return {
         "provider": pid, "key": t.key, "kind": "movie" if t.kind == "m" else "series", "id": t.id,
         "name": t.name, "year": t.year, "groups": list(t.groups), "quality": t.quality,
@@ -181,14 +203,30 @@ def row(pid, t, choices, present, counts, draft):
         "draft": change,                               # add | remove | "" (unsaved)
         # Another copy of the same title is (or will be) in Channels DVR as well.
         "duplicate": (n >= 2 and wanted and change != "remove") or (change == "add" and n >= 2),
+        # Plex: nothing is imported, so a saved choice is in coax's Plex server at once.
+        "plex_via": plex_via,                          # all | pick | ""
+        "in_plex": bool(plex_via),
+        "plex_pick": plex_via == "pick",
+        "plex_draft": (plex_draft or {}).get(t.key, ""),
+        # Jellyfin: chosen is written to its folder by the next sync (seconds), so it counts as in Jellyfin too.
+        "jellyfin_via": jellyfin_via,                  # all | pick | ""
+        "in_jellyfin": bool(jellyfin_via),
+        "jellyfin_pick": jellyfin_via == "pick",
+        "jellyfin_draft": (jellyfin_draft or {}).get(t.key, ""),
         "added": t.added,
     }
 
 
-class Draft:
-    """The unsaved changes of the On demand page, on disk until Save or Dismiss.
+# Where each destination's unsaved changes live in the draft file ("pending" is Channels DVR's, the first one).
+DRAFT_KEYS = {"channels": "pending", "plex": "plex", "jellyfin": "jellyfin"}
 
-    {"rev": n, "pending": {provider id: {"m:<id>" | "s:<id>": "add" | "remove"}}, "saved_at": iso}"""
+
+class Draft:
+    """The unsaved changes of the On demand page, on disk until Save or Dismiss. Each destination has its own
+    changes, so one title can be added to Channels DVR, Plex and Jellyfin, or to some of them.
+
+    {"rev": n, "pending": {provider id: {"m:<id>" | "s:<id>": "add" | "remove"}} (Channels DVR),
+     "plex": {the same, for coax's Plex server}, "jellyfin": {the same, for Jellyfin}, "saved_at": iso}"""
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "ondemand-draft.json")
@@ -206,14 +244,32 @@ class Draft:
         if not isinstance(data, dict) or not isinstance(data.get("pending"), dict) or \
                 not isinstance(data.get("rev", 0), int) or isinstance(data.get("rev"), bool):
             return {"rev": 0, "pending": {}}
+        for key in ("plex", "jellyfin"):
+            if not isinstance(data.get(key), dict):
+                data[key] = {}   # a draft written before that destination
         return data
 
-    def write(self, pending, saved_at):
-        """Store a new version (the caller holds the lock)."""
-        data = {"rev": self.data.get("rev", 0) + 1, "pending": pending, "saved_at": saved_at}
+    def changes(self, dest):
+        """The stored changes for one destination (the caller holds the lock)."""
+        return self.data.get(DRAFT_KEYS[dest]) or {}
+
+    def write(self, pending, saved_at, plex=None, jellyfin=None):
+        """Store a new version (the caller holds the lock). `plex` or `jellyfin` None keeps that destination's
+        stored changes."""
+        data = {"rev": self.data.get("rev", 0) + 1, "pending": pending,
+                "plex": (self.data.get("plex") or {}) if plex is None else plex,
+                "jellyfin": (self.data.get("jellyfin") or {}) if jellyfin is None else jellyfin,
+                "saved_at": saved_at}
         configmod.atomic_write(self.path, json.dumps(data).encode())
         self.data = data
         return data
+
+    def write_dest(self, dest, changes, saved_at):
+        """Store a new version with one destination's changes replaced, the others kept (the caller holds the
+        lock)."""
+        if dest == "channels":
+            return self.write(changes, saved_at)
+        return self.write(self.changes("channels"), saved_at, **{DRAFT_KEYS[dest]: changes})
 
 
 KEY = re.compile(r"^[ms]:[A-Za-z0-9_.-]{1,64}$")
@@ -232,10 +288,11 @@ def valid_pending(pending):
     return True
 
 
-def tidy(pending, cfg, catalogs):
+def tidy(pending, cfg, catalogs, dest="channels"):
     """The draft as it can still be saved: changes to titles the provider no longer offers (gone from its list, or
     their group no longer available), adds of titles already chosen and removes of titles not chosen are dropped.
-    Returns (pending, notes): notes say what was dropped and why."""
+    `dest` says whose choices the changes are measured against. Returns (pending, notes): notes say what was
+    dropped and why."""
     out, gone, unavailable, done = {}, 0, 0, 0
     providers = {p.get("id"): p for p in cfg.get("providers") or []}
     for pid, changes in (pending or {}).items():
@@ -244,7 +301,7 @@ def tidy(pending, cfg, catalogs):
             gone += len(changes)
             continue
         _titles, by_key = catalogs.get(pid)
-        choices = Choices(provider)
+        choices = Choices(provider, dest)
         kept = {}
         for key, change in changes.items():
             t = by_key.get(key)
@@ -275,16 +332,18 @@ def tidy(pending, cfg, catalogs):
     return out, notes
 
 
-def apply(cfg, pending):
-    """Write a draft's adds and removes into the providers' hand-picks (in place). Returns {pid: (added, removed)}."""
+def apply(cfg, pending, dest="channels"):
+    """Write a draft's adds and removes into the providers' hand-picks for `dest` (in place). Returns {pid: (added,
+    removed)}."""
+    field = _FIELDS[dest][1]
     result = {}
     for provider in cfg.get("providers") or []:
         changes = pending.get(provider.get("id")) or {}
         if not changes:
             continue
         vod = vodlib.materialize(provider.get("vod"))
-        picks = {"m": [str(i) for i in vod["picks"].get("movies") or []],
-                 "s": [str(i) for i in vod["picks"].get("series") or []]}
+        picks = {"m": [str(i) for i in vod[field].get("movies") or []],
+                 "s": [str(i) for i in vod[field].get("series") or []]}
         have = {"m": set(picks["m"]), "s": set(picks["s"])}
         dropped = {"m": set(), "s": set()}
         added = removed = 0
@@ -298,18 +357,20 @@ def apply(cfg, pending):
                 have[kind].discard(ident)
                 dropped[kind].add(ident)
                 removed += 1
-        vod["picks"] = {"movies": [i for i in picks["m"] if i not in dropped["m"]],
-                        "series": [i for i in picks["s"] if i not in dropped["s"]]}
+        vod[field] = {"movies": [i for i in picks["m"] if i not in dropped["m"]],
+                      "series": [i for i in picks["s"] if i not in dropped["s"]]}
         provider["vod"] = vod
         result[provider["id"]] = (added, removed)
     return result
 
 
-def set_add_all(cfg, pid, kind, group, on, titles):
-    """Switch a group's Add all on or off (in place). On: the group's hand-picks become the group's own (they leave
-    the picks; the group carries them now). Off: the whole group leaves Channels DVR, including titles that were
-    hand-picked before Add all was switched on (any pick left in the group goes too). `titles`: the provider's
-    catalog (Catalogs.get), read before the config is locked."""
+def set_add_all(cfg, pid, kind, group, on, titles, dest="channels"):
+    """Switch a group's Add all on or off for `dest` (in place). On: the group's hand-picks for that destination
+    become the group's own (they leave the picks; the group carries them now). Off: the whole group leaves that
+    destination, including titles that were hand-picked before Add all was switched on (any pick left in the group
+    goes too). The other destinations' choices are untouched. `titles`: the provider's catalog (Catalogs.get), read
+    before the config is locked."""
+    all_field, picks_field = _FIELDS[dest]
     for provider in cfg.get("providers") or []:
         if provider.get("id") != pid:
             continue
@@ -317,12 +378,12 @@ def set_add_all(cfg, pid, kind, group, on, titles):
         name = "movies" if kind == "m" else "series"
         if group not in (vod.get(name) or []):
             raise ValueError("that group is not available; make it available on the Providers page first")
-        groups = [g for g in vod["all"].get(name) or [] if g != group]
+        groups = [g for g in vod[all_field].get(name) or [] if g != group]
         if on:
             groups.append(group)
         inside = {t.id for t in titles if t.kind == kind and group in t.groups}
-        vod["picks"][name] = [i for i in vod["picks"].get(name) or [] if str(i) not in inside]
-        vod["all"][name] = groups
+        vod[picks_field][name] = [i for i in vod[picks_field].get(name) or [] if str(i) not in inside]
+        vod[all_field][name] = groups
         provider["vod"] = vod
         return
     raise KeyError(pid)
@@ -330,17 +391,18 @@ def set_add_all(cfg, pid, kind, group, on, titles):
 
 def apply_availability(vod, groups, by_key):
     """The provider's vod with these groups available (in place on a materialized copy): Add all and hand-picks of
-    groups made unavailable go; a pick whose title is not in the list now (the provider left it out for a while) is
-    kept."""
+    groups made unavailable go, for every destination alike; a pick whose title is not in the list now (the
+    provider left it out for a while) is kept."""
     vod.update(groups)
-    vod["all"] = {k: [g for g in vod["all"].get(k) or [] if g in groups[k]] for k in ("movies", "series")}
 
     def kept(kind, ids):
         avail = set(groups["movies" if kind == "m" else "series"])
         return [i for i in ids if by_key.get("%s:%s" % (kind, i)) is None
                 or avail.intersection(by_key["%s:%s" % (kind, i)].groups)]
-    vod["picks"] = {"movies": kept("m", vod["picks"].get("movies") or []),
-                    "series": kept("s", vod["picks"].get("series") or [])}
+    for all_field, picks_field in _FIELDS.values():
+        vod[all_field] = {k: [g for g in vod[all_field].get(k) or [] if g in groups[k]] for k in ("movies", "series")}
+        vod[picks_field] = {"movies": kept("m", vod[picks_field].get("movies") or []),
+                            "series": kept("s", vod[picks_field].get("series") or [])}
     return vod
 
 
