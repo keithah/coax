@@ -363,6 +363,8 @@ class ViewStateTest(unittest.TestCase):
         self.assertEqual(views.get("101")["viewCount"], 2)
         views.unscrobble("101")
         self.assertEqual(playback.ViewState(path).get("101"), {})
+        views.timeline("202", "paused", 30000, 100000)
+        self.assertEqual(playback.ViewState(path).items()["202"]["viewOffset"], 30000)   # Continue Watching lists it
 
 
 class NegotiationTest(unittest.TestCase):
@@ -736,6 +738,24 @@ class SectionsFacadeTest(unittest.TestCase):
             for title in kids["Metadata"]:
                 self.assertIn(entry["title"], [g["tag"] for g in title.get("Genre", [])])
         self.assertEqual(self.get("/library/metadata/%d" % (10 * 10 ** 14 + 999 * 10 ** 7 + 123456))[0], 404)
+
+    def test_a_title_started_is_in_continue_watching(self):
+        movies = self.sections()["Movies"]["key"]
+        first = self.get("/library/sections/%s/all" % movies)[1]["Metadata"][0]
+        self.service.views.timeline(first["ratingKey"], "paused", 60000, 6000000)
+        self.addCleanup(self.service.views.unscrobble, first["ratingKey"])
+        for path in ("/hubs/home/continueWatching", "/library/onDeck"):
+            status, box = self.get(path)
+            self.assertEqual((status, [m["ratingKey"] for m in box.get("Metadata", [])]), (200, [first["ratingKey"]]))
+        hubs = {h["hubIdentifier"]: h for h in self.get("/hubs")[1]["Hub"]}
+        self.assertEqual([m["ratingKey"] for m in hubs["home.continue"].get("Metadata", [])], [first["ratingKey"]])
+
+    def test_search_answers_a_flat_list_as_plex_does(self):
+        status, box = self.get("/search?query=heat")
+        self.assertEqual((status, [m["title"] for m in box.get("Metadata", [])]), (200, ["Heat"]))
+        self.assertNotIn("Hub", box)
+        self.assertEqual([m["title"] for m in self.get("/search?query=lost")[1].get("Metadata", [])], ["Lost"])
+        self.assertEqual(self.get("/search?query=lost", "movies")[1].get("Metadata", []), [])   # the grant still decides
 
     def test_two_libraries_and_grants_go_by_kind(self):
         everything = self.sections()

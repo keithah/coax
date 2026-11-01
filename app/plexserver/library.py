@@ -1689,6 +1689,19 @@ class PlexLibrary:
             hubs.append(hub)
         return {"MediaContainer": {"size": len(hubs), "Hub": hubs}}
 
+    def flat_search(self, query, start=0, size=20):
+        """/search: Plex Media Server's older search, one flat Metadata list of matching movies, shows and episodes
+        across every library, best matches first (Plozz and other apps read this one, not the hubs)."""
+        found = [item for _rank, item in self._matches(query)]
+        window, page = _window(found, start, size)
+        rendered = [self._render(item) for item in window]
+        box = {"size": len(rendered), "allowSync": False, "identifier": IDENTIFIER, "mediaTagPrefix": TAG_PREFIX,
+               "mediaTagVersion": 1, "title1": "Search for '%s'" % (query or "")}
+        if page:
+            box["totalSize"], box["offset"] = page
+        box["Metadata"] = rendered
+        return {"MediaContainer": box}
+
     def section_search(self, sid, query, start=None, size=None):
         """/library/sections/{sid}/search?query=: the library's matching titles, paged like /all."""
         section = self._section(sid)

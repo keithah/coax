@@ -342,6 +342,11 @@ class ViewState:
             entry = self._data.get(str(rating_key)) or {}
             return {k: entry[k] for k in ("viewOffset", "viewCount", "lastViewedAt") if entry.get(k)}
 
+    def items(self):
+        """Every title's state, {rating key: state}: Continue Watching and the watched counts of shows read it."""
+        with self._lock:
+            return {k: dict(v) for k, v in self._data.items()}
+
     def _save(self):
         payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
         try:

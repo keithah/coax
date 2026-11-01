@@ -426,7 +426,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("PUT",), r"/library/parts/(\d+)(?:/.*)?", "h_ack", True),
         (("GET",), r"/library/search", "h_universal_search", True),
         (("GET",), r"/library/sections/search", "h_search", True),
-        (("GET",), r"/search", "h_search", True),
+        (("GET",), r"/search", "h_flat_search", True),
         (("GET",), r"/library/onDeck", "h_continue", True),
         (("GET",), r"/library/recentlyAdded", "h_library_recent", True),
         (("GET",), r"/library/all", "h_library_all", True),
@@ -993,6 +993,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             start, size = 0, _int(self.query.get("limit"), 20) or 20
         query = self.query.get("query") or self.query.get("title") or ""
         self._answer(self._filter(self.library.universal_search(query, start, size)))
+
+    def h_flat_search(self):
+        """/search: a flat list of matches, as Plex Media Server answers it (not hubs)."""
+        start, size = self._paging()
+        if size is None:
+            start, size = 0, _int(self.query.get("limit"), 20) or 20
+        query = self.query.get("query") or self.query.get("title") or ""
+        self._answer(self._filter(self.library.flat_search(query, start or 0, min(size, 200))))
 
     def h_search(self):
         query = self.query.get("query") or self.query.get("title") or ""
