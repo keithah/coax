@@ -822,6 +822,7 @@ class SectionsFacadeTest(unittest.TestCase):
         status, box = self.get("/search?query=heat")
         self.assertEqual((status, [m["title"] for m in box.get("Metadata", [])]), (200, ["Heat"]))
         self.assertNotIn("Hub", box)
+        self.assertEqual(box["totalSize"], len(box["Metadata"]))   # what Plex sends: no hidden pages
         self.assertEqual([m["title"] for m in self.get("/search?query=lost")[1].get("Metadata", [])], ["Lost"])
         self.assertEqual(self.get("/search?query=lost", "movies")[1].get("Metadata", []), [])   # the grant still decides
 

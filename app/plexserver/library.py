@@ -85,6 +85,7 @@ SHOWS_KEPT = 300            # shows whose episodes stay in memory (the ones open
 FETCH_REST = 60             # seconds before a show whose episode list failed is asked for again
 RANK_EVERY = 600.0   # seconds a library's ranking by rating is kept (details keep arriving)
 LEAVES_IDLE = 300.0   # seconds an unused episode list (a TV sync's) stays in memory
+SEARCH_PER_TYPE = 15           # /search: titles of each kind, as Plex Media Server sends
 HUB_SIZE = 10               # titles per home or section hub (Plex apps fetch more through the hub's key)
 
 _ARTICLE = re.compile(r"^(the|a|an)\s+", re.IGNORECASE)
@@ -1690,9 +1691,12 @@ class PlexLibrary:
         return {"MediaContainer": {"size": len(hubs), "Hub": hubs}}
 
     def flat_search(self, query, start=0, size=20):
-        """/search: Plex Media Server's older search, one flat Metadata list of matching movies, shows and episodes
-        across every library, best matches first (Plozz and other apps read this one, not the hubs)."""
+        """/search: Plex Media Server's older search, one flat Metadata list across every library, as it answers:
+        the best SEARCH_PER_TYPE movies, then shows, then episodes (Plozz and Rivulet read this one, not the hubs).
+        A list of hundreds, which Plex never sends, left apps unable to scroll to its end."""
         found = [item for _rank, item in self._matches(query)]
+        found = [item for kind in ("movie", "show", "episode")
+                 for item in [i for i in found if i.kind == kind][:SEARCH_PER_TYPE]]
         window, page = _window(found, start, size)
         rendered = [self._render(item) for item in window]
         box = {"size": len(rendered), "allowSync": False, "identifier": IDENTIFIER, "mediaTagPrefix": TAG_PREFIX,
