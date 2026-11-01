@@ -262,6 +262,25 @@ class TranscodeFacadeTest(unittest.TestCase):
         finally:
             self.cfg["plex"]["convert_heavy"] = True
 
+    def test_the_server_says_it_can_convert_where_plex_web_looks(self):
+        # Plex Web reads these from its connection test (/media/providers) and from /; without them it refuses to
+        # play anything it cannot direct play, without asking the server
+        for path in ("/", "/media/providers"):
+            box = json.loads(self.request(path)[1])["MediaContainer"]
+            self.assertIs(box["transcoderVideo"], True, path)
+            self.assertIs(box["transcoderAudio"], True, path)
+            self.assertIn("20000", box["transcoderVideoBitrates"], path)
+            self.assertEqual(box["streamingBrainVersion"], 2, path)
+
+    def test_the_manifest_read_again_does_not_restart_the_conversion(self):
+        before = len(self.runs())
+        for _ in range(3):   # a player re-reads a stream's manifest every few seconds
+            resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=r1&protocol=dash" % PATH)
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]), 1)
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=r1&protocol=dash&offset=300" % PATH)
+        self.assertEqual(len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]), 2)   # a seek restarts
+
     def test_hls_start_segments_and_one_ffmpeg_per_session(self):
         resp, body = self.request("/video/:/transcode/universal/start.m3u8?path=%s&session=h1&protocol=hls" % PATH)
         self.assertEqual(resp.status, 200, body)

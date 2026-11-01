@@ -314,6 +314,7 @@ class Session:
         self.kind = kind           # "movie" or "episode", for the grant check of a segment request
         self.plan = plan_
         self.duration = duration   # ms, or None
+        self.offset = 0.0
         self.proc = None
         self.way = None
         self.started = time.time()
@@ -397,13 +398,28 @@ class Transcoder:
         old = None
         with self._lock:
             self._ensure_janitor()
+            same = self._sessions.get(sid)
+            if same is not None and not same.ended and same.protocol == protocol and same.plan == the_plan \
+                    and abs(same.offset - float(offset or 0)) < 1.0:
+                # The player asking for the manifest again (a stream still being made is re-read every few
+                # seconds): the conversion goes on as it is. Only a seek or another quality starts it again.
+                same.touch()
+                return same
             old = self._sessions.pop(sid, None)
+            # The same app starting this title again under a new session (a quality change, a retry) ends its other
+            # conversions first: they hold the provider line the new one needs.
+            stale = [s for k, s in self._sessions.items() if s.viewer == viewer and s.title == title]
+            for s in stale:
+                self._sessions.pop(s.id, None)
+        for s in stale:
+            self._end(s)
         if old is not None:
             self._end(old)
         outdir = os.path.join(self.root, safe)
         shutil.rmtree(outdir, ignore_errors=True)
         os.makedirs(outdir, exist_ok=True)
         session = Session(sid, outdir, protocol, title, client, viewer, kind, the_plan, duration)
+        session.offset = float(offset or 0)
         with self._lock:
             self._sessions[sid] = session
         ways = attempts(the_plan, self.hw())

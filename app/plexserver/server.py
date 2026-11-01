@@ -489,16 +489,24 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(claimed=identity.claimed, machineIdentifier=identity.machine_id,
                                version=self.service.version()))
 
+    def _transcoder_attrs(self):
+        """What a server says about its converter. Plex Web reads these from / and from /media/providers (its
+        connection test) before it plays anything: without them it decides on its own that the server cannot
+        convert and says "not powerful enough" without ever asking."""
+        return dict(transcoderActiveVideoSessions=self.service.transcoder.count(), transcoderAudio=True,
+                    transcoderVideo=True, transcoderSubtitles=True, transcoderLyrics=False,
+                    transcoderVideoBitrates=",".join(str(b) for b in transcodemod.QUALITY_BITRATES),
+                    transcoderVideoQualities=",".join(str(i) for i in range(len(transcodemod.QUALITY_BITRATES))),
+                    transcoderVideoResolutions="128,128,160,240,320,480,768,720,720,1080,1080,1080,1080",
+                    streamingBrainVersion=2, streamingBrainABRVersion=3)
+
     def h_root(self):
         identity = self.service.identity()
         self._answer(container(
             size=2, allowCameraUpload=False, allowChannelAccess=False, allowSharing=True, allowSync=False,
             claimed=identity.claimed, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
-            myPlex=True, myPlexSigninState="ok", platform="Linux", platformVersion="",
-            transcoderActiveVideoSessions=self.service.transcoder.count(), transcoderAudio=True, transcoderVideo=True,
-            transcoderVideoBitrates=",".join(str(b) for b in transcodemod.QUALITY_BITRATES),
-            transcoderVideoQualities=",".join(str(i) for i in range(len(transcodemod.QUALITY_BITRATES))),
-            transcoderVideoResolutions="128,128,160,240,320,480,768,720,720,1080,1080,1080,1080", updatedAt=int(time.time()), version=self.service.version(),
+            myPlex=True, myPlexSigninState="ok", platform="Linux", platformVersion="", updatedAt=int(time.time()),
+            version=self.service.version(), **self._transcoder_attrs(),
             Directory=[{"count": 1, "key": "hubs", "title": "hubs"}, {"count": 1, "key": "library", "title": "library"}]))
 
     def h_prefs(self):
@@ -552,6 +560,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(
             size=1, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
             version=self.service.version(), platform="Linux", myPlex=True, myPlexSigninState="ok",
+            allowSync=False, **self._transcoder_attrs(),
             MediaProvider=[{"identifier": "com.plexapp.plugins.library", "title": "Library", "types": "video",
                             "protocols": "stream", "Feature": [
                                 {"key": "/library/sections", "type": "content", "Directory": directories},
