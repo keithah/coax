@@ -217,7 +217,8 @@ class Plays:
                     mine = [p for (ip, pid, _i), p in self._plays.items()
                             if (ip == client_ip or (ip == OWN_READS and client_ip != OWN_READS))
                             and pid == provider["id"] and not p.stopped]
-                idle = [p for p in mine if p.active == 0 or p.client_ip == OWN_READS]
+                # a viewer's own plays give way only once idle; coax's probe gives way to another viewer at once
+                idle = [p for p in mine if p.active == 0 or (p.client_ip == OWN_READS and client_ip != OWN_READS)]
                 for old in idle:
                     log.info("VOD: %s moved on from %s to %s", client_ip, old.name, name)
                     old.stop()
