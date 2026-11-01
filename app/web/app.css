@@ -806,10 +806,11 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .od-draft { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-1); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 12px; margin-bottom: 12px; box-shadow: var(--shadow-1); }
 .od-dupnote { display: block; margin-top: 4px; font-weight: 450; color: var(--text-2); }
 /* The Catalog (Groups inside it, on the left) is the wider pane; Content on the right. */
-.od-setup { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.od-setup { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .od-pane { display: flex; flex-direction: column; min-width: 0; }
 .od-pane:not(.od-catalog), .od-cat-main { container-type: inline-size; }
-.od-cat-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
+/* Groups get a wide column: the names must stay readable next to one Add all switch per destination. */
+.od-cat-body { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(380px, 46%, 580px) minmax(0, 1fr); }
 .od-cat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .od-groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
 .od-group-provider { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 8px 8px 2px; }
@@ -841,7 +842,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .od-group:hover { background: var(--surface-3); }
 .od-group .ellip { flex: 1; min-width: 0; }
 /* An Add all switch per destination and group, each under its column label. Three switches leave too little room
-   for the group name (the 270 px column, a 320 px phone), so with three destinations each is a C, P or J pill. */
+   for the group name on a phone, so with three destinations each is a C, P or J pill. */
 .od-addall, .od-addall-head { flex: none; width: 52px; display: flex; justify-content: center; }
 .od-addall-head { letter-spacing: .04em; }
 .od-groups > .od-groups-head { padding-right: 6px; }   /* the switch columns line up with the list's own padding */
