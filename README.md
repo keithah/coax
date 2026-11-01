@@ -51,6 +51,7 @@ Everything you set lives in one folder, `./data`.
 - [Video on demand](#video-on-demand)
 - [On demand in Plex](#on-demand-in-plex)
 - [On demand in Jellyfin](#on-demand-in-jellyfin)
+- [On demand in Emby](#on-demand-in-emby)
 - [GPU transcoding](#gpu-transcoding)
   - [Presets](#presets)
   - [How the GPU is used](#how-the-gpu-is-used)
@@ -115,12 +116,12 @@ Channel names, providers and logos below are made up for the demo.
 - **Video on demand**: your providers' movies and series in **Plex**, through coax's own Plex server (named
   Coax, in every official Plex app), or in Channels DVR's own library, listed in Movies and TV Shows (so search
   finds them), each labeled with the provider group it came from. Adding a lot of titles to Channels DVR
-  makes it slow and unstable (tens of thousands can freeze it), so use Plex or Jellyfin for big groups. On the **On demand** page you search the
+  makes it slow and unstable (tens of thousands can freeze it), so use Plex, Jellyfin or Emby for big groups. On the **On demand** page you search the
   catalog and pick single movies and shows for Plex, Channels DVR or both, or add a whole group with **Add all**
   and let it keep up with the provider. No transcoding, no remuxing, no ffmpeg: coax only relays the provider's
-  file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. Jellyfin works
-  too, with a library per group. See [Video on demand](#video-on-demand), [On demand in Plex](#on-demand-in-plex)
-  and [On demand in Jellyfin](#on-demand-in-jellyfin).
+  file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. Jellyfin and Emby
+  work too, with a library per group. See [Video on demand](#video-on-demand), [On demand in Plex](#on-demand-in-plex),
+  [On demand in Jellyfin](#on-demand-in-jellyfin) and [On demand in Emby](#on-demand-in-emby).
 - **Optional VPN** for all provider traffic using Gluetun.
 - A web UI with a live Status page: sessions, viewers, line usage, throughput, and the log. Each playing
   channel lists all its streams, with **Switch** to move to another one now, **Disable** to stop using one, and
@@ -165,6 +166,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
+      - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
@@ -349,6 +351,19 @@ PLEX_CLAIM=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 JELLYFIN_FOLDER=
+
+
+# ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
+# Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
+# without it. See "On demand in Emby" in the README.
+# A shared folder: coax writes its .strm files here, one folder per group, and Emby reads them.
+# Mount the same folder into your Emby container too (read-only is enough), at the path you type
+# as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     EMBY_FOLDER=/opt/coax-emby
+#   Unraid:    EMBY_FOLDER=/mnt/user/appdata/coax-emby
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+EMBY_FOLDER=
 ```
 
 </details>
@@ -457,6 +472,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
+      - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
@@ -655,6 +671,19 @@ PLEX_CLAIM=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 JELLYFIN_FOLDER=
+
+
+# ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
+# Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
+# without it. See "On demand in Emby" in the README.
+# A shared folder: coax writes its .strm files here, one folder per group, and Emby reads them.
+# Mount the same folder into your Emby container too (read-only is enough), at the path you type
+# as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     EMBY_FOLDER=/opt/coax-emby
+#   Unraid:    EMBY_FOLDER=/mnt/user/appdata/coax-emby
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+EMBY_FOLDER=
 
 
 # #####################################################################################################
@@ -924,9 +953,9 @@ docker run -d --name coax --network container:coax-gluetun --restart unless-stop
 Behind the VPN, coax reaches `coax-plex` through your home network: the identity server URL in coax Settings is
 `http://<this host's LAN IP>:33400`, and that address must be inside `LAN_SUBNETS`.
 
-To add GPU transcoding, video on demand in Channels DVR or Jellyfin, add the matching option to the `coax` line
+To add GPU transcoding, video on demand in Channels DVR, Jellyfin or Emby, add the matching option to the `coax` line
 (the compose files show each one): `--device /dev/dri` or `--runtime nvidia`, `-v <Imports folder>:/imports`,
-`-v <Jellyfin folder>:/jellyfin`. To update, `docker pull` each image, then remove and run the containers again
+`-v <Jellyfin folder>:/jellyfin`, `-v <Emby folder>:/emby`. To update, `docker pull` each image, then remove and run the containers again
 with the same commands; everything coax keeps is in `data`.
 
 ## First run
@@ -1394,17 +1423,19 @@ and each title can go to either or both:
 > **Adding a lot of titles to Channels DVR makes it slow and unstable.** Every movie screen and every new movie makes Channels
 > DVR walk its whole movie list, so tens of thousands of titles make it crawl (at about 92,000 movies, adding a
 > couple of dozen at once took minutes each, and its apps waited behind them). Keep Channels DVR to hand-picked
-> titles and small groups, and use Plex or Jellyfin for big groups.
+> titles and small groups, and use Plex, Jellyfin or Emby for big groups.
 
-You choose in two ways, on the **On demand** page, with the **Channels**, **Plex** and **Jellyfin** boxes next
-to *Add* saying where the titles go (Plex and Jellyfin show once they are switched on in Settings):
+You choose in two ways, on the **On demand** page, with the **Channels**, **Plex**, **Jellyfin** and **Emby**
+boxes next to *Add* saying where the titles go (Plex, Jellyfin and Emby show once they are switched on in
+Settings):
 
 - **Pick titles one by one.** Search the catalog, check a movie or a show, press *Add* and *Save*. Good for
   watching one title soon: only what you pick goes to Channels DVR, ahead of anything else coax is adding or
   removing, and a pick for Plex is there at once.
 - **Add all** for a whole group, with a switch for each destination. Every title in the group goes there, and so
   does everything the provider adds to it later. In Channels DVR a large group takes hours to add, keeps
-  Channels DVR busy meanwhile and slows it down for good once it is in: use Plex or Jellyfin for it.
+  Channels DVR busy meanwhile and slows it down for good once it is in: use Plex, Jellyfin or Emby for it.
+  With three or more destinations shown, the switches are compact pills: **C**, **P**, **J** and **E**.
 
 **Passthrough only.** Video on demand is never transcoded or remuxed, and ffmpeg is not involved at all. coax is
 only a relay: the Channels app asks coax for the movie, coax fetches the provider's file over its own connection
@@ -1441,24 +1472,25 @@ library stays exactly as it was.
 - The **Catalog** lists every title in the available groups, newest first. Each row shows the year, the
   group, the copy's quality (*DV*, *4K* or *HD*, from the provider's labels; a copy without one counts as HD) and
   where it stands: *In Channels*, *Pending* (saved, on its way), *Hand-picked* or *Add all* for Channels DVR,
-  *In Plex* or *Plex · Add all* for Plex, and *In Jellyfin* or *Jellyfin · Add all* for Jellyfin. Search ignores
+  *In Plex* or *Plex · Add all* for Plex, *In Jellyfin* or *Jellyfin · Add all* for Jellyfin, and *In Emby* or
+  *Emby · Add all* for Emby. Search ignores
   case, accents and a leading *The*, *A* or *An*, and matches the year too (`heat 1995`). Filters: Movies, TV
-  Shows or both, provider, group, and *Not added*, *Added* (saved for any destination), *In Channels*, *In Plex*
-  or *In Jellyfin*.
+  Shows or both, provider, group, and *Not added*, *Added* (saved for any destination), *In Channels*, *In Plex*,
+  *In Jellyfin* or *In Emby*.
 - The **Content** list shows everything that is or will be in one of the destinations, including every title of
   an *Add all* group. A title that *Add all* sends to every destination is greyed out without a checkbox: an
   *Add all* group is all or nothing, so to remove its titles switch *Add all* off. A title *Add all* sends to one
   of them can still be picked for the others. Hand-picked titles can be checked and removed. Filters:
   *Hand-picked*, *Add all*, *Pending*, *Duplicates* and *Unsaved*.
 - Check rows, click a row, Shift-click for a range, *Select this page*, or *Select all that match* for every page at
-  once. The **Channels**, **Plex** and **Jellyfin** boxes next to *Add* (and *Remove*) say where the change goes:
+  once. The **Channels**, **Plex**, **Jellyfin** and **Emby** boxes next to *Add* (and *Remove*) say where the change goes:
   one or several. Only the destinations switched on in Settings are offered (Channels DVR always), and when Plex
-  is on but not connected yet, or Jellyfin cannot be reached, the page links to Settings. The page remembers your
+  is on but not connected yet, or Jellyfin or Emby cannot be reached, the page links to Settings. The page remembers your
   last choice; the first time it starts on Plex when Plex is switched on in Settings, else on Channels. *Add* and
   *Remove* go into your unsaved changes: a bar shows what is to be added and removed in each with **Save** and
   **Dismiss**. Nothing reaches any destination until you press Save. When
   thousands of titles are headed for Channels DVR, the page warns that this makes Channels DVR slow and unstable and points
-  to Plex or Jellyfin. The unsaved changes are kept in coax as you
+  to Plex, Jellyfin or Emby. The unsaved changes are kept in coax as you
   work, so a reload, another device or a restart never loses them; another open window shows the newest copy
   instead of saving over it. A change to a title the provider no longer offers is dropped, and the page says so.
 - **Hand-picks go first.** Saved picks are added before anything an *Add all* group is still importing, so a
@@ -1714,6 +1746,46 @@ apps play the files from coax's Base URL, so that address must work from whereve
 3. Press **Disconnect** on the Jellyfin card (or, if you used an API key, delete the `coax` key in Jellyfin,
    *Dashboard*, *API Keys*). Then remove the folder's mount from Jellyfin's
    container, empty `JELLYFIN_FOLDER` in coax's `.env` and delete the folder.
+
+## On demand in Emby
+
+Emby works the same way as [Jellyfin](#on-demand-in-jellyfin) (Jellyfin started as a copy of Emby): coax writes a
+`.strm` file for each movie and episode into a folder both containers share, and makes one Emby library per group
+through Emby's API, named and typed exactly as for Jellyfin. Each file holds coax's own address, so every play goes
+through coax. Chapter images, video preview thumbnails and intro detection are off in coax's libraries: each reads
+every video through and would hold a provider line for it. Emby, Jellyfin, Plex and Channels DVR are chosen apart
+on the **On demand** page: a title can go to any of them.
+
+Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not.
+
+**Setting it up**
+
+1. **Pick a folder for the files** on the machine running coax, for example `/opt/coax-emby`, and set
+   `EMBY_FOLDER` to it in the `.env`. Run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN
+   compose): coax sees it as `/emby`.
+2. **Mount the same folder into Emby**, read-only is enough, for example at `/media/coax`:
+   `- /opt/coax-emby:/media/coax:ro` under `volumes:` of your Emby container. If Emby runs on another machine,
+   share the folder over the network and mount it there.
+3. **Make an API key in Emby**: *Dashboard*, *API Keys* (under *Advanced*), *New API Key*, name it `coax`.
+4. **Switch it on in coax.** In coax *Settings*, under **Emby**, type the Emby URL (for example
+   `http://192.168.1.50:8096`), paste the API key, fill in the folder as coax sees it (`/emby`) and as Emby sees
+   it (`/media/coax`), switch it on and save. *Check folder* confirms Emby sees coax's files. The status line
+   shows whether coax reaches Emby, its libraries and files, and the last sync.
+5. **Pick titles.** On the **On demand** page, check *Emby* next to *Add* and add titles, or switch on a group's
+   *Emby* *Add all*. Save, and they show up in Emby after its scan.
+
+With the VPN compose, coax reaches Emby on your LAN through `LAN_SUBNETS`, like Channels DVR. Emby and its apps
+play the files from coax's Base URL, so that address must work from wherever Emby and its apps run.
+
+### Uninstalling (Emby)
+
+1. In coax *Settings*, under **Emby**, switch it off and save. Switched off is a pause: the files and libraries
+   stay until you remove them.
+2. Press **Remove coax's libraries and files from Emby** and confirm. coax deletes the libraries it made and the
+   `.strm` files it wrote, with the folders they leave empty. Any other library in Emby, and any other file in
+   the folder, stays.
+3. Delete the `coax` key in Emby (*Dashboard*, *API Keys*). Then remove the folder's mount from Emby's container,
+   empty `EMBY_FOLDER` in coax's `.env` and delete the folder.
 
 ## GPU transcoding
 

@@ -20,6 +20,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
+      - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your

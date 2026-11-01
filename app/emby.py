@@ -1,0 +1,87 @@
+"""Video on demand in Emby: the same .strm folders and one library per group as Jellyfin (app/jellyfin.py).
+
+Jellyfin was forked from Emby, and the calls coax makes (GET/POST/DELETE /Library/VirtualFolders, POST
+/Library/VirtualFolders/Name, POST /Library/Refresh, GET /System/Info, GET /Environment/DirectoryContents) are in
+both. So Emby is the Jellyfin class with its own config block ("emby": url, api_key, folder, emby_folder), its own
+On demand choices (emby_all, emby_picks), its own state file (<data>/cache/emby-state.json) and these differences:
+
+- Sign-in is an API key only (Emby's Dashboard, API Keys): no Quick Connect, no user sign-in, no Emby Connect.
+- Library options: Emby's own names for what reads whole videos (chapter images, video preview thumbnails, intro
+  and credits detection) are turned off as well as Jellyfin's.
+- A library is made with query parameters, as Jellyfin's; if Emby refuses that form (4xx), it is sent again as a
+  JSON body. Emby 4.10 removes a library by its ItemId and renames it by its Guid; by name is the fallback.
+"""
+
+from app import jellyfin as jellyfinmod
+from app.jellyfin import JellyfinError
+
+
+class Emby(jellyfinmod.Jellyfin):
+    """Writes the .strm files, keeps one Emby library per group, asks Emby to scan."""
+
+    DEST = "emby"
+    LABEL = "Emby"
+    FOLDER_ENV = "EMBY_FOLDER"
+    NO_KEY = "Enter Emby's address and an API key in Settings (Emby Dashboard, API Keys)."
+    REFUSED = "Emby refused the API key (%s); make a key in Emby's Dashboard, API Keys"
+
+    @staticmethod
+    def _token(settings):
+        return (settings.get("api_key") or "").strip()   # an API key only
+
+    def _library_options(self, path):
+        options = super()._library_options(path)
+        # Emby's names for what reads the whole video (each read would hold a provider line for the movie's length):
+        # chapter images (as Jellyfin), video preview thumbnails, and intro and credits detection.
+        options.update({"ThumbnailImagesIntervalSeconds": -1, "SaveLocalThumbnailSets": False,
+                        "EnableMarkerDetection": False, "EnableMarkerDetectionDuringLibraryScan": False})
+        return options
+
+    def _add_library(self, settings, name, kind, path):
+        try:
+            return super()._add_library(settings, name, kind, path)
+        except JellyfinError as exc:
+            if exc.status is None or not 400 <= exc.status < 500 or exc.status in (401, 403):
+                raise
+            self.log.info("Emby refused the query form of a new library (%s); sending it as a JSON body", exc.status)
+        self._call(settings, "POST", "/Library/VirtualFolders", params={"refreshLibrary": "true"},
+                   body={"Name": name, "CollectionType": "movies" if kind == "movies" else "tvshows", "Paths": [path],
+                         "LibraryOptions": self._library_options(path)},
+                   timeout=jellyfinmod.LIBRARY_TIMEOUT)
+
+    def _library_ids(self, settings, name):
+        return self._libraries(settings).get(name) or {}
+
+    def _remove_library(self, settings, name):
+        # Emby 4.10 removes a library by its ItemId (DELETE ?name= answers 500); older Emby takes the name.
+        ids = self._library_ids(settings, name)
+        if ids.get("id"):
+            try:
+                return self._call(settings, "DELETE", "/Library/VirtualFolders",
+                                  params={"id": ids["id"], "refreshLibrary": "false"}, timeout=jellyfinmod.LIBRARY_TIMEOUT)
+            except JellyfinError as exc:
+                if exc.status is None or exc.status in (401, 403):
+                    raise
+        return super()._remove_library(settings, name)
+
+    def _rename_library(self, settings, name, new_name):
+        # Emby 4.10 renames a library by its Guid (by name it answers 500 "Unrecognized Guid format").
+        ids = self._library_ids(settings, name)
+        if ids.get("guid"):
+            try:
+                return self._call(settings, "POST", "/Library/VirtualFolders/Name",
+                                  params={"id": ids["guid"], "newName": new_name, "refreshLibrary": "false"},
+                                  timeout=jellyfinmod.LIBRARY_TIMEOUT)
+            except JellyfinError as exc:
+                if exc.status is None or exc.status in (401, 403):
+                    raise
+        return super()._rename_library(settings, name, new_name)
+
+    def quick_connect(self, url):
+        raise JellyfinError("Emby signs in with an API key only (Emby Dashboard, API Keys)")
+
+    def quick_connect_poll(self, sid):
+        return {"state": "error", "message": "Emby signs in with an API key only (Emby Dashboard, API Keys)"}
+
+    def disconnect(self):
+        return {"disconnected": False}

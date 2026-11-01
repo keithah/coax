@@ -55,6 +55,10 @@ export const routes = {
   jellyfinDisconnect: () => "/api/jellyfin/disconnect",
   jellyfinCheck: () => "/api/jellyfin/check",
   jellyfinRemove: () => "/api/jellyfin/remove",
+  embyStatus: () => "/api/emby/status",
+  embySync: () => "/api/emby/sync",
+  embyCheck: () => "/api/emby/check",
+  embyRemove: () => "/api/emby/remove",
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
   gracenoteBulkSuggest: () => "/api/gracenote/bulk-suggest",
@@ -191,6 +195,11 @@ export const api = {
   // {ok, message}
   jellyfinCheck: () => post(routes.jellyfinCheck(), {}, { timeout: 30000 }),
   jellyfinRemove: () => post(routes.jellyfinRemove(), {}, { timeout: 600000 }),
+  // Emby: the same as Jellyfin, without Quick Connect
+  embyStatus: () => get(routes.embyStatus(), { timeout: 15000 }),
+  embySync: () => post(routes.embySync(), {}),
+  embyCheck: () => post(routes.embyCheck(), {}, { timeout: 30000 }),
+  embyRemove: () => post(routes.embyRemove(), {}, { timeout: 600000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 

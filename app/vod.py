@@ -184,21 +184,39 @@ def plex_picks(provider):
     return ({str(i) for i in chosen.get("movies") or []}, {str(i) for i in chosen.get("series") or []})
 
 
-def jellyfin_all(provider):
-    """Groups whose every title is in Jellyfin, now and later: (movie groups, series groups) as sets, each limited
-    to the available groups. Like Plex, nothing is implied: an older config sends nothing to Jellyfin."""
+def server_all(provider, dest):
+    """Groups whose every title is in a media server destination ("jellyfin" or "emby"), now and later: (movie
+    groups, series groups) as sets, each limited to the available groups. Like Plex, nothing is implied: an older
+    config sends nothing there."""
     movies, series = selected(provider)
-    chosen = _vod_of(provider).get("jellyfin_all")
+    chosen = _vod_of(provider).get(dest + "_all")
     chosen = chosen if isinstance(chosen, dict) else {}
     return ({g for g in chosen.get("movies") or [] if g in movies},
             {g for g in chosen.get("series") or [] if g in series})
 
 
-def jellyfin_picks(provider):
-    """Titles hand-picked for Jellyfin: (movie ids, series ids) as strings."""
-    chosen = _vod_of(provider).get("jellyfin_picks")
+def server_picks(provider, dest):
+    """Titles hand-picked for a media server destination ("jellyfin" or "emby"): (movie ids, series ids) as
+    strings."""
+    chosen = _vod_of(provider).get(dest + "_picks")
     chosen = chosen if isinstance(chosen, dict) else {}
     return ({str(i) for i in chosen.get("movies") or []}, {str(i) for i in chosen.get("series") or []})
+
+
+def jellyfin_all(provider):
+    return server_all(provider, "jellyfin")
+
+
+def jellyfin_picks(provider):
+    return server_picks(provider, "jellyfin")
+
+
+def emby_all(provider):
+    return server_all(provider, "emby")
+
+
+def emby_picks(provider):
+    return server_picks(provider, "emby")
 
 
 def materialize(vod):
@@ -209,7 +227,7 @@ def materialize(vod):
         vod["all"] = {"movies": list(vod.get("movies") or []), "series": list(vod.get("series") or [])}
     if not isinstance(vod.get("picks"), dict):
         vod["picks"] = {"movies": [], "series": []}
-    for key in ("plex_all", "plex_picks", "jellyfin_all", "jellyfin_picks"):
+    for key in ("plex_all", "plex_picks", "jellyfin_all", "jellyfin_picks", "emby_all", "emby_picks"):
         if not isinstance(vod.get(key), dict):
             vod[key] = {"movies": [], "series": []}
     vod.pop("library", None)   # the old per-group "show in Movies" choice: every title is listed now

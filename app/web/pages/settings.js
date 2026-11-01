@@ -39,6 +39,7 @@ export async function mount(el) {
     plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "" },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
+    emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
   };
   savedPlex = JSON.stringify(draft.plex);
   dirty = false;
@@ -101,13 +102,26 @@ function render() {
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
           <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
-          <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint())}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
           <div class="field"><label for="sJfDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir" data-jf="folder" value="${esc(d.jellyfin.folder)}" placeholder="/jellyfin"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
           <div class="field"><label for="sJfDir2">Folder (Jellyfin)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir2" data-jf="jellyfin_folder" value="${esc(d.jellyfin.jellyfin_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Jellyfin's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
         <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect>${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect>Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
         <div class="small" id="jfConnect" aria-live="polite"></div>
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
+      </div></section>
+
+    <section class="card"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and one Emby library per group. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not.</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
+        <div class="form-grid">
+          <div class="field"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
+          <div class="field"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field"><label for="sEmDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir" data-em="folder" value="${esc(d.emby.folder)}" placeholder="/emby"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
+          <div class="field"><label for="sEmDir2">Folder (Emby)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir2" data-em="emby_folder" value="${esc(d.emby.emby_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Emby's container sees it. coax only touches this folder and the libraries it made.</span></div>
+        </div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-sm" data-emcheck>${icon("check")}Check folder</button></div>
+        <div class="small" id="emStatus"><span class="faint">Checking Emby…</span></div>
       </div></section>
 
     <section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
@@ -131,6 +145,7 @@ function render() {
   drawSave();
   loadPlexStatus();
   loadJellyfinStatus();
+  loadEmbyStatus();
   drawConnect();
   if (jfc?.timer) clearTimeout(jfc.timer);
   jfc = null;
@@ -248,7 +263,8 @@ function pollConnect(c) {
 
 // ---------- Jellyfin ----------
 // The saved key is never shown: GET /api/config may send it masked or in full, and either way the field stays empty.
-const jfKeySaved = () => !!cfg.jellyfin?.api_key;
+const keySaved = (dest) => !!cfg[dest]?.api_key;
+const jfKeySaved = () => keySaved("jellyfin");
 const jfSignedIn = () => !!cfg.jellyfin?.token;
 // Connect: a Quick Connect code the user enters in a Jellyfin app (signed in as an administrator); coax polls until
 // it is approved and keeps the token like an API key. The token never reaches this page.
@@ -313,25 +329,33 @@ async function disconnectJellyfin() {
   loadJellyfinStatus();
   toast("Disconnected from Jellyfin", cfg.jellyfin.api_key ? "coax uses the saved API key." : "Connect again or enter an API key to keep sending titles.", "ok");
 }
-async function checkJellyfinFolder() {
-  if (dirty) return toast("Save the settings first", "The check uses the saved Jellyfin folders.", "warn");
+// Jellyfin and Emby: the same status line, folder check, removal and sync (SERVER names the routes and the words).
+const SERVER = { jellyfin: { name: "Jellyfin", el: "#jfStatus", remove: "data-jfremove" }, emby: { name: "Emby", el: "#emStatus", remove: "data-emremove" } };
+const serverApi = (dest, what) => api[`${dest}${what}`];
+const checkJellyfinFolder = () => checkFolder("jellyfin");
+async function checkFolder(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `The check uses the saved ${n} folders.`, "warn");
   let r;
-  try { r = await api.jellyfinCheck(); }
+  try { r = await serverApi(dest, "Check")(); }
   catch (e) { toastError("Could not check the folder", e); return; }
-  toast(r.ok ? "Jellyfin sees coax's folder" : "Jellyfin does not see coax's folder", r.message || "", r.ok ? "ok" : "warn");
+  toast(r.ok ? `${n} sees coax's folder` : `${n} does not see coax's folder`, r.message || "", r.ok ? "ok" : "warn");
 }
-function keyHint() {
-  const k = String(cfg.jellyfin?.api_key || "");
+function keyHint(dest) {
+  const k = String(cfg[dest]?.api_key || "");
   if (!k) return "Paste the API key";
   return k.includes("*") || k.length < 8 ? "Saved" : `Saved, ends in ${k.slice(-4)}`;
 }
-async function loadJellyfinStatus() {
-  const el = $("#jfStatus", root);
+const loadJellyfinStatus = () => loadServerStatus("jellyfin");
+const loadEmbyStatus = () => loadServerStatus("emby");
+async function loadServerStatus(dest) {
+  const { name: n, el: sel } = SERVER[dest];
+  const el = $(sel, root);
   if (!el) return;
   let s;
-  try { s = await api.jellyfinStatus(); }
-  catch (e) { if ($("#jfStatus", root)) el.innerHTML = statusError(e, "Jellyfin"); return; }
-  if (!$("#jfStatus", root) || !s) return;
+  try { s = await serverApi(dest, "Status")(); }
+  catch (e) { if ($(sel, root)) el.innerHTML = statusError(e, n); return; }
+  if (!$(sel, root) || !s) return;
   const parts = [];
   if (!s.enabled) parts.push(`<span class="badge">Off</span>`);
   else if (s.reachable != null) parts.push(badge(s.reachable === true, "Reachable", "Not reachable"));
@@ -341,26 +365,28 @@ async function loadJellyfinStatus() {
   if (s.running) parts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing</span>`);
   const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;
   const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
-  // Switched off and saved: offer to take coax out of Jellyfin (only its own libraries and files).
-  const remove = !s.enabled && cfg.jellyfin?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" data-jfremove>${icon("trash")}Remove coax's libraries and files from Jellyfin</button></div>` : "";
+  // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
+  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
   el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${remove}`;
 }
-async function removeJellyfin() {
-  if (dirty) return toast("Save the settings first", "Removal uses the saved Jellyfin settings.", "warn");
-  const ok = await confirmDialog({ title: "Remove coax from Jellyfin?", message: "coax deletes the Jellyfin libraries it made and the .strm files it wrote. Any other library in Jellyfin, and any other file in the folder, stays.", confirm: "Remove", danger: true });
+async function removeServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Removal uses the saved ${n} settings.`, "warn");
+  const ok = await confirmDialog({ title: `Remove coax from ${n}?`, message: `coax deletes the ${n} libraries it made and the .strm files it wrote. Any other library in ${n}, and any other file in the folder, stays.`, confirm: "Remove", danger: true });
   if (!ok) return;
   try {
-    const r = await api.jellyfinRemove();
-    const n = (r?.libraries || []).length;
-    toast("coax removed from Jellyfin", `${n} ${n === 1 ? "library" : "libraries"} deleted${r?.folder_cleared ? ", folder emptied" : ""}.`, "ok");
-  } catch (e) { toastError("Could not remove coax from Jellyfin", e); }
-  loadJellyfinStatus();
+    const r = await serverApi(dest, "Remove")();
+    const k = (r?.libraries || []).length;
+    toast(`coax removed from ${n}`, `${k} ${k === 1 ? "library" : "libraries"} deleted${r?.folder_cleared ? ", folder emptied" : ""}.`, "ok");
+  } catch (e) { toastError(`Could not remove coax from ${n}`, e); }
+  loadServerStatus(dest);
 }
-async function syncJellyfin() {
-  if (dirty) return toast("Save the settings first", "Sync uses the saved Jellyfin settings.", "warn");
-  try { await api.jellyfinSync(); toast("Jellyfin sync started", "New titles show in Jellyfin after its next library scan.", "ok"); }
-  catch (e) { toastError("Could not start the Jellyfin sync", e?.status === 404 ? { message: "Jellyfin is not available in this build." } : e); }
-  setTimeout(loadJellyfinStatus, 1500);
+async function syncServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Sync uses the saved ${n} settings.`, "warn");
+  try { await serverApi(dest, "Sync")(); toast(`${n} sync started`, `New titles show in ${n} after its next library scan.`, "ok"); }
+  catch (e) { toastError(`Could not start the ${n} sync`, e?.status === 404 ? { message: `${n} is not available in this build.` } : e); }
+  setTimeout(() => loadServerStatus(dest), 1500);
 }
 function xsHtml() {
   if (!draft.xmltv_sources.length) return `<p class="faint small">None. Provider XMLTV feeds are always available.</p>`;
@@ -398,6 +424,8 @@ function wire() {
       draft.plex[k] = k === "enabled" ? t.checked : k === "port" ? Number(t.value) : t.value;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
+    } else if (t.dataset.em) {
+      draft.emby[t.dataset.em] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.name === "tc") {
       draft.transcode = t.value;
       $(".card-head .badge-accent", root).textContent = t.value;
@@ -410,11 +438,17 @@ function wire() {
     const pd = e.target.closest("[data-plexdisconnect]");
     if (pd) { disconnectPlex(pd); return; }
     const js = e.target.closest("[data-jfsync]");
-    if (js) { busy(js, syncJellyfin); return; }
+    if (js) { busy(js, () => syncServer("jellyfin")); return; }
+    const es = e.target.closest("[data-emsync]");
+    if (es) { busy(es, () => syncServer("emby")); return; }
+    const ec = e.target.closest("[data-emcheck]");
+    if (ec) { busy(ec, () => checkFolder("emby")); return; }
+    const er = e.target.closest("[data-emremove]");
+    if (er) { busy(er, () => removeServer("emby")); return; }
     const jb = e.target.closest("[data-jfconnect], [data-jfdisconnect], [data-jfcheck]");
     if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : jb.dataset.jfdisconnect != null ? disconnectJellyfin : checkJellyfinFolder); return; }
     const jr = e.target.closest("[data-jfremove]");
-    if (jr) { busy(jr, removeJellyfin); return; }
+    if (jr) { busy(jr, () => removeServer("jellyfin")); return; }
     if (e.target.closest("[data-addsrc]")) {
       draft.xmltv_sources.push({ id: "", name: "", url: "", refresh_hours: 24 });
       $("#xsList", root).innerHTML = xsHtml(); markDirty();
@@ -461,6 +495,17 @@ async function save() {
   const oldKey = String(cfg.jellyfin?.api_key || "");
   if (jf.api_key) jellyfin.api_key = jf.api_key;
   else if (oldKey && !oldKey.includes("*")) jellyfin.api_key = oldKey;
+  const em = d.emby;
+  em.url = fixUrl(em.url);
+  em.api_key = String(em.api_key || "").trim();
+  if (!urlOk(em.url)) return toast("Emby URL looks wrong", "Use http://IP:8096", "warn");
+  if (em.enabled && !em.url) return toast("Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096", "warn");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return toast("Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.", "warn");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return toast("Check the Emby folders", "Both are full paths, like /emby and /media/coax.", "warn");
+  const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
+  const oldEmbyKey = String(cfg.emby?.api_key || "");
+  if (em.api_key) emby.api_key = em.api_key;
+  else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
   // A new source goes without an id: the server picks one that no removed source used.
   const sources = d.xmltv_sources.map((s, i) => ({ id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url, refresh_hours: Number(s.refresh_hours) || 24 }));
   try {
@@ -476,6 +521,7 @@ async function save() {
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url },
       jellyfin,
+      emby,
     });
     invalidate("config");
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
@@ -483,11 +529,15 @@ async function save() {
     // The key field empties again: the saved key is never shown back.
     d.jellyfin.api_key = "";
     const key = $("#sJfKey", root);
-    if (key) { key.value = ""; key.placeholder = keyHint(); }
+    if (key) { key.value = ""; key.placeholder = keyHint("jellyfin"); }
+    d.emby.api_key = "";
+    const ekey = $("#sEmKey", root);
+    if (ekey) { ekey.value = ""; ekey.placeholder = keyHint("emby"); }
     dirty = false;
     drawSave();
     loadPlexStatus();
     loadJellyfinStatus();
+    loadEmbyStatus();
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

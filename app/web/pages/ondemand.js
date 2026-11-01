@@ -1,7 +1,7 @@
 // On demand: the Channels page for movies and TV shows. Groups on the left (with Add all for each destination:
-// Channels DVR, coax's Plex server and Jellyfin), the Catalog of every title in the groups made available on the
+// Channels DVR, coax's Plex server, Jellyfin and Emby), the Catalog of every title in the groups made available on the
 // Providers page, and the Content: everything that is or will be in one of them. Each change has a destination (the
-// boxes next to Add); a title can go to several. Plex and Jellyfin show only once they are switched on in Settings.
+// boxes next to Add); a title can go to several. Plex, Jellyfin and Emby show only once they are switched on in Settings.
 // Hand-picks and removals are kept on the server as you work (like the Channels page's unsaved suggestions), so a
 // reload, another device or a restart never loses them; nothing reaches any destination until Save.
 import { api } from "../api.js";
@@ -11,20 +11,24 @@ import { $, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, 
 
 const PER_PAGE = 100;
 const KINDS = { movies: "Movies", series: "TV Shows" };
-const DESTS = ["channels", "plex", "jellyfin"];
-const DEST_NAME = { channels: "Channels DVR", plex: "Plex", jellyfin: "Jellyfin" };
-const DEST_SHORT = { channels: "Channels", plex: "Plex", jellyfin: "Jellyfin" };
-const DEST_LETTER = { channels: "C", plex: "P", jellyfin: "J" };
+const DESTS = ["channels", "plex", "jellyfin", "emby"];
+const DEST_NAME = { channels: "Channels DVR", plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+const DEST_SHORT = { channels: "Channels", plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+const DEST_LETTER = { channels: "C", plex: "P", jellyfin: "J", emby: "E" };
 // Where each destination's unsaved changes live: on the page (S) and in the server's draft.
-const FIELD = { channels: "pending", plex: "plexPending", jellyfin: "jellyfinPending" };
-const DRAFT_KEY = { channels: "pending", plex: "plex", jellyfin: "jellyfin" };
+const FIELD = { channels: "pending", plex: "plexPending", jellyfin: "jellyfinPending", emby: "embyPending" };
+const DRAFT_KEY = { channels: "pending", plex: "plex", jellyfin: "jellyfin", emby: "emby" };
 // Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
 const plexAvailable = () => S?.frame?.plex?.available === true;
-const bigHome = () => (plexAvailable() ? "Plex or Jellyfin" : "Jellyfin");
+// The destinations made for big libraries (Plex only when coax runs with it), as words: "Plex, Jellyfin or Emby".
+const bigDests = () => (plexAvailable() ? ["plex", "jellyfin", "emby"] : ["jellyfin", "emby"]);
+const listWords = (ds, join) => { const n = ds.map((d) => DEST_NAME[d]); return n.length > 1 ? `${n.slice(0, -1).join(", ")} ${join} ${n[n.length - 1]}` : n[0] || ""; };
+const bigHome = () => listWords(bigDests(), "or");
 const DEST_HELP = {
   get channels() { return `Plays in Channels DVR. Channels DVR gets slow and unstable with a lot of titles (tens of thousands can freeze it). For big groups, use ${bigHome()}.`; },
   plex: "Plays in the Plex apps from the Coax server. Set it up in Settings, Plex.",
   jellyfin: "Plays in the Jellyfin apps from coax's own Jellyfin libraries. Set it up in Settings, Jellyfin.",
+  emby: "Plays in the Emby apps from coax's own Emby libraries. Set it up in Settings, Emby.",
 };
 // Channels DVR walks its whole library on every movie request: past this many titles going there at once, warn.
 const LARGE = 5000;
@@ -44,8 +48,9 @@ function freshState() {
     pending: {},        // Channels DVR: provider id -> {key: "add" | "remove"}
     plexPending: {},    // Plex: the same
     jellyfinPending: {},   // Jellyfin: the same
-    dests: null,        // {channels, plex, jellyfin}: where Add and Remove act (the boxes next to Add), set once the frame loads
-    linked: {},         // {plex, jellyfin}: false when switched on but not connected or not reachable (links to Settings)
+    embyPending: {},    // Emby: the same
+    dests: null,        // {channels, plex, jellyfin, emby}: where Add and Remove act (the boxes next to Add), set once the frame loads
+    linked: {},         // {plex, jellyfin, emby}: false when switched on but not connected or not reachable (links to Settings)
     notes: [],
     busy: "",           // "save" or an Add all switch's key while its request runs: changes wait
     draftError: false,  // the unsaved changes could not be read: changes wait until they are
@@ -92,7 +97,7 @@ async function loadFrame() {
   S.loading = false;
   if (!S.dests && S.frame) S.dests = loadDests();
 }
-// Destinations offered on this page: Channels DVR always, Plex and Jellyfin once switched on in Settings.
+// Destinations offered on this page: Channels DVR always, Plex, Jellyfin and Emby once switched on in Settings.
 const enabled = (d) => d === "channels" || S.frame?.[d]?.enabled === true;
 const shown = () => DESTS.filter(enabled);
 // The last choice of destinations (of the ones shown), else Plex when coax's Plex server is on, else Channels DVR.
@@ -101,7 +106,7 @@ function loadDests() {
     const d = JSON.parse(localStorage.getItem("coax.ondemand.dests") || "null");
     if (d && shown().some((x) => d[x])) return Object.fromEntries(DESTS.map((x) => [x, !!d[x]]));
   } catch {}
-  return { channels: !enabled("plex"), plex: enabled("plex"), jellyfin: false };
+  return { channels: !enabled("plex"), plex: enabled("plex"), jellyfin: false, emby: false };
 }
 function setDest(dest, on) {
   S.dests = { ...S.dests, [dest]: on };
@@ -109,7 +114,7 @@ function setDest(dest, on) {
 }
 // With Channels DVR alone there are no boxes: everything goes there.
 const dests = () => (shown().length < 2 ? shown() : shown().filter((d) => S.dests?.[d]));
-// Is Plex connected, is Jellyfin reachable? Asked once per visit; a build without the route leaves it unknown.
+// Is Plex connected, are Jellyfin and Emby reachable? Asked once per visit; a build without the route leaves it unknown.
 async function loadLinks() {
   const st = S;
   const ask = async (d, call, ok) => {
@@ -119,6 +124,7 @@ async function loadLinks() {
   await Promise.all([
     ask("plex", api.plexStatus, (s) => (s.connected ?? s.claimed) !== false && s.running !== false),
     ask("jellyfin", api.jellyfinStatus, (s) => s.reachable !== false),
+    ask("emby", api.embyStatus, (s) => s.reachable !== false),
   ]);
   if (S !== st) return;
   drawStatus();
@@ -130,7 +136,7 @@ async function refreshFrame() {
   const before = inChannelsTotal(), had = shown().join();
   const st = S;
   try { const f = await api.ondemand(); if (S !== st) return; S.frame = f; } catch { return; }
-  // Plex or Jellyfin switched on or off in Settings meanwhile: the boxes, switches and filters change.
+  // Plex, Jellyfin or Emby switched on or off in Settings meanwhile: the boxes, switches and filters change.
   if (shown().join() !== had) {
     if (S.cat.filter.startsWith("in_") && !shown().includes(S.cat.filter.slice(3))) S.cat.filter = "all";
     clearSelections(); render(); loadBoth(); loadLinks(); return;
@@ -243,7 +249,7 @@ const pickedOf = (g, dest) => (dest === "channels" ? g.picked : g[`${dest}_picke
 const canEdit = () => draft.loaded && !S.busy;
 const anyChosen = () => providers().some((p) => Object.values(p.groups).flat().some((g) => DESTS.some((d) => allOf(g, d) || pickedOf(g, d))));
 // "Channels DVR, Plex or Jellyfin": the destinations shown, for page copy.
-const destWords = (join = "or") => { const n = shown().map((d) => DEST_NAME[d]); return n.length > 1 ? `${n.slice(0, -1).join(", ")} ${join} ${n[n.length - 1]}` : n[0]; };
+const destWords = (join = "or") => listWords(shown(), join);
 const groupKey = (g) => `${g.provider}|${g.kind}|${g.name}`;
 const isGroup = (g) => !!S.group && groupKey(S.group) === groupKey(g);
 function setChange(pid, key, change, dest = "channels") {
@@ -277,7 +283,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame && shown().length < (plexAvailable() ? 3 : 2) ? ` ${plexAvailable() ? "Plex and Jellyfin are" : "Jellyfin is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
+      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame && bigDests().some((d) => !enabled(d)) ? ` ${listWords(bigDests().filter((d) => !enabled(d)), "and")} ${bigDests().filter((d) => !enabled(d)).length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -336,7 +342,9 @@ function drawStatus() {
   if (!el || !S.frame) return;
   const links = [];
   if (S.linked.plex === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Plex is switched on but not connected yet, so the Plex apps cannot see the Coax server. <a href="#/settings">Connect it in Settings</a>.</div></div>`);
-  if (S.linked.jellyfin === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Jellyfin is switched on but coax cannot reach it. <a href="#/settings">Check it in Settings</a>.</div></div>`);
+  for (const d of ["jellyfin", "emby"]) {
+    if (S.linked[d] === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>${DEST_NAME[d]} is switched on but coax cannot reach it. <a href="#/settings">Check it in Settings</a>.</div></div>`);
+  }
   el.innerHTML = links.join("") + providers().map((p) => statusHtml(p)).join("");
 }
 function statusHtml(p) {
@@ -412,7 +420,7 @@ function groupsHtml() {
     out += rows.map((g) => groupRowHtml({ ...g, kind })).join("");
   }
   // Three switches do not fit beside a group name (the 270 px column, a 320 px phone): then each Add all is a
-  // compact C, P or J pill, named in its popover and its label.
+  // compact C, P, J or E pill, named in its popover and its label.
   const head = shown().map((d) => compact()
     ? `<span class="od-addall-head od-pill-head" data-pop="Add all to ${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${DEST_LETTER[d]}</span>`
     : `<span class="od-addall-head" data-pop="Add all to ${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${DEST_SHORT[d]}</span>`).join("");
@@ -515,7 +523,7 @@ async function toggleAddAll(input) {
     changed = true;
     if (r.dropped) await loadDraft();
     if (dest === "plex") toast(on ? `Add all to Plex is on for ${name}` : `Add all to Plex is off for ${name}`, on ? "The titles show in Plex at its next refresh." : "Its titles leave Plex at its next refresh.", "ok");
-    else if (dest === "jellyfin") toast(on ? `Add all to Jellyfin is on for ${name}` : `Add all to Jellyfin is off for ${name}`, on ? "coax writes the titles; Jellyfin shows them after its library scan." : "Its titles leave Jellyfin after its library scan.", "ok");
+    else if (dest === "jellyfin" || dest === "emby") toast(on ? `Add all to ${DEST_NAME[dest]} is on for ${name}` : `Add all to ${DEST_NAME[dest]} is off for ${name}`, on ? `coax writes the titles; ${DEST_NAME[dest]} shows them after its library scan.` : `Its titles leave ${DEST_NAME[dest]} after its library scan.`, "ok");
     else toast(on ? `Add all is on for ${name}` : `Add all is off for ${name}`, on ? "Channels DVR fills in as coax writes the titles. Hand-picked titles still go first." : "Its titles are being removed from Channels DVR.", "ok");
     await loadFrame();
   } catch (e) {
@@ -582,7 +590,7 @@ function setGroup(el) {
 }
 
 // ---------- Rows ----------
-// Where a title goes: Channels DVR's tags first (as before), then Plex's and Jellyfin's.
+// Where a title goes: Channels DVR's tags first (as before), then Plex's, Jellyfin's and Emby's.
 function tags(r) {
   const out = [];
   if (r.via === "all") out.push(`<span class="badge" data-pop="Add all" data-pop-sub="This group's Add all to Channels DVR is on: every title in it is in Channels DVR. Turn it off in Groups to remove them." data-pop-always>Add all</span>`);
@@ -592,8 +600,8 @@ function tags(r) {
   if (r.draft === "add") out.push(`<span class="badge badge-accent">Add to Channels</span>`);
   if (r.draft === "remove") out.push(`<span class="badge badge-bad">Remove from Channels</span>`);
   if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy keeps its own group's label." data-pop-always>Duplicate</span>`);
-  const where = { plex: "coax's Plex server", jellyfin: "Jellyfin" };
-  for (const d of ["plex", "jellyfin"]) {
+  const where = { plex: "coax's Plex server", jellyfin: "Jellyfin", emby: "Emby" };
+  for (const d of ["plex", "jellyfin", "emby"]) {
     if (!enabled(d)) continue;   // switched off (Plex: PLEX not set): no badges for it
     const via = viaOf(r, d), change = draftOf(r, d), n = DEST_SHORT[d];
     if (via && change !== "remove") out.push(`<span class="badge badge-ok" data-pop="In ${n}" data-pop-sub="${via === "all" ? `This group's Add all to ${n} is on: every title in it is in ${where[d]}. Turn it off in Groups to remove them.` : `Picked for ${where[d]}.`}" data-pop-always>${icon("check", 'style="width:11px;height:11px"')}${via === "all" ? `${n} · Add all` : `In ${n}`}</span>`);
@@ -654,7 +662,7 @@ function emptyPane(which) {
   }
   return nothing;
 }
-// The destination boxes (Channels always, Plex and Jellyfin once switched on): where Add and Remove act. Remembered on
+// The destination boxes (Channels always, Plex, Jellyfin and Emby once switched on): where Add and Remove act. Remembered on
 // this device. With only Channels DVR there is nothing to choose, so no box.
 function destsHtml(which) {
   if (shown().length < 2) return "";
@@ -858,11 +866,11 @@ async function save() {
     const bits = [];
     if (r.added) bits.push(`${fmtInt(r.added)} added to Channels DVR`);
     if (r.removed) bits.push(`${fmtInt(r.removed)} removed from Channels DVR`);
-    for (const d of ["plex", "jellyfin"]) {
+    for (const d of ["plex", "jellyfin", "emby"]) {
       if (r[`${d}_added`]) bits.push(`${fmtInt(r[`${d}_added`])} added to ${DEST_NAME[d]}`);
       if (r[`${d}_removed`]) bits.push(`${fmtInt(r[`${d}_removed`])} removed from ${DEST_NAME[d]}`);
     }
-    toast(bits.length ? `Saved: ${bits.join(", ")}` : "Saved", [r.added ? "Hand-picked titles go to Channels DVR ahead of any Add all import, usually within a minute." : "", r.plex_added ? "Plex shows them at its next refresh." : "", r.jellyfin_added ? "Jellyfin shows them after its library scan." : "", ...(r.notes || [])].filter(Boolean).join(" "), "ok", 7000);
+    toast(bits.length ? `Saved: ${bits.join(", ")}` : "Saved", [r.added ? "Hand-picked titles go to Channels DVR ahead of any Add all import, usually within a minute." : "", r.plex_added ? "Plex shows them at its next refresh." : "", r.jellyfin_added ? "Jellyfin shows them after its library scan." : "", r.emby_added ? "Emby shows them after its library scan." : "", ...(r.notes || [])].filter(Boolean).join(" "), "ok", 7000);
     clearSelections();
     await loadFrame();
     if (S !== st) return;

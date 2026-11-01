@@ -165,17 +165,18 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - live TV works without video on demand
         log.exception("video on demand failed to start")
     app.plex = start_plex(store, app.vod_plays) if configmod.plex_available() else None
-    try:
-        jellyfin = importlib.import_module("app.jellyfin")
-        vod_lib = app.vod
-        # The Channels DVR sync and Jellyfin read episode lists from the same panel: never both at once.
-        app.jellyfin = jellyfin.Jellyfin(store, os.path.dirname(os.path.abspath(path)),
-                                         busy=lambda pid: bool(vod_lib is not None and vod_lib.running.get(pid)))
-        store.listeners.append(app.jellyfin.on_config)
-        app.jellyfin.start()
-    except Exception:  # noqa: BLE001 - coax works without Jellyfin
-        log.exception("Jellyfin on demand failed to start")
-        app.jellyfin = None
+    vod_lib = app.vod
+    for dest, module, cls in (("jellyfin", "app.jellyfin", "Jellyfin"), ("emby", "app.emby", "Emby")):
+        try:
+            # The Channels DVR sync and these servers read episode lists from the same panel: never both at once.
+            server = getattr(importlib.import_module(module), cls)(
+                store, os.path.dirname(os.path.abspath(path)),
+                busy=lambda pid: bool(vod_lib is not None and vod_lib.running.get(pid)))
+            store.listeners.append(server.on_config)
+            setattr(app, dest, server.start())
+        except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
+            log.exception("%s on demand failed to start", cls)
+            setattr(app, dest, None)
     try:
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
@@ -211,8 +212,9 @@ def main(argv=None):
         httpd.server_close()
         if app.plex is not None:
             app.plex.stop()
-        if app.jellyfin is not None:
-            app.jellyfin.stop()
+        for server in (app.jellyfin, app.emby):
+            if server is not None:
+                server.stop()
         try:
             scheduler = sys.modules.get("app.providers.scheduler")
             if scheduler is not None and callable(getattr(scheduler, "stop", None)):

@@ -115,24 +115,25 @@ def _num(value):
         return 0.0
 
 
-DESTS = ("channels", "plex", "jellyfin")
+DESTS = ("channels", "plex", "jellyfin", "emby")
 
 # Where each destination keeps its choices in provider["vod"]: (Add all groups, hand-picks).
 _FIELDS = {"channels": ("all", "picks"), "plex": ("plex_all", "plex_picks"),
-           "jellyfin": ("jellyfin_all", "jellyfin_picks")}
+           "jellyfin": ("jellyfin_all", "jellyfin_picks"), "emby": ("emby_all", "emby_picks")}
 
 # Each destination's reader of those choices in app/vod.py: (Add all groups, hand-picks).
 _READERS = {"channels": (vodlib.add_all, vodlib.picks), "plex": (vodlib.plex_all, vodlib.plex_picks),
-            "jellyfin": (vodlib.jellyfin_all, vodlib.jellyfin_picks)}
+            "jellyfin": (vodlib.jellyfin_all, vodlib.jellyfin_picks),
+            "emby": (vodlib.emby_all, vodlib.emby_picks)}
 
 # The name of each destination in notes and the log.
-LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin"}
+LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
 
 
 class Choices:
     """One provider's choices for one destination, read from its config: available groups (shared by all),
-    Add all groups, hand-picks. Channels DVR, coax's Plex server and Jellyfin are chosen apart: a title can go to
-    any of them."""
+    Add all groups, hand-picks. Channels DVR, coax's Plex server, Jellyfin and Emby are chosen apart: a title can
+    go to any of them."""
 
     def __init__(self, provider, dest="channels"):
         m, s = vodlib.selected(provider)
@@ -186,7 +187,7 @@ def matches(t, kind, group, words):
 
 
 def row(pid, t, choices, present, counts, draft, plex_choices=None, plex_draft=None, jellyfin_choices=None,
-        jellyfin_draft=None):
+        jellyfin_draft=None, emby_choices=None, emby_draft=None):
     via = choices.via(t)
     change = draft.get(t.key, "")
     in_dvr = t.key in present
@@ -194,6 +195,7 @@ def row(pid, t, choices, present, counts, draft, plex_choices=None, plex_draft=N
     n = counts.get(t.dup, 0)
     plex_via = plex_choices.via(t) if plex_choices is not None else ""
     jellyfin_via = jellyfin_choices.via(t) if jellyfin_choices is not None else ""
+    emby_via = emby_choices.via(t) if emby_choices is not None else ""
     return {
         "provider": pid, "key": t.key, "kind": "movie" if t.kind == "m" else "series", "id": t.id,
         "name": t.name, "year": t.year, "groups": list(t.groups), "quality": t.quality,
@@ -213,20 +215,26 @@ def row(pid, t, choices, present, counts, draft, plex_choices=None, plex_draft=N
         "in_jellyfin": bool(jellyfin_via),
         "jellyfin_pick": jellyfin_via == "pick",
         "jellyfin_draft": (jellyfin_draft or {}).get(t.key, ""),
+        # Emby: the same as Jellyfin.
+        "emby_via": emby_via,
+        "in_emby": bool(emby_via),
+        "emby_pick": emby_via == "pick",
+        "emby_draft": (emby_draft or {}).get(t.key, ""),
         "added": t.added,
     }
 
 
 # Where each destination's unsaved changes live in the draft file ("pending" is Channels DVR's, the first one).
-DRAFT_KEYS = {"channels": "pending", "plex": "plex", "jellyfin": "jellyfin"}
+DRAFT_KEYS = {"channels": "pending", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby"}
 
 
 class Draft:
     """The unsaved changes of the On demand page, on disk until Save or Dismiss. Each destination has its own
-    changes, so one title can be added to Channels DVR, Plex and Jellyfin, or to some of them.
+    changes, so one title can be added to Channels DVR, Plex, Jellyfin and Emby, or to some of them.
 
     {"rev": n, "pending": {provider id: {"m:<id>" | "s:<id>": "add" | "remove"}} (Channels DVR),
-     "plex": {the same, for coax's Plex server}, "jellyfin": {the same, for Jellyfin}, "saved_at": iso}"""
+     "plex": {the same, for coax's Plex server}, "jellyfin": {the same, for Jellyfin},
+     "emby": {the same, for Emby}, "saved_at": iso}"""
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "ondemand-draft.json")
@@ -244,7 +252,7 @@ class Draft:
         if not isinstance(data, dict) or not isinstance(data.get("pending"), dict) or \
                 not isinstance(data.get("rev", 0), int) or isinstance(data.get("rev"), bool):
             return {"rev": 0, "pending": {}}
-        for key in ("plex", "jellyfin"):
+        for key in ("plex", "jellyfin", "emby"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}   # a draft written before that destination
         return data
@@ -253,12 +261,13 @@ class Draft:
         """The stored changes for one destination (the caller holds the lock)."""
         return self.data.get(DRAFT_KEYS[dest]) or {}
 
-    def write(self, pending, saved_at, plex=None, jellyfin=None):
-        """Store a new version (the caller holds the lock). `plex` or `jellyfin` None keeps that destination's
-        stored changes."""
+    def write(self, pending, saved_at, plex=None, jellyfin=None, emby=None):
+        """Store a new version (the caller holds the lock). `plex`, `jellyfin` or `emby` None keeps that
+        destination's stored changes."""
         data = {"rev": self.data.get("rev", 0) + 1, "pending": pending,
                 "plex": (self.data.get("plex") or {}) if plex is None else plex,
                 "jellyfin": (self.data.get("jellyfin") or {}) if jellyfin is None else jellyfin,
+                "emby": (self.data.get("emby") or {}) if emby is None else emby,
                 "saved_at": saved_at}
         configmod.atomic_write(self.path, json.dumps(data).encode())
         self.data = data

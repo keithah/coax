@@ -86,6 +86,8 @@ def default_config():
         # Jellyfin's API, which coax uses to make and remove one library per group.
         "jellyfin": {"enabled": False, "url": "", "api_key": "", "token": "", "user": "", "folder": "/jellyfin",
                      "jellyfin_folder": "/media/coax"},
+        # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
+        "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "next_channel_id": 1,
         "next_provider_id": 1,
     }
@@ -100,7 +102,9 @@ def default_provider():
                                                     "plex_all": {"movies": [], "series": []},
                                                     "plex_picks": {"movies": [], "series": []},
                                                     "jellyfin_all": {"movies": [], "series": []},
-                                                    "jellyfin_picks": {"movies": [], "series": []}},
+                                                    "jellyfin_picks": {"movies": [], "series": []},
+                                                    "emby_all": {"movies": [], "series": []},
+                                                    "emby_picks": {"movies": [], "series": []}},
     }
 
 
@@ -223,9 +227,10 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
-    if not isinstance(cfg.get("jellyfin"), dict):
-        cfg["jellyfin"] = {}
-    _fill(cfg["jellyfin"], default_config()["jellyfin"])
+    for dest in ("jellyfin", "emby"):   # a config from before Jellyfin or Emby: switched off
+        if not isinstance(cfg.get(dest), dict):
+            cfg[dest] = {}
+        _fill(cfg[dest], default_config()[dest])
     for source in cfg.get("xmltv_sources") or []:
         if isinstance(source, dict):
             _fill(source, default_xmltv_source())
@@ -283,6 +288,18 @@ def _url(value, what, required=False):
                  "%s must start with http:// or https://" % what)
 
 
+def _media_folders(settings, dest):
+    """Jellyfin's or Emby's two folders: coax's (`folder`) and the server's own view of it (`<dest>_folder`)."""
+    for key, example in (("folder", "/" + dest), (dest + "_folder", "/media/coax")):
+        _str(settings.get(key), "%s.%s" % (dest, key))
+        # Never the root: coax deletes the folders it made in here, so it must be a folder of its own.
+        _require(settings[key].startswith("/") and settings[key].strip("/") != "",
+                 "%s.%s must be a full path of its own folder, like %s" % (dest, key, example))
+    folder = settings["folder"].rstrip("/")
+    _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
+             "%s.folder must not be coax's own data folder (%s)" % (dest, DATA_DIR))
+
+
 def validate(cfg):
     """Raise ConfigError with a readable message when cfg is not usable."""
     _require(isinstance(cfg, dict), "config must be a JSON object")
@@ -319,14 +336,15 @@ def validate(cfg):
     if jellyfin["enabled"]:
         _require(jellyfin["api_key"].strip() != "" or jellyfin["token"].strip() != "",
                  "Connect to Jellyfin (Quick Connect) or enter an API key (Jellyfin Dashboard, API Keys)")
-    for key, example in (("folder", "/jellyfin"), ("jellyfin_folder", "/media/coax")):
-        _str(jellyfin.get(key), "jellyfin." + key)
-        # Never the root: coax deletes the folders it made in here, so it must be a folder of its own.
-        _require(jellyfin[key].startswith("/") and jellyfin[key].strip("/") != "",
-                 "jellyfin.%s must be a full path of its own folder, like %s" % (key, example))
-    folder = jellyfin["folder"].rstrip("/")
-    _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
-             "jellyfin.folder must not be coax's own data folder (%s)" % DATA_DIR)
+    _media_folders(jellyfin, "jellyfin")
+    emby = cfg.get("emby")
+    _require(isinstance(emby, dict), "emby must be an object")
+    _require(isinstance(emby.get("enabled"), bool), "emby.enabled must be true or false")
+    _url(emby.get("url", ""), "emby.url", required=emby["enabled"])
+    _str(emby.get("api_key"), "emby.api_key")
+    if emby["enabled"]:
+        _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
+    _media_folders(emby, "emby")
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")
@@ -361,7 +379,8 @@ def validate(cfg):
                  label + ": vod must hold lists of movie and series group names")
         for key, what in (("library", "group names"), ("all", "group names"), ("picks", "title ids"),
                           ("plex_all", "group names"), ("plex_picks", "title ids"),
-                          ("jellyfin_all", "group names"), ("jellyfin_picks", "title ids")):
+                          ("jellyfin_all", "group names"), ("jellyfin_picks", "title ids"),
+                          ("emby_all", "group names"), ("emby_picks", "title ids")):
             part = vod.get(key, {})
             _require(isinstance(part, dict) and all(isinstance(part.get(k, []), list) and
                                                     all(isinstance(g, str) for g in part.get(k, []))
@@ -497,15 +516,17 @@ def plex_available():
 
 
 def mask(cfg):
-    """Deep copy with every line password and the Jellyfin API key replaced by MASK (empty ones stay empty)."""
+    """Deep copy with every line password and the Jellyfin and Emby API keys replaced by MASK (empty ones stay
+    empty)."""
     out = copy.deepcopy(cfg)
     for provider in out.get("providers") or []:
         for line in provider.get("lines") or []:
             if line.get("password"):
                 line["password"] = MASK
-    for key in ("api_key", "token"):
-        if isinstance(out.get("jellyfin"), dict) and out["jellyfin"].get(key):
-            out["jellyfin"][key] = MASK
+    for dest in ("jellyfin", "emby"):
+        for key in ("api_key", "token"):
+            if isinstance(out.get(dest), dict) and out[dest].get(key):
+                out[dest][key] = MASK
     return out
 
 
@@ -524,10 +545,11 @@ def unmask(new_cfg, old_cfg):
                     raise ConfigError("line %s of provider %s has a masked password but no stored password; "
                                       "enter the password again" % (line.get("id"), provider.get("id")))
                 line["password"] = previous.get("password", "")
-    jellyfin = new_cfg.get("jellyfin")
-    for key in ("api_key", "token"):
-        if isinstance(jellyfin, dict) and jellyfin.get(key) == MASK:
-            jellyfin[key] = (old_cfg.get("jellyfin") or {}).get(key, "")
+    for dest in ("jellyfin", "emby"):
+        server = new_cfg.get(dest)
+        for key in ("api_key", "token"):
+            if isinstance(server, dict) and server.get(key) == MASK:
+                server[key] = (old_cfg.get(dest) or {}).get(key, "")
     return new_cfg
 
 

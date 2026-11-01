@@ -55,7 +55,12 @@ CHECK_FILE = "coax-check.txt"
 
 
 class JellyfinError(Exception):
-    """Jellyfin could not be reached or refused a call; the message is meant for the Status line."""
+    """Jellyfin (or Emby) could not be reached or refused a call; the message is meant for the Status line.
+    `status` is the HTTP status of a refusal (None when the server was not reached)."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def group_folder(provider, group):
@@ -84,15 +89,15 @@ def _show_name(show):
     return vodlib.safe_name("%s (%s)" % (title, year) if year else title)
 
 
-def _chosen_groups(provider, vod):
-    """(provider id, kind, group) of every group still chosen for Jellyfin: its Add all is on, or a title picked
-    for Jellyfin is in it."""
+def _chosen_groups(provider, vod, dest="jellyfin"):
+    """(provider id, kind, group) of every group still chosen for Jellyfin (or Emby, `dest`): its Add all is on, or
+    a title picked for it is in it."""
     pid = provider["id"]
     out = set()
-    for kind, groups in zip(("movies", "series"), vodlib.jellyfin_all(provider)):
+    for kind, groups in zip(("movies", "series"), vodlib.server_all(provider, dest)):
         out.update((pid, kind, group) for group in groups)
     available = dict(zip(("movies", "series"), vodlib.selected(provider)))
-    for kind, ids in zip(("movies", "series"), vodlib.jellyfin_picks(provider)):
+    for kind, ids in zip(("movies", "series"), vodlib.server_picks(provider, dest)):
         ids = set(ids)
         for title in vod.get(kind) or []:
             if str(title.get("id")) in ids:
@@ -100,14 +105,15 @@ def _chosen_groups(provider, vod):
     return out
 
 
-def plan(provider, vod, episodes, base):
-    """Every file Jellyfin should have for one provider: {(kind, group): {"files": {path inside the group folder:
-    content}, "titles": n, "waiting": shows whose episodes are not read yet}}, kind "movies" or "series"."""
+def plan(provider, vod, episodes, base, dest="jellyfin"):
+    """Every file Jellyfin (or Emby, `dest`) should have for one provider: {(kind, group): {"files": {path inside
+    the group folder: content}, "titles": n, "waiting": shows whose episodes are not read yet}}, kind "movies" or
+    "series"."""
     from app.providers import vod as vodcat
     pid = provider["id"]
     avail_m, avail_s = (set(g) for g in vodlib.selected(provider))
-    all_m, all_s = vodlib.jellyfin_all(provider)
-    pick_m, pick_s = vodlib.jellyfin_picks(provider)
+    all_m, all_s = vodlib.server_all(provider, dest)
+    pick_m, pick_s = vodlib.server_picks(provider, dest)
     out = {}
 
     def groups_of(item, avail, everything, picked):
@@ -175,11 +181,12 @@ def plan(provider, vod, episodes, base):
     return out
 
 
-def wanted_shows(provider, vod):
-    """The provider's series that go to Jellyfin, hand-picks first, then newest (the panel's last_modified)."""
+def wanted_shows(provider, vod, dest="jellyfin"):
+    """The provider's series that go to Jellyfin (or Emby, `dest`), hand-picks first, then newest (the panel's
+    last_modified)."""
     avail = set(vodlib.selected(provider)[1])
-    all_s = vodlib.jellyfin_all(provider)[1]
-    pick_s = vodlib.jellyfin_picks(provider)[1]
+    all_s = vodlib.server_all(provider, dest)[1]
+    pick_s = vodlib.server_picks(provider, dest)[1]
     shows = [s for s in vod.get("series") or [] if s.get("id") is not None and
              (all_s.intersection(s.get("groups") or []) or
               (str(s["id"]) in pick_s and avail.intersection(s.get("groups") or [])))]
@@ -193,11 +200,22 @@ def _inside(root, path):
 
 
 class Jellyfin:
-    """Writes the .strm files, keeps one Jellyfin library per group, asks Jellyfin to scan."""
+    """Writes the .strm files, keeps one Jellyfin library per group, asks Jellyfin to scan. The same class serves
+    Emby (app/emby.py), whose API coax uses is Jellyfin's: DEST names the config block, the destination of the
+    On demand choices ("<dest>_all", "<dest>_picks") and the state file."""
+
+    DEST = "jellyfin"
+    LABEL = "Jellyfin"
+    FOLDER_ENV = "JELLYFIN_FOLDER"
+    NO_KEY = "Connect to Jellyfin in Settings (or set its URL and an API key)."
+    REFUSED = ("Jellyfin refused the sign-in or API key (%s); Connect again, or make a key in Jellyfin's Dashboard, "
+               "API Keys")
 
     def __init__(self, store, data_dir, busy=None):
         self.store = store
-        self.state_path = os.path.join(data_dir, "cache", "jellyfin-state.json")
+        self.log = logging.getLogger("coax." + self.DEST)
+        self.server_folder = self.DEST + "_folder"   # the folder as the server sees it (a config key)
+        self.state_path = os.path.join(data_dir, "cache", "%s-state.json" % self.DEST)
         self.busy = busy or (lambda pid: False)   # True while the Channels DVR sync reads that provider's episodes
         self._lock = threading.Lock()              # one sync at a time
         self._wake = threading.Event()
@@ -232,7 +250,7 @@ class Jellyfin:
         session = getattr(self._local, "session", None)
         if session is None:
             session = self._local.session = requests.Session()
-        key = token_of(settings)
+        key = self._token(settings)
         url = (settings.get("url") or "").rstrip("/") + path
         auth = 'MediaBrowser Client="coax", Device="coax", DeviceId="%s", Version="%s"' % (self.device_id(), _version())
         if key:
@@ -245,20 +263,20 @@ class Jellyfin:
         try:
             resp = session.request(method, url, params=params, json=body, headers=headers, timeout=timeout)
         except requests.RequestException as exc:
-            raise JellyfinError("could not reach Jellyfin at %s: %s" % (settings.get("url"), exc.__class__.__name__))
+            raise JellyfinError("could not reach %s at %s: %s" % (self.LABEL, settings.get("url"),
+                                                                  exc.__class__.__name__))
         try:
             return self._answer(resp, method, path)
         finally:
             resp.close()
 
-    @staticmethod
-    def _answer(resp, method, path):
+    def _answer(self, resp, method, path):
         if resp.status_code in (401, 403):
-            raise JellyfinError("Jellyfin refused the sign-in or API key (%s); Connect again, or make a key in "
-                                "Jellyfin's Dashboard, API Keys" % resp.status_code)
+            raise JellyfinError(self.REFUSED % resp.status_code, resp.status_code)
         if not 200 <= resp.status_code < 300:
             detail = (resp.text or "").strip()[:200] or resp.reason
-            raise JellyfinError("Jellyfin answered %s for %s %s: %s" % (resp.status_code, method, path, detail))
+            raise JellyfinError("%s answered %s for %s %s: %s" % (self.LABEL, resp.status_code, method, path, detail),
+                                resp.status_code)
         try:
             return resp.json()
         except ValueError:
@@ -267,17 +285,25 @@ class Jellyfin:
     def _libraries(self, settings):
         """Jellyfin's libraries: {name: {"paths": [...], "type": collection type}}."""
         out = {}
-        for item in self._call(settings, "GET", "/Library/VirtualFolders") or []:
+        answer = self._call(settings, "GET", "/Library/VirtualFolders") or []
+        if isinstance(answer, dict):
+            answer = answer.get("Items") or []   # the paged form ({"Items": [...]}) some versions answer with
+        for item in answer:
             if isinstance(item, dict) and item.get("Name"):
                 out[item["Name"]] = {"paths": [str(p) for p in item.get("Locations") or []],
-                                     "type": item.get("CollectionType") or ""}
+                                     "type": item.get("CollectionType") or "",
+                                     "id": str(item.get("ItemId") or item.get("Id") or ""),   # Emby: id and Guid
+                                     "guid": str(item.get("Guid") or "")}
         return out
 
+    def _library_options(self, path):
+        return {"PathInfos": [{"Path": path}], "EnableRealtimeMonitor": False, "SaveLocalMetadata": False,
+                # Chapter images and trickplay read the whole video: each would hold a provider line for hours.
+                "EnableChapterImageExtraction": False, "ExtractChapterImagesDuringLibraryScan": False,
+                "EnableTrickplayImageExtraction": False, "ExtractTrickplayImagesDuringLibraryScan": False}
+
     def _add_library(self, settings, name, kind, path):
-        options = {"PathInfos": [{"Path": path}], "EnableRealtimeMonitor": False, "SaveLocalMetadata": False,
-                   # Chapter images and trickplay read the whole video: each would hold a provider line for hours.
-                   "EnableChapterImageExtraction": False, "ExtractChapterImagesDuringLibraryScan": False,
-                   "EnableTrickplayImageExtraction": False, "ExtractTrickplayImagesDuringLibraryScan": False}
+        options = self._library_options(path)
         self._call(settings, "POST", "/Library/VirtualFolders",
                    params={"name": name, "collectionType": "movies" if kind == "movies" else "tvshows",
                            "refreshLibrary": "true", "paths": path},
@@ -349,7 +375,7 @@ class Jellyfin:
                     os.unlink(full)
                     deleted += 1
                 except OSError as exc:
-                    log.warning("Jellyfin: could not remove %s: %s", rel, exc)
+                    self.log.warning(self.LABEL + ": could not remove %s: %s", rel, exc)
         if deleted:
             self._prune_dirs(folder)
         return written, deleted
@@ -363,7 +389,7 @@ class Jellyfin:
                     os.unlink(full)
                     deleted += 1
                 except OSError as exc:
-                    log.warning("Jellyfin: could not remove %s: %s", full, exc)
+                    self.log.warning(self.LABEL + ": could not remove %s: %s", full, exc)
             self._prune_dirs(folder)
         return deleted
 
@@ -377,19 +403,19 @@ class Jellyfin:
                 self.state.update(error="", last_sync=started)
             except Exception as exc:  # noqa: BLE001 - a Jellyfin sync must never take coax down
                 message = str(exc)
-                log.warning("Jellyfin sync failed: %s", message)
+                self.log.warning(self.LABEL + " sync failed: %s", message)
                 self.state.update(error=message, last_try=started)
             finally:
                 self.running = ""
                 try:
                     self._save()
                 except OSError as exc:
-                    log.warning("Jellyfin: could not save its state: %s", exc)
+                    self.log.warning(self.LABEL + ": could not save its state: %s", exc)
 
     def _sync(self):
         from app.providers import vod as vodcat
         cfg = self.store.get()
-        settings = cfg.get("jellyfin") or {}
+        settings = cfg.get(self.DEST) or {}
         if not settings.get("enabled"):
             return   # switched off is a pause: the files and libraries stay as they are
         base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
@@ -397,10 +423,11 @@ class Jellyfin:
             raise JellyfinError("set coax's Base URL in Settings first: the .strm files point at it")
         root = settings.get("folder") or ""
         if not os.path.isdir(root):
-            raise JellyfinError("the Jellyfin folder %s is not mounted into coax (JELLYFIN_FOLDER in the compose .env)"
-                                % root)
+            raise JellyfinError("the %s folder %s is not mounted into coax (%s in the compose .env)"
+                                % (self.LABEL, root, self.FOLDER_ENV))
         if not os.access(root, os.W_OK | os.X_OK):
-            raise JellyfinError("coax cannot write to the Jellyfin folder %s (uid 1000 needs write access)" % root)
+            raise JellyfinError("coax cannot write to the %s folder %s (uid 1000 needs write access)"
+                                % (self.LABEL, root))
         self.state.pop("continue_at", None)
         self.state.pop("series_left", None)
         providers = cfg.get("providers") or []
@@ -416,12 +443,12 @@ class Jellyfin:
                 continue
             self._stamps[pid] = self._stamp(pid)
             vod = vodcat.load(pid) or {}
-            still_on.update(_chosen_groups(provider, vod))
+            still_on.update(_chosen_groups(provider, vod, self.DEST))
             if not (vod.get("movies") or vod.get("series")):
                 # A missing or empty catalog never removes anything (Jellyfin would lose the watch history).
                 unread.add(pid)
                 continue
-            shows = wanted_shows(provider, vod)
+            shows = wanted_shows(provider, vod, self.DEST)
             info = {}
             episodes = vodcat.episodes_for(provider, shows, fetch=False, info=info) if shows else {}
             behind = info.get("left") or 0   # shows whose episode list is not read (or is out of date)
@@ -429,9 +456,9 @@ class Jellyfin:
             # Then those episode lists, in batches, each written as soon as it is read. Never while the Channels
             # DVR sync is reading this provider's: the panel gets one reader at a time.
             while behind and spent < EPISODE_BUDGET and not self._stop.is_set() and not self.busy(pid) \
-                    and (self.store.get().get("jellyfin") or {}).get("enabled"):   # switched off: stop reading
+                    and (self.store.get().get(self.DEST) or {}).get("enabled"):   # switched off: stop reading
                 started = time.monotonic()
-                self.running = "reading episodes for Jellyfin (%s)" % (provider.get("name") or pid)
+                self.running = "reading episodes for %s (%s)" % (self.LABEL, provider.get("name") or pid)
                 info = {}
                 episodes = vodcat.episodes_for(provider, shows, max_fetch=BATCH_SERIES, info=info,
                                                deadline=started + min(BATCH_SECONDS, EPISODE_BUDGET - spent))
@@ -453,7 +480,7 @@ class Jellyfin:
         self.state["files"] = sum(entry.get("files") or 0 for entry in self.state["folders"].values())
         if left:
             self.state.update(continue_at=time.time() + CONTINUE_AFTER, series_left=left)
-            log.info("Jellyfin: %d series still to read; the next batch in %d minutes", left, CONTINUE_AFTER // 60)
+            self.log.info(self.LABEL + ": %d series still to read; the next batch in %d minutes", left, CONTINUE_AFTER // 60)
         self._refresh_if_due(settings)
 
     def _names(self, cfg):
@@ -476,9 +503,9 @@ class Jellyfin:
     def _publish(self, root, base, names, provider, vod, episodes, planned):
         """Write one provider's group folders as known now."""
         pid = provider["id"]
-        self.running = "writing files for Jellyfin (%s)" % (provider.get("name") or pid)
+        self.running = "writing files for %s (%s)" % (self.LABEL, provider.get("name") or pid)
         written = deleted = 0
-        for (kind, group), b in plan(provider, vod, episodes, base).items():
+        for (kind, group), b in plan(provider, vod, episodes, base, self.DEST).items():
             name = names.get((pid, kind, group))
             folder = os.path.join(root, name or "")
             if not name or not b["files"] or not _inside(root, folder) or \
@@ -494,7 +521,7 @@ class Jellyfin:
             planned[name] = (pid, kind, group, b["files"])
         if written or deleted:
             self.state["refresh_due"] = True
-            log.info("Jellyfin provider %s: %d files written, %d removed", pid, written, deleted)
+            self.log.info(self.LABEL + " provider %s: %d files written, %d removed", pid, written, deleted)
         self._save()
 
     def _finish(self, settings, root, planned, keep, labels=None):
@@ -508,13 +535,13 @@ class Jellyfin:
                 if _inside(root, folder) and os.path.normpath(folder) != os.path.normpath(root):
                     if self._drop_folder(folder):
                         self.state["refresh_due"] = True
-                        log.info("Jellyfin: folder %s removed", name)
+                        self.log.info(self.LABEL + ": folder %s removed", name)
                 self.state["folders"].pop(name, None)
             self._save()
 
     def _sync_libraries(self, settings, planned, keep, labels=None):
-        self.running = "updating Jellyfin's libraries"
-        jroot = (settings.get("jellyfin_folder") or "").rstrip("/")
+        self.running = "updating %s's libraries" % self.LABEL
+        jroot = (settings.get(self.server_folder) or "").rstrip("/")
         libraries = self._libraries(settings)
         mine = self.state["libraries"]   # library name -> {"folder", "path", "kind", "provider", "group"}
         # Libraries coax made whose folder is no longer planned: removed, only while every path is under
@@ -528,9 +555,9 @@ class Jellyfin:
                     self._remove_library(settings, name)
                     libraries.pop(name)
                     self.state["refresh_due"] = True
-                    log.info("Jellyfin: library %s removed", name)
+                    self.log.info(self.LABEL + ": library %s removed", name)
                 else:
-                    log.warning("Jellyfin: library %s no longer points only inside %s; left as it is", name, jroot)
+                    self.log.warning(self.LABEL + ": library %s no longer points only inside %s; left as it is", name, jroot)
             mine.pop(name)
             self._save()
         labels = labels or {}
@@ -547,7 +574,7 @@ class Jellyfin:
                     libraries[wanted] = libraries.pop(lib)
                     mine[wanted] = dict(mine.pop(lib), path=path)
                     self.state["refresh_due"] = True
-                    log.info("Jellyfin: library %s renamed %s", lib, wanted)
+                    self.log.info(self.LABEL + ": library %s renamed %s", lib, wanted)
                     self._save()
                 continue
             for lib in ours:
@@ -564,7 +591,7 @@ class Jellyfin:
             if lib not in libraries:
                 self._add_library(settings, lib, kind, path)
                 self.state["refresh_due"] = True
-                log.info("Jellyfin: library %s made (%s)", lib, path)
+                self.log.info(self.LABEL + ": library %s made (%s)", lib, path)
             mine[lib] = {"folder": name, "path": path, "kind": kind, "provider": pid, "group": group}
             self._save()
 
@@ -587,10 +614,10 @@ class Jellyfin:
         Returns {"libraries": [names], "folder_cleared": bool}; raises JellyfinError when Jellyfin cannot be asked
         (the files then stay, so a later try still finds which libraries are coax's)."""
         with self._lock:
-            settings = self.store.get().get("jellyfin") or {}
-            jroot = (settings.get("jellyfin_folder") or "").rstrip("/")
+            settings = self.store.get().get(self.DEST) or {}
+            jroot = (settings.get(self.server_folder) or "").rstrip("/")
             if not jroot:
-                raise JellyfinError("set the Jellyfin folder (as Jellyfin sees it) first")
+                raise JellyfinError("set the %s folder (as %s sees it) first" % (self.LABEL, self.LABEL))
             root = settings.get("folder") or ""
             usable = bool(root) and os.path.isdir(root) and os.path.normpath(root) != "/"
             # coax's group folders: the recorded ones, plus any direct subfolder holding .strm files (a lost record)
@@ -610,7 +637,7 @@ class Jellyfin:
                 if name in mine or all(p in ours for p in paths):
                     self._remove_library(settings, name)
                     removed.append(name)
-                    log.info("Jellyfin: library %s removed (coax taken out of Jellyfin)", name)
+                    self.log.info(self.LABEL + ": library %s removed (coax taken out of %s)", name, self.LABEL)
             cleared = True
             if usable:
                 for name in folders:
@@ -646,9 +673,10 @@ class Jellyfin:
         """Config listener: a change to the Jellyfin settings or to what goes there starts a sync."""
         def part(cfg):
             cfg = cfg or {}
-            return (cfg.get("jellyfin"), (cfg.get("server") or {}).get("base_url"),
+            return (cfg.get(self.DEST), (cfg.get("server") or {}).get("base_url"),
                     [(p.get("id"), p.get("name"), p.get("enabled", True)) +
-                     tuple((p.get("vod") or {}).get(k) for k in ("movies", "series", "jellyfin_all", "jellyfin_picks"))
+                     tuple((p.get("vod") or {}).get(k) for k in ("movies", "series", self.DEST + "_all",
+                                                                 self.DEST + "_picks"))
                      for p in cfg.get("providers") or []])
         if part(old) != part(new):
             self.request()
@@ -656,7 +684,7 @@ class Jellyfin:
     def _due(self):
         """"sync", "scan" (only Jellyfin's scan is owed) or "" (nothing to do)."""
         cfg = self.store.get()
-        if not (cfg.get("jellyfin") or {}).get("enabled"):
+        if not (cfg.get(self.DEST) or {}).get("enabled"):
             return ""
         now = time.time()
         last_try, last_sync = self.state.get("last_try") or 0, self.state.get("last_sync") or 0
@@ -678,7 +706,7 @@ class Jellyfin:
             self.sync()
         elif due == "scan":
             try:
-                self._refresh_if_due(self.store.get().get("jellyfin") or {})
+                self._refresh_if_due(self.store.get().get(self.DEST) or {})
             except JellyfinError as exc:
                 self.state.update(error=str(exc), last_try=time.time())
 
@@ -688,10 +716,10 @@ class Jellyfin:
                 try:
                     self.run_once()
                 except Exception:  # noqa: BLE001
-                    log.exception("Jellyfin pass failed")
+                    self.log.exception(self.LABEL + " pass failed")
                 self._wake.wait(TICK_SECONDS)
                 self._wake.clear()
-        self._thread = threading.Thread(target=loop, name="jellyfin", daemon=True)
+        self._thread = threading.Thread(target=loop, name=self.DEST, daemon=True)
         self._thread.start()
         return self
 
@@ -702,7 +730,7 @@ class Jellyfin:
     # -- status -----------------------------------------------------------------------------------------------------
     def reachable(self, settings):
         """(True, {"name", "version"}) or (False, why), from GET /System/Info, reused for STATUS_SECONDS."""
-        key = (settings.get("url"), token_of(settings))
+        key = (settings.get("url"), self._token(settings))
         when, seen, answer = self._reach
         if seen == key and time.monotonic() - when < STATUS_SECONDS:
             return answer
@@ -715,7 +743,7 @@ class Jellyfin:
         return answer
 
     def status(self):
-        settings = self.store.get().get("jellyfin") or {}
+        settings = self.store.get().get(self.DEST) or {}
         libraries = dict(self.state["libraries"])   # a copy: the sync thread changes it meanwhile
         folders = dict(self.state["folders"])
         out = {"enabled": bool(settings.get("enabled")), "reachable": False, "server": None, "message": "",
@@ -727,7 +755,7 @@ class Jellyfin:
                                     for name, info in libraries.items()),
                                    key=lambda x: (x["kind"] != "movies", x["name"].lower()))}
         out["signed_in"] = settings.get("user") or "" if settings.get("token") else ""
-        if settings.get("url") and token_of(settings):
+        if settings.get("url") and self._token(settings):
             ok, detail = self.reachable(settings)
             out["reachable"] = ok
             if ok:
@@ -735,10 +763,14 @@ class Jellyfin:
             else:
                 out["message"] = detail
         else:
-            out["message"] = "Connect to Jellyfin in Settings (or set its URL and an API key)."
+            out["message"] = self.NO_KEY
         return out
 
     # -- sign-in and folder check ----------------------------------------------------------------------------
+    @staticmethod
+    def _token(settings):
+        return token_of(settings)
+
     def device_id(self):
         """This install's DeviceId for Jellyfin, made once and kept in the state file."""
         if not self.state.get("device_id"):
@@ -746,7 +778,7 @@ class Jellyfin:
             try:
                 self._save()
             except OSError as exc:
-                log.warning("Jellyfin: could not save its state: %s", exc)
+                self.log.warning(self.LABEL + ": could not save its state: %s", exc)
         return self.state["device_id"]
 
     def quick_connect(self, url):
@@ -799,17 +831,17 @@ class Jellyfin:
         try:
             self.store.update(keep)
         except Exception as exc:  # noqa: BLE001 - a config that will not save is an answer for the page
-            log.warning("Jellyfin: could not keep the Quick Connect token: %s", exc)
+            self.log.warning(self.LABEL + ": could not keep the Quick Connect token: %s", exc)
             return {"state": "error", "message": "could not save the sign-in: %s" % exc}
         self._reach = (0.0, None, None)
-        log.info("Jellyfin: connected with Quick Connect as %s", user.get("Name") or "?")
+        self.log.info(self.LABEL + ": connected with Quick Connect as %s", user.get("Name") or "?")
         return {"state": "done", "message": "", "user": user.get("Name") or ""}
 
     def _logout(self, url, token):
         try:
             self._call({"url": url, "token": token}, "POST", "/Sessions/Logout", timeout=5)
         except JellyfinError as exc:
-            log.info("Jellyfin: sign-out failed: %s", exc)
+            self.log.info(self.LABEL + ": sign-out failed: %s", exc)
 
     def disconnect(self):
         """Forget the Quick Connect token (Jellyfin is asked to end that session too). An API key stays."""
@@ -829,18 +861,18 @@ class Jellyfin:
     def check_folder(self, settings=None):
         """Write coax-check.txt into coax's folder and ask Jellyfin whether it sees it in jellyfin_folder (GET
         /Environment/DirectoryContents, an administrator call), then delete it. {"ok", "message"}."""
-        settings = settings or self.store.get().get("jellyfin") or {}
-        folder, jpath = settings.get("folder") or "", settings.get("jellyfin_folder") or ""
-        if not settings.get("url") or not token_of(settings):
-            return {"ok": False, "message": "Connect to Jellyfin first (or set its URL and an API key)."}
+        settings = settings or self.store.get().get(self.DEST) or {}
+        folder, jpath = settings.get("folder") or "", settings.get(self.server_folder) or ""
+        if not settings.get("url") or not self._token(settings):
+            return {"ok": False, "message": self.NO_KEY}
         if not os.path.isdir(folder):
-            return {"ok": False, "message": "the folder %s is not mounted into coax (JELLYFIN_FOLDER in the compose "
-                    ".env)" % folder}
+            return {"ok": False, "message": "the folder %s is not mounted into coax (%s in the compose .env)"
+                    % (folder, self.FOLDER_ENV)}
         name = CHECK_FILE
         full = os.path.join(folder, name)
         try:
             with open(full, "w", encoding="utf-8") as handle:
-                handle.write("coax folder check: Jellyfin should see this file in %s\n" % jpath)
+                handle.write("coax folder check: %s should see this file in %s\n" % (self.LABEL, jpath))
         except OSError as exc:
             return {"ok": False, "message": "coax cannot write to %s (%s)" % (folder, exc.strerror or exc)}
         try:
@@ -848,7 +880,7 @@ class Jellyfin:
                                  params={"path": jpath, "includeFiles": "true", "includeDirectories": "false"},
                                  timeout=10)
         except JellyfinError as exc:
-            return {"ok": False, "message": "Jellyfin could not list %s: %s" % (jpath, exc)}
+            return {"ok": False, "message": "%s could not list %s: %s" % (self.LABEL, jpath, exc)}
         finally:
             try:
                 os.unlink(full)
@@ -857,9 +889,9 @@ class Jellyfin:
         names = {str(item.get("Name") or os.path.basename(str(item.get("Path") or "")))
                  for item in listing or [] if isinstance(item, dict)}
         if name in names:
-            return {"ok": True, "message": "Jellyfin sees coax's folder %s as %s." % (folder, jpath)}
-        return {"ok": False, "message": "coax wrote %s into %s, but Jellyfin does not see it in %s: both must be the "
-                "same folder (check the mounts of both containers)" % (name, folder, jpath)}
+            return {"ok": True, "message": "%s sees coax's folder %s as %s." % (self.LABEL, folder, jpath)}
+        return {"ok": False, "message": "coax wrote %s into %s, but %s does not see it in %s: both must be the "
+                "same folder (check the mounts of both containers)" % (name, folder, self.LABEL, jpath)}
 
 
 def token_of(settings):
