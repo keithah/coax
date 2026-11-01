@@ -191,19 +191,6 @@ services:
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped
-
-  # On demand in Jellyfin only. Jellyfin runs in its own container: yours, or one like this example. It needs the same
-  # JELLYFIN_FOLDER, read-only, at the path typed as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed).
-  # jellyfin:
-  #   image: jellyfin/jellyfin:latest
-  #   container_name: jellyfin
-  #   ports:
-  #     - 8096:8096
-  #   volumes:
-  #     - ./jellyfin/config:/config
-  #     - ./jellyfin/cache:/cache
-  #     - ${JELLYFIN_FOLDER}:/media/coax:ro # coax's .strm files; Jellyfin only reads them
-  #   restart: unless-stopped
 ```
 
 </details>
@@ -506,19 +493,6 @@ services:
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped
-
-  # On demand in Jellyfin only. Jellyfin runs in its own container: yours, or one like this example. It needs the same
-  # JELLYFIN_FOLDER, read-only, at the path typed as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed).
-  # jellyfin:
-  #   image: jellyfin/jellyfin:latest
-  #   container_name: jellyfin
-  #   ports:
-  #     - 8096:8096
-  #   volumes:
-  #     - ./jellyfin/config:/config
-  #     - ./jellyfin/cache:/cache
-  #     - ${JELLYFIN_FOLDER}:/media/coax:ro # coax's .strm files; Jellyfin only reads them
-  #   restart: unless-stopped
 ```
 
 </details>
@@ -1738,14 +1712,16 @@ Jellyfin to scan its libraries, at most once every five minutes.
    `JELLYFIN_FOLDER` to it in the `.env`. Run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN
    compose): coax sees it as `/jellyfin`.
 2. **Mount the same folder into Jellyfin**, read-only is enough, for example at `/media/coax`:
-   `- /opt/coax-jellyfin:/media/coax:ro` under `volumes:` of your Jellyfin container. The compose files show a
-   commented example of a Jellyfin container. If Jellyfin runs on another machine, share the folder over the
-   network and mount it there.
-3. **Make an API key** in Jellyfin: *Dashboard*, *API Keys*, the plus button, name it `coax`.
-4. **Switch it on in coax.** In coax *Settings*, under **Jellyfin**, fill in the Jellyfin URL (for example
-   `http://192.168.1.50:8096`), the API key, the folder as coax sees it (`/jellyfin`) and as Jellyfin sees it
-   (`/media/coax`), switch it on and save. The status line shows whether coax reaches Jellyfin with the key, its
-   libraries and files, and the last sync.
+   `- /opt/coax-jellyfin:/media/coax:ro` under `volumes:` of your Jellyfin container. If Jellyfin runs on
+   another machine, share the folder over the network and mount it there.
+3. **Connect coax to Jellyfin.** In coax *Settings*, under **Jellyfin**, type the Jellyfin URL (for example
+   `http://192.168.1.50:8096`) and press **Connect to Jellyfin**. coax shows a Quick Connect code: enter it in a
+   Jellyfin app signed in as an administrator (*Quick Connect* in the user menu). coax keeps the sign-in it gets.
+   If Quick Connect is off in your Jellyfin, make an API key instead (*Dashboard*, *API Keys*, the plus button,
+   name it `coax`) and paste it into *API key*.
+4. **Switch it on in coax.** On the same card, fill in the folder as coax sees it (`/jellyfin`) and as Jellyfin
+   sees it (`/media/coax`), switch it on and save. *Check folder* confirms Jellyfin sees coax's files. The status
+   line shows whether coax reaches Jellyfin, its libraries and files, and the last sync.
 5. **Pick titles.** On the **On demand** page, check *Jellyfin* next to *Add* and add titles, or switch on a
    group's *Jellyfin* *Add all*. Save, and they show up in Jellyfin after its scan.
 
@@ -1759,7 +1735,8 @@ apps play the files from coax's Base URL, so that address must work from whereve
 2. Press **Remove coax's libraries and files from Jellyfin** and confirm. coax deletes the libraries it made
    and the `.strm` files it wrote, with the folders they leave empty. Any other library in Jellyfin, and any
    other file in the folder, stays.
-3. In Jellyfin, *Dashboard*, *API Keys*, delete the `coax` key. Then remove the folder's mount from Jellyfin's
+3. Press **Disconnect** on the Jellyfin card (or, if you used an API key, delete the `coax` key in Jellyfin,
+   *Dashboard*, *API Keys*). Then remove the folder's mount from Jellyfin's
    container, empty `JELLYFIN_FOLDER` in coax's `.env` and delete the folder.
 
 ## GPU transcoding

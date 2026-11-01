@@ -95,16 +95,3 @@ services:
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped
-
-  # On demand in Jellyfin only. Jellyfin runs in its own container: yours, or one like this example. It needs the same
-  # JELLYFIN_FOLDER, read-only, at the path typed as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed).
-  # jellyfin:
-  #   image: jellyfin/jellyfin:latest
-  #   container_name: jellyfin
-  #   ports:
-  #     - 8096:8096
-  #   volumes:
-  #     - ./jellyfin/config:/config
-  #     - ./jellyfin/cache:/cache
-  #     - ${JELLYFIN_FOLDER}:/media/coax:ro # coax's .strm files; Jellyfin only reads them
-  #   restart: unless-stopped
