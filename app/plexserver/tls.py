@@ -156,10 +156,12 @@ def load_context(data, password, now=None):
 class CertStore:
     """The current SSL context for the listener, reloaded when the sidecar's certificate file changes."""
 
-    def __init__(self, get_identity_dir, clock=time.monotonic):
+    def __init__(self, get_identity_dir, clock=time.monotonic, now=None):
         self.get_identity_dir = get_identity_dir
         self.clock = clock
-        self._lock = threading.Lock()
+        self.now = now or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self._lock = threading.Lock()     # guards the look schedule only
+        self._reload = threading.Lock()   # one reload at a time
         self._context = None
         self._signature = None
         self._checked = None
@@ -176,12 +178,32 @@ class CertStore:
         return os.path.join(base, CERT_NAME)
 
     def context(self, force=False):
+        """The current context. A reload (which may fetch the chain over the network) runs outside `_lock`, so new
+        connections keep the current certificate meanwhile instead of waiting for it."""
         with self._lock:
             now = self.clock()
-            if force or self._checked is None or now - self._checked >= CHECK_EVERY:
+            due = force or self._checked is None or now - self._checked >= CHECK_EVERY
+            if due:
                 self._checked = now
-                self._refresh()
-            return self._context
+            current = self._context
+        if not due:
+            return current
+        if not self._reload.acquire(blocking=force or current is None):
+            return current   # another thread is reloading: the current certificate serves until it is done
+        try:
+            self._refresh()
+            if self.expired():
+                # Plex renews it only while the sidecar runs and reaches plex.tv; the file is read on every
+                # look from now on, so a renewal is picked up at once
+                self._fail("the certificate expired on %s: start the Plex sidecar so Plex can renew it"
+                           % self.expires.date())
+        finally:
+            self._reload.release()
+        return self._context
+
+    def expired(self):
+        """The loaded certificate's time has passed (it was valid when it was loaded)."""
+        return self._context is not None and self.expires is not None and self.now() > self.expires
 
     def _refresh(self):
         identity_dir = self.get_identity_dir()
@@ -217,5 +239,5 @@ class CertStore:
         self._signature = None
 
     def status(self):
-        return {"cert_ok": self._context is not None, "cert_error": self.error,
+        return {"cert_ok": self._context is not None and not self.expired(), "cert_error": self.error,
                 "cert_expires": self.expires.isoformat() if self.expires else None}

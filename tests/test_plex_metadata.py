@@ -214,7 +214,7 @@ class MergeTests(unittest.TestCase):
         self.lib.sections()
         self.assertEqual(self.sync.status()["total"], 5)   # Up, Heat, Amélie, Breaking Bad, Lost
         heat = self.listed("Action", "Heat")
-        self.assertEqual(heat["thumb"], "/photo/coax/thumb/%s" % heat["ratingKey"])   # nothing known yet
+        self.assertNotIn("thumb", heat)   # no picture known yet: none is advertised
         self.assertNotIn("duration", heat)
         while self.sync.run_batch("tok"):
             pass

@@ -176,7 +176,11 @@ async function loadPlexStatus() {
   if (libs.length) parts.push(`<span class="badge">${fmtN(libs.length)} ${libs.length === 1 ? "library" : "libraries"}</span>`);
   else if (connected === true && s.sections_ok === false) parts.push(badge(false, "", "Control libraries missing"));
   const m = s.metadata;
-  const details = m && m.total ? `<span class="${m.running ? "" : "faint"}">Plex details: ${fmtN(m.done)} of ${fmtN(m.total)}</span>` : "";
+  // Plex's own details (posters, summaries, cast) are looked up title by title in the background.
+  const detailsTip = "coax looks up Plex's own details (posters, summaries, cast, ratings) for every title in its Plex libraries, a few at a time. Whatever a Plex app opens is looked up first, so what you browse already has them; the rest show the provider's poster and plot until their turn.";
+  const details = !(m && m.total) ? "" : m.done >= m.total
+    ? `<span class="faint" title="${esc(detailsTip)}">Plex details: all ${fmtN(m.total)} titles looked up</span>`
+    : `<span class="${m.running ? "" : "faint"}" title="${esc(detailsTip)}">Plex details looked up: ${fmtN(m.done)} of ${fmtN(m.total)} titles, in the background (what you open comes first)</span>`;
   const msg = s.sidecar_hint || s.message || s.reason || s.identity_error || s.cert_error || s.sections_error || s.error || "";
   const quiet = !s.sidecar_hint && s.running === true && s.cert_ok !== false && connected !== false;   // all well: no reason line
   // Where the Plex apps reach Coax: Base URL's host and the Plex port, set on the sidecar by coax itself.
@@ -425,6 +429,7 @@ function wire() {
     } else if (t.dataset.plx) {
       const k = t.dataset.plx;
       draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" ? t.checked : k === "port" ? Number(t.value) : t.value;
+      if (k === "convert") t.closest(".card").querySelector('[data-plx="convert_heavy"]').closest(".switch").hidden = !t.checked;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.dataset.em) {

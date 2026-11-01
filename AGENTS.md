@@ -583,7 +583,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `.env` examples verbatim in collapsed blocks; change them together. The `coax-plex` identity container
   (`plexinc/pms-docker`, hostname Coax, admin `PLEX_IDENTITY_PORT` 33400, optional `ADVERTISE_IP`
   override, `ALLOWED_NETWORKS` set to the private ranges: an unclaimed PMS answers "Not authorized" to
-  anything outside its own network, Docker NAT included, so Connect to Plex could not reach it) is off by default
+  anything outside its own network, Docker NAT included, so Connect to Plex could not reach it; Plex also lets anyone on an allowed network in with any token, so Connect clears `allowedNetworks` and `auth.Authorizer` checks a made-up canary token every minute, clears it again if it gets in, and fails closed (503) if it still does) is off by default
   (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
   `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is

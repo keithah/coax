@@ -193,9 +193,123 @@ def _load_json(path):
 
 
 def load(provider_id):
-    """The provider's cached VOD catalog, or None."""
+    """The provider's cached VOD catalog, or None. Duplicate copies of a title are left out (best_copies)."""
     data = _load_json(cache_path(provider_id))
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    return best_copies(data)
+
+
+# -- one copy per title, language and tier ------------------------------------------------------------------------
+# A provider often lists a title several times: a 4K and a Dolby Vision copy, copies in other languages, and now and
+# then the same HD copy twice. coax keeps, per title (TMDB id, else name and year), language and tier, the single
+# best copy. Tiers are separate entries on purpose: HD, 4K, 4K Dolby Vision. A language copy (FR:, ES:, SUB:, ...)
+# is its own title, never a duplicate.
+
+_TIER_DV = re.compile(r"(^|[^a-z0-9])(4k ?dv|dolby ?vision|dovi)([^a-z0-9]|$)|(^|[^a-z0-9])dv([^a-z0-9]|$)", re.I)
+_TIER_4K = re.compile(r"(^|[^a-z0-9])(4k|uhd|2160p?)([^a-z0-9]|$)", re.I)
+_LANG = re.compile(r"^\s*(?:[\[(])?([A-Za-z]{2,3}|SUB|MULTI|VOSE|VOST)(?:[\])])?\s*[:|-]\s+")
+_GROUP_LANG = re.compile(r"^\s*([A-Za-z]{2,3})\s*[|:]")
+_QUALITY = ((re.compile(r"\b(cam|hdcam|ts|telesync|tc|scr|screener)\b", re.I), -50),
+            (re.compile(r"\b(remux|bluray|blu-ray|bdrip)\b", re.I), 8),
+            (re.compile(r"\b(1080p?|fhd|full ?hd)\b", re.I), 6),
+            (re.compile(r"\b(web-?dl|webrip|web)\b", re.I), 3),
+            (re.compile(r"\b(720p?|hd)\b", re.I), 2),
+            (re.compile(r"\b(480p?|576p?|sd)\b", re.I), -6))
+_NOT_A_LANGUAGE = {"4k", "4kdv", "uhd", "hd", "fhd", "sd", "dv", "hdr", "new", "top", "vip", "the", "a"}
+
+
+def _groups_of(item):
+    groups = item.get("groups")
+    if isinstance(groups, str):
+        return [groups]
+    return [str(g) for g in groups or ()]
+
+
+def copy_tier(item):
+    """'dv', '4k' or 'hd': a copy's quality tier, from its name and groups."""
+    text = " ".join([str(item.get("name") or "")] + _groups_of(item))
+    if _TIER_DV.search(text):
+        return "dv"
+    if _TIER_4K.search(text):
+        return "4k"
+    return "hd"
+
+
+def copy_language(item):
+    """The language tag a copy carries ('fr', 'sub', ...), from its name's prefix or its group, else ''."""
+    match = _LANG.match(str(item.get("name") or ""))
+    if match and match.group(1).lower() not in _NOT_A_LANGUAGE:
+        return match.group(1).lower()
+    for group in _groups_of(item):
+        match = _GROUP_LANG.match(group)
+        if match and match.group(1).lower() not in _NOT_A_LANGUAGE:
+            return match.group(1).lower()
+    return ""
+
+
+def _title_key(item, kind):
+    tmdb = str(item.get("tmdb") or "").strip()
+    if tmdb and tmdb not in ("0", "None"):
+        return (kind, "tmdb", tmdb)
+    name = re.sub(r"^\s*[^:|]{1,6}[:|]\s+", "", str(item.get("name") or ""))   # a tag prefix ("4K:", "FR:")
+    name = re.sub(r"\(\d{4}\)|\[[^\]]*\]", "", name)
+    norm = re.sub(r"[^a-z0-9]", "", name.lower())
+    if not norm:
+        return None
+    return (kind, "name", norm, str(item.get("year") or "").strip())
+
+
+def _score(item):
+    """The better copy scores higher: quality words in its name, then MKV over others, then the newest."""
+    text = " ".join([str(item.get("name") or "")] + _groups_of(item))
+    points = sum(weight for pattern, weight in _QUALITY if pattern.search(text))
+    ext = str(item.get("ext") or "").lower()
+    try:
+        added = int(item.get("added") or 0)
+    except (TypeError, ValueError):
+        added = 0
+    return (points, ext == "mkv", added)
+
+
+def best_copies(vod):
+    """The catalog with duplicate copies left out: per title, language and tier the best one stays. The groups of the
+    copies that go are added to the one that stays, so it still shows in every group a copy was in."""
+    for list_key, kind in (("movies", "m"), ("series", "s")):
+        items = vod.get(list_key)
+        if not isinstance(items, list) or len(items) < 2:
+            continue
+        best = {}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            title = _title_key(item, kind)
+            if title is None:
+                continue
+            key = title + (copy_language(item), copy_tier(item))
+            other = best.get(key)
+            if other is None or _score(item) > _score(items[other]):
+                best[key] = index
+        keep = set(best.values())
+        groups = {}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            title = _title_key(item, kind)
+            if title is None:
+                continue
+            winner = best[title + (copy_language(item), copy_tier(item))]
+            if winner != index:
+                groups.setdefault(winner, []).extend(_groups_of(item))
+        out = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or _title_key(item, kind) is None or index in keep:
+                if index in groups:
+                    mine = _groups_of(item)
+                    item = dict(item, groups=mine + [g for g in dict.fromkeys(groups[index]) if g not in mine])
+                out.append(item)
+        vod[list_key] = out
+    return vod
 
 
 def summary(provider_id):
@@ -306,6 +420,32 @@ def _store_episodes(provider_id, path, fresh, keep=None):
         catalog.atomic_write_json(path, current)
 
 
+def numbered(episodes):
+    """A series' episodes with a number each: a panel that leaves out episode_num gets the episode's place in its
+    season's list (past the numbers the panel did give), and a show with no season numbers at all is Season 1, not
+    Specials."""
+    only_zero = all(not ep.get("season") for ep in episodes)
+    taken, place, out = {}, {}, []
+    for ep in episodes:
+        season = 1 if only_zero else ep.get("season") or 0
+        if ep.get("episode"):
+            taken.setdefault(season, set()).add(ep["episode"])
+    for ep in episodes:
+        season = 1 if only_zero else ep.get("season") or 0
+        place[season] = place.get(season, 0) + 1
+        number = ep.get("episode") or 0
+        if number <= 0:
+            used = taken.setdefault(season, set())
+            number = place[season]
+            while number in used:
+                number += 1
+            used.add(number)
+        if (season, number) != (ep.get("season"), ep.get("episode")):
+            ep = dict(ep, season=season, episode=number)
+        out.append(ep)
+    return out
+
+
 def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max_fetch=None, info=None,
                  keep=None):
     """Episodes of these series ({series id: [episodes]}), from the cache where the panel's last_modified has not
@@ -362,7 +502,7 @@ def episodes_for(provider, series, deadline=None, progress=None, fetch=True, max
         log.info("provider %s: episodes read for %d series (%d failed, %d still to read)", pid, fetched, failed, left)
     if info is not None:
         info.update(fetched=fetched, left=left, throttled=in_row >= EPISODE_FAILURES)
-    return out
+    return {k: numbered(v) for k, v in out.items()}   # cached lists too: they keep the panel's own numbers
 
 
 def find(provider_id, kind, item_id):

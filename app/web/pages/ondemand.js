@@ -730,7 +730,7 @@ function footHtml(which) {
   const none = dests().length ? "" : `<span class="faint small">Choose ${esc(shown().map((d) => DEST_SHORT[d]).join(", ").replace(/, ([^,]*)$/, " or $1"))}.</span>`;
   if (which === "cat") {
     const toAdd = vals.filter((r) => addsTo(r).length).length;
-    const toChannels = S.dests?.channels ? vals.filter((r) => addsTo(r).includes("channels")).length : 0;
+    const toChannels = dests().includes("channels") ? vals.filter((r) => addsTo(r).includes("channels")).length : 0;
     const big = toChannels >= LARGE ? `<div class="callout small od-callout" style="margin:0 0 8px">${icon("alert")}<div>${esc(largeText())}</div></div>` : "";
     return `${pager}${big}<div class="row row-wrap" style="gap:8px">${n ? `<span class="faint small">${fmtInt(n)} selected</span><button class="btn btn-sm btn-ghost" data-act="clear-sel" data-pane="cat">Clear</button>` : ""}<span class="spacer"></span>
       ${undo ? `<button class="btn btn-sm" data-act="undo" data-pane="cat" ${off}>Undo ${fmtInt(undo)}</button>` : ""}

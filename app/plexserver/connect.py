@@ -268,8 +268,10 @@ class Connector:
                     raise ConnectError("the Plex sidecar did not report itself claimed; check its log")
                 self.sleep(1.0)
             did.append("claimed the Plex sidecar")
+        # The name, and no allowed networks: ALLOWED_NETWORKS let coax claim it, and from now on would let anyone
+        # on those networks in with any token.
         self._request("PUT", base + "/:/prefs", "naming the Plex sidecar", token=token,
-                      params={"FriendlyName": "Coax"})
+                      params={"FriendlyName": "Coax", "allowedNetworks": ""})
         made = self._libraries(base, token)
         if made:
             did.append("created " + " and ".join(made))

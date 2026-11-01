@@ -41,6 +41,7 @@ class FakePanel(ThreadingHTTPServer):
         self.strict = True
         self.busy_next = 0          # answer this many requests with 509 first
         self.header_delay = 0       # seconds before answering (a slow panel)
+        self.ignore_range = False   # answer 200 with the whole file, whatever the Range
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -81,7 +82,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         data = data_for(self.path)
         size = len(data)
         try:
-            match = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            match = None if srv.ignore_range else re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
             if match and not match.group(1):
                 self.send_response(500)   # like a real CDN: no "last N bytes" ranges
                 self.send_header("Content-Length", "0")
@@ -203,6 +204,19 @@ class ProxyTests(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
 
+    def test_a_read_by_the_plex_converter_shows_as_converting(self):
+        _s, _b, direct, _ = get(self.port, "/vod/p1/m/42.mkv", "bytes=0-", read=1000)
+        self.assertEqual([p["converting"] for p in self.plays.status()], [False])   # sent as the provider has it
+        direct.close()
+        self.plays.stop_viewer("127.0.0.1")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=0-", vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        conn.getresponse().read(1000)
+        self.assertEqual([(p["client_ip"], p["converting"]) for p in self.plays.status()], [("192.168.1.9", True)])
+        conn.close()
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_last_bytes_range_from_the_player_becomes_an_explicit_one(self):
         status, body, conn, _ = get(self.port, "/vod/p1/m/5.mkv", "bytes=-1000")
         conn.close()
@@ -263,6 +277,34 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         self.assertEqual((status, body), (206, DATA[1000:2000]))
 
+    def test_stop_button_ends_a_play_frees_the_line_and_keeps_it_from_reopening(self):
+        _s, body, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.assertEqual(self.plays.stop_title("127.0.0.1", "p1", "movie", "7"), 1)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        conn.close()
+        status, _b, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=1000-")
+        conn.close()
+        self.assertEqual(status, 410)                                  # the player reconnecting on its own
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.wait_idle()
+        status, _b, conn, _ = get(self.port, "/vod/p1/m/8.mp4", "bytes=0-", read=100)
+        conn.close()
+        self.assertEqual(status, 206)                                  # another title plays
+        self.plays.stop_title("127.0.0.1", "p1", "movie", "9", hold=0)   # the hold ends: it may play again
+        self.assertFalse(self.plays._was_stopped("127.0.0.1", "p1", ("movie", "9", "mp4")))
+
+    def test_stop_button_ends_a_live_session(self):
+        ch = self.cfg["channels"][0]
+        session = self.hub._open({"id": 1, "uuid": "uuid-1", "name": "Channel 1", "streams": ch["streams"]},
+                                 [(ch["streams"][0], self.cfg["providers"][0])], "dvr", "ua")
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.assertEqual(self.hub.stop(1, 0), "Channel 1")
+        self.assertTrue(session.closed)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        with self.assertRaises(LookupError):
+            self.hub.stop(1, 0)
+
     def test_line_held_between_seeks_then_released(self):
         get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)[2].close()
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
@@ -287,9 +329,42 @@ class ProxyTests(unittest.TestCase):
         self.assertIsNotNone(viewer)
         self.assertTrue(probe.stopped)
         # another viewer's play is never taken
+        viewer.sent = vodproxy.PROBE + 1
         self.assertIsNone(plays._play_for("10.0.0.10", provider, ("movie", "9", "mkv")))
         self.assertFalse(viewer.stopped)
         viewer.stop()
+
+    def test_a_media_servers_probe_gives_its_line_to_the_client_that_plays(self):
+        # Jellyfin or Emby probes the .strm from the server's address, then the client plays it from its own
+        vodproxy.LINGER = 8.0   # the probe's play still lingers
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        item = ("movie", "7", "mkv")
+        probe = plays._play_for("10.0.0.2", provider, item)
+        probe.sent, probe.last_end = 5_000_000, time.monotonic()
+        client = plays._play_for("10.0.0.3", provider, item)
+        self.assertIsNotNone(client)
+        self.assertTrue(probe.stopped)
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        # a client that played on past a probe's worth keeps its line
+        client.sent = vodproxy.PROBE + 1
+        self.assertIsNone(plays._play_for("10.0.0.4", provider, item))
+        self.assertFalse(client.stopped)
+        client.stop()
+
+    def test_a_provider_that_ignores_ranges_is_cut_to_the_range_asked_for(self):
+        self.panel.ignore_range = True
+        status, body, conn, resp = get(self.port, "/vod/p1/m/7.mkv", "bytes=5000000-5000099")
+        conn.close()
+        self.assertEqual((status, resp.getheader("Content-Range"), body),
+                         (206, "bytes 5000000-5000099/%d" % SIZE, DATA[5000000:5000100]))
+        status, body, conn, resp = get(self.port, "/vod/p1/m/7.mkv", "bytes=6000000-", read=1000)
+        conn.close()
+        self.assertEqual((status, resp.getheader("Content-Length"), body), (206, str(SIZE - 6000000), DATA[6000000:6001000]))
+        # the index at the end would need the whole file read first: a clean error, not the file from byte 0
+        status, body, conn, _ = get(self.port, "/vod/p1/m/7.mkv", "bytes=-1000")
+        conn.close()
+        self.assertEqual((status, len(body) < 1000), (502, True))
 
     def test_tune_takes_the_line_from_a_movie(self):
         _s, _b, conn, resp = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
@@ -308,20 +383,88 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         session.close()
 
-    def test_tune_does_not_wait_long_for_a_movie_connection_still_opening(self):
+    def test_tune_gets_the_line_only_after_a_movie_connection_still_opening_is_gone(self):
         _s, _b, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
-        self.panel.header_delay = 5
+        self.panel.header_delay = 4
         seek = threading.Thread(target=lambda: self.assertRaises(Exception, get, self.port, "/vod/p1/m/7.mp4",
                                                                  "bytes=5000000-", 1000), daemon=True)
         seek.start()
-        time.sleep(0.6)   # the seek is now waiting on the slow panel
-        started = time.monotonic()
+        time.sleep(0.6)   # the seek is now waiting on the slow panel, past the play's STOP_WAIT
         session = self.hub.open("uuid-1", "dvr", "ua")
         self.assertIsNotNone(session)
-        self.assertLess(time.monotonic() - started, 3.5)
+        self.assertIn("bytes=5000000-", self.panel.requests)   # the panel had answered the seek before the tune
         session.close()
         conn.close()
         self.panel.header_delay = 0
+
+    def test_a_tune_waits_for_a_movie_stop_already_under_way(self):
+        hold = self.hub.vod_hold("p1", "VOD: movie 7", lambda: None)   # stop() returns at once: under way elsewhere
+        released = []
+
+        def finish():
+            time.sleep(0.8)   # the other thread's stop sees the provider connection gone
+            released.append(True)
+            self.hub.vod_release(hold)
+        threading.Thread(target=finish, daemon=True).start()
+        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
+        self.assertEqual(released, [True])
+
+    def test_a_new_play_is_not_stopped_by_its_own_second_request(self):
+        def slow_title(kind, item_id, provider_id=None):
+            time.sleep(0.2)   # catalog lookup
+            return "Movie %s" % item_id
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg, title=slow_title)
+        provider = self.cfg["providers"][0]
+        got = {}
+
+        def ask(name):
+            got[name] = plays._play_for("10.0.0.5", provider, ("movie", "7", "mkv"))
+        first = threading.Thread(target=ask, args=("first",))
+        first.start()
+        time.sleep(0.05)
+        ask("second")
+        first.join()
+        self.assertIs(got["first"], got["second"])
+        self.assertFalse(got["first"].stopped)
+        got["first"].stop()
+
+    def test_a_play_in_use_at_the_same_address_is_never_taken_for_another_title(self):
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        a = plays._play_for("10.0.0.5", provider, ("movie", "7", "mkv"))
+        done = time.monotonic() + vodproxy.TAKEOVER_WAIT + 0.5
+
+        def reading():   # one player at this address reads its title with short gaps between requests
+            while time.monotonic() < done and not a.stopped:
+                with a.cond:
+                    a.active = 1
+                time.sleep(0.3)
+                with a.cond:
+                    a.active = 0
+                    a.last_end = time.monotonic()
+                time.sleep(0.05)
+        t = threading.Thread(target=reading, daemon=True)
+        t.start()
+        self.assertIsNone(plays._play_for("10.0.0.5", provider, ("movie", "8", "mkv")))   # another player there
+        self.assertFalse(a.stopped)
+        t.join()
+        a.stop()
+
+    def test_a_request_whose_play_was_stopped_answers_503(self):
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        play = plays._play_for("10.0.0.5", provider, ("movie", "7", "mkv"))
+        play.stop()
+        errors = []
+
+        class Handler:
+            headers = {}
+            close_connection = False
+
+            def send_error(self, status, msg=None):
+                errors.append(status)
+        plays._serve(Handler(), provider, play, play.item, False, (0, None))
+        self.assertEqual(errors, [503])
 
     def test_same_viewer_switching_title_keeps_the_line(self):
         get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)[2].close()
@@ -405,6 +548,25 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual((info["fetched"], info["left"], info["throttled"]), (3, 6, False))
         out = vodcat.episodes_for(provider, shows)       # the next run asks again for every failed one
         self.assertEqual(out["j"][0]["id"], "j")
+
+    def test_episodes_without_numbers_are_numbered_by_their_place(self):
+        lists = {
+            # no episode_num and no season: all of it Season 1, in the panel's order
+            "a": [{"id": "3", "season": 0, "episode": 0}, {"id": "1", "season": 0, "episode": 0},
+                  {"id": "2", "season": 0, "episode": 0}],
+            # a gap in a numbered season takes the next free number; a real Specials season stays one
+            "b": [{"id": "10", "season": 1, "episode": 1}, {"id": "11", "season": 1, "episode": 0},
+                  {"id": "12", "season": 1, "episode": 2}, {"id": "13", "season": 0, "episode": 1}],
+        }
+        vodcat.xtream.get_series_episodes = lambda provider, sid: [dict(ep) for ep in lists[sid]]
+        provider = {"id": "p9", "type": "xtream"}
+        shows = [{"id": "a", "modified": 5}, {"id": "b", "modified": 5}]
+        for _ in range(2):   # fetched, then from the cache
+            out = vodcat.episodes_for(provider, shows)
+            self.assertEqual([(e["id"], e["season"], e["episode"]) for e in out["a"]],
+                             [("3", 1, 1), ("1", 1, 2), ("2", 1, 3)])
+            self.assertEqual([(e["id"], e["season"], e["episode"]) for e in out["b"]],
+                             [("10", 1, 1), ("11", 1, 3), ("12", 1, 2), ("13", 0, 1)])
 
     def test_one_callers_shows_never_drop_anothers_from_the_cache(self):
         calls = []
@@ -962,3 +1124,37 @@ class WriteGateTests(unittest.TestCase):
         self.assertTrue(got.wait(2))
         gate.leave(0.1)
         t.join()
+
+
+class BestCopiesTests(unittest.TestCase):
+    """One copy per title, language and tier: HD, 4K and 4K Dolby Vision stay apart, languages stay apart."""
+
+    def test_the_best_hd_copy_stays_and_tiers_and_languages_are_kept(self):
+        from app.providers import vod as vodcat
+        movies = [
+            {"id": "1", "name": "Heat (1995)", "ext": "mp4", "tmdb": "949", "groups": ["Crime"], "added": "10"},
+            {"id": "2", "name": "Heat 1080p (1995)", "ext": "mkv", "tmdb": "949", "groups": ["Drama"], "added": "5"},
+            {"id": "3", "name": "4K: Heat (1995)", "ext": "mkv", "tmdb": "949", "groups": ["4K Movies"]},
+            {"id": "4", "name": "4KDV: Heat (1995)", "ext": "mkv", "tmdb": "949", "groups": ["4K Movies Dolby Vision"]},
+            {"id": "5", "name": "FR: Heat (1995)", "ext": "mkv", "tmdb": "949", "groups": ["FR | Movies"]},
+            {"id": "6", "name": "Ronin (1998)", "ext": "mkv", "tmdb": "8195", "groups": ["Action"]},
+            {"id": "7", "name": "No Id", "ext": "mkv", "groups": ["Action"]},
+            {"id": "8", "name": "No Id", "ext": "mkv", "groups": ["Drama"]},
+        ]
+        out = vodcat.best_copies({"movies": [dict(m) for m in movies], "series": []})["movies"]
+        ids = [m["id"] for m in out]
+        self.assertEqual(sorted(ids), ["2", "3", "4", "5", "6", "7"])   # 1 lost to the 1080p copy, 8 to 7
+        heat = next(m for m in out if m["id"] == "2")
+        self.assertEqual(heat["groups"], ["Drama", "Crime"])          # still shows in the dropped copy's group
+        self.assertEqual(next(m for m in out if m["id"] == "7")["groups"], ["Action", "Drama"])
+
+    def test_tiers_and_languages_are_read_from_names_and_groups(self):
+        from app.providers import vod as vodcat
+        self.assertEqual(vodcat.copy_tier({"name": "4KDV: X"}), "dv")
+        self.assertEqual(vodcat.copy_tier({"name": "X", "groups": ["4K Movies Dolby Vision"]}), "dv")
+        self.assertEqual(vodcat.copy_tier({"name": "4K: X"}), "4k")
+        self.assertEqual(vodcat.copy_tier({"name": "X 2160p"}), "4k")
+        self.assertEqual(vodcat.copy_tier({"name": "X (2001)"}), "hd")
+        self.assertEqual(vodcat.copy_language({"name": "FR: X"}), "fr")
+        self.assertEqual(vodcat.copy_language({"name": "X", "groups": ["ES | Movies"]}), "es")
+        self.assertEqual(vodcat.copy_language({"name": "4K: X"}), "")

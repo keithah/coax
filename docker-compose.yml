@@ -40,7 +40,7 @@ services:
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone
       - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
-      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax reach it before it is claimed (Connect to Plex), from your LAN and Docker's networks. Leave as is
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax claim it (Connect to Plex). coax switches it off once connected, because Plex lets anyone on these networks in without signing in. Leave as is
       - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group

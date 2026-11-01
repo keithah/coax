@@ -43,6 +43,8 @@ View state (resume points, watched) comes from view_state.get(rating key) -> {"v
 """
 
 import hashlib
+import heapq
+import itertools
 import logging
 import os
 import re
@@ -266,6 +268,22 @@ class Episodes:
         return sum(len(s.episodes) for s in self.seasons)
 
 
+def _leaf_ids(show, raw):
+    """(seasons, episodes, [season, episode and part ids]) of a show's episode list by Episodes' rules, without
+    building it: the id index of a whole catalog holds numbers, not titles and plots."""
+    seen, ids = set(), []
+    for ep in raw or []:
+        number, index = _int(ep.get("season")), _int(ep.get("episode"))
+        if index <= 0 or (number, index) in seen or ep.get("id") is None:
+            continue
+        seen.add((number, index))
+        eid = str(ep.get("id"))
+        ids += [stable_id(NS_EPISODE, show.pid, "e", eid), stable_id(NS_PART, show.pid, "e", eid)]
+    seasons = {number for number, _index in seen}
+    ids += [stable_id(NS_SEASON, show.pid, "s", show.id, number) for number in seasons]
+    return len(seasons), len(seen), ids
+
+
 class Section:
     """One library: a provider's group, of movies or of shows."""
     __slots__ = ("id", "kind", "title", "pid", "group", "uuid", "items")
@@ -343,7 +361,7 @@ class PlexLibrary:
         self._episodes = OrderedDict()   # (pid, show id) -> Episodes, the shows opened last
         self._where = {}                  # season, episode or part id -> (pid, show id)
         self._leaves = {}                 # (pid, show id) -> (seasons, episodes), once known
-        self._scanned = {}              # (generation, pid) -> Event set once its cached episode lists were read
+        self._scanned = {}              # (pid, signature) -> Event set once its cached episode lists were read
 
     # -- building --
 
@@ -423,6 +441,13 @@ class PlexLibrary:
         snap.movies.sort(key=lambda t: (-t.added, t.sort))
         snap.shows.sort(key=lambda t: (-t.added, t.sort))
         self._sections(snap, {str(p["id"]): p for p in providers}, vodlib)
+        live = {(show.pid, show.id) for show in snap.shows}
+        with self._lock:   # a show taken out (or its provider switched off) leaves search and the id index too
+            for key in [k for k in self._episodes if k not in live]:
+                del self._episodes[key]
+            self._leaves = {k: v for k, v in self._leaves.items() if k in live}
+            self._where = {k: v for k, v in self._where.items() if v in live}
+            self._scanned = {m: done for m, done in self._scanned.items() if snap.stamps.get(m[0]) == m[1]}
         for show in snap.shows:
             if show.m3u is not None:
                 self._remember(show, Episodes(show, show.m3u, True))
@@ -591,11 +616,42 @@ class PlexLibrary:
                 self._leaves[(show.pid, show.id)] = (len(built.seasons), built.leaves)
         return out
 
+    def _index(self, pid, shows):
+        """Note where each season, episode and part id of these shows lives, and each show's counts, from memory and
+        one read of the disk cache (never the provider). Only ids are kept: no Episodes are built."""
+        raws, missing = {}, []
+        for show in shows:
+            with self._lock:
+                hit = self._episodes.get((show.pid, show.id))
+            if hit is not None and hit.modified == show.modified:
+                continue   # remembered: its ids are noted already
+            if show.m3u is not None:
+                raws[show.id] = show.m3u
+            else:
+                missing.append(show)
+        provider = self.provider(pid) if missing else None
+        if provider is not None:
+            from app.providers import vod as vodcat
+            try:
+                raws.update(vodcat.episodes_for(provider, [{"id": s.id, "modified": s.modified} for s in missing],
+                                                fetch=False))
+            except Exception as exc:   # a broken cache file must not break browsing
+                log.warning("Plex library: cached episode lists of provider %s not read: %s", pid, exc)
+        with self._lock:
+            for show in shows:
+                if not raws.get(show.id):
+                    continue
+                where = (show.pid, show.id)
+                seasons, leaves, ids = _leaf_ids(show, raws[show.id])
+                for k in ids:
+                    self._where[k] = where
+                self._leaves[where] = (seasons, leaves)
+
     def _scan(self, snap):
-        """Find seasons and episodes that are not in memory: read the chosen shows' cached episode lists once per
-        catalog generation and note where each id lives."""
+        """Find seasons and episodes that are not in memory: note where each id of the chosen shows lives, once per
+        provider catalog and choice (another provider's change or a config save does not read the lists again)."""
         for pid, (_movies, shows) in snap.per_pid.items():
-            mark = (snap.generation, pid)
+            mark = (pid, snap.stamps.get(pid))
             with self._lock:
                 if not shows:
                     continue
@@ -607,7 +663,7 @@ class PlexLibrary:
                 done.wait(60)   # another request is reading this provider's lists: its answer is ours too
                 continue
             try:
-                self._cached(pid, shows)
+                self._index(pid, shows)
             finally:
                 done.set()
 
@@ -657,14 +713,15 @@ class PlexLibrary:
 
     @staticmethod
     def _image(key, which):
-        return "/photo/coax/%s/%s" % (which, key)
+        return "/photo/coax/%s/%s" % (which, key) if which else None
 
     def _names(self, item):
         """The picture names of a movie or show: ("thumb", "art") for the provider's pictures, ("poster",
         "backdrop") once Plex's are known, so an app that cached the provider's picture fetches the new one."""
-        meta = self._meta(item)
-        return ("poster" if meta and meta.get("thumb") else "thumb",
-                "backdrop" if meta and meta.get("art") else "art")
+        meta = self._meta(item) or {}
+        poster = "poster" if meta.get("thumb") else "thumb" if getattr(item, "logo", None) else None
+        backdrop = "backdrop" if meta.get("art") else "art" if getattr(item, "backdrop", None) or poster else None
+        return poster, backdrop   # None: the title has no such picture, so none is advertised
 
     def _meta(self, item):
         """Plex's details for a movie or show, or None."""
@@ -963,12 +1020,14 @@ class PlexLibrary:
 
     def _render(self, item, detail=False, sid=None):
         if item.kind == "movie":
-            return self._movie(item, detail, sid)
-        if item.kind == "show":
-            return self._show(item, detail, sid=sid)
-        if item.kind == "season":
-            return self._season(item, sid)
-        return self._episode(item, detail, sid)
+            out = self._movie(item, detail, sid)
+        elif item.kind == "show":
+            out = self._show(item, detail, sid=sid)
+        elif item.kind == "season":
+            out = self._season(item, sid)
+        else:
+            out = self._episode(item, detail, sid)
+        return _no_missing_pictures(out)
 
     # -- answers --
 
@@ -981,14 +1040,20 @@ class PlexLibrary:
         directories = []
         for section in self._current().sections.values():
             kind = section.kind
+            # When its contents last changed, not the time of the request: an app that syncs (Infuse) reads a
+            # newer time as "something changed" and asks the library again, over and over.
+            added = [getattr(item, "added", 0) or 0 for item in section.items]
+            changed = max(added) if added else now
+            created = min(a for a in added if a) if any(added) else changed
             agent, scanner = (("tv.plex.agents.movie", "Plex Movie") if kind == MOVIE
                               else ("tv.plex.agents.series", "Plex TV Series"))
             directories.append({
                 "allowSync": False, "art": "/:/resources/%s-fanart.jpg" % kind, "composite": "",
                 "filters": True, "refreshing": False, "thumb": "/:/resources/%s.png" % kind,
                 "key": str(section.id), "type": kind, "title": section.title, "agent": agent,
-                "scanner": scanner, "language": "en-US", "uuid": section.uuid, "updatedAt": now,
-                "createdAt": now, "scannedAt": now, "content": True, "directory": True, "contentChangedAt": now,
+                "scanner": scanner, "language": "en-US", "uuid": section.uuid, "updatedAt": changed,
+                "createdAt": created, "scannedAt": changed, "content": True, "directory": True,
+                "contentChangedAt": changed,
                 "hidden": 0, "Location": [{"id": section.id, "path": "/coax/%s/%s" % (kind, section.id)}]})
         return {"MediaContainer": {"size": len(directories), "allowSync": False, "title1": "Plex Library",
                                    "Directory": directories}}
@@ -1031,6 +1096,12 @@ class PlexLibrary:
         if section is None:
             return None
         snap = self._current()
+        # Plex's types: 1 movie, 2 show, 3 season, 4 episode, 18 collection, ... A type this library does not hold
+        # lists nothing (a syncing app asks for collections, type 18, in every library: answering the movies again
+        # breaks its index).
+        if type_ and type_ not in ((1,) if section.kind == MOVIE else (2, 3, 4)):
+            return self._container(section.id, [], title1=section.title, title2="All " + section.title,
+                                   viewGroup=section.kind, totalSize=0, offset=_int(start, 0) or 0)
         if section.kind == SHOW and type_ in (3, 4):
             items = self._known_leaves(snap, seasons=type_ == 3, shows=section.items)
             view = "season" if type_ == 3 else "episode"
@@ -1071,6 +1142,19 @@ class PlexLibrary:
         title = _norm(str(filters.get("title") or ""))
         letter = str(filters.get("firstCharacter") or "").strip()
         unwatched = str(filters.get("unwatched") or "") == "1"
+        # updatedAt>>=T, addedAt>>=T (and <<=): only what changed after (before) T, as an app's sync asks. A title's
+        # updatedAt is its added time.
+        since = until = None
+        for key, value in filters.items():
+            field, op = key[:-2], key[-2:]
+            if field in ("updatedAt", "addedAt") and op in (">>", "<<") and str(value).lstrip("-").isdigit():
+                if op == ">>":
+                    since = max(since or int(value), int(value))
+                else:
+                    until = min(until or int(value), int(value))
+        if since is not None or until is not None:
+            items = [i for i in items if (since is None or (getattr(i, "added", 0) or 0) > since)
+                     and (until is None or (getattr(i, "added", 0) or 0) < until)]
         if not (genre or year or title or letter or unwatched):
             return items
         wanted = {genre.lower()}
@@ -1108,6 +1192,22 @@ class PlexLibrary:
                        for g in sorted(counts, key=str.lower)]
         return {"MediaContainer": {"size": len(directories), "allowSync": False, "identifier": IDENTIFIER,
                                    "librarySectionID": section.id, "title1": section.title, "title2": "By Genre",
+                                   "mediaTagPrefix": TAG_PREFIX, "mediaTagVersion": 1, "viewGroup": "secondary",
+                                   "Directory": directories}}
+
+    def years(self, sid):
+        """/library/sections/{sid}/year: one Directory per release year, newest first, for the /all year filter."""
+        section = self._section(sid)
+        if section is None:
+            return None
+        counts = {}
+        for item in section.items:
+            if item.year:
+                counts[item.year] = counts.get(item.year, 0) + 1
+        directories = [{"fastKey": "/library/sections/%d/all?year=%d" % (section.id, y), "key": str(y),
+                        "title": str(y), "type": "year", "size": counts[y]} for y in sorted(counts, reverse=True)]
+        return {"MediaContainer": {"size": len(directories), "allowSync": False, "identifier": IDENTIFIER,
+                                   "librarySectionID": section.id, "title1": section.title, "title2": "By Year",
                                    "mediaTagPrefix": TAG_PREFIX, "mediaTagVersion": 1, "viewGroup": "secondary",
                                    "Directory": directories}}
 
@@ -1332,6 +1432,33 @@ class PlexLibrary:
             extra["totalSize"], extra["offset"] = page
         return self._container(None, [self._render(i) for i in window], **extra)
 
+    def recently_added_all(self, movies, shows, start=None, size=None):
+        """/library/recentlyAdded: movies and shows of every library merged newest first, paged (50 unpaged)."""
+        snap = self._current()
+        lists = ([snap.ordered(MOVIE, "addedAt:desc")] if movies else []) + \
+                ([snap.ordered(SHOW, "addedAt:desc")] if shows else [])
+        total = sum(len(items) for items in lists)
+        first = max(_int(start, 0), 0)
+        count = max(_int(size, 50) if size not in (None, "") else 50, 0)
+        merged = heapq.merge(*lists, key=lambda t: (t.added, t.sort, t.key), reverse=True)
+        window = list(itertools.islice(merged, first, first + count))
+        self._want(window)
+        return self._container(None, [self._render(i) for i in window], title1="Recently Added", viewMode=65592,
+                               nocache=True, totalSize=total, offset=min(first, total))
+
+    def all_titles(self, type_, start, size, sort=None, filters=None):
+        """/library/all?type=1|2: every library's movies or shows (each title once), filters applied, paged."""
+        kind = {1: MOVIE, 2: SHOW}.get(_int(type_, 0))
+        if kind is None:
+            return self._container(None, [])
+        items = self._filter(self._current().ordered(kind, sort), filters or {})
+        window, page = _window(items, start, size)
+        self._want(window)
+        extra = {"viewGroup": kind, "viewMode": 65592, "nocache": True}
+        if page:
+            extra["totalSize"], extra["offset"] = page
+        return self._container(None, [self._render(i) for i in window], **extra)
+
     def _continue_hub(self, section):
         items = self.continue_watching(section.id if section is not None else None)
         if section is None:
@@ -1414,6 +1541,17 @@ class PlexLibrary:
 
 
 # -- helpers --------------------------------------------------------------------------------------------------------
+
+_PICTURES = ("thumb", "art", "parentThumb", "grandparentThumb", "grandparentArt", "banner", "theme")
+
+
+def _no_missing_pictures(out):
+    """Leave out the picture fields of a title that has no such picture (an address that would answer 404)."""
+    if isinstance(out, dict):
+        for name in _PICTURES:
+            if name in out and out[name] is None:
+                del out[name]
+    return out
 
 def genre_id(name):
     """A genre's stable id for the genre filter (Plex apps send the id, not the name)."""

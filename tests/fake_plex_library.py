@@ -81,7 +81,7 @@ class FakePlexLibrary:
         return None if item is None else self._box([item()])
 
     def grandchildren(self, rating_key, start, size):
-        return self._box([self._episode()]) if str(rating_key) == "301" else None
+        return self._box([self._episode()]) if str(rating_key) in ("301", "302") else None
 
     def search(self, query, limit=20):
         hubs = [{"type": "movie", "hubIdentifier": "movie", "size": 1, "Metadata": [self._movie()]},

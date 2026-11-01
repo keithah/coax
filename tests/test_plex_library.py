@@ -361,6 +361,28 @@ class ShowTests(LibraryCase):
         part_id = found["Media"][0]["Part"][0]["id"]
         self.assertEqual(fresh.part(part_id)["item_id"], "e1")
 
+    def test_unknown_episode_key_notes_ids_only_and_once_per_catalog(self):
+        for name in ("Breaking Bad", "Lost"):   # both shows' lists in the episode cache on disk
+            self.lib.metadata(self.show_key(name), children=True)
+        fresh = PlexLibrary(lambda: self.config, lambda: "")
+        built, reads = [], []
+        real_episodes, real_for = lib.Episodes, vodcat.episodes_for
+        lib.Episodes = lambda *a, **kw: (built.append(1), real_episodes(*a, **kw))[1]
+        vodcat.episodes_for = lambda *a, **kw: (reads.append(1), real_for(*a, **kw))[1]
+        try:
+            stale = lib.stable_id(lib.NS_EPISODE, "p2", "e", "gone")   # a resume point of a show taken out
+            self.assertIsNone(fresh._lookup(stale))
+            self.assertEqual((built, len(reads)), ([], 1))   # ids noted, no titles and plots built
+            self.assertEqual(len(fresh._where), 2 * 4 + 3)   # 4 episodes (episode + part ids), 3 seasons
+            fresh.refresh()   # a config save that left this provider as it was
+            self.assertIsNone(fresh._lookup(stale))
+            self.assertEqual(len(reads), 1)   # not read again
+        finally:
+            lib.Episodes, vodcat.episodes_for = real_episodes, real_for
+        self.config["providers"][0]["vod"]["plex_all"] = {"movies": ["Action"], "series": []}
+        fresh.refresh()
+        self.assertEqual((fresh._where, fresh._leaves, fresh._scanned), ({}, {}, {}))   # nothing left of the shows
+
     def test_episode_part(self):
         key = self.show_key("Lost")
         season = self.lib.metadata(key, children=True)["MediaContainer"]["Metadata"][0]
@@ -400,6 +422,21 @@ class SearchHubTests(LibraryCase):
         self.assertEqual(self.titles(self.lib.search("bad")["MediaContainer"]["Hub"][1]["Metadata"]),
                          ["Breaking Bad"])
         self.assertEqual(self.lib.search("")["MediaContainer"]["Hub"][0]["size"], 0)
+
+    def test_search_drops_episodes_of_shows_taken_out(self):
+        def episode_hits():
+            return self.titles(self.lib.search("pilot")["MediaContainer"]["Hub"][2].get("Metadata") or [])
+        self.lib.metadata(self.show_key("Breaking Bad"), children=True)
+        self.assertEqual(episode_hits(), ["Pilot"])
+        self.config["providers"][0]["vod"]["plex_all"] = {"movies": ["Action"], "series": []}
+        self.lib.refresh()
+        self.assertEqual(episode_hits(), [])
+        self.config["providers"][0]["vod"]["plex_all"] = {"movies": ["Action"], "series": ["Drama"]}
+        self.lib.refresh()
+        self.lib.metadata(self.show_key("Breaking Bad"), children=True)
+        self.config["providers"][0]["enabled"] = False
+        self.lib.refresh()
+        self.assertEqual(episode_hits(), [])
 
     def test_search_ranks_whole_title_first(self):
         self.config["providers"][0]["vod"]["plex_picks"] = {"movies": ["4", "9"], "series": []}
@@ -451,6 +488,13 @@ class ImageXmlTests(LibraryCase):
         season = self.lib.metadata(key, children=True)["MediaContainer"]["Metadata"][0]
         episode = self.lib.metadata(season["ratingKey"], children=True)["MediaContainer"]["Metadata"][0]
         self.assertEqual(self.lib.image_url(episode["ratingKey"], "thumb"), "http://img.example/bb-wide.jpg")
+
+    def test_a_title_without_a_picture_advertises_none(self):
+        heat = next(m for m in self.movies() if m["title"] == "Heat")   # the provider gave no picture
+        self.assertNotIn("thumb", heat)
+        self.assertNotIn("art", heat)
+        up = next(m for m in self.movies() if m["title"] == "Up")
+        self.assertEqual(up["thumb"], "/photo/coax/thumb/" + up["ratingKey"])
 
     def test_xml_is_well_formed_and_named_like_pms(self):
         self.facts[next(m for m in self.movies() if m["title"] == "Up")["Media"][0]["Part"][0]["id"]] = {

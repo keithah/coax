@@ -119,7 +119,7 @@ EXPOSE 7780
 # The UI port defaults to 7780. If you change server.port in the UI, the
 # health check still probes 7780, so change it here as well (or ignore it).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:7780/healthz', timeout=4).status == 200 else 1)"]
+  CMD ["python", "-m", "app.healthcheck"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python", "-m", "app.main"]

@@ -8,8 +8,10 @@ import os
 import shutil
 import ssl
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -165,6 +167,209 @@ class ViewerTest(unittest.TestCase):
         self.assertEqual(vodproxy.viewer_of(handler("127.0.0.1", None)), "127.0.0.1")
 
 
+class FakeProc:
+    """An ffmpeg run in memory: it ends when finish() is called, or on SIGTERM after term_delay seconds."""
+
+    def __init__(self, cmd, term_delay=0.0):
+        self.args = cmd
+        self.returncode = None
+        self.term_delay = term_delay
+        self._done = threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return self.returncode
+
+    def communicate(self):
+        self._done.wait()
+        return b"", b""
+
+    def finish(self, code):
+        if self.returncode is None:
+            self.returncode = code
+            self._done.set()
+
+    def send_signal(self, _sig):
+        if self.term_delay:
+            threading.Timer(self.term_delay, self.finish, (-15,)).start()
+        else:
+            self.finish(-15)
+
+    def kill(self):
+        self.finish(-9)
+
+
+def put(path, data):
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def write_hls(cmd, count):
+    """What ffmpeg's HLS writer leaves after `count` segments from its -start_number."""
+    folder, first = os.path.dirname(cmd[-1]), int(cmd[cmd.index("-start_number") + 1])
+    entries = ""
+    for n in range(first, first + count):
+        put(os.path.join(folder, "%05d.ts" % n), b"TS%d" % n)
+        entries += "#EXTINF:4.000000,\n%05d.ts\n" % n
+    put(cmd[-1], ("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n%s#EXT-X-ENDLIST\n"
+                  % (first, entries)).encode())
+
+
+class SessionTest(unittest.TestCase):
+    """Conversion sessions with an ffmpeg in memory: starts, pauses, revives, dead runs and which app is which."""
+
+    IP = "192.168.1.9"
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.procs = []
+        self.term_delay = 0.0
+        self.tx = transcode.Transcoder(os.path.join(self.root, "tx"), ffmpeg="ff", hw="cpu", popen=self.popen)
+        self.plan = transcode.plan(h264_facts(), {"directStream": "0"}, {})
+
+    def tearDown(self):
+        self.tx.stop_all()
+        shutil.rmtree(self.root, True)
+
+    def popen(self, cmd, **_kw):
+        proc = FakeProc(cmd, self.term_delay)
+        self.procs.append(proc)
+        return proc
+
+    def start(self, sid="s1", protocol="hls", offset=0, client_id=None, title="T"):
+        return self.tx.start(sid, "http://127.0.0.1:7780/vod/p1/m/1.mkv", self.IP, self.plan, protocol, offset, title,
+                             "App", "movie", 7200000, client_id=client_id)
+
+    def alive(self):
+        return [p for p in self.procs if p.returncode is None]
+
+    @staticmethod
+    def arg(proc, name):
+        return proc.args[proc.args.index(name) + 1] if name in proc.args else None
+
+    def test_overlapping_starts_leave_one_ffmpeg(self):
+        self.start(offset=0)
+        self.term_delay = 1.0   # the old ffmpeg takes a moment to go
+        threads = [threading.Thread(target=self.start, kwargs={"offset": 600}) for _ in range(2)]
+        threads[0].start()
+        time.sleep(0.2)
+        threads[1].start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(self.alive()), 1)
+        self.assertIs(self.tx.get("s1").proc, self.alive()[0])
+        self.tx.stop_all()
+        time.sleep(1.2)
+        self.assertEqual(self.alive(), [])
+
+    def test_a_dash_run_that_died_mid_title_is_started_again(self):
+        s = self.start(protocol="dash")
+        for n in (1, 2, 3):
+            put(os.path.join(s.dir, "chunk-0-%05d.m4s" % n), b"x")
+        s.proc.finish(1)   # the provider dropped
+        time.sleep(0.1)
+        def new_run_writes():
+            put(os.path.join(s.dir, "chunk-0-00001.m4s"), b"y")
+            self.procs[-1].finish(0)
+        threading.Timer(0.3, new_run_writes).start()
+        self.assertEqual(self.tx.dash_segment(s, "0", 4), os.path.join(s.dir, "chunk-0-00001.m4s"))
+        self.assertEqual(len(self.procs), 2)
+        self.assertEqual((s.base, self.arg(self.procs[-1], "-ss")), (4, "12.000"))
+
+    def test_an_hls_run_that_died_mid_title_goes_on_after_its_last_segment(self):
+        s = self.start()
+        write_hls(s.proc.args, 3)
+        s.proc.finish(1)
+        time.sleep(0.1)
+        body = self.tx.hls_index(s).decode()
+        self.assertEqual(len(self.procs), 2)
+        self.assertEqual((self.arg(self.procs[-1], "-ss"), self.arg(self.procs[-1], "-start_number")), ("12.000", "3"))
+        self.assertIn("00002.ts", body)
+        self.assertNotIn("#EXT-X-ENDLIST", body)
+
+    def test_a_paused_hls_player_holds_no_ffmpeg_and_goes_on_where_it_was(self):
+        s = self.start(offset=100)
+        write_hls(s.proc.args, 3)
+        first = s.proc
+        self.assertEqual(self.tx.pause_viewer(self.IP), 1)
+        self.assertIsNotNone(first.returncode)
+        self.assertEqual(self.alive(), [])                       # no ffmpeg: no line
+        paused = self.tx.hls_index(s).decode()
+        self.assertIn("00002.ts", paused)
+        self.assertNotIn("#EXT-X-ENDLIST", paused)               # not the end of the title
+        self.assertEqual(len(self.procs), 1)                     # a playlist read while paused starts nothing
+        self.tx.resume_viewer(self.IP)
+        run = self.procs[-1]
+        self.assertEqual((self.arg(run, "-ss"), self.arg(run, "-start_number")), ("112.000", "3"))
+        write_hls(run.args, 2)
+        body = self.tx.hls_index(s).decode()
+        self.assertEqual([n for n in body.split() if n.endswith(".ts")], ["%05d.ts" % n for n in range(5)])
+        self.assertEqual(body.count("#EXT-X-DISCONTINUITY"), 1)
+        self.assertLess(body.index("00002.ts"), body.index("#EXT-X-DISCONTINUITY"))
+        self.assertLess(body.index("#EXT-X-DISCONTINUITY"), body.index("00003.ts"))
+        self.assertEqual(self.tx.hls_segment(s, "00001.ts"), os.path.join(s.dir, "00001.ts"))
+
+    def test_a_paused_hls_player_asking_for_the_next_segment_plays_on(self):
+        s = self.start()
+        write_hls(s.proc.args, 2)
+        self.tx.pause_viewer(self.IP)
+        threading.Timer(0.3, lambda: write_hls(self.procs[-1].args, 1)).start()
+        self.assertEqual(self.tx.hls_segment(s, "00002.ts"), os.path.join(s.dir, "00002.ts"))
+        self.assertEqual(self.arg(self.procs[-1], "-start_number"), "2")
+
+    def test_a_revived_conversion_goes_on_where_it_was(self):
+        s = self.start()
+        write_hls(s.proc.args, 4)
+        s.last -= 10 * self.tx.idle
+        self.tx.sweep()
+        self.assertIsNone(self.tx.get("s1"))
+        again = self.tx.revive("s1", self.IP)
+        run = self.procs[-1]
+        self.assertEqual((self.arg(run, "-ss"), self.arg(run, "-start_number")), ("16.000", "4"))
+        write_hls(run.args, 1)
+        self.assertIn("00004.ts", self.tx.hls_index(again).decode())
+        d = self.start("d1", protocol="dash")
+        d.last -= 10 * self.tx.idle
+        self.tx.sweep()
+        again = self.tx.revive("d1", self.IP, number=154)
+        self.assertEqual((again.base, self.arg(self.procs[-1], "-ss")), (154, "612.000"))
+
+    def test_a_revive_can_be_refused(self):
+        s = self.start(protocol="dash")
+        s.last -= 10 * self.tx.idle
+        self.tx.sweep()
+        self.assertIsNone(self.tx.revive("s1", self.IP, allowed=lambda args: False))
+        self.assertEqual(len(self.procs), 1)
+        self.assertIsNotNone(self.tx.revive("s1", self.IP))   # still there for an allowed request
+
+    def test_two_apps_at_one_address_are_apart(self):
+        a = self.start("a", client_id="app-a")
+        b = self.start("b", client_id="app-b")   # the same title on another app at the same address
+        self.assertFalse(a.ended)
+        self.assertEqual(self.tx.pause_viewer(self.IP, "app-a"), 1)
+        self.assertTrue(a.paused)
+        self.assertFalse(b.paused)
+        self.assertEqual(self.tx.stop_viewer(self.IP, "app-a"), 1)
+        self.assertIsNotNone(self.tx.get("b"))
+        self.assertEqual(self.tx.stop_viewer(self.IP, self.IP), 1)   # no identifier: every app there
+
+    def test_a_fallback_waits_for_a_jump_and_leaves_its_run_alone(self):
+        self.tx = transcode.Transcoder(os.path.join(self.root, "tx2"), ffmpeg="ff", hw="vaapi", popen=self.popen)
+        s = self.start(protocol="dash")
+        first = s.proc
+        with s.moving:   # a jump is underway
+            first.finish(1)
+            time.sleep(0.3)
+            self.assertEqual(len(self.procs), 1)   # the fallback waits for it
+            s.proc = self.popen(["the jump's run"])
+        time.sleep(0.3)
+        self.assertEqual(len(self.procs), 2)       # and then leaves the new run alone
+
+
 class TranscodeFacadeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -262,6 +467,58 @@ class TranscodeFacadeTest(unittest.TestCase):
         finally:
             self.cfg["plex"]["convert_heavy"] = True
 
+    def test_a_dash_decision_plans_like_start_mpd(self):
+        # the app takes HEVC, so HLS would copy the 4K picture; DASH always converts it, and that is heavy
+        extra = urllib.parse.quote("append-transcode-target-codec(type=videoProfile&videoCodec=hevc)")
+        self.cfg["plex"]["convert_heavy"] = False
+        try:
+            box = json.loads(self.request("/video/:/transcode/universal/decision?path=%s&session=k2&directPlay=0"
+                                          "&protocol=dash&X-Plex-Client-Profile-Extra=%s" % (PATH, extra))[1])
+            self.assertEqual(box["MediaContainer"]["generalDecisionCode"], 2000)
+        finally:
+            self.cfg["plex"]["convert_heavy"] = True
+        box = json.loads(self.request("/video/:/transcode/universal/decision?path=%s&session=k2&directPlay=0"
+                                      "&protocol=dash&X-Plex-Client-Profile-Extra=%s" % (PATH, extra))[1])
+        self.assertEqual(box["MediaContainer"]["TranscodeSession"]["videoDecision"], "transcode")
+
+    def test_a_revive_checks_the_token_and_settings_first(self):
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=rv2&protocol=dash" % PATH)
+        self.assertEqual(resp.status, 200)
+        tx = self.service.transcoder
+        tx.get("rv2").last -= 10 * tx.idle
+        tx.sweep()
+        before = len(self.runs())
+        segment = "/video/:/transcode/universal/session/rv2/base/chunk-0-00005.m4s"
+        self.assertEqual(self.request(segment, token="stranger")[0].status, 401)
+        self.cfg["plex"]["convert"] = False
+        try:
+            self.assertEqual(self.request(segment)[0].status, 404)
+        finally:
+            self.cfg["plex"]["convert"] = True
+        time.sleep(0.3)
+        self.assertEqual(len(self.runs()), before)   # nothing started
+        self.assertIsNone(tx.get("rv2"))
+
+    def test_a_timeline_pauses_and_stops_only_its_own_app(self):
+        tx = self.service.transcoder
+        for sid, app in (("ca", "app-a"), ("cb", "app-b")):
+            self.request("/video/:/transcode/universal/start.mpd?path=%s&session=%s&protocol=dash"
+                         "&X-Plex-Client-Identifier=%s" % (PATH, sid, app))
+        a, b = tx.get("ca"), tx.get("cb")
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)   # the same title on another app at this address keeps going
+        self.assertEqual(a.client_id, "app-a")
+        for s in (a, b):
+            tx.wait_for(s, "manifest.mpd", os.path.isfile, timeout=10)
+        self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000&X-Plex-Client-Identifier=app-a")
+        self.assertTrue(a.paused)
+        self.assertFalse(b.paused)
+        self.request("/:/timeline?ratingKey=303&state=stopped&time=1000&duration=9000&X-Plex-Client-Identifier=app-a")
+        self.assertIsNone(tx.get("ca"))
+        self.assertIsNotNone(tx.get("cb"))
+        tx.stop("cb")
+        time.sleep(0.3)
+
     def test_the_server_says_it_can_convert_where_plex_web_looks(self):
         # Plex Web reads these from its connection test (/media/providers) and from /; without them it refuses to
         # play anything it cannot direct play, without asking the server
@@ -308,18 +565,29 @@ class TranscodeFacadeTest(unittest.TestCase):
         tx.stop("tl1")
         time.sleep(0.3)
 
+    def test_a_session_id_of_dots_never_leaves_the_conversion_folder(self):
+        self.assertNotIn(".", transcode.session_id("../.."))
+        tx = self.service.transcoder
+        for sid in ("..", "."):
+            s = tx.start(sid, "http://127.0.0.1:9/x", "1.2.3.4", transcode.plan(h264_facts(), {"directStream": "0"}, {}),
+                         "dash", 0, "T", "C", "movie", 1000)
+            self.assertEqual(os.path.dirname(s.root), tx.root)
+            tx.stop(s.id)
+        self.assertTrue(os.path.isdir(os.path.dirname(tx.root)))
+
     def test_a_paused_player_holds_no_ffmpeg_and_plays_on_where_it_is(self):
         resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=pz1&protocol=dash" % PATH)
         self.assertEqual(resp.status, 200)
         tx = self.service.transcoder
         s = tx.get("pz1")
-        os.makedirs(s.dir, exist_ok=True)
-        with open(os.path.join(s.dir, "chunk-0-00001.m4s"), "wb") as f:
-            f.write(b"made")
+        self.assertIsNotNone(tx.wait_for(s, "manifest.mpd", os.path.isfile, timeout=10))   # pieces 1 and 2 made
         before = len(self.runs())
         self.request("/:/timeline?ratingKey=303&key=%2Flibrary%2Fmetadata%2F303&state=paused&time=1000&duration=9000")
         self.assertTrue(s.paused)
         self.assertIsNone(s.proc)                         # no ffmpeg: no provider line
+        # the piece ffmpeg was writing when it was stopped is short: it goes, so playing on makes it whole
+        self.assertFalse(os.path.exists(os.path.join(s.dir, "chunk-0-00002.m4s")))
+        self.assertFalse(os.path.exists(os.path.join(s.dir, "chunk-1-00002.m4s")))
         self.assertEqual(tx.dash_segment(s, "0", 1), os.path.join(s.dir, "chunk-0-00001.m4s"))   # made: served
         self.assertEqual(len(self.runs()), before)        # without starting anything
         tx.dash_segment(s, "0", 500)                      # not made: the conversion starts again there

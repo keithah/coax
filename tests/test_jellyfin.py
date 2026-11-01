@@ -78,6 +78,16 @@ class FakeJellyfin:
                     if (self.command, url.path) == ("DELETE", "/Library/VirtualFolders"):
                         fake.libraries = [l for l in fake.libraries if l["Name"] != query["name"]]
                         return self._send(204)
+                    if (self.command, url.path) == ("POST", "/Library/VirtualFolders/Paths"):
+                        for lib in fake.libraries:
+                            if lib["Name"] == body["Name"]:
+                                lib["Locations"].append(body["PathInfo"]["Path"])
+                        return self._send(204)
+                    if (self.command, url.path) == ("DELETE", "/Library/VirtualFolders/Paths"):
+                        for lib in fake.libraries:
+                            if lib["Name"] == query["name"]:
+                                lib["Locations"].remove(query["path"])
+                        return self._send(204)
                     if (self.command, url.path) == ("POST", "/Library/Refresh"):
                         return self._send(204)
                 return self._send(404)
@@ -342,6 +352,57 @@ class WriterTests(JellyfinTestCase):
         self.cfg["providers"].pop()   # back to one provider: back to the plain names
         self.sync.sync()
         self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Action", "Comedy", "Drama", "Movies"])
+
+    def test_a_group_keeps_its_folder_when_a_lookalike_group_is_made_available(self):
+        self.sync.sync()
+        # "EN | Action" cleans to "Action" too; made available (not chosen for Jellyfin) and listed first
+        self.vod()["movies"] = ["EN | Action", "Action", "Crime", "Comedy"]
+        catalog.atomic_write_json(vodcat.cache_path("p1"), dict(VOD, movies=VOD["movies"] + [
+            {"id": "6", "name": "Ronin (1998)", "ext": "mp4", "groups": ["Action", "EN | Action"]}]))
+        self.sync.sync()
+        self.assertIn("Prov - Action/Ronin (1998)/Ronin (1998).strm", self.files())
+        self.assertEqual(sorted(self.sync.state["folders"]), ["Prov - Action", "Prov - Comedy", "Prov - Drama"])
+        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Action", "Comedy", "Drama", "Movies"])
+        self.assertEqual((len(self.fake.made()), self.fake.removed()), (3, []))
+        # chosen later, the lookalike gets a folder of its own; the first group keeps its name
+        self.vod()["jellyfin_all"]["movies"] = ["Action", "EN | Action"]
+        self.sync.sync()
+        self.assertEqual(self.sync.state["folders"]["Prov - Action"]["group"], "Action")
+        self.assertEqual(self.sync.state["folders"]["Prov - Action (Movies)"]["group"], "EN | Action")
+
+    def test_a_deleted_providers_folder_is_never_handed_to_another_of_the_same_name(self):
+        catalog.atomic_write_json(vodcat.cache_path("p2"), VOD)
+        catalog.atomic_write_json(vodcat.cache_path("p2", "-episodes"), EPISODES)
+        self.cfg["providers"].append({"id": "p2", "name": "Prov", "type": "xtream", "enabled": True, "lines": [],
+                                      "vod": {"movies": ["Action"], "series": [],
+                                              "jellyfin_all": {"movies": ["Action"], "series": []}}})
+        self.sync.sync()
+        self.assertEqual(self.sync.state["folders"]["Prov - Action (Movies)"]["provider"], "p2")
+        self.cfg["providers"].pop(0)
+        self.sync.sync()
+        # the deleted provider's folder and library go; the other provider's stay where they were (renamed only)
+        self.assertEqual(sorted(self.fake.removed()), ["Prov · Action", "Prov · Comedy", "Prov · Drama"])
+        self.assertEqual([(k, v["provider"]) for k, v in self.sync.state["folders"].items()],
+                         [("Prov - Action (Movies)", "p2")])
+        self.assertEqual([(l["Name"], l["Locations"]) for l in self.fake.libraries if l["Name"] != "Movies"],
+                         [("Action", ["/media/coax/Prov - Action (Movies)"])])
+        self.assertEqual(sorted(self.files()), ["Prov - Action (Movies)/Heat (1995)/Heat (1995).strm",
+                                                "Prov - Action (Movies)/Up (2009)/Up (2009) - 4K.strm",
+                                                "Prov - Action (Movies)/Up (2009)/Up (2009).strm"])
+
+    def test_libraries_follow_a_changed_folder_and_still_go_when_turned_off(self):
+        self.sync.sync()
+        self.cfg["jellyfin"]["jellyfin_folder"] = "/data/coax"
+        self.sync.sync()
+        self.assertEqual(sorted((l["Name"], tuple(l["Locations"])) for l in self.fake.libraries), [
+            ("Action", ("/data/coax/Prov - Action",)), ("Comedy", ("/data/coax/Prov - Comedy",)),
+            ("Drama", ("/data/coax/Prov - Drama",)), ("Movies", ("/media/movies",))])
+        self.assertEqual(len(self.fake.made()), 3)   # moved, never made again
+        # moved back and turned off in one save: the library at coax's own path still goes
+        self.cfg["jellyfin"]["jellyfin_folder"] = "/media/coax"
+        self.vod()["jellyfin_picks"]["movies"] = []
+        self.sync.sync()
+        self.assertEqual(self.fake.removed(), ["Comedy"])
 
 
 class EpisodeTests(JellyfinTestCase):

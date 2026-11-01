@@ -27,6 +27,9 @@ Two environment variables exist for testing only and are never set in a real ins
 """
 
 import copy
+import hashlib
+import shutil
+import subprocess
 import ipaddress
 import importlib
 import json
@@ -42,6 +45,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
+import urllib3
 
 from app import USER_AGENT
 from app.plexserver import auth as authmod
@@ -69,6 +73,10 @@ SIDECAR_HINT = "Start the Plex container: set PLEX=1 in .env and run docker comp
 PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.tv", "artworks.thetvdb.com")
 MAX_BODY = 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
+POSTER_WIDTH = 600                # pictures as Plex Media Server serves them in a grid: a poster this wide...
+BACKDROP_WIDTH = 1280             # ...a backdrop this wide
+SMALL_ENOUGH = 300 * 1024         # a picture at most this big is passed as it is
+IMAGE_CACHE_FILES = 60000         # shrunk pictures kept on disk (about 60 KB each)
 PLAYABLE = ("movie", "episode")
 FORWARD_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "User-Agent", "If-None-Match",
                    "If-Modified-Since")
@@ -152,13 +160,46 @@ def to_xml(doc):
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + body
 
 
+def _blank_png():
+    """A 1x1 transparent PNG: the answer for a title's missing picture."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\x00")) + chunk(b"IEND", b""))
+
+
+BLANK_PNG = _blank_png()
+
+
 def container(**fields):
     fields.setdefault("size", 0)
     return {"MediaContainer": fields}
 
 
+def _plain_url(url):
+    """True when urllib and urllib3 (what requests connects with) read the same host from an address: no user part,
+    no backslash, nothing else they read differently."""
+    if not isinstance(url, str) or "\\" in url or any(ord(c) < 33 for c in url):
+        return False
+    try:
+        mine = urllib.parse.urlsplit(url)
+        theirs = urllib3.util.parse_url(url)
+    except (ValueError, urllib3.exceptions.LocationParseError):
+        return False
+    if "@" in (mine.netloc or "") or theirs.auth:
+        return False
+    return (mine.hostname or "").lower() == (theirs.host or "").lower().strip("[]") and \
+        (mine.port or None) == (theirs.port or None)
+
+
 def _local_host(url):
-    """True when an artwork address points at this machine or a private network (never fetched for an app)."""
+    """True when an artwork address points at this machine or a private network (never fetched for an app), or
+    cannot be read the same way by every parser (then it is treated as local: never fetched)."""
+    if not _plain_url(url):
+        return True
     host = urllib.parse.urlsplit(url).hostname or ""
     if host.lower() in ("localhost", "") or host.lower().endswith(".local"):
         return True
@@ -239,6 +280,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/sections/(\d+)/all", "h_section_all", True),
         (("GET",), r"/library/sections/(\d+)/prefs", "h_section_prefs", True),
         (("GET",), r"/library/sections/(\d+)/search", "h_section_search", True),
+        (("GET",), r"/library/sections/(\d+)/(unwatched|recentlyAdded|newest|onDeck)", "h_section_view", True),
+        (("GET",), r"/library/sections/(\d+)/(genre|year|firstCharacter)", "h_section_index", True),
+        (("GET",), r"/library/sections/(\d+)/(genre|year|firstCharacter)/([^/]+)", "h_section_index_items", True),
         (("GET",), r"/library/sections/(\d+)/.*", "h_section_other", True),
         (("GET",), r"/library/metadata/([0-9,]+)", "h_metadata", True),
         (("GET",), r"/library/metadata/(\d+)/children", "h_children", True),
@@ -247,12 +291,18 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/metadata/(\d+)/.*", "h_empty", True),
         (("GET",), r"/library/parts/(\d+)(?:/.*)?", "h_part", True),
         (("PUT",), r"/library/parts/(\d+)(?:/.*)?", "h_ack", True),
-        (("GET",), r"/library/(?:search|sections/search)", "h_search", True),
+        (("GET",), r"/library/search", "h_universal_search", True),
+        (("GET",), r"/library/sections/search", "h_search", True),
         (("GET",), r"/search", "h_search", True),
+        (("GET",), r"/library/onDeck", "h_continue", True),
+        (("GET",), r"/library/recentlyAdded", "h_library_recent", True),
+        (("GET",), r"/library/all", "h_library_all", True),
         (("GET",), r"/library/.*", "h_empty", True),
         (("GET",), r"/hubs", "h_hubs", True),
         (("GET",), r"/hubs/promoted", "h_hubs", True),
         (("GET",), r"/hubs/search", "h_search", True),
+        (("GET",), r"/hubs/(?:home/)?continueWatching(?:/items)?", "h_continue", True),
+        (("GET",), r"/hubs/sections/(\d+)/continueWatching(?:/items)?", "h_continue", True),
         (("GET",), r"/hubs/sections/(\d+)(?:/.*)?", "h_section_hubs", True),
         (("GET",), r"/hubs/home/recentlyAdded", "h_recent", True),
         (("GET",), r"/hubs/.*", "h_empty_hubs", True),
@@ -260,7 +310,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/photo/coax/([A-Za-z]+)/([0-9A-Za-z_:-]+)", "h_photo", True),
         (("GET",), r"/video/:/transcode/universal/decision", "h_decision", True),
         (("GET",), r"/video/:/transcode/universal/start\.(m3u8|mpd)", "h_transcode_start", True),
-        (("GET",), r"/video/:/transcode/universal/session/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.$-]+)",
+        (("GET",), r"/video/:/transcode/universal/session/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.$-]+)",
          "h_transcode_file", False),   # checked in the handler: the token, or the address that started it
         (("GET",), r"/video/:/transcode/universal/ping", "h_transcode_ping", True),
         (("GET",), r"/video/:/transcode/universal/stop", "h_transcode_stop", True),
@@ -317,6 +367,10 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._send(204, b"", None)
 
     def _dispatch(self, method):
+        if not self.path.startswith("/") or self.path.startswith("//"):
+            # Only an origin-form path: anything else ("@host/...", "//host/...", a full URL) could steer the
+            # sidecar passthrough to another host.
+            return self._send(400, b"", None)
         parsed = urllib.parse.urlsplit(self.path)
         self.route_path = parsed.path or "/"
         self.raw_query = parsed.query
@@ -589,7 +643,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         sid = self._need_section(sid)
         start, size = self._paging()
         filters = {k: v for k, v in self.query.items()
-                   if not k.startswith("X-Plex-") and k not in ("sort", "type", "includeCollections", "includeMeta",
+                   if not k.startswith("X-Plex-") and k not in ("sort", "type", "includeCollections",
                                                                 "includeAdvanced", "includeExternalMedia")}
         type_ = _int(self.query.get("type"))
         self._answer(self.library.section_all(sid, start, size, sort=self.query.get("sort") or None, type_=type_,
@@ -613,6 +667,32 @@ class PlexHandler(BaseHTTPRequestHandler):
         wanted = ("movie",) if movies else ("show", "season", "episode")
         items = [i for i in _flatten_results(doc) if i.get("type") in wanted]
         self._answer(container(size=len(items), librarySectionID=sid, Metadata=items))
+
+    def h_section_view(self, sid, view):
+        """The section menu's lists: Unwatched, Recently Added, Newest (50 unpaged, as PMS) and Continue Watching."""
+        sid = self._need_section(sid)
+        if view == "onDeck":
+            return self._answer(self.library.continue_watching_container(sid))
+        start, size = self._paging()
+        if view != "unwatched" and size is None:
+            start, size = 0, 50
+        sort = {"recentlyAdded": "addedAt:desc", "newest": "originallyAvailableAt:desc"}.get(view)
+        self._answer(self.library.section_all(sid, start, size, sort=sort or self.query.get("sort") or None,
+                                              filters={"unwatched": "1"} if view == "unwatched" else None))
+
+    def h_section_index(self, sid, index):
+        """By Genre, By Year and By First Letter: one Directory per value."""
+        sid = self._need_section(sid)
+        lister = {"genre": self.library.genres, "year": self.library.years,
+                  "firstCharacter": self.library.first_characters}[index]
+        self._answer(lister(sid))
+
+    def h_section_index_items(self, sid, index, value):
+        """One genre, year or letter opened: that section's /all with the filter."""
+        sid = self._need_section(sid)
+        start, size = self._paging()
+        self._answer(self.library.section_all(sid, start, size, sort=self.query.get("sort") or None,
+                                              filters={index: urllib.parse.unquote(value)}))
 
     def h_section_other(self, sid):
         sid = self._need_section(sid)
@@ -672,6 +752,35 @@ class PlexHandler(BaseHTTPRequestHandler):
         start, size = self._paging()
         self._answer(finder(type_, start if size is not None else None, size))
 
+    def h_continue(self, sid=None):
+        """Continue Watching opened by its hub key, and /library/onDeck: titles with a resume point."""
+        if sid is not None:
+            return self._answer(self.library.continue_watching_container(self._need_section(sid)))
+        self._answer(self._filter(self.library.continue_watching_container(None)))
+
+    def h_library_recent(self):
+        """/library/recentlyAdded: every library's newest movies and shows the client may see, merged."""
+        start, size = self._paging()
+        self._answer(self.library.recently_added_all(self.grant.movies, self.grant.tv, start, size))
+
+    def h_library_all(self):
+        """/library/all?type=1|2: one kind across every library, with the /all filters."""
+        type_ = _int(self.query.get("type"))
+        if not ((type_ == 1 and self.grant.movies) or (type_ == 2 and self.grant.tv)):
+            return self.h_empty()
+        start, size = self._paging()
+        filters = {k: v for k, v in self.query.items() if not k.startswith("X-Plex-") and k not in ("sort", "type")}
+        self._answer(self.library.all_titles(type_, start, size, sort=self.query.get("sort") or None,
+                                             filters=filters))
+
+    def h_universal_search(self):
+        """/library/search, the universalsearch feature: SearchResult entries, not hubs."""
+        start, size = self._paging()
+        if size is None:
+            start, size = 0, _int(self.query.get("limit"), 20) or 20
+        query = self.query.get("query") or self.query.get("title") or ""
+        self._answer(self._filter(self.library.universal_search(query, start, size)))
+
     def h_search(self):
         query = self.query.get("query") or self.query.get("title") or ""
         limit = _int(self.query.get("limit"), 20) or 20
@@ -698,7 +807,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             self._item(match.group(1))
             return self._image(match.group(1), match.group(2))
         parsed = urllib.parse.urlsplit(source)
-        if parsed.scheme == "https" and (parsed.hostname or "") in PLEX_IMAGE_HOSTS:
+        if parsed.scheme == "https" and (parsed.hostname or "") in PLEX_IMAGE_HOSTS and _plain_url(source):
             # a cast photo or poster from Plex's metadata service, answered as Plex Media Server does
             body, content_type = self.service.fetch_image(source)
             return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
@@ -707,10 +816,16 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _image(self, key, which):
         finder = getattr(self.library, "image_url", None)
         target = finder(key, which) if callable(finder) else None
-        if not target or not str(target).startswith(("http://", "https://")):
-            raise Refused(404, "Not Found")
-        body, content_type = self.service.fetch_image(target)
-        self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
+        if target and str(target).startswith(("http://", "https://")):
+            try:
+                body, content_type = self.service.small_image(target, which in ("art", "backdrop"))
+                return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
+            except Refused:
+                pass
+        # The title is known (the caller checked) but has no picture, or its picture cannot be fetched: a blank
+        # image, never a 404 (an app holding an old picture address may not cope with one). Short cache: the
+        # real picture may come with Plex's details.
+        self._send(200, BLANK_PNG, "image/png", (("Cache-Control", "max-age=3600"),))
 
     # -- playback
     def _playable(self, key):
@@ -741,7 +856,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                  else "", "direct play" if direct else "convert")
         if not direct:
             facts = self.service.facts.get(part.get("id")) or {}
-            the_plan = transcodemod.plan(facts, self.query, fields)
+            the_plan = transcodemod.plan(facts, self._plan_query(self._protocol()), fields)
             refused = CONVERT_OFF if not self._converting() else HEAVY_OFF if self._heavy_refused(the_plan) else None
             if refused:
                 return self._answer(container(
@@ -785,6 +900,19 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def _protocol(self):
         return "dash" if (self.query.get("protocol") or "").lower() == "dash" else "hls"
+
+    def _plan_query(self, protocol):
+        """The query a conversion is planned with: DASH always converts both streams (the decision and start.mpd
+        must agree)."""
+        return dict(self.query, directStream="0", directStreamAudio="0") if protocol == "dash" else self.query
+
+    def _client_key(self):
+        """Which Plex app asks: its client identifier, else its session identifier, else its address."""
+        for name in ("X-Plex-Client-Identifier", "X-Plex-Session-Identifier"):
+            value = self.query.get(name) or self.headers.get(name)
+            if value:
+                return value
+        return self.client_address[0]
 
     def _session_id(self):
         return transcodemod.session_id(self.query.get("session") or self.query.get("X-Plex-Session-Identifier") or "")
@@ -870,8 +998,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         facts = self.service.facts.ensure(part.get("id"), wait=True) or {}
         fields = transcodemod.client_fields(self.query, self.headers)
         protocol = "dash" if extension == "mpd" else "hls"
-        the_plan = transcodemod.plan(facts, dict(self.query, directStream="0", directStreamAudio="0")
-                                     if protocol == "dash" else self.query, fields)
+        the_plan = transcodemod.plan(facts, self._plan_query(protocol), fields)
         if not self._converting():
             raise Refused(403, CONVERT_OFF)
         if self._heavy_refused(the_plan):
@@ -882,7 +1009,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             title = "%s %s" % (item["grandparentTitle"], title)
         session = self.service.transcoder.start(
             sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
-            self._client_name(fields), item.get("type"), facts.get("duration"))
+            self._client_name(fields), item.get("type"), facts.get("duration"), client_id=self._client_key())
         if protocol == "hls":
             # the app reads index.m3u8 next; it waits there for ffmpeg's first segment
             return self._send(200, transcodemod.master_playlist(session), "application/vnd.apple.mpegurl",
@@ -891,20 +1018,31 @@ class PlexHandler(BaseHTTPRequestHandler):
                    (("Cache-Control", "no-cache"),))
 
     def h_transcode_file(self, sid, _stream, name):
-        session = self.service.transcoder.get(sid) or self.service.transcoder.revive(sid, self.client_address[0])
+        transcoder = self.service.transcoder
+        token = authmod.token_of(self.headers, self.query)
+        if token:
+            self._authorize()   # before anything is revived
+        session = transcoder.get(sid)
+        if session is None:
+            chunk = re.match(r"^chunk-\d+-(\d+)\.m4s$", name)
+            session = transcoder.revive(
+                sid, self.client_address[0], number=int(chunk.group(1)) if chunk else None,
+                allowed=lambda args: (self._converting() and not self._heavy_refused(args["the_plan"])
+                                      and (not token or self._kind_allowed({"type": args["kind"]}))))
         if session is None:
             raise Refused(404, "Not Found")
-        if authmod.token_of(self.headers, self.query):
-            self._authorize()
+        if token:
             if not self._kind_allowed({"type": session.kind}):
                 raise Refused(404, "Not Found")
         elif self.client_address[0] != session.viewer:
             raise Refused(401, "Unauthorized")   # segment addresses carry no token: only the app that started it
         session.touch()
-        transcoder = self.service.transcoder
         if name == "index.m3u8" and session.protocol == "hls":
-            path = transcoder.wait_for(session, name, lambda p: "#EXTINF" in _read_text(p))
-            content_type = "application/vnd.apple.mpegurl"
+            body = transcoder.hls_index(session)
+            session.touch()
+            if body is None:
+                raise Refused(404, "Not Found")
+            return self._send(200, body, "application/vnd.apple.mpegurl", (("Cache-Control", "no-cache"),))
         elif name == "manifest.mpd" and session.protocol == "dash":
             path = transcoder.wait_for(session, name, lambda p: os.path.getsize(p) > 0)
             if path is not None:
@@ -915,6 +1053,9 @@ class PlexHandler(BaseHTTPRequestHandler):
             rep, number = re.match(r"^chunk-(\d+)-(\d+)\.m4s$", name).groups()
             path = transcoder.dash_segment(session, rep, int(number))
             content_type = "video/iso.segment"
+        elif session.protocol == "hls" and name.endswith(".ts"):
+            path = transcoder.hls_segment(session, name)
+            content_type = "video/mp2t"
         elif name.endswith((".ts", ".m4s")):
             path = transcoder.wait_for(session, name, transcoder.segment_ready(session, name))
             content_type = "video/mp2t" if name.endswith(".ts") else "video/iso.segment"
@@ -954,6 +1095,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         plays = self.service.plays
         if plays is None:
             raise Refused(503, "video on demand is not running")
+        self.service._viewers.add(self.client_address[0])
         try:
             self.connection.settimeout(60)   # like /vod/: a vanished player must not hold the line
         except OSError:
@@ -1014,33 +1156,49 @@ class PlexHandler(BaseHTTPRequestHandler):
         if key is not None:
             self.service.views.timeline(key, self.query.get("state"), _int(self.query.get("time")),
                                         _int(self.query.get("duration")))
+        ip, client = self.client_address[0], self._client_key()
         if self.query.get("state") in ("playing", "paused", "buffering"):
-            self.service.transcoder.touch_viewer(self.client_address[0])
+            self.service._viewers.add(ip)
+            self.service.transcoder.touch_viewer(ip, client)
+        if self.query.get("state") in ("playing", "buffering"):
+            self.service.transcoder.resume_viewer(ip, client)   # a paused HLS conversion goes on
         if self.query.get("state") == "paused":
             # Paused holds no provider line: the conversion stops (its pieces stay), a direct play's connection
             # closes. Playing on asks again from where the player is, which opens the line again.
-            self.service.transcoder.pause_viewer(self.client_address[0])
+            self.service.transcoder.pause_viewer(ip, client)
             plays = getattr(self.service, "plays", None)
             if plays is not None and hasattr(plays, "stop_viewer"):
                 plays.stop_viewer(self.client_address[0])
         if self.query.get("state") == "stopped":
             # The player closed: its conversion and its provider line go at once, not after the idle wait.
-            self.service.transcoder.stop_viewer(self.client_address[0])
+            self.service.transcoder.stop_viewer(ip, client)
             plays = getattr(self.service, "plays", None)
             if plays is not None and hasattr(plays, "stop_idle"):
                 plays.stop_idle(self.client_address[0])
         self._answer(container())
 
+    def _state_keys(self):
+        """The title a scrobble names, or every episode of the show or season it names (Mark as Played on a show)."""
+        key = self.query.get("ratingKey") or _key_of(self.query.get("key")) or self.query.get("key") or ""
+        if not key.isdigit():
+            return []
+        try:
+            item = _metadata(self._item(key))[0]
+        except Refused:
+            return []
+        if item.get("type") in PLAYABLE:
+            return [key] if _first_part(item) is not None else []
+        if item.get("type") in ("show", "season"):
+            leaves = _metadata(self.library.grandchildren(key, None, None))
+            return [str(e["ratingKey"]) for e in leaves if e.get("type") == "episode" and e.get("ratingKey")]
+        return []
+
     def h_scrobble(self):
-        key = self._state_key()
-        if key is not None:
-            self.service.views.scrobble(key)
+        self.service.views.scrobble(*self._state_keys())
         self._answer(container())
 
     def h_unscrobble(self):
-        key = self._state_key()
-        if key is not None:
-            self.service.views.unscrobble(key)
+        self.service.views.unscrobble(*self._state_keys())
         self._answer(container())
 
     # -- everything else: the sidecar
@@ -1049,6 +1207,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not base:
             raise Refused(503, "the Plex sidecar address is not set")
         url = base + self.route_path + ("?" + self.raw_query if self.raw_query else "")
+        want, got = urllib3.util.parse_url(base), urllib3.util.parse_url(url)
+        if (got.scheme, got.host, got.port, got.auth) != (want.scheme, want.host, want.port, None):
+            raise Refused(400, "Bad Request")   # only ever the sidecar
         headers = {k: self.headers[k] for k in FORWARD_HEADERS if self.headers.get(k)}
         headers.update({k: v for k, v in self.headers.items() if k.lower().startswith("x-plex-")})
         try:
@@ -1163,12 +1324,15 @@ class PlexService:
         self.queues = playback.PlayQueues()
         self.transcoder = transcodemod.Transcoder(os.path.join(cache, "plex-transcode"))
         self.data_dir = data_dir
+        self._shrinking = threading.BoundedSemaphore(3)   # pictures shrunk at once
+        self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
         self.metadata = metamod.MetadataSync(os.path.join(cache, "plex-metadata.json"), self._details_token,
                                              client_id=connectmod.client_id(data_dir))
         self._httpd = None
         self._port = None
+        self._viewers = set()           # addresses that played through this listener, ended when it closes
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stopping = threading.Event()
@@ -1234,6 +1398,59 @@ class PlexService:
     def _probe_done(self, info):
         if self.plays is not None and hasattr(self.plays, "stop_idle"):
             self.plays.stop_idle("127.0.0.1", info.get("provider_id"))
+
+    def small_image(self, url, wide=False):
+        """(bytes, content type) of a title's picture at a size an app can show many of: a poster at most
+        POSTER_WIDTH wide, a backdrop at most BACKDROP_WIDTH. Shrunk once (ffmpeg) and kept in
+        <data>/cache/plex-images; a small picture is passed as it is. Raises Refused like fetch_image."""
+        width = BACKDROP_WIDTH if wide else POSTER_WIDTH
+        name = hashlib.sha256(("%d %s" % (width, url)).encode("utf-8")).hexdigest() + ".jpg"
+        folder = os.path.join(self.data_dir, "cache", "plex-images")
+        cached = os.path.join(folder, name)
+        try:
+            with open(cached, "rb") as handle:
+                return handle.read(), "image/jpeg"
+        except OSError:
+            pass
+        body, content_type = self.fetch_image(url)
+        if len(body) <= SMALL_ENOUGH:
+            return body, content_type
+        with self._shrinking:   # a few at a time: a grid asks for hundreds at once
+            try:
+                done = subprocess.run(
+                    [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-i", "pipe:0", "-frames:v", "1",
+                     "-vf", "scale='min(iw,%d)':-2" % width, "-q:v", "4", "-f", "mjpeg", "pipe:1"],
+                    input=body, capture_output=True, timeout=20)
+            except (OSError, subprocess.SubprocessError):
+                return body, content_type
+        small = done.stdout
+        if done.returncode != 0 or not small.startswith(b"\xff\xd8"):
+            return body, content_type   # not a picture ffmpeg reads: as it came
+        try:
+            os.makedirs(folder, exist_ok=True)
+            tmp = cached + ".tmp"
+            with open(tmp, "wb") as handle:
+                handle.write(small)
+            os.replace(tmp, cached)
+            self._prune_images(folder)
+        except OSError:
+            pass
+        return small, "image/jpeg"
+
+    def _prune_images(self, folder):
+        """Keep the picture folder under IMAGE_CACHE_FILES: the oldest go first. Checked every 500 new files."""
+        self._images_made += 1
+        if self._images_made % 500:
+            return
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.stat().st_mtime)
+        except OSError:
+            return
+        for entry in entries[:max(0, len(entries) - IMAGE_CACHE_FILES)]:
+            try:
+                os.remove(entry.path)
+            except OSError:
+                pass
 
     def fetch_image(self, url):
         """(bytes, content type) of an artwork address from the catalog. Raises Refused."""
@@ -1375,6 +1592,13 @@ class PlexService:
             httpd.shutdown()
             httpd.server_close()
             log.info("Plex: stopped listening")
+            # Closing the listener leaves accepted connections open: the apps already playing stop now as well, and
+            # their conversions and provider lines go with them.
+            viewers, self._viewers = self._viewers, set()
+            for viewer in viewers:
+                self.transcoder.stop_viewer(viewer)
+                if self.plays is not None and hasattr(self.plays, "stop_viewer"):
+                    self.plays.stop_viewer(viewer)
 
     def advertise(self):
         """Keep the sidecar's customConnections on http://<Base URL host>:<plex.port> while Plex is on and connected:
@@ -1446,7 +1670,8 @@ class PlexService:
         plex = self.settings()
         identity = self.identity()
         out = {"enabled": bool(plex.get("enabled")), "running": self._httpd is not None, "port": self._port,
-               "reason": self.reason, "identity_url_set": bool(self.identity_url()),
+               "reason": self.reason or (self.certs.error if self.certs.expired() else ""),
+               "identity_url_set": bool(self.identity_url()),
                "identity_ok": bool(identity.machine_id), "identity_error": identity.error,
                "claimed": identity.claimed, "connected": self.connected(identity),
                "machine_identifier": identity.machine_id,

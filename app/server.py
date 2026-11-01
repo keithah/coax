@@ -687,6 +687,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/channels/(\d+)/feed", "h_channel_feed"),
         ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
         ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
+        ("POST", r"/api/status/stop", "h_status_stop"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -1356,9 +1357,9 @@ class Handler(BaseHTTPRequestHandler):
         for p in self._ondemand_providers(cfg):
             titles, _by_key = self.app.ondemand_titles.get(p["id"])
             choices = ondemand.Choices(p)
-            plex = ondemand.Choices(p, "plex")
-            jellyfin = ondemand.Choices(p, "jellyfin")
-            emby = ondemand.Choices(p, "emby")
+            plex = ondemand.Choices(p, "plex", cfg)
+            jellyfin = ondemand.Choices(p, "jellyfin", cfg)
+            emby = ondemand.Choices(p, "emby", cfg)
             present = self.app.vod.present(p["id"]) if self.app.vod is not None else set()
             # (kind, group) -> [titles, picked, in Channels DVR, picked for Plex, in Plex, picked for Jellyfin,
             # in Jellyfin, picked for Emby, in Emby]
@@ -1445,9 +1446,9 @@ class Handler(BaseHTTPRequestHandler):
             pid = p["id"]
             titles, by_key = self.app.ondemand_titles.get(pid)
             choices = ondemand.Choices(p)
-            plex = ondemand.Choices(p, "plex")
-            jellyfin = ondemand.Choices(p, "jellyfin")
-            emby = ondemand.Choices(p, "emby")
+            plex = ondemand.Choices(p, "plex", cfg)
+            jellyfin = ondemand.Choices(p, "jellyfin", cfg)
+            emby = ondemand.Choices(p, "emby", cfg)
             present = self.app.vod.present(pid) if self.app.vod is not None else set()
             changes = draft_pending.get(pid) or {}
             plex_changes = plex_pending.get(pid) or {}
@@ -1518,6 +1519,9 @@ class Handler(BaseHTTPRequestHandler):
             plex_pending = dict(d.changes("plex"))
             jellyfin_pending = dict(d.changes("jellyfin"))
             emby_pending = dict(d.changes("emby"))
+        plex_pending, jellyfin_pending, emby_pending = (
+            changes if ondemand.dest_on(cfg, dest) else {}   # off: its waiting changes are not shown
+            for dest, changes in (("plex", plex_pending), ("jellyfin", jellyfin_pending), ("emby", emby_pending)))
         rows = self._ondemand_rows(cfg, pending, plex_pending, jellyfin_pending, emby_pending)
         if self.query.get("keys") in ("1", "true"):
             dests = [x for x in (self.query.get("dest") or "channels").split(",") if x]
@@ -1559,8 +1563,10 @@ class Handler(BaseHTTPRequestHandler):
                     log.warning("could not save the On demand page's unsaved changes: %s", exc)
             pending = d.changes("channels")
             return {"rev": d.data.get("rev", 0), "pending": pending,
-                    "plex": d.changes("plex") if configmod.plex_available() else {},
-                    "jellyfin": d.changes("jellyfin"), "emby": d.changes("emby"), "saved_at": d.data.get("saved_at"),
+                    "plex": d.changes("plex") if ondemand.dest_on(cfg, "plex") else {},
+                    "jellyfin": d.changes("jellyfin") if ondemand.dest_on(cfg, "jellyfin") else {},
+                    "emby": d.changes("emby") if ondemand.dest_on(cfg, "emby") else {},
+                    "saved_at": d.data.get("saved_at"),
                     "notes": notes, "duplicates": self._draft_duplicates(cfg, pending)}
 
     def _tidy_drafts(self, cfg):
@@ -1568,8 +1574,8 @@ class Handler(BaseHTTPRequestHandler):
         was dropped (Channels DVR's plain, the others named). The caller holds the draft lock."""
         kept, notes = {}, []
         for dest in ondemand.DESTS:
-            if dest == "plex" and not configmod.plex_available():
-                kept[dest] = self.app.ondemand_draft.changes(dest)   # Plex is off: its changes wait, untouched
+            if not ondemand.dest_on(cfg, dest):
+                kept[dest] = self.app.ondemand_draft.changes(dest)   # off: its changes wait, untouched
                 continue
             kept[dest], dest_notes = ondemand.tidy(self.app.ondemand_draft.changes(dest), cfg,
                                                    self.app.ondemand_titles, dest)
@@ -1603,8 +1609,10 @@ class Handler(BaseHTTPRequestHandler):
             if value is not None and not ondemand.valid_pending(value):
                 raise bad_request("%s must be an object of provider id -> {title key: add or remove}" % key)
             others[key] = None if value is None else {pid: changes for pid, changes in value.items() if changes}
-        if not configmod.plex_available():
-            others["plex"] = None   # Plex is off: its stored changes stay as they are
+        cfg = self.app.store.get()
+        for key in others:
+            if not ondemand.dest_on(cfg, key):
+                others[key] = None   # off: its stored changes stay as they are
         if not isinstance(rev, int) or isinstance(rev, bool):
             raise bad_request("rev is required")
         pending = {pid: changes for pid, changes in pending.items() if changes}
@@ -1633,15 +1641,14 @@ class Handler(BaseHTTPRequestHandler):
             kept, notes = self._tidy_drafts(cfg)
             results = {dest: {} for dest in ondemand.DESTS}
 
-            plex_on = configmod.plex_available()
-            saving = [dest for dest in ondemand.DESTS if dest != "plex" or plex_on]   # Plex off: its changes wait
+            saving = [dest for dest in ondemand.DESTS if ondemand.dest_on(cfg, dest)]   # off: its changes wait
 
             def mutate(c):
                 for dest in saving:
                     results[dest].update(ondemand.apply(c, kept[dest], dest))
             if any(kept[dest] for dest in saving):
                 self.app.store.update(mutate)
-            data = d.write({}, now_iso(), {} if plex_on else None, {}, {})
+            data = d.write({}, now_iso(), *({} if dest in saving else None for dest in ("plex", "jellyfin", "emby")))
         totals = {dest: (sum(a for a, _r in results[dest].values()), sum(r for _a, r in results[dest].values()))
                   for dest in ondemand.DESTS}
         log.info("On demand: saved %s", ", ".join("%d to add and %d to remove in %s" % (a, r, ondemand.LABELS[dest])
@@ -1676,9 +1683,11 @@ class Handler(BaseHTTPRequestHandler):
         if dest == "plex" and not configmod.plex_available():
             raise bad_request("Plex is off: set PLEX=1 for coax and the coax-plex container")
         cfg = copy.deepcopy(self.app.store.get())
+        if not ondemand.dest_on(cfg, dest):
+            raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
         provider = find_provider(cfg, pid)
         titles, by_key = self.app.ondemand_titles.get(pid)
-        before = ondemand.Choices(provider, dest)
+        before = ondemand.Choices(provider, dest, cfg)
         if isinstance(change, dict):
             kind, group, on = change.get("kind"), change.get("group"), change.get("on")
             if kind not in ("movies", "series") or not isinstance(group, str) or not isinstance(on, bool):
@@ -1698,7 +1707,7 @@ class Handler(BaseHTTPRequestHandler):
                                                           groups, by_key)
         else:
             raise bad_request("add_all or available is required")
-        after = ondemand.Choices(find_provider(cfg, pid), dest)
+        after = ondemand.Choices(find_provider(cfg, pid), dest, cfg)
         m3u = (provider.get("type") or "xtream") != "xtream"
         return ondemand.difference(titles, before, after, self.app.ondemand_episodes.counts(pid, m3u=m3u))
 
@@ -1716,6 +1725,8 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("dest must be channels, plex, jellyfin or emby")
         if dest == "plex" and not configmod.plex_available():
             raise bad_request("Plex is off: set PLEX=1 for coax and the coax-plex container")
+        if not ondemand.dest_on(self.app.store.get(), dest):
+            raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
         k = "m" if kind == "movies" else "s"
         find_provider(self.app.store.get(), pid)
         catalog, by_key = self.app.ondemand_titles.get(pid)   # before the config is locked
@@ -2107,6 +2118,34 @@ class Handler(BaseHTTPRequestHandler):
         except (LookupError, ValueError, TypeError) as exc:
             raise bad_request(str(exc))
         return {"ok": True, "text": text}
+
+    def h_status_stop(self):
+        """The Status page's Stop button: end a live channel's session, or one viewer's play of an on demand title
+        (and the Plex conversion reading it), now. The provider line is released."""
+        body = self._body_object()
+        what = body.get("type")
+        if what == "channel":
+            hub = self.app.hub
+            if hub is None:
+                raise bad_request("nothing is playing")
+            try:
+                name = hub.stop(int(body.get("channel_id")), int(body.get("instance") or 0))
+            except (LookupError, ValueError, TypeError) as exc:
+                raise bad_request(str(exc))
+            return {"ok": True, "text": "%s stopped." % name}
+        if what == "vod":
+            plays = self.app.vod_plays
+            ip, pid = str(body.get("client_ip") or ""), str(body.get("provider_id") or "")
+            kind, item = str(body.get("kind") or ""), str(body.get("item_id") or "")
+            if plays is None or not (ip and pid and kind and item):
+                raise bad_request("nothing to stop")
+            # A Plex conversion reads the title from coax itself: end it first, or its ffmpeg reconnects.
+            plex = self.app.plex
+            if plex is not None and getattr(plex, "transcoder", None) is not None:
+                plex.transcoder.stop_reading("/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item))
+            plays.stop_title(ip, pid, kind, item)
+            return {"ok": True, "text": "Stopped."}
+        raise bad_request("type must be channel or vod")
 
     def h_channel_unblock(self, channel_id):
         """Lift Smart Standby's block on one stream of a channel now."""

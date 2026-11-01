@@ -368,19 +368,22 @@ class ViewState:
                 return
             self._save()
 
-    def scrobble(self, rating_key):
-        """Marked watched by hand (or by the app at its end)."""
-        key = str(rating_key)
+    def scrobble(self, *rating_keys):
+        """Marked watched by hand (or by the app at its end): one title, or every episode of a show, in one save."""
+        if not rating_keys:
+            return
         with self._lock:
-            entry = self._data.setdefault(key, {})
-            entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
-                         finished=True)
-            entry.pop("viewOffset", None)
+            for key in rating_keys:
+                entry = self._data.setdefault(str(key), {})
+                entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
+                             finished=True)
+                entry.pop("viewOffset", None)
             self._save()
 
-    def unscrobble(self, rating_key):
+    def unscrobble(self, *rating_keys):
         with self._lock:
-            if self._data.pop(str(rating_key), None) is not None:
+            dropped = [self._data.pop(str(key), None) for key in rating_keys]
+            if any(d is not None for d in dropped):
                 self._save()
 
 

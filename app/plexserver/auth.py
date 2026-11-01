@@ -6,12 +6,19 @@ those. The movies control library visible (section 1, "Coax Movies") grants ever
 one (section 2, "Coax TV Shows") every TV library, so sharing in Plex works the usual way. Answers are cached by the token's SHA-256 (never the token): 2 minutes for a valid one, 30 seconds
 for a refused one, so a revoked share ends quickly and a request burst asks the sidecar once.
 
+The sidecar must refuse a stranger. It is started with ALLOWED_NETWORKS (the private ranges) so coax can claim it
+on Connect, but Plex lets anyone on an allowed network in with any token, or none. So Connect clears the setting,
+and before trusting the sidecar's answers coax checks (every CANARY_EVERY seconds) that it refuses a made-up
+token. If it does not, coax clears the setting itself; if it still lets the made-up token in, every client is
+refused (503) until it does: coax fails closed.
+
 Tokens are never logged.
 """
 
 import collections
 import hashlib
 import logging
+import secrets
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -24,6 +31,7 @@ VALID_TTL = 120.0
 INVALID_TTL = 30.0
 CACHE_LIMIT = 4096
 TIMEOUT = 3.0
+CANARY_EVERY = 60.0
 
 Grant = collections.namedtuple("Grant", "valid movies tv")
 DENIED = Grant(False, False, False)
@@ -46,6 +54,8 @@ class Authorizer:
         self._lock = threading.Lock()
         self._cache = collections.OrderedDict()   # sha256 -> (Grant, expires)
         self._flights = {}                        # sha256 -> [Event, Grant | None, error | None]
+        self._canary_at = None                    # when the sidecar last refused a made-up token
+        self._canary_lock = threading.Lock()
 
     def authorize(self, token):
         """Grant for a token. Raises Unavailable when the sidecar cannot be asked."""
@@ -70,6 +80,7 @@ class Authorizer:
             return flight[1]
         grant = error = None
         try:
+            self._check_canary()
             grant = self._ask(token)
         except Unavailable as exc:
             error = exc
@@ -113,6 +124,33 @@ class Authorizer:
         if root.tag != "MediaContainer":
             raise Unavailable("the Plex sidecar answered something that is not a section list")
         return grant_of(root.iter("Directory"))
+
+    def _check_canary(self):
+        """Make sure the sidecar refuses a made-up token; else clear its allowed networks, else fail closed."""
+        with self._canary_lock:
+            if self._canary_at is not None and self.clock() - self._canary_at < CANARY_EVERY:
+                return
+            if self._ask("coax-canary-" + secrets.token_hex(16)).valid:
+                log.warning("Plex: the sidecar lets any token in (its allowed networks); clearing them")
+                self.close_networks()
+                if self._ask("coax-canary-" + secrets.token_hex(16)).valid:
+                    raise Unavailable("the Plex sidecar lets any token in: clear allowedNetworks in its settings")
+            self._canary_at = self.clock()
+
+    def close_networks(self, token=None):
+        """Clear the sidecar's allowed networks (Plex's "allowed without auth" list). With no token this only works
+        while the setting is still open, which is when it is needed."""
+        base = (self.get_url() or "").strip().rstrip("/")
+        headers = {"X-Plex-Client-Identifier": "coax-authorization", "X-Plex-Product": "coax"}
+        if token:
+            headers["X-Plex-Token"] = token
+        try:
+            resp = self.http.put(base + "/:/prefs", params={"allowedNetworks": ""}, headers=headers, timeout=TIMEOUT,
+                                 allow_redirects=False)
+            resp.close()
+            return resp.status_code == 200
+        except requests.RequestException:
+            return False
 
     def forget(self):
         with self._lock:

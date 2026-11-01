@@ -186,8 +186,14 @@ function vodCardInner(x, key) {
       <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
       <div><div class="stat-label">Playing for</div><div class="stat-value">${fmtDuration(x.seconds)}</div></div>
     </div>
-    <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="Played from the provider's on demand library">On demand</span><span class="badge" title="On demand titles are sent as the provider has them, never transcoded"><span class="dot" style="opacity:.5"></span>Original format</span><span class="badge badge-info" title="Each play uses one of the provider's connections while it plays, seeking included">Uses 1 connection${x.line_name ? ` on ${esc(x.line_name)}` : ""}</span>${x.streaming ? "" : `<span class="badge" title="Paused or between seeks: the connection is kept for a few seconds">Idle</span>`}</div>
-    <div class="faint small">${fmtBytes(x.sent)} sent</div>`;
+    <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="Played from the provider's on demand library">On demand</span>${x.converting ? `<span class="badge badge-info" title="coax's Plex server converts this title for the viewer's app">Converting</span>` : `<span class="badge" title="Sent as the provider has it, not converted"><span class="dot" style="opacity:.5"></span>Original format</span>`}<span class="badge badge-info" title="Each play uses one of the provider's connections while it plays, seeking included">Uses 1 connection${x.line_name ? ` on ${esc(x.line_name)}` : ""}</span>${x.streaming ? "" : `<span class="badge" title="Paused or between seeks: the connection is kept for a few seconds">Idle</span>`}</div>
+    <div class="row" style="justify-content:space-between;gap:8px"><span class="faint small">${fmtBytes(x.sent)} sent</span>${stopVodButton(x)}</div>`;
+}
+function stopVodButton(x) {
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="vod" data-ip="${esc(x.client_ip)}" data-p="${esc(x.provider_id)}" data-k="${esc(x.kind)}" data-i="${esc(x.item_id)}" data-n="${esc(x.name)}">Stop stream</button>`;
+}
+function stopChannelButton(x) {
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel" data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">Stop stream</button>`;
 }
 function cardInner(x, key) {
   {
@@ -207,7 +213,7 @@ function cardInner(x, key) {
       ${fmtHtml(x)}
       ${feedsHtml(x)}
       ${eventsHtml(x)}
-      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}</div>
+      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x)}</span></div>
       ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip" title="${esc(c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="num">${esc(c.ip)}</span>${c.connected ? `<span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>`).join("")}</div>` : ""}`;
   }
 }
@@ -297,7 +303,30 @@ function timeLeft(t) {
   const m = Math.max(1, Math.round(((Number(t) || 0) * 1000 - Date.now()) / 60000));
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 }
+async function onStop(b) {
+  if (b.disabled) return;
+  const live = b.dataset.stop === "channel";
+  const ok = await confirmDialog({
+    title: `Stop ${b.dataset.n}?`,
+    message: live
+      ? "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too."
+      : "This ends the play now and frees its provider line. The viewer's player stops; for the next few seconds it cannot reopen this title on its own.",
+    confirm: "Stop stream",
+    danger: true,
+  });
+  if (!ok) return;
+  b.disabled = true;
+  try {
+    await api.stopStream(live
+      ? { type: "channel", channel_id: Number(b.dataset.ch), instance: Number(b.dataset.inst) }
+      : { type: "vod", client_ip: b.dataset.ip, provider_id: b.dataset.p, kind: b.dataset.k, item_id: b.dataset.i });
+    toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);
+  } catch (err) { toastError("Could not stop the stream", err); b.disabled = false; }
+  poll();
+}
 async function onFeedClick(e) {
+  const st = e.target.closest("[data-stop]");
+  if (st) return onStop(st);
   const u = e.target.closest("[data-unblock]");
   if (u) {
     if (u.disabled) return;

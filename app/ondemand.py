@@ -130,19 +130,30 @@ _READERS = {"channels": (vodlib.add_all, vodlib.picks), "plex": (vodlib.plex_all
 LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
 
 
+def dest_on(cfg, dest):
+    """Whether a destination takes titles now: Channels DVR always, Plex when PLEX=1, Jellyfin and Emby when
+    switched on in Settings."""
+    if dest == "plex":
+        return configmod.plex_available()
+    if dest in ("jellyfin", "emby"):
+        return bool((cfg.get(dest) or {}).get("enabled"))
+    return True
+
+
 class Choices:
     """One provider's choices for one destination, read from its config: available groups (shared by all),
     Add all groups, hand-picks. Channels DVR, coax's Plex server, Jellyfin and Emby are chosen apart: a title can
     go to any of them."""
 
-    def __init__(self, provider, dest="channels"):
+    def __init__(self, provider, dest="channels", cfg=None):
+        """`cfg` given: Jellyfin or Emby switched off in it chooses nothing, like Plex with PLEX not set."""
         m, s = vodlib.selected(provider)
         self.avail = {"m": set(m), "s": set(s)}
         read_all, read_picks = _READERS[dest]
         am, as_ = read_all(provider)
         pm, ps = read_picks(provider)
-        if dest == "plex" and not configmod.plex_available():
-            am, as_, pm, ps = (), (), type(pm)(), type(ps)()   # Plex is off (PLEX not set): nothing is chosen for it
+        if not dest_on(cfg if cfg is not None else {dest: {"enabled": True}}, dest):
+            am, as_, pm, ps = (), (), type(pm)(), type(ps)()   # the destination is off: nothing is chosen for it
         self.all = {"m": set(am), "s": set(as_)}
         self.picks = {"m": pm, "s": ps}
 
@@ -310,7 +321,7 @@ def tidy(pending, cfg, catalogs, dest="channels"):
             gone += len(changes)
             continue
         _titles, by_key = catalogs.get(pid)
-        choices = Choices(provider, dest)
+        choices = Choices(provider, dest, cfg)
         kept = {}
         for key, change in changes.items():
             t = by_key.get(key)

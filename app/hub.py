@@ -57,6 +57,7 @@ STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is sta
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
+VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 
 # One MPEG-TS null packet (PID 0x1FFF), the same one the engine sends as keepalive.
@@ -906,9 +907,25 @@ class Hub:
                 hold.stop()
             except Exception:  # noqa: BLE001
                 log.exception("could not stop VOD %s", hold.name)
-            self.vod_release(hold)   # idempotent: stop() normally released it already
+                self.vod_release(hold)
+            # The play gives its line back once its provider connection is gone, from whichever thread sees that
+            # (a stop already under way elsewhere, or a connection still opening at a slow panel). Wait for it.
+            deadline = time.monotonic() + VOD_STOP_WAIT
+            while self._holding(hold) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self._holding(hold):
+                log.warning("[%s] VOD %s still has a provider connection open; its line stays busy", for_name,
+                            hold.name)
+                with self._lock:
+                    for pid in provider_ids:
+                        self._evicting.pop(pid, None)
+                return False
             return True
         return False
+
+    def _holding(self, hold):
+        with self._lock:
+            return any(h is hold for h in self._slots.get((hold.provider_id, hold.line_id), []))
 
     # -- queries --------------------------------------------------------------------
 
@@ -1038,6 +1055,18 @@ class Hub:
         except Exception:  # noqa: BLE001
             log.exception("could not list the streams of channel %s for the Status page", s.channel_id)
             return []
+
+    def stop(self, channel_id, instance=0):
+        """End a playing session now (the Status page's Stop button): its engine goes and its line is released.
+        The DVR sees the stream end. Returns the channel's name."""
+        with self._lock:
+            s = next((x for x in self._sessions
+                      if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
+        if s is None or s.closed:
+            raise LookupError("this channel is not playing")
+        log.info("[%s] stopped from the Status page", s.name)
+        s.close()
+        return s.name
 
     def switch(self, channel_id, instance, provider_id, stream_id, why=None):
         """Move a playing session to another stream of its channel now (the Switch button)."""

@@ -18,7 +18,9 @@ what its libraries point at. Libraries are made through Jellyfin's API with the 
 /Library/VirtualFolders), with chapter images and trickplay off: both make Jellyfin read every video through, and
 each read would hold a provider line for the length of the movie. A group turned off loses its files and its library.
 coax only ever removes what it made: the group folders and libraries it keeps in <data>/cache/jellyfin-state.json,
-and only libraries whose every path is under jellyfin_folder. Inside its group folders it removes only .strm files.
+and only libraries whose every path is under jellyfin_folder (or is the path coax gave it). Inside its group folders
+it removes only .strm files. A group keeps the folder name it was given; when jellyfin_folder changes, its library
+moves to the new path and keeps its watch history.
 
 A sync runs on Save, Add all, Sync now, a provider refresh and when a provider's movie and series list changes, in
 its own thread. Episode lists are read the way the Channels DVR sync reads them (app/providers/vod.py episodes_for,
@@ -27,6 +29,7 @@ panel never gets two readers at once. After changes, Jellyfin is asked to scan (
 few minutes.
 """
 
+import itertools
 import json
 import logging
 import os
@@ -313,6 +316,14 @@ class Jellyfin:
         self._call(settings, "POST", "/Library/VirtualFolders/Name",
                    params={"name": name, "newName": new_name, "refreshLibrary": "false"}, timeout=LIBRARY_TIMEOUT)
 
+    def _add_library_path(self, settings, name, path):
+        self._call(settings, "POST", "/Library/VirtualFolders/Paths", params={"refreshLibrary": "false"},
+                   body={"Name": name, "Path": path, "PathInfo": {"Path": path}}, timeout=LIBRARY_TIMEOUT)
+
+    def _remove_library_path(self, settings, name, path):
+        self._call(settings, "DELETE", "/Library/VirtualFolders/Paths",
+                   params={"name": name, "path": path, "refreshLibrary": "false"}, timeout=LIBRARY_TIMEOUT)
+
     @staticmethod
     def _candidates(wanted, kind, limit=100):
         """Library names to try, in order: the group's own name, then with its type, then with "coax"."""
@@ -434,7 +445,7 @@ class Jellyfin:
         paused = {p["id"] for p in providers if p.get("enabled", True) is False}
         unread = set()   # providers whose catalog cannot be read now: their folders and libraries stay as they are
         still_on = set()   # (provider id, kind, group) still chosen for Jellyfin: by Add all or a title picked in it
-        names = self._names(cfg)
+        names = self._names()
         planned = {}   # folder name -> (provider id, kind, group, files)
         spent, left = 0.0, 0
         for provider in providers:
@@ -473,9 +484,11 @@ class Jellyfin:
         # is still on but has nothing to write right now (its episode lists not read, the panel briefly empty):
         # removing its library would lose Jellyfin's watch history. Every other folder coax made and no longer
         # plans goes, with its library: a group turned off, a provider removed, picks taken out.
+        # A group with a planned folder keeps only that one.
+        waiting = still_on - {entry[:3] for entry in planned.values()}
         keep = {name for name, entry in self.state["folders"].items()
                 if entry.get("provider") in paused | unread
-                or (name not in planned and (entry.get("provider"), entry.get("kind"), entry.get("group")) in still_on)}
+                or (name not in planned and (entry.get("provider"), entry.get("kind"), entry.get("group")) in waiting)}
         self._finish(settings, root, planned, keep, library_names(cfg, planned))
         self.state["files"] = sum(entry.get("files") or 0 for entry in self.state["folders"].values())
         if left:
@@ -483,22 +496,27 @@ class Jellyfin:
             self.log.info(self.LABEL + ": %d series still to read; the next batch in %d minutes", left, CONTINUE_AFTER // 60)
         self._refresh_if_due(settings)
 
-    def _names(self, cfg):
-        """Folder names for every (provider id, kind, group) that could be planned, unique (case aside)."""
-        names, used = {}, set()
-        for provider in cfg.get("providers") or []:
-            movies, series = vodlib.selected(provider)
-            for kind, groups in (("movies", movies), ("series", series)):
-                for group in groups:
-                    name = group_folder(provider, group)
-                    for extra in ("", " (%s)" % ("TV Shows" if kind == "series" else "Movies"),
-                                  " (%s)" % provider["id"], " (%s %s)" % (provider["id"], kind)):
-                        candidate = vodlib.safe_name(name + extra)
-                        if candidate.lower() not in used:
-                            break
-                    used.add(candidate.lower())
-                    names[(provider["id"], kind, group)] = candidate
+    def _names(self):
+        """The folder name each (provider id, kind, group) was given, as recorded: a group keeps its folder (and so its
+        library) for good, whatever groups are made available or chosen later."""
+        names = {}
+        for name, entry in sorted(self.state["folders"].items()):
+            names.setdefault((entry.get("provider"), entry.get("kind"), entry.get("group")), name)
         return names
+
+    def _name(self, names, provider, kind, group):
+        """The folder of one chosen group: its recorded name, else a new one that no folder or library coax keeps has
+        (case aside), so a removed provider's folder is never taken over by another provider of the same name."""
+        key = (provider["id"], kind, group)
+        if key not in names:
+            used = {n.lower() for n in names.values()} | {n.lower() for n in self.state["folders"]} | \
+                {str(e.get("folder") or "").lower() for e in self.state["libraries"].values()}
+            extras = itertools.chain(("", " (%s)" % ("TV Shows" if kind == "series" else "Movies"),
+                                      " (%s)" % provider["id"], " (%s %s)" % (provider["id"], kind)),
+                                     (" (%s %s %d)" % (provider["id"], kind, n) for n in itertools.count(2)))
+            base = group_folder(provider, group)
+            names[key] = next(c for c in (vodlib.safe_name(base + extra) for extra in extras) if c.lower() not in used)
+        return names[key]
 
     def _publish(self, root, base, names, provider, vod, episodes, planned):
         """Write one provider's group folders as known now."""
@@ -506,9 +524,11 @@ class Jellyfin:
         self.running = "writing files for %s (%s)" % (self.LABEL, provider.get("name") or pid)
         written = deleted = 0
         for (kind, group), b in plan(provider, vod, episodes, base, self.DEST).items():
-            name = names.get((pid, kind, group))
-            folder = os.path.join(root, name or "")
-            if not name or not b["files"] or not _inside(root, folder) or \
+            if not b["files"]:
+                continue
+            name = self._name(names, provider, kind, group)
+            folder = os.path.join(root, name)
+            if not _inside(root, folder) or \
                     os.path.normpath(folder) == os.path.normpath(root):
                 continue
             # Recorded before writing: a crash halfway still leaves a folder coax knows is its own.
@@ -545,13 +565,13 @@ class Jellyfin:
         libraries = self._libraries(settings)
         mine = self.state["libraries"]   # library name -> {"folder", "path", "kind", "provider", "group"}
         # Libraries coax made whose folder is no longer planned: removed, only while every path is under
-        # jellyfin_folder (a library the user pointed elsewhere since is theirs now).
+        # jellyfin_folder, or at the path coax gave it (a library the user pointed elsewhere since is theirs now).
         for name, entry in list(mine.items()):
             if entry.get("folder") in planned or entry.get("folder") in keep:
                 continue
             there = libraries.get(name)
             if there is not None:
-                if there["paths"] and all(_inside(jroot, p) for p in there["paths"]):
+                if there["paths"] and all(_inside(jroot, p) or p == entry.get("path") for p in there["paths"]):
                     self._remove_library(settings, name)
                     libraries.pop(name)
                     self.state["refresh_due"] = True
@@ -568,6 +588,19 @@ class Jellyfin:
             there = [lib for lib in ours if lib in libraries]
             if there:
                 lib = there[0]   # made before and still there
+                old, paths = mine[lib].get("path") or path, libraries[lib]["paths"]
+                if old != path and paths and set(paths) <= {old, path}:
+                    # The folder as Jellyfin sees it changed in Settings: the library follows it (its watch history
+                    # stays), the new path added before the old one goes.
+                    if path not in paths:
+                        self._add_library_path(settings, lib, path)
+                    if old in paths:
+                        self._remove_library_path(settings, lib, old)
+                    libraries[lib]["paths"] = [path]
+                    mine[lib]["path"] = path
+                    self.state["refresh_due"] = True
+                    self.log.info(self.LABEL + ": library %s moved to %s", lib, path)
+                    self._save()
                 if lib != wanted and wanted not in libraries and libraries[lib]["paths"] == [path]:
                     # Its name changed (a second provider now sends groups to Jellyfin, or one left).
                     self._rename_library(settings, lib, wanted)

@@ -21,8 +21,13 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
 - a tune or recording that finds every line busy stops the play to take its line (Hub.open).
 
 A play is one viewer (client address) playing one title. Viewers that share an address (behind NAT, or a relay)
-each get their own play and line. A viewer who starts another title takes the line of their own idle play (one with
-no request open) when the provider has no free line, so backing out of one movie into another never waits.
+each get their own play and line for different titles; one title from one address is one play. A viewer who starts
+another title takes the line of their own idle play (no request open and none for a second) when the provider has no
+free line, so backing out of one movie into another barely waits, and a play in use is never taken. A play that only
+read a probe's worth (a media server's ffprobe of a .strm) gives its line to any viewer once it is idle.
+
+A provider that ignores the range and sends the whole file is cut to the range the player asked for (206), except at
+the end of a large file, where that would mean reading the whole file first: that answers 502.
 """
 
 import ipaddress
@@ -39,11 +44,14 @@ from app import USER_AGENT
 log = logging.getLogger("coax.vod")
 
 TAIL = 4 * 1024 * 1024       # end of the file kept in memory (the player's index reads)
+STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
 LINGER = 8.0                 # a play keeps its line this long after its last request ends
 BURST = 1.0                  # requests closer together than this are a burst of seeks...
 DEBOUNCE = 0.35              # ...and wait this long, so only the newest one connects
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
+PROBE = 32 * 1024 * 1024     # a play that sent no more than this is a probe (a media server's ffprobe of a .strm)...
+PROBE_IDLE = BURST           # ...and once idle this long, gives its line to any viewer of the provider
 OWN_READS = "127.0.0.1"   # coax's own reads of a title (the Plex server probes it through /vod/ on this address)
 VIEWER_HEADER = "X-Coax-Viewer"   # coax's own converter names the Plex app it reads for (from OWN_READS only)
 STOP_WAIT = 2.5              # a tune taking the line waits at most this long for the movie's connection to go
@@ -90,6 +98,18 @@ def viewer_of(handler):
     return address
 
 
+def _window(chunks, start, end):
+    """Bytes start..end of a file read from its first byte. Yields empty chunks while skipping, so the caller can
+    still stop for a newer seek."""
+    pos = 0
+    for chunk in chunks:
+        lo, hi = max(start - pos, 0), min(end + 1 - pos, len(chunk))
+        pos += len(chunk)
+        yield chunk[lo:hi] if lo < hi else b""
+        if pos > end:
+            return
+
+
 def _hard_close(resp):
     """Close a provider response at once, even while another thread is blocked reading it."""
     try:
@@ -123,6 +143,7 @@ class Play:
         self.upstream = None           # the one open provider response
         self.opening = False           # a provider connection is being opened
         self.stopped = False
+        self.released = False          # the line went back to the hub
         self.active = 0
         self.last_start = 0.0
         self.last_end = time.monotonic()
@@ -130,11 +151,22 @@ class Play:
         self.tail = None               # (offset, bytes) of the end of the file
         self.content_type = None
         self.source = None             # an M3U title's provider address
+        self.converting = False        # coax's Plex server converts it for the viewer (read with VIEWER_HEADER)
         self.sent = 0
         self.started = time.time()
 
+    def give_back(self):
+        """Under `cond`: the hold to hand back to the hub, once, when the play is stopped and its provider connection
+        is gone. Whichever thread sees that last releases it, so the line is never free while the panel still has a
+        connection of this play."""
+        if not self.stopped or self.upstream is not None or self.opening or self.hold is None or self.released:
+            return None
+        self.released = True
+        return self.hold
+
     def stop(self):
-        """End the play: close its provider connection, wait for it to be gone, then give the line back."""
+        """End the play: close its provider connection, wait for it to be gone, then give the line back. A
+        connection still opening after STOP_WAIT gives the line back itself once it has answered and been closed."""
         with self.cond:
             if self.stopped:
                 return
@@ -146,9 +178,10 @@ class Play:
             deadline = time.monotonic() + STOP_WAIT
             while (self.upstream is not None or self.opening) and time.monotonic() < deadline:
                 self.cond.wait(0.1)
+            hold = self.give_back()
         self.plays.forget(self)
-        if self.hold is not None:
-            self.plays.hub.vod_release(self.hold)
+        if hold is not None:
+            self.plays.hub.vod_release(hold)
         # coax's own format check of a title (OWN_READS) is reported by the Plex server, not as a play
         log.log(logging.DEBUG if self.client_ip == OWN_READS else logging.INFO,
                 "VOD: %s stopped %s (%.0f MB)", self.client_ip, self.name, self.sent / 1e6)
@@ -162,6 +195,7 @@ class Plays:
         self.http = session or requests   # no shared pool: an idle kept-alive connection counts at the panel
         self._lock = threading.Lock()
         self._plays = {}               # (client ip, provider id, item) -> Play
+        self._refused = {}             # (client ip, provider id, kind, item id) -> until (monotonic): stopped by hand
         self._janitor = None
 
     # -- bookkeeping ------------------------------------------------------------------------------------------------
@@ -175,7 +209,8 @@ class Plays:
             out.append({"provider_id": p.provider_id, "provider_name": getattr(hold, "provider_name", "") or "",
                         "line_id": getattr(hold, "line_id", None), "line_name": getattr(hold, "line_name", "") or "",
                         "client_ip": p.client_ip, "name": p.name, "item_id": p.item[1], "kind": "episode" if p.item[0] == "episode" else "movie",
-                        "started": p.started, "sent": p.sent, "streaming": p.active > 0})
+                        "started": p.started, "sent": p.sent, "streaming": p.active > 0,
+                        "converting": p.converting})
         out.sort(key=lambda x: x["started"])
         return out
 
@@ -205,6 +240,29 @@ class Plays:
         for play in mine:
             play.stop()
         return len(mine)
+
+    def stop_title(self, client_ip, provider_id, kind, item_id, hold=STOP_HOLD):
+        """End a viewer's play of one title now (the Status page's Stop button). For `hold` seconds that viewer's
+        requests for it are refused, so a player that reconnects on its own does not take the line straight back.
+        Returns how many plays were stopped."""
+        kind = "episode" if kind in ("e", "episode") else "movie"
+        with self._lock:
+            self._refused[(client_ip, provider_id, kind, str(item_id))] = time.monotonic() + hold
+            mine = [p for (ip, pid, item), p in self._plays.items()
+                    if ip == client_ip and pid == provider_id and item[0] == kind and item[1] == str(item_id)
+                    and not p.stopped]
+        for play in mine:
+            play.stop()
+        return len(mine)
+
+    def _was_stopped(self, client_ip, provider_id, item):
+        key = (client_ip, provider_id, item[0], item[1])
+        with self._lock:
+            until = self._refused.get(key)
+            if until is not None and time.monotonic() >= until:
+                del self._refused[key]
+                until = None
+        return until is not None
 
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
@@ -238,20 +296,32 @@ class Plays:
             # No free line: this viewer's own play of another title gives its line up once it is idle (nothing
             # open). The player closes the old title's connection as it starts the new one, so wait a moment for it.
             # coax's own reads (the Plex server's probe of a title, from this machine) always give way to a viewer.
+            # A media server's probe from its own address (Jellyfin, Emby) gives way to the client's play that follows.
             deadline = time.monotonic() + TAKEOVER_WAIT
             while hold is None:
                 with self._lock:
+                    same = self._plays.get(key)
+                    if same is not None and not same.stopped:   # another request of this title got the line
+                        return same
                     mine = [p for (ip, pid, _i), p in self._plays.items()
-                            if (ip == client_ip or (ip == OWN_READS and client_ip != OWN_READS))
+                            if (ip == client_ip or (ip == OWN_READS and client_ip != OWN_READS) or p.sent <= PROBE)
                             and pid == provider["id"] and not p.stopped]
-                # a viewer's own plays give way only once idle; coax's probe gives way to another viewer at once
-                idle = [p for p in mine if p.active == 0 or (p.client_ip == OWN_READS and client_ip != OWN_READS)]
+                # A viewer's own plays give way only once idle: nothing open and no request for BURST. A new play
+                # whose first request has not started yet, or a player between two reads, is not idle; neither is
+                # someone else at the same address in the middle of another title. coax's probe gives way at once;
+                # another address's probe (a media server's ffprobe) once it has been idle PROBE_IDLE.
+                now = time.monotonic()
+                idle = [p for p in mine
+                        if (p.active == 0 and now - p.last_end >= (BURST if p.client_ip == client_ip else PROBE_IDLE))
+                        or (p.client_ip == OWN_READS and client_ip != OWN_READS)]
                 for old in idle:
                     log.info("VOD: %s moved on from %s to %s", client_ip, old.name, name)
                     old.stop()
                     hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop)
                     if hold is not None:
                         break
+                if hold is None and not idle:   # a line given back meanwhile (the old title's linger ran out)
+                    hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop)
                 if hold is not None or not mine or time.monotonic() > deadline:
                     break
                 time.sleep(0.1)
@@ -341,7 +411,14 @@ class Plays:
         resp = self._open(play, my, url, "bytes=%d-%d" % (start, play.size - 1))
         try:
             match = self._note(play, resp)
-            if match and int(match.group(1)) == start and int(match.group(2)) - start < 2 * TAIL:
+            if resp.status_code == 200 and not match and start > 0:
+                # the provider ignores ranges: reaching the index would mean reading the whole file first
+                raise UpstreamError(502)
+            if resp.status_code == 200 and not match and start == 0:   # a small file, sent whole: keep it all
+                body = resp.content
+                if len(body) == play.size:
+                    play.tail = (0, body)
+            elif match and int(match.group(1)) == start and int(match.group(2)) - start < 2 * TAIL:
                 body = resp.content
                 if len(body) == int(match.group(2)) - start + 1:
                     play.tail = (start, body)
@@ -357,9 +434,14 @@ class Plays:
         if provider.get("enabled", True) is False:
             return handler.send_error(503, "provider is switched off")
         item = ("episode" if kind == "e" else "movie", str(item_id), (ext or "mp4").lower())
-        play = self._play_for(viewer_of(handler), provider, item)
+        viewer = viewer_of(handler)
+        if self._was_stopped(viewer, provider_id, item):
+            return handler.send_error(410, "stopped from coax's Status page")
+        play = self._play_for(viewer, provider, item)
         if play is None:
             return handler.send_error(503, "no free provider line")
+        if viewer != handler.client_address[0]:
+            play.converting = True   # coax's converter reads it for this viewer: the viewer gets it converted
         head = handler.command == "HEAD"
         wanted = parse_range(handler.headers.get("Range"))
         with play.cond:
@@ -418,13 +500,17 @@ class Plays:
                 _hard_close(play.upstream)   # the player has moved on from it
         if burst:
             time.sleep(DEBOUNCE)
+            if play.stopped:
+                return handler.send_error(503, "play stopped")
             if play.gen != my:
                 return   # a newer seek came in; this one is already abandoned
         with play.cond:
             deadline = time.monotonic() + CLOSE_WAIT
             while (play.upstream is not None or play.opening) and play.gen == my and time.monotonic() < deadline:
                 play.cond.wait(0.2)
-            if play.gen != my or play.stopped:
+            if play.stopped:
+                return handler.send_error(503, "play stopped")
+            if play.gen != my:
                 return
             if play.upstream is not None or play.opening:
                 return handler.send_error(503, "provider connection still closing")
@@ -457,36 +543,62 @@ class Plays:
                     elif resp is not None:
                         _hard_close(resp)
                         resp = None
+                hold = play.give_back()
                 play.cond.notify_all()
+            if hold is not None:
+                self.hub.vod_release(hold)
         if head and resp is None:
             return self._send_head(handler, 200, play, play.size)   # without a length when the provider gave none
         if span is not None:
             return self._serve(handler, provider, play, item, head, wanted)   # now from memory
         if resp is None:
+            if play.stopped:
+                return handler.send_error(503, "play stopped")
             return
         try:
-            self._note(play, resp)
-            handler.send_response(resp.status_code)
-            handler.send_header("Content-Type", resp.headers.get("Content-Type") or play.content_type
+            match = self._note(play, resp)
+            status, headers, window = resp.status_code, requests.structures.CaseInsensitiveDict(resp.headers), None
+            if status == 200 and wanted is not None and not match and play.size is not None:
+                # the provider ignored the range and sent the whole file: skip to what the player asked for
+                start, end = wanted
+                if start is None:
+                    start, end = max(play.size - end, 0), play.size - 1
+                end = play.size - 1 if end is None else min(end, play.size - 1)
+                if start > end:
+                    handler.send_response(416)
+                    handler.send_header("Content-Range", "bytes */%d" % play.size)
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                status, window = 206, (start, end)
+                headers["Content-Length"] = str(end - start + 1)
+                headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, play.size)
+            handler.send_response(status)
+            handler.send_header("Content-Type", headers.get("Content-Type") or play.content_type
                                 or CONTENT_TYPES.get(item[2], "application/octet-stream"))
             for key in ("Content-Length", "Content-Range", "Last-Modified"):
-                if resp.headers.get(key):
-                    handler.send_header(key, resp.headers[key])
+                if headers.get(key):
+                    handler.send_header(key, headers[key])
             handler.send_header("Accept-Ranges", "bytes")
             handler.send_header("Cache-Control", "no-store")
             handler.end_headers()
             if head:
                 return
-            for chunk in resp.iter_content(CHUNK):
+            chunks = resp.iter_content(CHUNK)
+            for chunk in (_window(chunks, *window) if window else chunks):
                 if play.gen != my or play.stopped:
                     break
-                handler.wfile.write(chunk)
-                play.sent += len(chunk)
+                if chunk:
+                    handler.wfile.write(chunk)
+                    play.sent += len(chunk)
         except Exception:  # noqa: BLE001 - the player went away, or this connection was closed for a newer one
             pass             # (urllib3 raises odd errors when another thread closes the response mid-read)
         finally:
+            _hard_close(resp)
             with play.cond:
                 if play.upstream is resp:
                     play.upstream = None
+                hold = play.give_back()
                 play.cond.notify_all()
-            _hard_close(resp)
+            if hold is not None:
+                self.hub.vod_release(hold)

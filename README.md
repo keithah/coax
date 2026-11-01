@@ -186,7 +186,7 @@ services:
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone
       - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
-      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax reach it before it is claimed (Connect to Plex), from your LAN and Docker's networks. Leave as is
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax claim it (Connect to Plex). coax switches it off once connected, because Plex lets anyone on these networks in without signing in. Leave as is
       - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
@@ -494,7 +494,7 @@ services:
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone
       - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
-      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax reach it before it is claimed (Connect to Plex), from your LAN and Docker's networks. Leave as is
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax claim it (Connect to Plex). coax switches it off once connected, because Plex lets anyone on these networks in without signing in. Leave as is
       - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
@@ -1075,7 +1075,8 @@ The *Settings* page. Everything is saved in `data/config.json`.
 | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell and each channel's stream history. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress. See [On demand in Plex](#on-demand-in-plex). |
-| Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default), and *Sync now*. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
+| Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
+| Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
@@ -1672,7 +1673,9 @@ Vision video*; while that is off, such a title is not converted and the app says
 
 The status line on the Plex card shows whether coax's Plex server is running and on which port, whether the
 certificate was found, whether it is connected to your Plex account, how many libraries it serves and how far
-the details from Plex have come (*Plex details: 12,400 of 92,000*).
+the details from Plex have come (*Plex details looked up: 12,400 of 92,000 titles*). coax looks up Plex's own
+posters, summaries and cast for every title in the background, a few at a time; whatever a Plex app opens is
+looked up first, so what you browse already has them.
 
 **Watching in a web browser?** Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server
 on your network. In the site settings of app.plex.tv, allow **Local network access**, then reload. The Plex apps (Apple TV, Roku, phones, smart TVs) need nothing.

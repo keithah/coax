@@ -44,7 +44,7 @@ BROWSER_PLAY = {"containers": {"mp4", "m4v", "mov", "webm"}, "video": {"h264", "
                 "audio": {"aac", "mp3", "opus", "vorbis", "flac"}}
 HDR_TRC = ("smpte2084", "arib-std-b67")
 QUALITY_BITRATES = (64, 96, 208, 320, 720, 1500, 2000, 3000, 4000, 8000, 10000, 12000, 20000)
-_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
+_SAFE = re.compile(r"[^A-Za-z0-9_-]")   # no dots: a session id is a folder name under root, never ".."
 
 
 # ---------------------------------------------------------------- what the app can take
@@ -254,9 +254,9 @@ def video_args(the_plan, way, tonemap):
     return [], ["-vf", chain, "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high"] + rc
 
 
-def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tonemap):
-    """The ffmpeg command for one try. HLS writes index.m3u8 and NNNNN.ts; DASH writes manifest.mpd,
-    init-<n>.m4s and chunk-<n>-NNNNN.m4s."""
+def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tonemap, start_number=0):
+    """The ffmpeg command for one try. HLS writes index.m3u8 and NNNNN.ts (from start_number); DASH writes
+    manifest.mpd, init-<n>.m4s and chunk-<n>-NNNNN.m4s."""
     pre, vout = video_args(the_plan, way, tonemap)
     cmd = [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
     if the_plan["audio"] == "aac":
@@ -291,7 +291,7 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
                 os.path.join(outdir, "manifest.mpd")]
     else:
         cmd += ["-f", "hls", "-hls_time", str(SEGMENT), "-hls_list_size", "0", "-hls_playlist_type", "event",
-                "-hls_flags", "temp_file+independent_segments", "-start_number", "0",
+                "-hls_flags", "temp_file+independent_segments", "-start_number", str(start_number),
                 "-hls_segment_filename", os.path.join(outdir, "%05d.ts"), os.path.join(outdir, "index.m3u8")]
     return cmd
 
@@ -310,8 +310,41 @@ def describe(the_plan, way):
 
 # ---------------------------------------------------------------- sessions
 
+def hls_entries(text):
+    """[(seconds, name)] of the segments an HLS playlist lists."""
+    out, seconds = [], None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            seconds = float(_num_of(line[8:].split(",")[0]))
+        elif line and not line.startswith("#") and seconds is not None:
+            out.append((seconds, line))
+            seconds = None
+    return out
+
+
+def _num_of(text):
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _number(name):
+    match = re.match(r"^(\d+)\.ts$", name)
+    return int(match.group(1)) if match else -1
+
+
+def _read(path):
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
 class Session:
-    def __init__(self, sid, outdir, protocol, title, client, viewer, kind, plan_, duration):
+    def __init__(self, sid, outdir, protocol, title, client, viewer, kind, plan_, duration, client_id=None):
         self.id = sid
         self.root = outdir         # the session's folder; each run (a start, a jump) writes in its own subfolder
         self.run = 0
@@ -321,7 +354,8 @@ class Session:
         self.title = title
         self.client = client
         self.viewer = viewer
-        self.kind = kind           # "movie" or "episode", for the grant check of a segment request
+        self.client_id = client_id or viewer   # the Plex app (its client identifier), else its address
+        self.kind = kind          # "movie" or "episode", for the grant check of a segment request
         self.plan = plan_
         self.duration = duration   # ms, or None
         self.offset = 0.0
@@ -335,7 +369,17 @@ class Session:
         self.ended = False
         self.args = None           # how it was started (Transcoder.start's arguments), for a revive
         self.paused = False        # the player paused: no ffmpeg, no line; the pieces made are still served
+        # HLS: a run stopped before the end of the title (a pause, an error) leaves its listed segments here; the
+        # next run goes on from hls_time with segment number hls_next, in the same folder and the same playlist.
+        self.made = []             # [(seconds, name)] of the earlier runs
+        self.hls_time = 0.0
+        self.hls_next = 0
         self.cond = threading.Condition()
+
+    def mine(self, viewer, client):
+        """This session belongs to the Plex app `client` at address `viewer`. An app that sent no identifier (client
+        is its address) matches every session there, and so does a session started without one."""
+        return self.viewer == viewer and (client in (None, viewer) or self.client_id in (client, viewer))
 
     def touch(self):
         self.last = time.monotonic()
@@ -344,6 +388,13 @@ class Session:
         """The current run's ffmpeg has ended. Between runs (a jump: the old one killed, the new one about to
         start) there is no ffmpeg, and that is not the end."""
         return self.ended or (self.proc is not None and self.proc.poll() is not None)
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _kill(proc, wait=5.0):
@@ -375,7 +426,8 @@ class Transcoder:
         self.clock = clock
         self._lock = threading.Lock()
         self._sessions = {}
-        self._idle_ended = collections.OrderedDict()   # sid -> how it was started, for revive()
+        self._idle_ended = collections.OrderedDict()   # sid -> (how it was started, where HLS was), for revive()
+        self._starting = {}                            # sid -> [lock, users]: one start per session at a time
         self._janitor = None
         self._stopping = threading.Event()
         # What a crash or a restart left behind: no conversion survives coax, so its files go.
@@ -412,49 +464,99 @@ class Transcoder:
             log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
             if self.stop(session.id, quiet=True) and session.args:
                 with self._lock:   # the player may only have had a full buffer: revive() brings it back
-                    self._idle_ended[session.id] = session.args
+                    self._idle_ended[session.id] = (session.args, (session.hls_time, session.hls_next,
+                                                                   list(session.made)))
                     while len(self._idle_ended) > 20:
                         self._idle_ended.popitem(last=False)
 
-    def pause_viewer(self, viewer):
-        """The app at this address paused: its DASH conversions stop, so they hold no provider line. The pieces
-        already made stay and are served; the first piece it asks for that is not made starts the conversion
-        again there. Returns how many paused."""
+    def pause_viewer(self, viewer, client=None):
+        """The app paused: its conversions stop, so they hold no provider line. The pieces already made stay and
+        are served; DASH starts again at the first piece asked for that is not made, HLS when the app plays on
+        (resume_viewer) or asks for a segment that is not made. Returns how many paused."""
         with self._lock:
-            mine = [s for s in self._sessions.values() if s.viewer == viewer and not s.ended
-                    and s.protocol == "dash" and not s.paused]
+            mine = [s for s in self._sessions.values() if s.mine(viewer, client) and not s.ended and not s.paused]
+        paused = 0
         for s in mine:
             with s.moving:
                 with s.cond:
-                    proc, s.proc = s.proc, None
+                    proc = s.proc
+                    if s.paused or proc is None or proc.poll() is not None:
+                        continue   # nothing running, so no line held
+                    s.proc = None
                     s.paused = True
                     s.cond.notify_all()
                 _kill(proc)
+                if s.protocol == "dash":
+                    # ffmpeg ends on SIGTERM by saving the piece it was writing, short: it goes, so playing on
+                    # makes it again whole instead of skipping the rest of it
+                    for rep in ("0", "1"):
+                        made = self._made(s, rep)
+                        if made:
+                            _remove(os.path.join(s.dir, "chunk-%s-%05d.m4s" % (rep, made)))
+                else:
+                    self._hls_keep(s)
+            paused += 1
             log.info("Plex: %s paused %s; its line is free until it plays on", s.client, s.title)
-        return len(mine)
+        return paused
 
-    def touch_viewer(self, viewer):
-        """The app at this address says it is still playing (its timeline): its conversions are not idle, even
-        while its buffer is full and it asks for nothing."""
+    def resume_viewer(self, viewer, client=None):
+        """The app plays on (its timeline): its paused HLS conversions start again after the last segment made.
+        (An HLS player only asks for the segments its playlist lists, so it cannot ask for the next one itself.)"""
+        with self._lock:
+            mine = [s for s in self._sessions.values() if s.mine(viewer, client) and not s.ended and s.paused
+                    and s.protocol != "dash"]
+        for s in mine:
+            with s.moving:
+                if s.paused:
+                    self._hls_restart(s)
+
+    def touch_viewer(self, viewer, client=None):
+        """The app says it is still playing (its timeline): its conversions are not idle, even while its buffer is
+        full and it asks for nothing."""
         with self._lock:
             for s in self._sessions.values():
-                if s.viewer == viewer and not s.ended:
+                if s.mine(viewer, client) and not s.ended:
                     s.touch()
 
-    def revive(self, sid, viewer):
-        """A request for a conversion ended for being idle, from the app that had it: start it again (a DASH
-        request for a later piece then moves it there). None if there is nothing to revive."""
+    def revive(self, sid, viewer, number=None, allowed=None):
+        """A request for a conversion ended for being idle, from the app that had it: start it again where it was
+        (DASH: at piece `number`, HLS: after the last segment made). allowed(args) may refuse it (Settings, the
+        token's grant). None if there is nothing to revive."""
         with self._lock:
-            args = self._idle_ended.get(sid)
-            if args is None or args["viewer"] != viewer or sid in self._sessions:
-                return self.get(sid) if args is not None else None
+            entry = self._idle_ended.get(sid)
+            if entry is None or entry[0]["viewer"] != viewer or sid in self._sessions:
+                return self.get(sid) if entry is not None else None
+            args, resume = entry
+            if allowed is not None and not allowed(args):
+                return None
             del self._idle_ended[sid]
         log.info("Plex: %s is back on %s", args["client"], args["title"])
-        return self.start(sid, **args)
+        if args["protocol"] == "dash":
+            if number:
+                args = dict(args, offset=(number - 1) * SEGMENT)
+            resume = None
+        return self.start(sid, resume=resume, **args)
 
-    def start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration=None):
-        """Start (or restart, for a seek) a session's ffmpeg. The old one is gone before the new one opens."""
-        sid = safe = session_id(sid) or "session"
+    def start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration=None,
+              client_id=None, resume=None):
+        """Start (or restart, for a seek) a session's ffmpeg. The old one is gone before the new one opens. One start
+        per session id at a time: a second one waits, then finds this one's session."""
+        sid = session_id(sid) or "session"
+        with self._lock:
+            gate = self._starting.setdefault(sid, [threading.Lock(), 0])
+            gate[1] += 1
+        try:
+            with gate[0]:
+                return self._start(sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration,
+                                   client_id, resume)
+        finally:
+            with self._lock:
+                gate[1] -= 1
+                if not gate[1]:
+                    self._starting.pop(sid, None)
+
+    def _start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration, client_id, resume):
+        safe = sid
         old = None
         with self._lock:
             self._ensure_janitor()
@@ -468,7 +570,7 @@ class Transcoder:
             old = self._sessions.pop(sid, None)
             # The same app starting this title again under a new session (a quality change, a retry) ends its other
             # conversions first: they hold the provider line the new one needs.
-            stale = [s for k, s in self._sessions.items() if s.viewer == viewer and s.title == title]
+            stale = [s for k, s in self._sessions.items() if s.mine(viewer, client_id) and s.title == title]
             for s in stale:
                 self._sessions.pop(s.id, None)
         for s in stale:
@@ -476,15 +578,20 @@ class Transcoder:
         if old is not None:
             self._end(old)
         outdir = os.path.join(self.root, safe)
+        if os.path.dirname(os.path.realpath(outdir)) != os.path.realpath(self.root):
+            raise ValueError("bad session id")
         shutil.rmtree(outdir, ignore_errors=True)
         os.makedirs(outdir, exist_ok=True)
-        session = Session(sid, outdir, protocol, title, client, viewer, kind, the_plan, duration)
+        session = Session(sid, outdir, protocol, title, client, viewer, kind, the_plan, duration, client_id)
         os.makedirs(session.dir, exist_ok=True)
         session.offset = float(offset or 0)
         session.base = int(session.offset // SEGMENT) + 1
+        session.hls_time = session.offset
+        if resume:   # an HLS revive: on after the segments the player already has
+            session.hls_time, session.hls_next, session.made = resume
         session.url = url
         session.args = dict(url=url, viewer=viewer, the_plan=the_plan, protocol=protocol, offset=offset,
-                            title=title, client=client, kind=kind, duration=duration)
+                            title=title, client=client, kind=kind, duration=duration, client_id=client_id)
         with self._lock:
             self._idle_ended.pop(sid, None)
             self._sessions[sid] = session
@@ -492,6 +599,8 @@ class Transcoder:
         session.ways = ways
         if protocol == "dash":
             offset = (session.base - 1) * SEGMENT   # runs start on a segment boundary
+        else:
+            offset = session.hls_time
         self._launch(session, url, offset, ways)
         if old is None:
             log.info("Plex: converting %s for %s (%s)", title, client, describe(the_plan, session.way))
@@ -500,7 +609,7 @@ class Transcoder:
     def _launch(self, session, url, offset, ways):
         way, tonemap = ways[0]
         cmd = build_command(self.ffmpeg, url, session.viewer, session.dir, session.plan, session.protocol, offset,
-                            way, tonemap)
+                            way, tonemap, session.hls_next)
         with session.cond:
             if session.ended:
                 return
@@ -519,24 +628,62 @@ class Transcoder:
             err = b""
         with session.cond:
             session.cond.notify_all()
-        if session.ended or session.proc is not proc:
+        if proc.returncode in (0, None):
             return
-        if proc.returncode not in (0, None):
-            lines = (err or b"").decode("utf-8", "replace").strip().splitlines()
-            reason = lines[-1] if lines else "exit %s" % proc.returncode
+        lines = (err or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = lines[-1] if lines else "exit %s" % proc.returncode
+        with session.moving:   # a jump, a pause or a restart replaces the run first: then this one is done with
+            if session.ended or session.paused or session.proc is not proc:
+                return
             if len(ways) > 1 and time.monotonic() - started < FALLBACK_WINDOW and not self._wrote(session):
                 log.warning("Plex: converting %s did not start (%s); trying %s", session.title, reason,
                             describe(session.plan, ways[1][0]) + ("" if ways[1][1] else " without tone mapping"
                                                                   if session.plan["tonemap"] else ""))
                 return self._launch(session, url, offset, ways[1:])
-            log.warning("Plex: converting %s failed: %s", session.title, reason)
+        log.warning("Plex: converting %s failed: %s", session.title, reason)
 
     @staticmethod
     def _wrote(session):
+        """The current run has written a segment (HLS runs share a folder: only from its own first number)."""
         try:
-            return any(name.endswith((".ts", ".m4s")) for name in os.listdir(session.dir))
+            return any(name.endswith(".m4s") or name.endswith(".ts") and _number(name) >= session.hls_next
+                       for name in os.listdir(session.dir))
         except OSError:
             return False
+
+    @staticmethod
+    def _failed(session):
+        """The current run ended with an error after it wrote something (the provider dropped mid-title)."""
+        proc = session.proc
+        return (not session.paused and proc is not None and proc.poll() not in (None, 0)
+                and Transcoder._wrote(session))
+
+    def _hls_keep(self, session):
+        """The segments the stopped HLS run listed join session.made, and the next run goes on after them. Its
+        playlist goes: ffmpeg ended it, and a player must not read the end of the title there."""
+        path = os.path.join(session.dir, "index.m3u8")
+        first = bool(session.made)   # (seconds, name, a new run starts there: a discontinuity)
+        for seconds, name in hls_entries(_read(path)):
+            if _number(name) >= session.hls_next and os.path.isfile(os.path.join(session.dir, name)):
+                session.made.append((seconds, name, first))
+                first = False
+                session.hls_time += seconds
+                session.hls_next = _number(name) + 1
+        _remove(path)
+
+    def _hls_restart(self, session):
+        """Start the HLS conversion again after its last segment made (the caller holds session.moving)."""
+        with session.cond:
+            if session.ended:
+                return
+            proc, session.proc = session.proc, None
+        _kill(proc)
+        if proc is not None:
+            self._hls_keep(session)
+        session.paused = False
+        log.info("Plex: %s plays %s on from %d:%02d", session.client, session.title, session.hls_time // 60,
+                 session.hls_time % 60)
+        self._launch(session, session.url, session.hls_time, session.ways)
 
     def _end(self, session):
         with session.cond:
@@ -544,6 +691,8 @@ class Transcoder:
             proc = session.proc
             session.cond.notify_all()
         _kill(proc)
+        if session.protocol != "dash" and proc is not None:
+            self._hls_keep(session)   # where a revive goes on
         shutil.rmtree(session.root, ignore_errors=True)
 
     def stop(self, sid, quiet=False):
@@ -556,18 +705,33 @@ class Transcoder:
             log.info("Plex: %s stopped watching %s", session.client, session.title)
         return True
 
-    def stop_viewer(self, viewer):
-        """The app at this address stopped playing (its timeline said so): its conversions end now, freeing the
-        provider line. Returns how many."""
+    def stop_viewer(self, viewer, client=None):
+        """The app stopped playing (its timeline said so): its conversions end now, freeing the provider line.
+        Returns how many."""
         with self._lock:
-            gone = [s for s in self._sessions.values() if s.viewer == viewer]
+            gone = [s for s in self._sessions.values() if s.mine(viewer, client)]
             for s in gone:
                 self._sessions.pop(s.id, None)
-            for sid in [k for k, a in self._idle_ended.items() if a["viewer"] == viewer]:
+            for sid in [k for k, (a, _r) in self._idle_ended.items()
+                        if a["viewer"] == viewer and (client in (None, viewer)
+                                                      or (a.get("client_id") or viewer) in (client, viewer))]:
                 del self._idle_ended[sid]
         for s in gone:
             self._end(s)
             log.info("Plex: %s stopped watching %s", s.client, s.title)
+        return len(gone)
+
+    def stop_reading(self, fragment):
+        """End every conversion whose input address contains `fragment` (a title's /vod/ path): a play stopped by
+        hand must not be reopened by its ffmpeg. Returns how many."""
+        with self._lock:
+            gone = [s for s in self._sessions.values() if fragment in (s.url or "")]
+            for s in gone:
+                self._sessions.pop(s.id, None)
+                self._idle_ended.pop(s.id, None)
+        for s in gone:
+            self._end(s)
+            log.info("Plex: %s's conversion of %s stopped from the Status page", s.client, s.title)
         return len(gone)
 
     def stop_all(self):
@@ -603,6 +767,9 @@ class Transcoder:
                     self._move(session, number)
             elif local < 1 or local > self._made(session, rep) + self.AHEAD:
                 self._move(session, number)
+            elif self._failed(session) and not os.path.isfile(
+                    os.path.join(session.dir, "chunk-%s-%05d.m4s" % (rep, local))):
+                self._move(session, number)   # the run died mid-title: a new one makes the rest
             local = number - session.base + 1
             folder = session.dir
         name = "chunk-%s-%05d.m4s" % (rep, local)
@@ -626,6 +793,29 @@ class Transcoder:
         log.info("Plex: %s jumped to %d:%02d in %s", session.client, (number - 1) * SEGMENT // 60,
                  (number - 1) * SEGMENT % 60, session.title)
         self._launch(session, session.url, (number - 1) * SEGMENT, session.ways)
+
+    # -- HLS
+    def hls_index(self, session):
+        """The session's playlist (bytes): the earlier runs' segments, then the current run's. A run that died
+        mid-title is started again after its last segment first. None if it never comes."""
+        with session.moving:
+            if self._failed(session):
+                self._hls_restart(session)
+            folder = session.dir
+        if session.made and (session.paused or not os.path.isfile(os.path.join(folder, "index.m3u8"))):
+            return hls_playlist(session, "")   # paused or just started again: what is made so far
+        path = self.wait_for(session, "index.m3u8", lambda p: "#EXTINF" in _read(p), folder=folder)
+        if path is None:
+            return hls_playlist(session, "") if session.made else None
+        return hls_playlist(session, _read(path))
+
+    def hls_segment(self, session, name):
+        """The file of an HLS segment. Asked while paused (or after the run died) and not made: the conversion
+        starts again after the last segment made. None if it never comes."""
+        with session.moving:
+            if not os.path.isfile(os.path.join(session.dir, name)) and (session.paused or self._failed(session)):
+                self._hls_restart(session)
+        return self.wait_for(session, name, self.segment_ready(session, name))
 
     # -- files
     def wait_for(self, session, name, ready, timeout=READY_WAIT, folder=None):
@@ -657,6 +847,8 @@ class Transcoder:
             if session.done() or session.paused:   # paused: no ffmpeg is writing; a file there is whole
                 return True
             if session.protocol != "dash":
+                if any(name == made[1] for made in session.made):
+                    return True
                 try:
                     with open(os.path.join(folder or session.dir, "index.m3u8")) as handle:
                         return name in handle.read().split()
@@ -681,6 +873,27 @@ def master_playlist(session):
         codecs += ",mp4a.40.2" if the_plan["audio"] == "aac" or the_plan["source_audio"] == "aac" else ",ac-3"
     return ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"%s\"\nsession/%s/base/index.m3u8\n"
             % (bandwidth, codecs, session.id)).encode("utf-8")
+
+
+def hls_playlist(session, text):
+    """The playlist the app reads (bytes): ffmpeg's own while one run made it all, else every run's segments in one
+    list, a discontinuity where a run starts again (its timestamps start over)."""
+    if not session.made:
+        return text.encode("utf-8")
+    current = [(s, n, i == 0) for i, (s, n) in enumerate(e for e in hls_entries(text)
+                                                         if _number(e[1]) >= session.hls_next)]
+    entries = session.made + current
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3",
+             "#EXT-X-TARGETDURATION:%d" % max(int(-(-max(e[0] for e in entries) // 1)), SEGMENT),
+             "#EXT-X-MEDIA-SEQUENCE:%d" % max(_number(entries[0][1]), 0), "#EXT-X-PLAYLIST-TYPE:EVENT",
+             "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for seconds, name, new_run in entries:
+        if new_run:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines += ["#EXTINF:%.6f," % seconds, name]
+    if current and "#EXT-X-ENDLIST" in text:
+        lines.append("#EXT-X-ENDLIST")
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def static_manifest(session):

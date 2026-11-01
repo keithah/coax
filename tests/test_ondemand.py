@@ -1019,7 +1019,8 @@ class OnDemandApiTests(ApiTestCase):
                 Sync.requests += 1
         self.app.jellyfin = Sync()
         self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": ["Action"], "series": []}))
-        p = self.store.get()["providers"][0]
+        self.store.update(lambda c: c["jellyfin"].update(enabled=True, url="http://jellyfin.test:8096", api_key="k"))
+        p =self.store.get()["providers"][0]
         self.assertEqual((vodlib.jellyfin_all(p), vodlib.jellyfin_picks(p)), ((set(), set()), (set(), set())))
         rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
         status, put, _ = self.request("PUT", "/api/ondemand/draft", {
@@ -1061,14 +1062,41 @@ class OnDemandApiTests(ApiTestCase):
                          (True, 2, 0, False))
         comedy = frame["providers"][0]["groups"]["movies"][2]
         self.assertEqual((comedy["jellyfin_picked"], comedy["in_jellyfin"]), (1, 1))
-        self.assertEqual(frame["jellyfin"], {"enabled": False})
-        keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=series&keys=1&dest=jellyfin")[1]
+        self.assertEqual(frame["jellyfin"], {"enabled": True})
+        keys =self.request("GET", "/api/ondemand/titles?view=catalog&kind=series&keys=1&dest=jellyfin")[1]
         self.assertEqual(keys["keys"], [])   # Jellyfin's Add all titles are not selectable for Jellyfin
         keys = self.request("GET", "/api/ondemand/titles?view=catalog&kind=series&keys=1&dest=channels,jellyfin")[1]
         self.assertEqual(sorted(k["key"] for k in keys["keys"]), ["s:s1", "s:s2"])
         self.assertEqual(keys["keys"][0]["jellyfin_via"], "all")
         bad = self.request("PUT", "/api/ondemand/draft", {"rev": 99, "pending": {}, "jellyfin": {"p1": {"m:4": "x"}}})
         self.assertEqual(bad[0], 400)
+
+    def test_jellyfin_switched_off_chooses_nothing_and_its_changes_wait(self):
+        self.store.update(lambda c: c["providers"][0]["vod"].update(all={"movies": [], "series": []},
+                                                                    jellyfin_all={"movies": ["Action"], "series": []}))
+        self.assertFalse(self.store.get()["jellyfin"]["enabled"])
+        body = self.request("GET", "/api/ondemand/titles?view=content")[1]
+        self.assertEqual(body["items"], [])   # Jellyfin's Add all is not shown as anywhere while it is off
+        body = self.request("GET", "/api/ondemand/titles?view=catalog&filter=not_added")[1]
+        self.assertEqual(sorted(i["key"] for i in body["items"]), ["m:1", "m:2", "m:3", "m:4", "s:s1", "s:s2"])
+        action = self.request("GET", "/api/ondemand")[1]["providers"][0]["groups"]["movies"][0]
+        self.assertFalse(action["jellyfin_all"])
+        for path, body in (("/api/ondemand/add-all", {"provider": "p1", "kind": "movies", "group": "Action",
+                                                      "on": False, "dest": "jellyfin"}),
+                           ("/api/ondemand/preview", {"provider": "p1", "add_all": {
+                               "kind": "movies", "group": "Action", "on": False, "dest": "jellyfin"}})):
+            self.assertEqual(self.request("POST", path, body)[0], 400, path)
+        # changes made while it was on wait untouched, and are not applied by a Save
+        rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
+        self.app.ondemand_draft.write({}, "now", jellyfin={"p1": {"m:4": "add"}})
+        d = self.request("GET", "/api/ondemand/draft")[1]
+        self.assertEqual(d["jellyfin"], {})
+        put = self.request("PUT", "/api/ondemand/draft", {"rev": d["rev"], "pending": {}, "jellyfin": {}})[1]
+        status, saved, _ = self.request("POST", "/api/ondemand/save", {"rev": put["rev"]})
+        self.assertEqual((status, saved["jellyfin_added"]), (200, 0), saved)
+        self.assertEqual(self.vod()["jellyfin_picks"]["movies"], [])
+        self.assertEqual(self.app.ondemand_draft.changes("jellyfin"), {"p1": {"m:4": "add"}})
+        self.assertGreater(put["rev"], rev)
 
     def test_jellyfin_settings_are_kept_and_the_api_key_is_masked(self):
         cfg = self.store.get()

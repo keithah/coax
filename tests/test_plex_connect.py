@@ -35,7 +35,7 @@ class FakePlex(BaseHTTPRequestHandler):
     def _route(self, method):
         state = self.server.state
         parsed = urllib.parse.urlsplit(self.path)
-        query = dict(urllib.parse.parse_qsl(parsed.query))
+        query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
         token = self.headers.get("X-Plex-Token") or ""
         if token == SIDECAR_TOKEN:
             state["sidecar_calls"].append((method, parsed.path))
@@ -68,6 +68,8 @@ class FakePlex(BaseHTTPRequestHandler):
                 state["connections"] = query["customConnections"]
             if "FriendlyName" in query:
                 state["name"] = query["FriendlyName"]
+            if "allowedNetworks" in query:
+                state["allowed"] = query["allowedNetworks"]
             return self._reply(200, "", "text/plain")
         if method == "GET" and parsed.path == "/devices.xml":
             if token != SIDECAR_TOKEN:
@@ -153,6 +155,7 @@ class ConnectTest(unittest.TestCase):
         self.assertIn("claimed", result["message"])
         self.assertEqual(self.fake.state["claimed"], 1)
         self.assertEqual(self.fake.state["name"], "Coax")
+        self.assertEqual(self.fake.state.get("allowed"), "")   # no one gets in without a token
         self.assertEqual([(s["name"], s["type"], s["agent"], s["scanner"], s["location"])
                           for s in self.fake.state["sections"]],
                          [("Coax Movies", "movie", "tv.plex.agents.movie", "Plex Movie", "/control-media/movies"),

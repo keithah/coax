@@ -84,9 +84,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         token = self.headers.get("X-Plex-Token") or ""
-        self.server.hits.append((path, hashlib.sha256(token.encode()).hexdigest()[:8]))
+        if not token.startswith("coax-canary-"):
+            self.server.hits.append((path, hashlib.sha256(token.encode()).hexdigest()[:8]))
         if path == "/library/sections":
-            if token in ("good", "servertoken"):
+            if token in ("good", "servertoken") or self.server.open:   # open: Plex's allowed networks
                 dirs = '<Directory key="1" title="Coax Movies"/><Directory key="2" title="Coax TV Shows"/>'
             elif token == "movies":
                 dirs = '<Directory key="1" title="Coax Movies"/>'
@@ -101,6 +102,14 @@ class SidecarHandler(BaseHTTPRequestHandler):
             return self._reply(200, b"\xff\xd8poster", "image/jpeg")
         return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
 
+    def do_PUT(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/:/prefs" and "allowedNetworks" in urllib.parse.parse_qs(parsed.query, True):
+            self.server.prefs_put += 1
+            if not self.server.stuck:
+                self.server.open = False
+        return self._reply(200, "")
+
 
 class Sidecar(ThreadingHTTPServer):
     daemon_threads = True
@@ -108,6 +117,9 @@ class Sidecar(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), SidecarHandler)
         self.hits = []
+        self.open = False      # lets any token in, as Plex does on an allowed network
+        self.stuck = False     # clearing the allowed networks does not take
+        self.prefs_put = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -178,6 +190,45 @@ class TLSTest(unittest.TestCase):
         self.assertIsNotNone(store.context(force=True))
         self.assertTrue(store.error)
 
+    def test_a_certificate_that_expires_while_loaded_is_reported(self):
+        write_identity(self.root, days=30)
+        clock = [datetime.datetime.now(datetime.timezone.utc)]
+        store = tlsmod.CertStore(lambda: self.root, now=lambda: clock[0])
+        self.assertIsNotNone(store.context())
+        self.assertTrue(store.status()["cert_ok"])
+        clock[0] += datetime.timedelta(days=31)   # the sidecar was stopped: no renewal
+        store.context(force=True)
+        self.assertFalse(store.status()["cert_ok"])
+        self.assertIn("expired", store.status()["cert_error"])
+
+    def test_a_slow_reload_does_not_hold_up_new_connections(self):
+        pms = write_identity(self.root)
+        store = tlsmod.CertStore(lambda: self.root)
+        old = store.context()
+        self.assertIsNotNone(old)
+        path = os.path.join(pms, tlsmod.CERT_NAME)
+        os.utime(path, ns=(os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 10 ** 9))
+        started, release = threading.Event(), threading.Event()
+        real = tlsmod.load_context
+
+        def slow(*args, **kwargs):   # a chain fetch from an unreachable host
+            started.set()
+            release.wait(10)
+            return real(*args, **kwargs)
+
+        tlsmod.load_context = slow
+        self.addCleanup(setattr, tlsmod, "load_context", real)
+        reloader = threading.Thread(target=store.context, kwargs={"force": True})
+        reloader.start()
+        self.assertTrue(started.wait(5))
+        store._checked = None   # due for a look again, as a new connection 15 s later would be
+        began = time.monotonic()
+        self.assertIs(store.context(), old)
+        self.assertLess(time.monotonic() - began, 1.0)
+        release.set()
+        reloader.join(10)
+        self.assertIsNot(store.context(force=True), old)
+
     def test_no_certificate_yet_says_to_claim(self):
         write_identity(self.root, p12=False, token="")
         store = tlsmod.CertStore(lambda: self.root)
@@ -231,6 +282,21 @@ class AuthTest(unittest.TestCase):
             down.authorize("good")
         with self.assertRaises(authmod.Unavailable):
             authmod.Authorizer(lambda: "").authorize("good")
+
+    def test_a_sidecar_letting_any_token_in_is_closed_or_refused(self):
+        self.sidecar.open = True
+        try:
+            self.assertEqual(self.auth.authorize("stranger"), authmod.DENIED)   # cleared, then asked properly
+            self.assertEqual(self.sidecar.prefs_put, 1)
+            self.sidecar.open, self.sidecar.stuck = True, True
+            other = authmod.Authorizer(lambda: self.sidecar.url, clock=lambda: self.now[0])
+            with self.assertRaises(authmod.Unavailable):   # still open: nobody gets in
+                other.authorize("stranger")
+            with self.assertRaises(authmod.Unavailable):
+                other.authorize("good")
+        finally:
+            self.sidecar.open = self.sidecar.stuck = False
+            self.sidecar.prefs_put = 0
 
     def test_concurrent_checks_of_one_token_ask_once(self):
         results = []
@@ -289,6 +355,11 @@ class ViewStateTest(unittest.TestCase):
         self.assertEqual(state["viewCount"], 1)
         self.assertNotIn("viewOffset", state)
         views.scrobble("101")
+        saves = []
+        views._save = lambda real=views._save: (saves.append(1), real())
+        views.scrobble("303", "304")
+        views.unscrobble("303", "304")
+        self.assertEqual(saves, [1, 1])   # a whole show in one write each way
         self.assertEqual(views.get("101")["viewCount"], 2)
         views.unscrobble("101")
         self.assertEqual(playback.ViewState(path).get("101"), {})
@@ -391,6 +462,22 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.request("/", token="stranger")[0].status, 401)
         self.assertEqual(self.json("/")["friendlyName"], "Coax")
 
+    def test_a_request_target_that_is_not_a_plain_path_is_refused(self):
+        for target in ("@127.0.0.1:9/api/config", "http://127.0.0.1:9/x"):   # ("//" is folded to "/" by http.server)
+            conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.client_ctx, timeout=10)
+            conn.putrequest("GET", target, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", "x")
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 400, target)
+            conn.close()
+
+    def test_artwork_addresses_read_differently_by_parsers_are_never_fetched(self):
+        self.assertTrue(plexserver._plain_url("https://image.tmdb.org/t/p/x.jpg"))
+        for url in ("https://evil.example\\@image.tmdb.org/x", "https://u:p@image.tmdb.org/x",
+                    "https://image.tmdb.org@evil.example/x"):
+            self.assertFalse(plexserver._plain_url(url), url)
+            self.assertTrue(plexserver._local_host(url), url)
+
     def test_sections_follow_the_grant(self):
         self.assertEqual([d.get("key") for d in self.xml("/library/sections").iter("Directory")], ["1", "2"])
         self.assertEqual([d["key"] for d in self.json("/library/sections", token="movies")["Directory"]], ["1"])
@@ -467,6 +554,19 @@ class FacadeTest(unittest.TestCase):
         with open(os.path.join(self.root, "data", "cache", "plex-viewstate.json")) as handle:
             self.assertEqual(json.load(handle), {})
 
+    def test_a_direct_play_notes_its_viewer_for_a_switch_off(self):
+        self.service._viewers.clear()
+        self.assertEqual(self.request("/library/parts/201/file.mkv")[0].status, 200)
+        self.assertIn("127.0.0.1", self.service._viewers)
+
+    def test_marking_a_show_or_season_played_marks_its_episodes(self):
+        for key in ("301", "302"):
+            self.request("/:/scrobble?key=%s&identifier=com.plexapp.plugins.library" % key)
+            self.assertEqual(self.service.views.get("303").get("viewCount"), 1, key)
+            self.assertEqual(self.service.views.get(key), {}, key)   # the show itself holds no state
+            self.request("/:/unscrobble?key=%s&identifier=com.plexapp.plugins.library" % key)
+            self.assertEqual(self.service.views.get("303"), {}, key)
+
     def test_artwork_is_proxied_and_never_an_arbitrary_address(self):
         # The fake artwork host runs on this machine, which the real check refuses: allowed for this test only.
         saved = plexserver._local_host
@@ -480,7 +580,8 @@ class FacadeTest(unittest.TestCase):
         for url in ("http://127.0.0.1/x.jpg", "http://192.168.1.5/x.jpg", "http://10.0.0.2/x.jpg",
                     "http://169.254.169.254/latest", "http://localhost/x.jpg", "http://[::1]/x.jpg"):
             self.assertTrue(plexserver._local_host(url), url)
-        self.assertEqual(self.request("/library/metadata/101/thumb/1")[0].status, 404)
+        resp, body = self.request("/library/metadata/101/thumb/1")   # never fetched: the blank picture instead
+        self.assertEqual((resp.status, body), (200, plexserver.BLANK_PNG))
 
     def _artwork_checks(self):
         resp, body = self.request("/library/metadata/101/thumb/1")
@@ -598,6 +699,64 @@ class SectionsFacadeTest(unittest.TestCase):
         self.assertEqual(([m["title"] for m in box["Metadata"]], box["totalSize"]), (["Amélie", "Up"], 3))
         self.assertEqual(self.get("/hubs/home/recentlyAdded?type=2", "movies")[1]["size"], 0)
 
+    def titles(self, path, token="good"):
+        status, box = self.get(path, token)
+        self.assertEqual(status, 200, box)
+        return [m["title"] for m in box.get("Metadata") or []]
+
+    def test_section_menu_lists_answer(self):
+        everything = self.sections()
+        action, drama = everything["Action"]["key"], everything["Drama"]["key"]
+        base = "/library/sections/%s/" % action
+        self.assertEqual(self.titles(base + "recentlyAdded"), ["Up", "Heat"])
+        self.assertEqual(self.titles(base + "newest"), ["Up", "Heat"])
+        self.assertEqual(self.titles(base + "unwatched"), ["Heat", "Up"])
+        genres = self.get(base + "genre")[1]["Directory"]
+        self.assertEqual([g["title"] for g in genres], ["Animation", "Family"])
+        self.assertEqual(self.titles(base + "genre/" + genres[0]["key"]), ["Up"])
+        self.assertEqual([d["title"] for d in self.get(base + "year")[1]["Directory"]], ["2009", "1995"])
+        self.assertEqual(self.titles(base + "year/1995"), ["Heat"])
+        self.assertEqual([(d["key"], d["size"]) for d in self.get(base + "firstCharacter")[1]["Directory"]],
+                         [("H", 1), ("U", 1)])
+        self.assertEqual(self.titles(base + "firstCharacter/U"), ["Up"])
+        self.assertEqual(self.get("/library/sections/%s/recentlyAdded" % drama, "movies")[0], 404)
+
+    def test_include_meta_reaches_the_library(self):
+        action = self.sections()["Action"]["key"]
+        box = self.get("/library/sections/%s/all?includeMeta=1&includeAdvanced=1&X-Plex-Container-Start=0"
+                       "&X-Plex-Container-Size=0" % action)[1]
+        self.assertEqual(box["Meta"]["Type"][0]["Filter"][0]["filter"], "genre")
+        self.assertNotIn("Meta", self.get("/library/sections/%s/all" % action)[1])
+
+    def test_library_search_answers_search_results(self):
+        box = self.get("/library/search?query=heat&searchTypes=movies,tv&includeMetadata=1")[1]
+        self.assertEqual([r["Metadata"]["title"] for r in box["SearchResult"]], ["Heat"])
+        self.assertEqual(self.get("/library/search?query=lost", "movies")[1]["SearchResult"], [])
+        self.assertIn("Hub", self.get("/hubs/search?query=heat")[1])
+
+    def test_continue_watching_and_on_deck_open_their_items(self):
+        action, drama = self.sections()["Action"]["key"], self.sections()["Drama"]["key"]
+        heat = next(m for m in self.get("/library/sections/%s/all" % action)[1]["Metadata"] if m["title"] == "Heat")
+        from tests.test_plex_library import FakeViewState
+        library = self.service.library
+        self.addCleanup(setattr, library, "view_state", library.view_state)
+        library.view_state = FakeViewState({heat["ratingKey"]: {"viewOffset": 60000, "lastViewedAt": 5}})
+        for path in ("/hubs/home/continueWatching", "/hubs/continueWatching/items", "/library/onDeck",
+                     "/hubs/sections/%s/continueWatching/items" % action, "/library/sections/%s/onDeck" % action):
+            self.assertEqual(self.titles(path), ["Heat"], path)
+        self.assertEqual(self.titles("/hubs/sections/%s/continueWatching/items" % drama), [])
+        hubs = self.get("/hubs")[1]["Hub"]
+        self.assertEqual(self.titles(hubs[0]["key"]), ["Heat"])
+
+    def test_library_recently_added_and_all(self):
+        self.assertEqual(self.titles("/library/recentlyAdded"), ["Amélie", "Up", "Heat", "Lost", "Breaking Bad"])
+        status, box = self.get("/library/recentlyAdded?X-Plex-Container-Start=1&X-Plex-Container-Size=2", "movies")
+        self.assertEqual(([m["title"] for m in box["Metadata"]], box["totalSize"]), (["Up", "Heat"], 3))
+        self.assertEqual(self.titles("/library/all?type=1"), ["Amélie", "Heat", "Up"])
+        self.assertEqual(self.titles("/library/all?type=1&title=heat"), ["Heat"])
+        self.assertEqual(self.titles("/library/all?type=2", "movies"), [])
+        self.assertEqual(self.titles("/library/all?type=2&X-Plex-Container-Size=1"), ["Breaking Bad"])
+
     def test_decision_names_the_titles_library(self):
         action = self.sections()["Action"]["key"]
         heat = next(m for m in self.get("/library/sections/%s/all" % action)[1]["Metadata"] if m["title"] == "Heat")
@@ -693,6 +852,41 @@ class LifecycleTest(unittest.TestCase):
                 refused = True
         self.assertTrue(refused)   # the listener is closed within a moment: the Plex apps lose Coax at once
         self.assertFalse(service.status()["running"])
+
+    def test_switch_off_and_disconnect_end_the_plays_already_running(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        write_identity(root)
+        cfg = {"plex": {"enabled": True, "port": free_port(), "identity_dir": root, "identity_url": ""}}
+        stopped = []
+
+        class Recorder:
+            def __init__(self, name):
+                self.name = name
+
+            def stop_viewer(self, viewer):
+                stopped.append((self.name, viewer))
+
+            def stop_all(self):
+                pass
+
+        service = plexserver.PlexService(lambda: cfg, root, plays=Recorder("play"), host="127.0.0.1")
+        service.transcoder = Recorder("conversion")
+        self.addCleanup(service.stop)
+        service.reconcile()
+        self.assertTrue(service.status()["running"])
+        service._viewers.add("10.0.0.5")   # what a part request or a playing timeline notes
+        cfg["plex"]["enabled"] = False
+        service.reconcile()
+        self.assertEqual(sorted(stopped), [("conversion", "10.0.0.5"), ("play", "10.0.0.5")])
+        del stopped[:]
+        service.reconcile()   # already closed: nothing to end again
+        self.assertEqual(stopped, [])
+        cfg["plex"]["enabled"] = True
+        service.reconcile()
+        service._viewers.add("10.0.0.6")
+        service._disconnected()
+        self.assertEqual(sorted(stopped), [("conversion", "10.0.0.6"), ("play", "10.0.0.6")])
 
 
 if __name__ == "__main__":
