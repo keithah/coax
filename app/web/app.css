@@ -809,7 +809,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .od-setup { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .od-pane { display: flex; flex-direction: column; min-width: 0; }
 .od-pane:not(.od-catalog), .od-cat-main { container-type: inline-size; }
-.od-cat-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+.od-cat-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
 .od-cat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .od-groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
 .od-group-provider { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 8px 8px 2px; }
@@ -840,7 +840,25 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .od-group { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--text); text-align: left; padding: 7px 8px; border-radius: 9px; cursor: pointer; font: inherit; font-size: 13px; }
 .od-group:hover { background: var(--surface-3); }
 .od-group .ellip { flex: 1; min-width: 0; }
-.od-addall { flex: none; padding-right: 4px; }
+/* An Add all switch per destination and group, each under its column label. Three switches leave too little room
+   for the group name (the 270 px column, a 320 px phone), so with three destinations each is a C, P or J pill. */
+.od-addall, .od-addall-head { flex: none; width: 52px; display: flex; justify-content: center; }
+.od-addall-head { letter-spacing: .04em; }
+.od-groups > .od-groups-head { padding-right: 6px; }   /* the switch columns line up with the list's own padding */
+.od-groups-head.od-compact { gap: 6px; }
+.od-compact .od-addall, .od-compact .od-addall-head { width: 26px; }
+.od-pill { position: relative; cursor: pointer; }
+.od-pill input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.od-pill span { display: grid; place-items: center; width: 26px; height: 22px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface-hover); color: var(--text-2); font-family: var(--mono); font-size: 11px; font-weight: 600; transition: background var(--t) var(--ease), color var(--t); }
+.od-pill input:checked + span { background: var(--accent-grad); border-color: transparent; color: #fff; }
+.od-pill input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.od-pill input:disabled + span { opacity: .5; cursor: default; }
+.od-dests { gap: 10px; }
+.od-dest { cursor: pointer; }
+.od-setup-link { margin-left: -4px; }
+/* Settings: the Connect to Plex button with the browser note beside it (under it on a phone). */
+.set-connect { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
+.set-note { flex: 1 1 260px; min-width: 0; margin: 0; }
 .od-list { flex: 1; overflow: auto; padding: 6px; min-height: 240px; transition: opacity var(--t-fast); }
 .od-list.busy { opacity: .55; }
 .od-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; cursor: pointer; user-select: none; transition: background var(--t-fast); min-width: 0; }

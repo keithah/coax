@@ -1,7 +1,9 @@
-// On demand: the Channels page for movies and TV shows. Groups on the left (with Add all), the Catalog of every
-// title in the groups made available on the Providers page, and the Content: everything that is or will be in
-// Channels DVR. Hand-picks and removals are kept on the server as you work (like the Channels page's unsaved
-// suggestions), so a reload, another device or a restart never loses them; nothing reaches Channels DVR until Save.
+// On demand: the Channels page for movies and TV shows. Groups on the left (with Add all for each destination:
+// Channels DVR, coax's Plex server and Jellyfin), the Catalog of every title in the groups made available on the
+// Providers page, and the Content: everything that is or will be in one of them. Each change has a destination (the
+// boxes next to Add); a title can go to several. Plex and Jellyfin show only once they are switched on in Settings.
+// Hand-picks and removals are kept on the server as you work (like the Channels page's unsaved suggestions), so a
+// reload, another device or a restart never loses them; nothing reaches any destination until Save.
 import { api } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
@@ -9,6 +11,24 @@ import { $, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, 
 
 const PER_PAGE = 100;
 const KINDS = { movies: "Movies", series: "TV Shows" };
+const DESTS = ["channels", "plex", "jellyfin"];
+const DEST_NAME = { channels: "Channels DVR", plex: "Plex", jellyfin: "Jellyfin" };
+const DEST_SHORT = { channels: "Channels", plex: "Plex", jellyfin: "Jellyfin" };
+const DEST_LETTER = { channels: "C", plex: "P", jellyfin: "J" };
+// Where each destination's unsaved changes live: on the page (S) and in the server's draft.
+const FIELD = { channels: "pending", plex: "plexPending", jellyfin: "jellyfinPending" };
+const DRAFT_KEY = { channels: "pending", plex: "plex", jellyfin: "jellyfin" };
+// Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
+const plexAvailable = () => S?.frame?.plex?.available === true;
+const bigHome = () => (plexAvailable() ? "Plex or Jellyfin" : "Jellyfin");
+const DEST_HELP = {
+  get channels() { return `Plays in Channels DVR. Channels DVR gets slow and unstable with a lot of titles (tens of thousands can freeze it). For big groups, use ${bigHome()}.`; },
+  plex: "Plays in the Plex apps from the Coax server. Set it up in Settings, Plex.",
+  jellyfin: "Plays in the Jellyfin apps from coax's own Jellyfin libraries. Set it up in Settings, Jellyfin.",
+};
+// Channels DVR walks its whole library on every movie request: past this many titles going there at once, warn.
+const LARGE = 5000;
+const largeText = () => `Warning: adding a lot of titles to Channels DVR makes it slow and unstable, and tens of thousands can freeze it. For big groups, use ${bigHome()} instead.`;
 
 let S;      // page state
 let root;
@@ -21,7 +41,11 @@ function freshState() {
     kind: "", provider: "", q: "",
     group: null,        // {name, kind, provider}: one group of one provider
     cat: pane("all"), con: pane("all"),
-    pending: {},        // provider id -> {key: "add" | "remove"}
+    pending: {},        // Channels DVR: provider id -> {key: "add" | "remove"}
+    plexPending: {},    // Plex: the same
+    jellyfinPending: {},   // Jellyfin: the same
+    dests: null,        // {channels, plex, jellyfin}: where Add and Remove act (the boxes next to Add), set once the frame loads
+    linked: {},         // {plex, jellyfin}: false when switched on but not connected or not reachable (links to Settings)
     notes: [],
     busy: "",           // "save" or an Add all switch's key while its request runs: changes wait
     draftError: false,  // the unsaved changes could not be read: changes wait until they are
@@ -46,6 +70,7 @@ export async function mount(el) {
   if (S !== st) return;
   render();
   loadBoth();
+  loadLinks();
   poll = setInterval(refreshFrame, 15000);
 }
 export function unmount() { clearInterval(poll); barWatch?.disconnect(); barWatch = null; S = null; }
@@ -63,14 +88,53 @@ function watchBar() {
 async function loadFrame() {
   try { S.frame = await api.ondemand(); S.error = null; }
   catch (e) { if (S) S.error = e.message; }
-  if (S) S.loading = false;
+  if (!S) return;
+  S.loading = false;
+  if (!S.dests && S.frame) S.dests = loadDests();
+}
+// Destinations offered on this page: Channels DVR always, Plex and Jellyfin once switched on in Settings.
+const enabled = (d) => d === "channels" || S.frame?.[d]?.enabled === true;
+const shown = () => DESTS.filter(enabled);
+// The last choice of destinations (of the ones shown), else Plex when coax's Plex server is on, else Channels DVR.
+function loadDests() {
+  try {
+    const d = JSON.parse(localStorage.getItem("coax.ondemand.dests") || "null");
+    if (d && shown().some((x) => d[x])) return Object.fromEntries(DESTS.map((x) => [x, !!d[x]]));
+  } catch {}
+  return { channels: !enabled("plex"), plex: enabled("plex"), jellyfin: false };
+}
+function setDest(dest, on) {
+  S.dests = { ...S.dests, [dest]: on };
+  try { localStorage.setItem("coax.ondemand.dests", JSON.stringify(S.dests)); } catch {}
+}
+// With Channels DVR alone there are no boxes: everything goes there.
+const dests = () => (shown().length < 2 ? shown() : shown().filter((d) => S.dests?.[d]));
+// Is Plex connected, is Jellyfin reachable? Asked once per visit; a build without the route leaves it unknown.
+async function loadLinks() {
+  const st = S;
+  const ask = async (d, call, ok) => {
+    if (!enabled(d)) return;
+    try { const s = await call(); if (S === st) S.linked = { ...S.linked, [d]: ok(s) }; } catch { /* unknown: no link */ }
+  };
+  await Promise.all([
+    ask("plex", api.plexStatus, (s) => (s.connected ?? s.claimed) !== false && s.running !== false),
+    ask("jellyfin", api.jellyfinStatus, (s) => s.reachable !== false),
+  ]);
+  if (S !== st) return;
+  drawStatus();
+  drawPane("cat"); drawPane("con");
 }
 // The library moves on its own (imports, matches): keep the status line and the tags current.
 async function refreshFrame() {
   if (!S || document.hidden) return;
-  const before = inChannelsTotal();
+  const before = inChannelsTotal(), had = shown().join();
   const st = S;
   try { const f = await api.ondemand(); if (S !== st) return; S.frame = f; } catch { return; }
+  // Plex or Jellyfin switched on or off in Settings meanwhile: the boxes, switches and filters change.
+  if (shown().join() !== had) {
+    if (S.cat.filter.startsWith("in_") && !shown().includes(S.cat.filter.slice(3))) S.cat.filter = "all";
+    clearSelections(); render(); loadBoth(); loadLinks(); return;
+  }
   drawStatus();
   drawGroups();   // keeps its scroll and focus
   if (inChannelsTotal() !== before) { loadPane("cat", true); loadPane("con", true); }
@@ -92,17 +156,20 @@ async function loadDraft() {
   }
   if (S !== st) return;
   S.draftError = false;
-  S.pending = d.pending || {};
+  for (const dest of DESTS) S[FIELD[dest]] = d[DRAFT_KEY[dest]] || {};
   S.notes = d.notes || [];
-  draft = newDraft({ loaded: true, rev: d.rev || 0, sent: JSON.stringify(S.pending), duplicates: d.duplicates || 0 });
+  draft = newDraft({ loaded: true, rev: d.rev || 0, sent: draftText(), duplicates: d.duplicates || 0 });
   if (S.notes.length) toast("Unsaved changes updated", S.notes.join(" "), "info", 9000);
 }
+// Every destination's changes as one body (and one text): autosave.js sends them together and compares by text.
+const draftBody = () => Object.fromEntries(DESTS.map((d) => [DRAFT_KEY[d], S[FIELD[d]]]));
+const draftText = () => JSON.stringify(draftBody());
 function saveDraft() {
   if (!S || !draft.loaded) return;
-  const st = S, d = draft, pending = S.pending;
-  keepOnServer(d, JSON.stringify(pending), {
+  const st = S, d = draft, body = draftBody();
+  keepOnServer(d, draftText(), {
     what: "unsaved changes",
-    send: (rev) => api.saveOndemandDraft({ rev, pending }),
+    send: (rev) => api.saveOndemandDraft({ rev, ...body }),
     alive: () => S === st,
     current: () => d === draft,
     retry: saveDraft,
@@ -158,26 +225,49 @@ function loadBoth() { loadPane("cat"); loadPane("con"); }
 const providers = () => S.frame?.providers || [];
 const pname = (id) => providers().find((p) => p.id === id)?.name || id;
 const multi = () => providers().length > 1;
-const changeOf = (pid, key) => (S.pending[pid] || {})[key] || "";
+const field = (dest) => FIELD[dest] || "pending";
+const changeOf = (pid, key, dest = "channels") => (S[field(dest)][pid] || {})[key] || "";
+// A row's state for one destination: how it is chosen (all | pick | ""). Channels DVR's fields carry no prefix; the
+// others are <dest>_via, or worked out from <dest>_pick and in_<dest> when the server sends only those.
+function viaOf(r, dest) {
+  if (dest === "channels") return r.via || "";
+  const via = r[`${dest}_via`];
+  if (via != null) return via || "";
+  return r[`${dest}_pick`] ? "pick" : r[`in_${dest}`] ? "all" : "";
+}
+const draftOf = (r, dest) => (dest === "channels" ? r.draft : r[`${dest}_draft`]) || "";
+// A group's Add all and hand-pick count for one destination.
+const allOf = (g, dest) => !!(dest === "channels" ? g.add_all : g[`${dest}_all`]);
+const pickedOf = (g, dest) => (dest === "channels" ? g.picked : g[`${dest}_picked`]) || 0;
 // Changes wait while the unsaved changes are unknown or a Save or Add all request runs.
 const canEdit = () => draft.loaded && !S.busy;
-const anyChosen = () => providers().some((p) => Object.values(p.groups).flat().some((g) => g.add_all || g.picked));
+const anyChosen = () => providers().some((p) => Object.values(p.groups).flat().some((g) => DESTS.some((d) => allOf(g, d) || pickedOf(g, d))));
+// "Channels DVR, Plex or Jellyfin": the destinations shown, for page copy.
+const destWords = (join = "or") => { const n = shown().map((d) => DEST_NAME[d]); return n.length > 1 ? `${n.slice(0, -1).join(", ")} ${join} ${n[n.length - 1]}` : n[0]; };
 const groupKey = (g) => `${g.provider}|${g.kind}|${g.name}`;
 const isGroup = (g) => !!S.group && groupKey(S.group) === groupKey(g);
-function setChange(pid, key, change) {
-  const mine = { ...(S.pending[pid] || {}) };
+function setChange(pid, key, change, dest = "channels") {
+  const f = field(dest);
+  const mine = { ...(S[f][pid] || {}) };
   if (change) mine[key] = change; else delete mine[key];
-  const next = { ...S.pending };
+  const next = { ...S[f] };
   if (Object.keys(mine).length) next[pid] = mine; else delete next[pid];
-  S.pending = next;
+  S[f] = next;
 }
-function counts() {
+function counts(dest) {
   let add = 0, remove = 0;
-  for (const changes of Object.values(S.pending)) for (const c of Object.values(changes)) c === "add" ? add++ : remove++;
+  for (const d of dest ? [dest] : DESTS) {
+    for (const changes of Object.values(S[field(d)])) for (const c of Object.values(changes)) c === "add" ? add++ : remove++;
+  }
   return { add, remove };
 }
 const rowKey = (r) => `${r.provider}|${r.key}`;
-const selectable = (r) => r.via !== "all";
+// Locked only when Add all carries the title to every destination shown: otherwise it can still be picked for another.
+const selectable = (r) => shown().some((d) => viaOf(r, d) !== "all");
+// What Add or Remove would do to a selected row, for the destinations checked: the destinations it changes.
+const addsTo = (r) => dests().filter((d) => !viaOf(r, d) && changeOf(r.provider, r.key, d) !== "add");
+const removesFrom = (r) => dests().filter((d) => viaOf(r, d) === "pick" && changeOf(r.provider, r.key, d) !== "remove");
+const hasChange = (r) => DESTS.some((d) => changeOf(r.provider, r.key, d));
 
 // ---------- Frame ----------
 function render() {
@@ -187,7 +277,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for Channels DVR, or add whole groups with Add all.</p>
+      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame && shown().length < (plexAvailable() ? 3 : 2) ? ` ${plexAvailable() ? "Plex and Jellyfin are" : "Jellyfin is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -225,14 +315,14 @@ function body() {
       <div class="od-cat-body">
         <aside class="od-groups" aria-label="Groups" id="odGroups"></aside>
         <div class="od-cat-main">
-          <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"], ["in_channels", "In Channels"]].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
+          <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["not_added", "Not added"], ["chosen", "Added"], ...shown().map((d) => [`in_${d}`, `In ${DEST_SHORT[d]}`])].map(([k, l]) => `<button type="button" data-catfilter="${k}" aria-pressed="${(S.cat.filter || "all") === k}">${l}</button>`).join("")}</div></div>
           <div class="od-list" id="catList"></div>
           <div class="od-foot" id="catFoot"></div>
         </div>
       </div>
     </section>
     <section class="card od-pane" aria-label="Content">
-      <div class="od-head"><h2>Content</h2><span class="faint small od-sub" style="margin-left:6px">in Channels DVR</span><span class="spacer"></span><span class="faint small num" id="conTotal"></span></div>
+      <div class="od-head"><h2>Content</h2><span class="faint small od-sub" style="margin-left:6px">in ${esc(destWords("and"))}</span><span class="spacer"></span><span class="faint small num" id="conTotal"></span></div>
       <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["picked", "Hand-picked"], ["add_all", "Add all"], ["pending", "Pending"], ["duplicates", "Duplicates"], ["draft", "Unsaved"]].map(([k, l]) => `<button type="button" data-cfilter="${k}" aria-pressed="${S.con.filter === k}">${l}</button>`).join("")}</div></div>
       <div class="od-list" id="conList"></div>
       <div class="od-foot" id="conFoot"></div>
@@ -244,7 +334,10 @@ function body() {
 function drawStatus() {
   const el = $("#odStatus", root);
   if (!el || !S.frame) return;
-  el.innerHTML = providers().map((p) => statusHtml(p)).join("");
+  const links = [];
+  if (S.linked.plex === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Plex is switched on but not connected yet, so the Plex apps cannot see the Coax server. <a href="#/settings">Connect it in Settings</a>.</div></div>`);
+  if (S.linked.jellyfin === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Jellyfin is switched on but coax cannot reach it. <a href="#/settings">Check it in Settings</a>.</div></div>`);
+  el.innerHTML = links.join("") + providers().map((p) => statusHtml(p)).join("");
 }
 function statusHtml(p) {
   const lib = p.library;
@@ -277,15 +370,21 @@ function drawDraft() {
   }
   if (!add && !remove) { el.innerHTML = ""; barHeight(el); return; }
   const parts = [];
-  if (add) parts.push(`<b>${fmtInt(add)}</b> to add`);
-  if (remove) parts.push(`<b>${fmtInt(remove)}</b> to remove`);
-  el.innerHTML = `<div class="selection-bar pending-bar od-draft">${icon("film")}<span>${parts.join(", ")}.<span class="od-draft-hint"> Kept until you Save or Dismiss; nothing reaches Channels DVR until you press Save.</span><span id="odDupNote"></span></span>
+  for (const dest of DESTS) {
+    const c = counts(dest);
+    const bits = [];
+    if (c.add) bits.push(`<b>${fmtInt(c.add)}</b> to add`);
+    if (c.remove) bits.push(`<b>${fmtInt(c.remove)}</b> to remove`);
+    if (bits.length) parts.push(`${bits.join(" and ")} in ${DEST_NAME[dest]}`);
+  }
+  const big = counts("channels").add >= LARGE ? `<span class="od-dupnote" style="color:var(--warn)">${esc(largeText())}</span>` : "";
+  el.innerHTML = `<div class="selection-bar pending-bar od-draft">${icon("film")}<span>${parts.join("; ")}.<span class="od-draft-hint"> Kept until you Save or Dismiss; nothing changes in ${esc(destWords())} until you press Save.</span>${big}<span id="odDupNote"></span></span>
     <span class="spacer"></span>
     <button class="btn btn-sm btn-ghost" data-act="show-draft">Show</button>
     <button class="btn btn-sm btn-ghost" data-act="dismiss" ${S.busy ? "disabled" : ""}>Dismiss</button>
     <button class="btn btn-sm btn-primary" data-act="save" ${S.busy ? "disabled" : ""}>${S.busy === "save" ? "Saving…" : `${icon("check")}Save`}</button></div>`;
   const dups = draft.duplicates || 0;
-  $("#odDupNote", root).innerHTML = dups && add ? ` <span class="od-dupnote">${fmtInt(dups)} of the titles to add ${dups === 1 ? "is another copy" : "are other copies"} of a title already chosen: Channels DVR lists them as one title, and each copy keeps its own group's label.</span>` : "";
+  $("#odDupNote", root).innerHTML = dups && counts("channels").add ?` <span class="od-dupnote">${fmtInt(dups)} of the titles to add ${dups === 1 ? "is another copy" : "are other copies"} of a title already chosen: Channels DVR lists them as one title, and each copy keeps its own group's label.</span>` : "";
   barHeight(el);
 }
 // The sticky panes sit below the sticky bar, never under it.
@@ -312,14 +411,29 @@ function groupsHtml() {
     }
     out += rows.map((g) => groupRowHtml({ ...g, kind })).join("");
   }
-  return `<div class="od-groups-head"><span>Groups</span><span class="spacer"></span><span>Add all</span></div><div class="od-group-list">${out}</div>`;
+  // Three switches do not fit beside a group name (the 270 px column, a 320 px phone): then each Add all is a
+  // compact C, P or J pill, named in its popover and its label.
+  const head = shown().map((d) => compact()
+    ? `<span class="od-addall-head od-pill-head" data-pop="Add all to ${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${DEST_LETTER[d]}</span>`
+    : `<span class="od-addall-head" data-pop="Add all to ${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${DEST_SHORT[d]}</span>`).join("");
+  return `<div class="od-groups-head ${compact() ? "od-compact" : ""}"><span>Groups</span><span class="spacer"></span>${head}</div><div class="od-group-list ${compact() ? "od-compact" : ""}">${out}</div>`;
 }
+const compact = () => shown().length > 2;
 function groupRowHtml(g) {
   const kind = g.kind;
+  const state = (dest) => (allOf(g, dest) ? `${DEST_NAME[dest]}: Add all is on` : pickedOf(g, dest) ? `${DEST_NAME[dest]}: ${fmtInt(pickedOf(g, dest))} hand-picked` : "");
+  const sub = [`${fmtInt(g.count)} titles`, ...shown().map(state), multi() ? pname(g.provider) : ""].filter(Boolean).join(" · ");
+  const sw = (dest) => {
+    const on = allOf(g, dest);
+    const attrs = `data-addall data-dest="${dest}" data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${pickedOf(g, dest)}" aria-label="Add all of ${esc(g.name)} to ${DEST_NAME[dest]}" ${S.busy || !draft.loaded ? "disabled" : ""}`;
+    const pop = `data-pop="Add all to ${DEST_NAME[dest]}${on ? ": on" : ""}" data-pop-sub="Every title in this group, now and later. ${esc(DEST_HELP[dest])}" data-pop-always`;
+    if (compact()) return `<label class="od-addall od-pill" ${pop}><input type="checkbox" ${on ? "checked" : ""} ${attrs}><span aria-hidden="true">${DEST_LETTER[dest]}</span></label>`;
+    return `<span class="od-addall" ${pop}>${switchHtml("", on, "", attrs)}</span>`;
+  };
   return `<div class="od-group-row ${isGroup(g) ? "on" : ""}">
-        <button class="od-group" data-group="${esc(g.name)}" data-gkind="${kind}" data-gprovider="${esc(g.provider)}" aria-pressed="${isGroup(g)}" data-pop="${esc(g.name)}" data-pop-sub="${esc(`${fmtInt(g.count)} titles${g.add_all ? " · Add all is on" : g.picked ? ` · ${fmtInt(g.picked)} hand-picked` : ""}${multi() ? " · " + pname(g.provider) : ""}`)}">
+        <button class="od-group" data-group="${esc(g.name)}" data-gkind="${kind}" data-gprovider="${esc(g.provider)}" aria-pressed="${isGroup(g)}" data-pop="${esc(g.name)}" data-pop-sub="${esc(sub)}">
           <span class="ellip">${esc(g.name)}</span><span class="faint small num">${fmtInt(g.count)}</span></button>
-        <span class="od-addall" title="Add all: every title in this group, now and later">${switchHtml("", g.add_all, "", `data-addall data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${g.picked || 0}" aria-label="Add all of ${esc(g.name)}" ${S.busy || !draft.loaded ? "disabled" : ""}`)}</span>
+        ${shown().map(sw).join("")}
       </div>`;
 }
 function drawGroups() {
@@ -330,7 +444,7 @@ function drawGroups() {
   const a = document.activeElement;
   const sel = (attrs) => attrs.filter(([, v]) => v != null).map(([k, v]) => `[${k}="${CSS.escape(v)}"]`).join("");
   const focus = a && el.contains(a) ? (a.matches("[data-addall]")
-    ? "[data-addall]" + sel([["data-provider", a.dataset.provider], ["data-kind", a.dataset.kind], ["data-name", a.dataset.name]])
+    ? "[data-addall]" + sel([["data-dest", a.dataset.dest], ["data-provider", a.dataset.provider], ["data-kind", a.dataset.kind], ["data-name", a.dataset.name]])
     : a.matches("[data-group]") ? sel([["data-group", a.dataset.group], ["data-gkind", a.dataset.gkind], ["data-gprovider", a.dataset.gprovider]]) : null) : null;
   el.innerHTML = groupsHtml();
   const list2 = $(".od-group-list", el);
@@ -339,37 +453,58 @@ function drawGroups() {
 }
 async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
+  const dest = DESTS.includes(input.dataset.dest) ? input.dataset.dest : "channels";
   const on = input.checked;
   if (!canEdit()) { input.checked = !on; return; }
   const where = multi() ? `${name} (${pname(provider)})` : name;
   const st = S;
-  const key = `${provider}|${kind}|${name}`;
+  const key = `${dest}|${provider}|${kind}|${name}`;
   const hadFocus = document.activeElement === input;
   // While this switch is decided (counting, the confirm, applying) no other switch or change is accepted; the
   // switch shows the asked-for position meanwhile.
   S.busy = key;
   drawGroups(); drawDraft();
-  const sw = () => $(`#odGroups [data-addall][data-provider="${CSS.escape(provider)}"][data-kind="${kind}"][data-name="${CSS.escape(name)}"]`, root);
+  const sw = () => $(`#odGroups [data-addall][data-dest="${dest}"][data-provider="${CSS.escape(provider)}"][data-kind="${kind}"][data-name="${CSS.escape(name)}"]`, root);
   if (sw()) sw().checked = on;
   let changed = false;
   try {
     let diff;
-    try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on } }); }
+    try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on, dest } }); }
     catch (e) { if (S === st) toastError("Could not count the titles", e); return; }
     if (S !== st) return;
     let ok;
-    if (on) {
-      const j = diff.joining, l = diff.leaving;
-      const picked = Number(input.dataset.picked) || 0;
+    const picked = Number(input.dataset.picked) || 0;
+    if (dest === "plex") {
+      // Nothing is imported into Plex: coax's Plex server lists the titles as soon as the switch is on.
+      const moving = on ? diff.joining : diff.leaving;
       ok = await confirmDialog({
-        title: `Add all of ${where}?`,
-        message: `${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. That takes ${estimate(j)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs (it adds movies more slowly as its movie library grows). ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
-        confirm: "Add all", danger: l.titles > 0,
+        title: on ? `Add all of ${where} to Plex?` : `Turn off Add all to Plex for ${where}?`,
+        message: on
+          ? `${sizeText(moving)} show in coax's Plex server, in a library of their own named for the group, and so does everything the provider adds to this group later. Nothing is imported: they are there as soon as Plex refreshes. ${picked ? `The ${fmtInt(picked)} title${picked === 1 ? "" : "s"} hand-picked for Plex in it ${picked === 1 ? "becomes" : "become"} part of the group. ` : ""}Unsaved Plex changes in this group are dropped. The other destinations are not affected.`
+          : `${moving.titles ? `${sizeText(moving)} leave coax's Plex server, including any you picked by hand for Plex before Add all was on.` : "Nothing leaves Plex: another group with Add all to Plex carries these titles."} Unsaved Plex changes in this group are dropped. The other destinations are not affected.`,
+        confirm: on ? "Add all to Plex" : "Turn off", danger: !on && moving.titles > 0,
+      });
+    } else if (dest === "jellyfin") {
+      // coax writes a .strm file per title into the group's own Jellyfin library; Jellyfin reads them at its scan.
+      const moving = on ? diff.joining : diff.leaving;
+      ok = await confirmDialog({
+        title: on ? `Add all of ${where} to Jellyfin?` : `Turn off Add all to Jellyfin for ${where}?`,
+        message: on
+          ? `${sizeText(moving)} go to Jellyfin, in a library of their own named for the group, and so does everything the provider adds to this group later. coax writes a small .strm file for each title; Jellyfin shows them after its library scan. ${picked ? `The ${fmtInt(picked)} title${picked === 1 ? "" : "s"} hand-picked for Jellyfin in it ${picked === 1 ? "becomes" : "become"} part of the group. ` : ""}Unsaved Jellyfin changes in this group are dropped. The other destinations are not affected.`
+          : `${moving.titles ? `${sizeText(moving)} leave Jellyfin, including any you picked by hand for Jellyfin before Add all was on.` : "Nothing leaves Jellyfin: another group with Add all to Jellyfin carries these titles."} Unsaved Jellyfin changes in this group are dropped. The other destinations are not affected.`,
+        confirm: on ? "Add all to Jellyfin" : "Turn off", danger: !on && moving.titles > 0,
+      });
+    } else if (on) {
+      const j = diff.joining, l = diff.leaving;
+      ok = await confirmDialog({
+        title: `Add all of ${where} to Channels DVR?`,
+        message: `${j.titles >= LARGE ? `${largeText()} ` : ""}${sizeText(j)} go to Channels DVR, and so does everything the provider adds to this group later. That takes ${estimate(j)}${j.shows_unread ? " or more (episode lists are read as it goes)" : ""}, and Channels DVR is slower while it runs (it adds movies more slowly as its movie library grows). ${picked ? `The ${fmtInt(picked)} hand-picked ${picked === 1 ? "title in it becomes" : "titles in it become"} part of the group. ` : ""}${l.titles ? `${sizeText(l)} you picked as another copy of a title the group already has ${l.titles === 1 ? "leaves" : "leave"} Channels DVR (the group's copy stays), with ${l.titles === 1 ? "its" : "their"} watch history. ` : ""}Unsaved changes in this group are dropped.`,
+        confirm: "Add all", danger: l.titles > 0 || j.titles >= LARGE,
       });
     } else {
       const l = diff.leaving;
       ok = await confirmDialog({
-        title: `Turn off Add all for ${where}?`,
+        title: `Turn off Add all to Channels DVR for ${where}?`,
         message: `${l.titles ? `${sizeText(l)} leave Channels DVR, including any you picked by hand before Add all was on, along with their watch history.` : "Nothing leaves Channels DVR: another Add all group carries these titles."} Unsaved changes in this group are dropped. Adding the group back later takes ${estimate(l, true)}.`,
         confirm: "Turn off and remove", danger: true,
       });
@@ -380,11 +515,13 @@ async function toggleAddAll(input) {
       if (S === st) toast("Add all not changed", "The unsaved changes were still on their way to coax (or changed in another window). Try again.", "warn");
       return;
     }
-    const r = await api.ondemandAddAll({ provider, kind, group: name, on });
+    const r = await api.ondemandAddAll({ provider, kind, group: name, on, dest });
     if (S !== st) return;
     changed = true;
     if (r.dropped) await loadDraft();
-    toast(on ? `Add all is on for ${name}` : `Add all is off for ${name}`, on ? "Channels DVR fills in as coax writes the titles. Hand-picked titles still go first." : "Its titles are being removed from Channels DVR.", "ok");
+    if (dest === "plex") toast(on ? `Add all to Plex is on for ${name}` : `Add all to Plex is off for ${name}`, on ? "The titles show in Plex at its next refresh." : "Its titles leave Plex at its next refresh.", "ok");
+    else if (dest === "jellyfin") toast(on ? `Add all to Jellyfin is on for ${name}` : `Add all to Jellyfin is off for ${name}`, on ? "coax writes the titles; Jellyfin shows them after its library scan." : "Its titles leave Jellyfin after its library scan.", "ok");
+    else toast(on ? `Add all is on for ${name}` : `Add all is off for ${name}`, on ? "Channels DVR fills in as coax writes the titles. Hand-picked titles still go first." : "Its titles are being removed from Channels DVR.", "ok");
     await loadFrame();
   } catch (e) {
     if (S === st) toastError("Could not change Add all", e);
@@ -450,15 +587,24 @@ function setGroup(el) {
 }
 
 // ---------- Rows ----------
+// Where a title goes: Channels DVR's tags first (as before), then Plex's and Jellyfin's.
 function tags(r) {
   const out = [];
-  if (r.via === "all") out.push(`<span class="badge" data-pop="Add all" data-pop-sub="This group's Add all is on: every title in it is in Channels DVR. Turn it off in Groups to remove them." data-pop-always>Add all</span>`);
-  else if (r.via === "pick") out.push(`<span class="badge badge-copper">Hand-picked</span>`);
+  if (r.via === "all") out.push(`<span class="badge" data-pop="Add all" data-pop-sub="This group's Add all to Channels DVR is on: every title in it is in Channels DVR. Turn it off in Groups to remove them." data-pop-always>Add all</span>`);
+  else if (r.via === "pick") out.push(`<span class="badge badge-copper" data-pop="Hand-picked" data-pop-sub="Picked for Channels DVR." data-pop-always>Hand-picked</span>`);
   if (r.in_channels && r.draft !== "remove") out.push(`<span class="badge badge-ok">${icon("check", 'style="width:11px;height:11px"')}In Channels</span>`);
   if (r.pending && r.draft !== "remove") out.push(`<span class="badge badge-info" data-pop="Pending" data-pop-sub="Saved. coax is adding it to Channels DVR (hand-picked titles go first)." data-pop-always>Pending</span>`);
-  if (r.draft === "add") out.push(`<span class="badge badge-accent">To add</span>`);
-  if (r.draft === "remove") out.push(`<span class="badge badge-bad">To remove</span>`);
+  if (r.draft === "add") out.push(`<span class="badge badge-accent">Add to Channels</span>`);
+  if (r.draft === "remove") out.push(`<span class="badge badge-bad">Remove from Channels</span>`);
   if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy keeps its own group's label." data-pop-always>Duplicate</span>`);
+  const where = { plex: "coax's Plex server", jellyfin: "Jellyfin" };
+  for (const d of ["plex", "jellyfin"]) {
+    if (!enabled(d)) continue;   // switched off (Plex: PLEX not set): no badges for it
+    const via = viaOf(r, d), change = draftOf(r, d), n = DEST_SHORT[d];
+    if (via && change !== "remove") out.push(`<span class="badge badge-ok" data-pop="In ${n}" data-pop-sub="${via === "all" ? `This group's Add all to ${n} is on: every title in it is in ${where[d]}. Turn it off in Groups to remove them.` : `Picked for ${where[d]}.`}" data-pop-always>${icon("check", 'style="width:11px;height:11px"')}${via === "all" ? `${n} · Add all` : `In ${n}`}</span>`);
+    if (change === "add") out.push(`<span class="badge badge-accent">Add to ${n}</span>`);
+    if (change === "remove") out.push(`<span class="badge badge-bad">Remove from ${n}</span>`);
+  }
   return out.join("");
 }
 function rowHtml(which, r, i) {
@@ -491,7 +637,7 @@ function drawPane(which) {
     list.classList.toggle("busy", p.loading);
     const can = p.items.filter(selectable);
     const all = can.length > 0 && can.every((r) => p.selected.has(rowKey(r)));
-    list.innerHTML = `<div class="od-row od-all">${can.length ? `<label class="row" style="gap:8px">${checkHtml(all, `data-page-all="${which}" aria-label="Select this page"`)}<span class="faint small">Select this page</span></label>` : `<span class="faint small">Titles of an Add all group cannot be picked one by one.</span>`}
+    list.innerHTML = `<div class="od-row od-all">${can.length ? `<label class="row" style="gap:8px">${checkHtml(all, `data-page-all="${which}" aria-label="Select this page"`)}<span class="faint small">Select this page</span></label>` : `<span class="faint small">Titles of a group with Add all to ${shown().length > 1 ? `every destination (${esc(destWords("and"))})` : "Channels DVR"} cannot be picked one by one.</span>`}
       <span class="spacer"></span>${p.total > can.length || p.total > PER_PAGE ? `<button class="btn btn-sm btn-ghost" data-act="select-matching" data-pane="${which}">${SELECT_ALL_LABEL}</button>` : ""}</div>` +
       p.items.map((r, i) => rowHtml(which, r, i)).join("");
     setPageBox(list.querySelector("[data-page-all]"), can.filter((r) => p.selected.has(rowKey(r))).length, can.length);
@@ -503,16 +649,22 @@ function drawPane(which) {
   if (foot) foot.innerHTML = footHtml(which);
 }
 function emptyPane(which) {
-  if (which === "con" && !anyChosen() && !counts().add) {
-    return `<div class="empty" style="padding:36px 16px"><h3>Nothing in Channels DVR yet</h3><p class="small">Check titles in the Catalog, press Add, then Save. Or switch on Add all for a group.</p></div>`;
-  }
+  const nothing = `<div class="empty" style="padding:36px 16px"><h3>Nothing in ${esc(destWords())} yet</h3><p class="small">Check titles in the Catalog${shown().length > 1 ? ", choose where they go" : ""}, press Add, then Save. Or switch on Add all for a group.</p></div>`;
+  if (which === "con" && !anyChosen() && !counts().add) return nothing;
   const filtered = S.q || S.group || S.provider || S.kind || (S[which].filter && S[which].filter !== "all");
   if (filtered) return `<div class="empty" style="padding:36px 16px"><h3>Nothing matches</h3><p class="small">No title fits these filters.</p><button class="btn btn-sm" data-act="clear-filters">Clear filters</button></div>`;
   if (which === "cat") {
     const reading = providers().some((p) => !p.has_catalog);
     return `<div class="empty" style="padding:36px 16px"><h3>${reading ? "Reading the provider's list" : "No titles"}</h3><p class="small">${reading ? "coax is reading the provider's movies and series. This takes a minute or two the first time." : "The available groups have no titles. Make other groups available on the Providers page."}</p>${reading ? "" : `<a class="btn btn-sm" href="#/providers">Open Providers</a>`}</div>`;
   }
-  return `<div class="empty" style="padding:36px 16px"><h3>Nothing in Channels DVR yet</h3><p class="small">Check titles in the Catalog, press Add, then Save. Or switch on Add all for a group.</p></div>`;
+  return nothing;
+}
+// The destination boxes (Channels always, Plex and Jellyfin once switched on): where Add and Remove act. Remembered on
+// this device. With only Channels DVR there is nothing to choose, so no box.
+function destsHtml(which) {
+  if (shown().length < 2) return "";
+  const box = (d) => `<label class="row od-dest" style="gap:6px" data-pop="${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${checkHtml(!!S.dests?.[d], `data-dest-box="${d}" data-pane="${which}" aria-label="${DEST_NAME[d]}"`)}<span class="small">${DEST_SHORT[d]}</span></label>${S.linked[d] === false ? `<a class="small od-setup-link" href="#/settings">Set up</a>` : ""}`;
+  return `<span class="row row-wrap od-dests" role="group" aria-label="Destination">${shown().map(box).join("")}</span>`;
 }
 function footHtml(which) {
   const p = S[which];
@@ -525,21 +677,24 @@ function footHtml(which) {
       <button class="btn btn-sm btn-icon" data-page="prev" data-pane="${which}" ${p.offset <= 0 ? "disabled" : ""} aria-label="Previous page">${icon("chevron", 'style="transform:rotate(90deg)"')}</button>
       <button class="btn btn-sm btn-icon" data-page="next" data-pane="${which}" ${to >= p.total ? "disabled" : ""} aria-label="Next page">${icon("chevron", 'style="transform:rotate(-90deg)"')}</button>
       <button class="btn btn-sm btn-icon" data-page="last" data-pane="${which}" data-last="${last}" ${p.offset >= last ? "disabled" : ""} aria-label="Last page">${icon("chevron", 'style="transform:rotate(-90deg)"')}${icon("chevron", 'style="transform:rotate(-90deg);margin-left:-10px"')}</button></div>`;
-  const vals = [...p.selected.values()].map((r) => ({ ...r, draft: changeOf(r.provider, r.key) }));
+  const vals = [...p.selected.values()];
   const off = canEdit() ? "" : "disabled";
+  const toRemove = vals.filter((r) => removesFrom(r).length).length;
+  const undo = vals.filter(hasChange).length;
+  const none = dests().length ? "" : `<span class="faint small">Choose ${esc(shown().map((d) => DEST_SHORT[d]).join(", ").replace(/, ([^,]*)$/, " or $1"))}.</span>`;
   if (which === "cat") {
-    const toAdd = vals.filter((r) => !r.via && r.draft !== "add").length;
-    const toRemove = vals.filter((r) => r.via === "pick" && r.draft !== "remove").length;
-    const undo = vals.filter((r) => r.draft).length;
-    return `${pager}<div class="row row-wrap" style="gap:8px">${n ? `<span class="faint small">${fmtInt(n)} selected</span><button class="btn btn-sm btn-ghost" data-act="clear-sel" data-pane="cat">Clear</button>` : ""}<span class="spacer"></span>
+    const toAdd = vals.filter((r) => addsTo(r).length).length;
+    const toChannels = S.dests?.channels ? vals.filter((r) => addsTo(r).includes("channels")).length : 0;
+    const big = toChannels >= LARGE ? `<div class="callout small od-callout" style="margin:0 0 8px">${icon("alert")}<div>${esc(largeText())}</div></div>` : "";
+    return `${pager}${big}<div class="row row-wrap" style="gap:8px">${n ? `<span class="faint small">${fmtInt(n)} selected</span><button class="btn btn-sm btn-ghost" data-act="clear-sel" data-pane="cat">Clear</button>` : ""}<span class="spacer"></span>
       ${undo ? `<button class="btn btn-sm" data-act="undo" data-pane="cat" ${off}>Undo ${fmtInt(undo)}</button>` : ""}
       ${toRemove ? `<button class="btn btn-sm btn-danger" data-act="remove" data-pane="cat" ${off}>${icon("trash")}Remove ${fmtInt(toRemove)}</button>` : ""}
+      ${none}${destsHtml("cat")}
       <button class="btn btn-primary" data-act="add" ${toAdd && !off ? "" : "disabled"}>${icon("plus")}Add ${toAdd ? fmtInt(toAdd) + " " : ""}selected</button></div>`;
   }
-  const toRemove = vals.filter((r) => r.via === "pick" && r.draft !== "remove").length;
-  const undo = vals.filter((r) => r.draft).length;
   return `${pager}<div class="row row-wrap" style="gap:8px">${n ? `<span class="faint small">${fmtInt(n)} selected</span><button class="btn btn-sm btn-ghost" data-act="clear-sel" data-pane="con">Clear</button>` : ""}<span class="spacer"></span>
     ${undo ? `<button class="btn btn-sm" data-act="undo" data-pane="con" ${off}>Undo ${fmtInt(undo)}</button>` : ""}
+    ${none}${destsHtml("con")}
     <button class="btn btn-danger" data-act="remove" data-pane="con" ${toRemove && !off ? "" : "disabled"}>${icon("trash")}Remove ${toRemove ? fmtInt(toRemove) + " " : ""}selected</button></div>`;
 }
 
@@ -549,10 +704,10 @@ function applyToSelection(which, how) {
   if (!canEdit()) return 0;
   let n = 0;
   for (const r of p.selected.values()) {
-    const cur = changeOf(r.provider, r.key);
-    if (how === "add" && !r.via && cur !== "add") { setChange(r.provider, r.key, "add"); n++; }
-    else if (how === "remove" && r.via === "pick" && cur !== "remove") { setChange(r.provider, r.key, "remove"); n++; }
-    else if (how === "undo" && cur) { setChange(r.provider, r.key, ""); n++; }
+    // Add and Remove act on the destinations checked; Undo forgets the title's changes for both.
+    const where = how === "add" ? addsTo(r) : how === "remove" ? removesFrom(r) : DESTS.filter((d) => changeOf(r.provider, r.key, d));
+    for (const d of where) setChange(r.provider, r.key, how === "undo" ? "" : how, d);
+    if (where.length) n++;
   }
   p.selected.clear();
   p.last = null;
@@ -565,14 +720,14 @@ async function selectMatching(which) {
   const p = S[which];
   const st = S, stamp = filterKey(which);
   try {
-    const r = await api.ondemandTitles({ ...params(which), keys: 1, offset: 0 });
+    const r = await api.ondemandTitles({ ...params(which), keys: 1, offset: 0, dest: shown().join(",") });
     if (S !== st || filterKey(which) !== stamp) return;   // the filters changed meanwhile
-    if (!r.keys.length) { toast("Nothing to select", "These titles come from groups with Add all on; turn Add all off to pick them one by one.", "info"); return; }
-    // Rows of other pages are known by key only; enough to add or remove them.
+    if (!r.keys.length) { toast("Nothing to select", `These titles come from groups with Add all on for ${shown().length > 1 ? `every destination (${destWords("and")})` : "Channels DVR"}; turn one off to pick them one by one.`, "info"); return; }
+    // Rows of other pages are known by key only (with each destination's via and draft); enough to add or remove them.
     const known = new Map(p.items.map((x) => [rowKey(x), x]));
     for (const k of r.keys) {
       const key = `${k.provider}|${k.key}`;
-      p.selected.set(key, known.get(key) || { provider: k.provider, key: k.key, via: k.via, draft: k.draft });
+      p.selected.set(key, known.get(key) || { ...k });
     }
     drawPane(which);
   } catch (e) { toastError("Could not select every match", e); }
@@ -644,8 +799,8 @@ async function onClick(e) {
       filtersChanged(); render(); loadBoth(); break;
     case "groups-sheet": groupsSheet(); break;
     case "sync": busy(a, async () => { try { await api.syncVod(a.dataset.provider); toast("Sync started", "Channels DVR picks the titles up as coax adds them.", "ok"); } catch (err) { toastError("Could not start the sync", err); } }); break;
-    case "add": { const n = applyToSelection("cat", "add"); if (n) toast(`${fmtInt(n)} to add`, "Press Save to send them to Channels DVR.", "info"); break; }
-    case "remove": { const n = applyToSelection(which, "remove"); if (n) toast(`${fmtInt(n)} to remove`, "Press Save to take them out of Channels DVR.", "info"); break; }
+    case "add": { const to = dests().map((d) => DEST_NAME[d]).join(" and "); const n = applyToSelection("cat", "add"); if (n) toast(`${fmtInt(n)} to add`, `Press Save to send them to ${to}.`, "info"); break; }
+    case "remove": { const from = dests().map((d) => DEST_NAME[d]).join(" and "); const n = applyToSelection(which, "remove"); if (n) toast(`${fmtInt(n)} to remove`, `Press Save to take them out of ${from}.`, "info"); break; }
     case "undo": applyToSelection(which, "undo"); break;
     case "clear-sel": S[which].selected.clear(); drawPane(which); break;
     case "select-matching": busy(a, () => selectMatching(which)); break;
@@ -657,6 +812,7 @@ async function onClick(e) {
 function onChange(e) {
   const t = e.target;
   if (t.matches("[data-addall]")) { toggleAddAll(t); return; }
+  if (t.matches("[data-dest-box]")) { setDest(t.dataset.destBox, t.checked); drawPane("cat"); drawPane("con"); return; }
   if (t.matches("[data-page-all]")) {
     const which = t.dataset.pageAll;
     const p = S[which];
@@ -666,9 +822,9 @@ function onChange(e) {
 }
 async function dismiss() {
   const { add, remove } = counts();
-  const ok = await confirmDialog({ title: "Dismiss the unsaved changes?", message: `${add ? `${fmtInt(add)} to add` : ""}${add && remove ? " and " : ""}${remove ? `${fmtInt(remove)} to remove` : ""} will be forgotten. Nothing in Channels DVR changes.`, confirm: "Dismiss", danger: true });
+  const ok = await confirmDialog({ title: "Dismiss the unsaved changes?", message: `${add ? `${fmtInt(add)} to add` : ""}${add && remove ? " and " : ""}${remove ? `${fmtInt(remove)} to remove` : ""} will be forgotten. Nothing in ${destWords()} changes.`, confirm: "Dismiss", danger: true });
   if (!ok || !S || !canEdit()) return;
-  S.pending = {};
+  for (const d of DESTS) S[FIELD[d]] = {};
   clearSelections();
   saveDraft();
   drawDraft();
@@ -681,7 +837,7 @@ async function flushDraft() {
   saveDraft();
   for (let i = 0; i < 150; i++) {
     if (S !== st || draft !== d0) return false;
-    if (!d0.busy && JSON.stringify(S.pending) === d0.sent) return true;
+    if (!d0.busy && draftText() === d0.sent) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
   return false;
@@ -702,11 +858,16 @@ async function save() {
   try {
     const r = await api.ondemandSave({ rev: d0.rev });
     if (S !== st) return;
-    d0.rev = r.rev; d0.sent = "{}"; d0.duplicates = 0; S.pending = {};
+    for (const d of DESTS) S[FIELD[d]] = {};
+    d0.rev = r.rev; d0.sent = draftText(); d0.duplicates = 0;
     const bits = [];
-    if (r.added) bits.push(`${fmtInt(r.added)} added`);
-    if (r.removed) bits.push(`${fmtInt(r.removed)} removed`);
-    toast(bits.length ? `Saved: ${bits.join(", ")}` : "Saved", [r.added ? "Hand-picked titles go to Channels DVR ahead of any Add all import, usually within a minute." : "", ...(r.notes || [])].filter(Boolean).join(" "), "ok", 7000);
+    if (r.added) bits.push(`${fmtInt(r.added)} added to Channels DVR`);
+    if (r.removed) bits.push(`${fmtInt(r.removed)} removed from Channels DVR`);
+    for (const d of ["plex", "jellyfin"]) {
+      if (r[`${d}_added`]) bits.push(`${fmtInt(r[`${d}_added`])} added to ${DEST_NAME[d]}`);
+      if (r[`${d}_removed`]) bits.push(`${fmtInt(r[`${d}_removed`])} removed from ${DEST_NAME[d]}`);
+    }
+    toast(bits.length ? `Saved: ${bits.join(", ")}` : "Saved", [r.added ? "Hand-picked titles go to Channels DVR ahead of any Add all import, usually within a minute." : "", r.plex_added ? "Plex shows them at its next refresh." : "", r.jellyfin_added ? "Jellyfin shows them after its library scan." : "", ...(r.notes || [])].filter(Boolean).join(" "), "ok", 7000);
     clearSelections();
     await loadFrame();
     if (S !== st) return;

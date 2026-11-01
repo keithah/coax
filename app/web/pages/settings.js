@@ -17,6 +17,7 @@ const PRESETS = [
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
+let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 export async function mount(el) {
   root = el;
@@ -35,11 +36,19 @@ export async function mount(el) {
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
+    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "" },
+    // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
+    jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
   };
+  savedPlex = JSON.stringify(draft.plex);
   dirty = false;
   render();
 }
-export function unmount() {}
+export function unmount() {
+  stopConnect(); connect = null;
+  if (jfc?.timer) clearTimeout(jfc.timer);   // a Quick Connect code shown here ends with the page
+  jfc = null;
+}
 
 function render() {
   const d = draft;
@@ -71,6 +80,36 @@ function render() {
       </div></div></section>
 
 
+    ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+      <div class="card-body stack" style="gap:14px">
+        <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
+        <div class="form-grid">
+          <div class="field"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
+          <div class="field"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
+          <div class="field"><label for="sPlexPort">Port</label><input class="input mono" autocomplete="off" id="sPlexPort" data-plx="port" type="number" min="1" max="65535" value="${esc(d.plex.port)}"><span class="hint">The port Plex apps reach coax on. Must match the published port. coax tells the Plex apps this port with Base URL's host.</span></div>
+        </div>
+        <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
+        <div class="set-connect">
+          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button class="btn" data-plexdisconnect>Disconnect</button></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
+          <p class="faint small set-note">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
+        </div>
+        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
+      </div></section>`}
+
+    <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes one Jellyfin library per group. Jellyfin plays them from coax.</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
+        <div class="form-grid">
+          <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
+          <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint())}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field"><label for="sJfDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir" data-jf="folder" value="${esc(d.jellyfin.folder)}" placeholder="/jellyfin"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
+          <div class="field"><label for="sJfDir2">Folder (Jellyfin)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir2" data-jf="jellyfin_folder" value="${esc(d.jellyfin.jellyfin_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Jellyfin's container sees it. coax only touches this folder and the libraries it made.</span></div>
+        </div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect>${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect>Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
+        <div class="small" id="jfConnect" aria-live="polite"></div>
+        <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
+      </div></section>
+
     <section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
       <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>
 
@@ -90,6 +129,238 @@ function render() {
   wire();
   wireExtra();
   drawSave();
+  loadPlexStatus();
+  loadJellyfinStatus();
+  drawConnect();
+  if (jfc?.timer) clearTimeout(jfc.timer);
+  jfc = null;
+  drawJfConnect();
+}
+const badge = (ok, good, bad) => `<span class="badge ${ok ? "badge-ok" : "badge-warn"}">${esc(ok ? good : bad)}</span>`;
+const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
+// A route this build does not have answers 404: say so, never fail the page.
+const statusError = (e, what) => `<span class="faint">${e?.status === 404 ? `${what} status is not available in this build.` : `Could not read the ${what} status: ${esc(e.message)}`}</span>`;
+// The health of coax's Plex server: running, certificate, connected, its libraries and the metadata progress.
+async function loadPlexStatus() {
+  const el = $("#plexStatus", root);
+  if (!el) return;
+  let s;
+  try { s = await api.plexStatus(); }
+  catch (e) { if ($("#plexStatus", root)) el.innerHTML = statusError(e, "Plex"); return; }
+  if (!$("#plexStatus", root) || !s) return;
+  const parts = [];
+  if (s.running != null) parts.push(badge(s.running === true, s.port ? `Serving on port ${s.port}` : "Running", draft.plex.enabled ? "Not running" : "Off"));
+  if (s.cert_ok != null) parts.push(badge(s.cert_ok === true, "Certificate found", "No certificate"));
+  const connected = s.connected ?? s.claimed;
+  if (connected != null) parts.push(badge(connected === true, "Connected to Plex", "Not connected yet"));
+  // coax's own libraries carry a type; the sidecar's two control sections do not.
+  const libs = Array.isArray(s.sections) ? s.sections.filter((x) => x && x.type) : [];
+  if (libs.length) parts.push(`<span class="badge">${fmtN(libs.length)} ${libs.length === 1 ? "library" : "libraries"}</span>`);
+  else if (connected === true && s.sections_ok === false) parts.push(badge(false, "", "Control libraries missing"));
+  const m = s.metadata;
+  const details = m && m.total ? `<span class="${m.running ? "" : "faint"}">Plex details: ${fmtN(m.done)} of ${fmtN(m.total)}</span>` : "";
+  const msg = s.sidecar_hint || s.message || s.reason || s.identity_error || s.cert_error || s.sections_error || s.error || "";
+  const quiet = !s.sidecar_hint && s.running === true && s.cert_ok !== false && connected !== false;   // all well: no reason line
+  // Where the Plex apps reach Coax: Base URL's host and the Plex port, set on the sidecar by coax itself.
+  const address = s.advertised ? `<div style="margin-top:6px">Plex apps reach Coax at <span class="mono">${esc(s.advertised)}</span></div>` : "";
+  const warn = s.address_warning ? `<div style="margin-top:6px;color:var(--warn)">${esc(s.address_warning)}</div>` : "";
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("") || `<span class="faint">No status yet.</span>`}${details}</div>${address}${warn}${msg && !quiet ? `<div class="faint" style="margin-top:6px">${esc(msg)}</div>` : ""}`;
+  const off = $("[data-plexdisconnect]", root);
+  if (off) off.disabled = connected !== true;
+}
+async function disconnectPlex(btn) {
+  const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "Coax leaves your Plex account; the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
+  if (!ok) return;
+  await busy(btn, async () => {
+    try {
+      const r = await api.plexDisconnect();
+      stopConnect(); connect = null; drawConnect();
+      toast("Disconnected from Plex", r?.message || "", "ok");
+    } catch (e) { toastError("Could not disconnect from Plex", e); }
+    loadPlexStatus();
+  });
+}
+
+// ---------- Connect to Plex ----------
+// coax asks plex.tv for a sign-in code, the user signs in on app.plex.tv in a new tab, and coax polls until plex.tv
+// hands over the token: coax then claims the sidecar, names it Coax and makes the control libraries. The token
+// never reaches this page.
+const CONNECT_EVERY = 2000, CONNECT_FOR = 5 * 60 * 1000;
+let connect = null;   // {pin, until, timer, state, message, url}
+function stopConnect() { if (connect?.timer) clearTimeout(connect.timer); if (connect) connect.timer = null; }
+function drawConnect() {
+  const el = $("#plexConnect", root), btn = $("[data-plexconnect]", root);
+  if (!el) return;
+  const c = connect;
+  if (btn) btn.disabled = c?.state === "waiting";
+  if (!c) { el.innerHTML = ""; return; }
+  if (c.state === "waiting") {
+    el.innerHTML = `<span class="row" style="gap:6px"><span class="spinner" aria-hidden="true"></span><span>Waiting for you to sign in to Plex${c.url ? ` (<a href="${esc(c.url)}" target="_blank" rel="noopener">open the sign-in page</a>)` : ""}…</span></span>`;
+  } else if (c.state === "done") {
+    el.innerHTML = `<span style="color:var(--ok)">${esc(c.message || "Connected. The Coax server is in your Plex account.")}</span>`;
+  } else {
+    el.innerHTML = `<span style="color:var(--bad)">${esc(c.message || "Connecting to Plex failed.")}</span>`;
+  }
+}
+async function startConnect() {
+  if (JSON.stringify(draft.plex) !== savedPlex) return toast("Save the settings first", "Connect uses the saved Plex settings.", "warn");
+  if (!cfg.plex?.identity_url) return toast("Plex needs the identity server URL", "Fill it in and save, then connect.", "warn");
+  stopConnect();
+  connect = { state: "waiting", message: "", url: "", timer: null, until: Date.now() + CONNECT_FOR };
+  drawConnect();   // the button is off from the first click: one sign-in at a time
+  // The tab opens now, inside the click: a tab opened after the request returns is blocked as a pop-up.
+  const tab = window.open("", "_blank");
+  let r;
+  try { r = await api.plexConnect(); }
+  catch (e) {
+    tab?.close();
+    connect = { state: "error", message: e?.status === 404 ? "Connect is not available in this build." : `Could not start: ${e.message}` };
+    drawConnect();
+    return;
+  }
+  if (!root.isConnected) { tab?.close(); return; }
+  if (tab) { try { tab.opener = null; tab.location.href = r.auth_url; } catch { /* the link below still works */ } }
+  connect = { pin: r.pin_id, until: Date.now() + CONNECT_FOR, state: "waiting", url: r.auth_url, timer: null };
+  drawConnect();
+  pollConnect(connect);
+}
+function pollConnect(c) {
+  c.timer = setTimeout(async () => {
+    if (connect !== c || !root.isConnected) return;
+    let r;
+    try { r = await api.plexConnectPoll(c.pin); }
+    catch (e) {
+      if (connect !== c) return;
+      // A failed poll is retried until the five minutes are up; a missing sign-in code is final.
+      if (e?.status !== 404 && Date.now() < c.until) { pollConnect(c); return; }
+      r = { state: "error", message: e?.status === 404 ? "The Plex sign-in expired. Press Connect to Plex again." : `Could not check the sign-in: ${e.message}` };
+    }
+    if (connect !== c) return;
+    if (r.state === "waiting" && Date.now() >= c.until) r = { state: "error", message: "No sign-in within five minutes. Press Connect to Plex to try again." };
+    c.state = r.state === "done" || r.state === "error" ? r.state : "waiting";
+    c.message = r.message || "";
+    drawConnect();
+    if (c.state === "waiting") { pollConnect(c); return; }
+    c.timer = null;
+    if (c.state === "done") { toast("Connected to Plex", "The Coax server is in your Plex account.", "ok"); loadPlexStatus(); }
+  }, CONNECT_EVERY);
+}
+
+// ---------- Jellyfin ----------
+// The saved key is never shown: GET /api/config may send it masked or in full, and either way the field stays empty.
+const jfKeySaved = () => !!cfg.jellyfin?.api_key;
+const jfSignedIn = () => !!cfg.jellyfin?.token;
+// Connect: a Quick Connect code the user enters in a Jellyfin app (signed in as an administrator); coax polls until
+// it is approved and keeps the token like an API key. The token never reaches this page.
+let jfc = null;   // {id, code, until, timer, state, message}
+function drawJfConnect() {
+  const el = $("#jfConnect", root);
+  if (!el) return;
+  const btn = $("[data-jfconnect]", root), off = $("[data-jfdisconnect]", root);
+  if (btn) btn.disabled = jfc?.state === "waiting";
+  if (off) off.hidden = !jfSignedIn();
+  const c = jfc;
+  if (!c) { el.innerHTML = jfSignedIn() ? `<span class="faint">Connected${cfg.jellyfin?.user ? ` as ${esc(cfg.jellyfin.user)}` : ""}.</span>` : ""; return; }
+  if (c.state === "waiting") el.innerHTML = `<span class="row row-wrap" style="gap:6px"><span class="spinner" aria-hidden="true"></span><span>In a Jellyfin app signed in as an administrator, open Quick Connect and enter <b class="mono">${esc(c.code)}</b>…</span></span>`;
+  else if (c.state === "done") el.innerHTML = `<span style="color:var(--ok)">${esc(c.message)}</span>`;
+  else el.innerHTML = `<span style="color:var(--bad)">${esc(c.message || "Connecting to Jellyfin failed.")}</span>`;
+}
+async function connectJellyfin() {
+  const url = fixUrl(draft.jellyfin.url);
+  if (!url || !urlOk(url)) return toast("Jellyfin needs its URL", "Type its address, e.g. http://192.168.1.50:8096", "warn");
+  if (jfc?.timer) clearTimeout(jfc.timer);
+  let r;
+  try { r = await api.jellyfinConnect(url); }
+  catch (e) { jfc = { state: "error", message: `Could not start Quick Connect: ${e.message}` }; drawJfConnect(); return; }
+  if (!root.isConnected) return;
+  jfc = { id: r.id, code: r.code, until: Date.now() + CONNECT_FOR, state: "waiting", timer: null };
+  drawJfConnect();
+  pollJfConnect(jfc);
+}
+function pollJfConnect(c) {
+  c.timer = setTimeout(async () => {
+    if (jfc !== c || !root.isConnected) return;
+    let r;
+    try { r = await api.jellyfinConnectPoll(c.id); }
+    catch (e) {
+      if (jfc !== c) return;
+      if (Date.now() < c.until) { pollJfConnect(c); return; }
+      r = { state: "error", message: `Could not check the code: ${e.message}` };
+    }
+    if (jfc !== c) return;
+    if (r.state === "waiting" && Date.now() >= c.until) r = { state: "error", message: "The code was not entered within five minutes. Press Connect to Jellyfin to try again." };
+    c.state = r.state === "done" || r.state === "error" ? r.state : "waiting";
+    c.message = r.state === "done" ? `Connected${r.user ? ` as ${r.user}` : ""}.` : r.message || "";
+    if (c.state === "done") {
+      // The server kept the address and token; the page only learns that a token exists.
+      cfg.jellyfin = { ...(cfg.jellyfin || {}), url: fixUrl(draft.jellyfin.url), token: "********", user: r.user || "" };
+      invalidate("config");
+      loadJellyfinStatus();
+    }
+    drawJfConnect();
+    if (c.state === "waiting") pollJfConnect(c);
+    else c.timer = null;
+  }, CONNECT_EVERY);
+}
+async function disconnectJellyfin() {
+  try { await api.jellyfinDisconnect(); }
+  catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
+  cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
+  if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  invalidate("config");
+  jfc = null;
+  drawJfConnect();
+  loadJellyfinStatus();
+  toast("Disconnected from Jellyfin", cfg.jellyfin.api_key ? "coax uses the saved API key." : "Connect again or enter an API key to keep sending titles.", "ok");
+}
+async function checkJellyfinFolder() {
+  if (dirty) return toast("Save the settings first", "The check uses the saved Jellyfin folders.", "warn");
+  let r;
+  try { r = await api.jellyfinCheck(); }
+  catch (e) { toastError("Could not check the folder", e); return; }
+  toast(r.ok ? "Jellyfin sees coax's folder" : "Jellyfin does not see coax's folder", r.message || "", r.ok ? "ok" : "warn");
+}
+function keyHint() {
+  const k = String(cfg.jellyfin?.api_key || "");
+  if (!k) return "Paste the API key";
+  return k.includes("*") || k.length < 8 ? "Saved" : `Saved, ends in ${k.slice(-4)}`;
+}
+async function loadJellyfinStatus() {
+  const el = $("#jfStatus", root);
+  if (!el) return;
+  let s;
+  try { s = await api.jellyfinStatus(); }
+  catch (e) { if ($("#jfStatus", root)) el.innerHTML = statusError(e, "Jellyfin"); return; }
+  if (!$("#jfStatus", root) || !s) return;
+  const parts = [];
+  if (!s.enabled) parts.push(`<span class="badge">Off</span>`);
+  else if (s.reachable != null) parts.push(badge(s.reachable === true, "Reachable", "Not reachable"));
+  const libs = Array.isArray(s.libraries) ? s.libraries.length : s.libraries;
+  if (s.enabled && libs != null) parts.push(`<span class="badge">${fmtN(libs)} ${libs === 1 ? "library" : "libraries"}</span>`);
+  if (s.enabled && s.files != null) parts.push(`<span class="badge">${fmtN(s.files)} ${s.files === 1 ? "file" : "files"}</span>`);
+  if (s.running) parts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing</span>`);
+  const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;
+  const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
+  // Switched off and saved: offer to take coax out of Jellyfin (only its own libraries and files).
+  const remove = !s.enabled && cfg.jellyfin?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" data-jfremove>${icon("trash")}Remove coax's libraries and files from Jellyfin</button></div>` : "";
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${remove}`;
+}
+async function removeJellyfin() {
+  if (dirty) return toast("Save the settings first", "Removal uses the saved Jellyfin settings.", "warn");
+  const ok = await confirmDialog({ title: "Remove coax from Jellyfin?", message: "coax deletes the Jellyfin libraries it made and the .strm files it wrote. Any other library in Jellyfin, and any other file in the folder, stays.", confirm: "Remove", danger: true });
+  if (!ok) return;
+  try {
+    const r = await api.jellyfinRemove();
+    const n = (r?.libraries || []).length;
+    toast("coax removed from Jellyfin", `${n} ${n === 1 ? "library" : "libraries"} deleted${r?.folder_cleared ? ", folder emptied" : ""}.`, "ok");
+  } catch (e) { toastError("Could not remove coax from Jellyfin", e); }
+  loadJellyfinStatus();
+}
+async function syncJellyfin() {
+  if (dirty) return toast("Save the settings first", "Sync uses the saved Jellyfin settings.", "warn");
+  try { await api.jellyfinSync(); toast("Jellyfin sync started", "New titles show in Jellyfin after its next library scan.", "ok"); }
+  catch (e) { toastError("Could not start the Jellyfin sync", e?.status === 404 ? { message: "Jellyfin is not available in this build." } : e); }
+  setTimeout(loadJellyfinStatus, 1500);
 }
 function xsHtml() {
   if (!draft.xmltv_sources.length) return `<p class="faint small">None. Provider XMLTV feeds are always available.</p>`;
@@ -122,6 +393,11 @@ function wire() {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
       draft.audio_language = t.value;
+    } else if (t.dataset.plx) {
+      const k = t.dataset.plx;
+      draft.plex[k] = k === "enabled" ? t.checked : k === "port" ? Number(t.value) : t.value;
+    } else if (t.dataset.jf) {
+      draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.name === "tc") {
       draft.transcode = t.value;
       $(".card-head .badge-accent", root).textContent = t.value;
@@ -129,6 +405,16 @@ function wire() {
     markDirty();
   });
   form.addEventListener("click", (e) => {
+    const pc = e.target.closest("[data-plexconnect]");
+    if (pc) { if (!pc.disabled) startConnect(); return; }
+    const pd = e.target.closest("[data-plexdisconnect]");
+    if (pd) { disconnectPlex(pd); return; }
+    const js = e.target.closest("[data-jfsync]");
+    if (js) { busy(js, syncJellyfin); return; }
+    const jb = e.target.closest("[data-jfconnect], [data-jfdisconnect], [data-jfcheck]");
+    if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : jb.dataset.jfdisconnect != null ? disconnectJellyfin : checkJellyfinFolder); return; }
+    const jr = e.target.closest("[data-jfremove]");
+    if (jr) { busy(jr, removeJellyfin); return; }
     if (e.target.closest("[data-addsrc]")) {
       draft.xmltv_sources.push({ id: "", name: "", url: "", refresh_hours: 24 });
       $("#xsList", root).innerHTML = xsHtml(); markDirty();
@@ -156,6 +442,25 @@ async function save() {
   if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
+  if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
+    d.plex.identity_url = fixUrl(d.plex.identity_url);
+    if (!urlOk(d.plex.identity_url)) return toast("Plex identity server URL looks wrong", "Use http://IP:33400", "warn");
+    if (d.plex.enabled && !d.plex.identity_url) return toast("Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400", "warn");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return toast("Check the Plex port", "A port from 1 to 65535, not coax's own port.", "warn");
+  }
+  const jf = d.jellyfin;
+  jf.url = fixUrl(jf.url);
+  jf.api_key = String(jf.api_key || "").trim();
+  if (!urlOk(jf.url)) return toast("Jellyfin URL looks wrong", "Use http://IP:8096", "warn");
+  if (jf.enabled && !jf.url) return toast("Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096", "warn");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return toast("Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.", "warn");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return toast("Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.", "warn");
+  const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
+  // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
+  // key the server sent in full goes back unchanged.
+  const oldKey = String(cfg.jellyfin?.api_key || "");
+  if (jf.api_key) jellyfin.api_key = jf.api_key;
+  else if (oldKey && !oldKey.includes("*")) jellyfin.api_key = oldKey;
   // A new source goes without an id: the server picks one that no removed source used.
   const sources = d.xmltv_sources.map((s, i) => ({ id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url, refresh_hours: Number(s.refresh_hours) || 24 }));
   try {
@@ -169,11 +474,20 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
+      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url },
+      jellyfin,
     });
     invalidate("config");
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    savedPlex = JSON.stringify(d.plex);
+    // The key field empties again: the saved key is never shown back.
+    d.jellyfin.api_key = "";
+    const key = $("#sJfKey", root);
+    if (key) { key.value = ""; key.placeholder = keyHint(); }
     dirty = false;
     drawSave();
+    loadPlexStatus();
+    loadJellyfinStatus();
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

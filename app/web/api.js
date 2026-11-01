@@ -44,6 +44,17 @@ export const routes = {
   ondemandSave: () => "/api/ondemand/save",
   ondemandAddAll: () => "/api/ondemand/add-all",
   ondemandPreview: () => "/api/ondemand/preview",
+  plexStatus: () => "/api/plex/status",
+  plexConnect: () => "/api/plex/connect",
+  plexConnectPoll: (pin) => `/api/plex/connect/${enc(pin)}`,
+  plexDisconnect: () => "/api/plex/disconnect",
+  jellyfinStatus: () => "/api/jellyfin/status",
+  jellyfinSync: () => "/api/jellyfin/sync",
+  jellyfinConnect: () => "/api/jellyfin/connect",
+  jellyfinConnectPoll: (id) => `/api/jellyfin/connect/${enc(id)}`,
+  jellyfinDisconnect: () => "/api/jellyfin/disconnect",
+  jellyfinCheck: () => "/api/jellyfin/check",
+  jellyfinRemove: () => "/api/jellyfin/remove",
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
   gracenoteBulkSuggest: () => "/api/gracenote/bulk-suggest",
@@ -162,6 +173,24 @@ export const api = {
   ondemandSave: (b) => post(routes.ondemandSave(), b, { timeout: 60000 }),
   ondemandAddAll: (b) => post(routes.ondemandAddAll(), b, { timeout: 60000 }),
   ondemandPreview: (b) => post(routes.ondemandPreview(), b, { timeout: 60000 }),
+  plexStatus: () => get(routes.plexStatus()),
+  // {pin_id, auth_url}: a plex.tv sign-in for the user to finish in a new tab
+  plexConnect: () => post(routes.plexConnect(), {}, { timeout: 30000 }),
+  // {state: "waiting" | "done" | "error", message}
+  plexConnectPoll: (pin) => get(routes.plexConnectPoll(pin), { timeout: 30000 }),
+  // {message}: Coax leaves the Plex account (plex.tv device removed) and stops serving until the next Connect
+  plexDisconnect: () => post(routes.plexDisconnect(), {}, { timeout: 30000 }),
+  // {enabled, reachable, libraries, files, last_sync, error}
+  jellyfinStatus: () => get(routes.jellyfinStatus(), { timeout: 15000 }),
+  jellyfinSync: () => post(routes.jellyfinSync(), {}),
+  // {id, code}: a Quick Connect code to enter in a Jellyfin app
+  jellyfinConnect: (url) => post(routes.jellyfinConnect(), { url }, { timeout: 30000 }),
+  // {state: "waiting" | "done" | "error", message, user}
+  jellyfinConnectPoll: (id) => get(routes.jellyfinConnectPoll(id), { timeout: 30000 }),
+  jellyfinDisconnect: () => post(routes.jellyfinDisconnect(), {}),
+  // {ok, message}
+  jellyfinCheck: () => post(routes.jellyfinCheck(), {}, { timeout: 30000 }),
+  jellyfinRemove: () => post(routes.jellyfinRemove(), {}, { timeout: 600000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 
