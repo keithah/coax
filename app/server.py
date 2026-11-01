@@ -36,7 +36,7 @@ STREAM_CHUNK_TIMEOUT = 60
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
 # minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
 # movie is in Channels DVR's one "movies" group); episodes a steady 145 a minute. For the Add all time estimate.
-ONDEMAND_PACE = {"movies_first": 125, "movies_slow": 60, "movies_slow_at": 92000, "episodes": 145}
+ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 

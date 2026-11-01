@@ -581,7 +581,8 @@ class WriteGate:
     def enter(self):
         with self.cond:
             while self.busy >= self.limit or self.clock() < self.rest_until:
-                self.cond.wait(timeout=max(0.05, min(1.0, self.rest_until - self.clock())))
+                left = self.rest_until - self.clock()
+                self.cond.wait(timeout=min(1.0, left) if left > 0 else 1.0)
             self.busy += 1
 
     def leave(self, seconds, refused=False):
@@ -675,7 +676,7 @@ class Library:
         ok, why = imports_ready(self.imports_dir)
         st = dict(self.state.get(str(provider_id)) or {})
         for key in ("collections", "files", "groups", "todo", "hidden", "hidden_shows", "present", "where", "retry",
-                    "check_from", "src", "labels", "uncertain"):
+                    "check_from", "src", "labels", "uncertain", "max_id"):
             st.pop(key, None)
         todo = (self.state.get(str(provider_id)) or {}).get("todo") or {}
         st.update(imports_ok=ok, imports_message=why, running=self.running.get(str(provider_id)),
@@ -757,14 +758,15 @@ class Library:
             if meta["kind"] == "movie" and needs_lookup(meta):
                 meta = with_tmdb(meta, self._search_movie(cfg, pid, meta))
             body = file_body(rel, pl.files[rel], meta, hidden=rel not in pl.visible)
+            floor = self._max_id(st)   # an item this add makes gets a higher id
             try:
                 made = self._call(cfg, "POST", "/dvr/files", body, timeout=CREATE_TIMEOUT) or {}
             except Exception as exc:  # noqa: BLE001
                 failed.append(str(exc))
-                if "could not reach" in str(exc):   # no answer: Channels DVR may still have made it
-                    with self._state_lock:
-                        st.setdefault("uncertain", {})[rel] = max(
-                            [int(v) for v in st["files"].values() if str(v).isdigit()] or [0])
+                text = str(exc)
+                if "could not reach" in text or any("answered %d " % c in text for c in (502, 503, 504)):
+                    with self._state_lock:   # no clear answer: Channels DVR may still have made it
+                        st.setdefault("uncertain", {})[rel] = floor
                 return
             fid = str(made.get("ID") or "") if isinstance(made, dict) else ""
             if not fid:
@@ -772,6 +774,8 @@ class Library:
                 return
             with self._state_lock:
                 st["files"][rel] = fid
+                if fid.isdigit():
+                    st["max_id"] = max(int(fid), st.get("max_id") or 0)
                 st.setdefault("labels", {})[fid] = list(body.get("Labels") or [])
                 if body.get("VisibilityMode") == "hidden":
                     st.setdefault("hidden", []).append(fid)
@@ -819,13 +823,25 @@ class Library:
         unsure = st.get("uncertain") or {}
         if not unsure:
             return
+        from app import channels_dvr
         want = {rel.split("/", 1)[1]: rel for rel in unsure if rel not in st["files"]}
-        nid, misses, found = min(int(v or 0) for v in unsure.values()) + 1, 0, 0
-        while want and misses < 200 and nid > 1 and not self._stop.is_set():
+        known = set(str(v) for v in st["files"].values())
+        nid, misses, found, complete = max(0, min(int(v or 0) for v in unsure.values())) + 1, 0, [], True
+        while want and misses < 200:
+            if self._stop.is_set():
+                complete = False
+                break
+            if str(nid) in known:   # one of coax's own: nothing to read
+                nid, misses = nid + 1, 0
+                continue
             try:
                 item = self._call(cfg, "GET", "/dvr/files/%d" % nid)
-            except Exception:  # noqa: BLE001 - not there (404) or not readable: count it as missing
-                item = None
+            except channels_dvr.DvrError as exc:
+                if "answered 404 " in str(exc):
+                    nid, misses = nid + 1, misses + 1
+                    continue
+                complete = False   # busy or unreachable: try again next sync, keep the list
+                break
             nid += 1
             if not (isinstance(item, dict) and item.get("ID")):
                 misses += 1
@@ -837,17 +853,35 @@ class Library:
                 meta = pl.meta.get(rel) or {}
                 with self._state_lock:
                     st["files"][rel] = fid
+                    if fid.isdigit():
+                        st["max_id"] = max(int(fid), st.get("max_id") or 0)
                     st.setdefault("labels", {})[fid] = [x for x in item.get("Labels") or []
                                                         if x in (meta.get("labels") or [])]
                     if meta.get("kind") == "movie":
                         st["todo"]["f:" + fid] = [meta.get("tmdb") or "", meta.get("title") or "",
                                                   meta.get("year") or ""]
-                found += 1
-        st["uncertain"] = {}
+                found.append(rel)
+        with self._state_lock:
+            if complete:
+                st["uncertain"] = {}
+            else:
+                for rel in found:
+                    st["uncertain"].pop(rel, None)
+        # A show whose first episode was taken in still needs its name, artwork and TMDB match.
+        for gid in sorted({(pl.meta.get(rel) or {}).get("gid") for rel in found} - {None}):
+            if gid not in st["groups"] and gid in pl.shows:
+                self._new_show(cfg, pid, pl, gid)
         if found:
             log.info("VOD provider %s: %d titles whose add timed out were made after all; taken in, not added again",
-                     pid, found)
+                     pid, len(found))
         self._save_state()
+
+    def _max_id(self, st):
+        """The highest item id coax holds for this provider (kept as it grows; worked out once)."""
+        with self._state_lock:
+            if "max_id" not in st:
+                st["max_id"] = max([int(v) for v in st["files"].values() if str(v).isdigit()] or [0])
+            return st["max_id"]
 
     def _search_handle(self, pid):
         """A movie item of coax's to run TMDB searches through: the DVR's search takes any item's id with ?q=."""
@@ -891,15 +925,18 @@ class Library:
             show["tmdb"] = str(found["id"])
             if not show.get("genres") and found.get("genre_ids"):
                 show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
+        hidden_ok = True
         try:
-            self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found))
+            self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found), timeout=CREATE_TIMEOUT)
             if gid not in pl.visible_shows:
-                self._call(cfg, "PUT", "/dvr/groups/%s/visibility/hidden" % gid)
-        except Exception as exc:  # noqa: BLE001
+                hidden_ok = False
+                self._call(cfg, "PUT", "/dvr/groups/%s/visibility/hidden" % gid, timeout=CREATE_TIMEOUT)
+                hidden_ok = True
+        except Exception as exc:  # noqa: BLE001 - its TMDB match below still names it
             log.warning("VOD: could not name show %s in Channels DVR: %s", show["name"], exc)
         with self._state_lock:
             st["groups"][gid] = 1
-            if gid not in pl.visible_shows:
+            if gid not in pl.visible_shows and hidden_ok:   # else _visibility hides it on the next sync
                 hidden = st.setdefault("hidden_shows", [])
                 if gid not in hidden:
                     hidden.append(gid)
@@ -911,19 +948,27 @@ class Library:
         files = {fid: rel for rel, fid in st["files"].items() if rel in pl.files}
         want = {fid for fid, rel in files.items() if rel not in pl.visible}
         done = set(st.get("hidden") or []) & set(files)
-        self._pool(CREATE_WORKERS, lambda f: self._call(cfg, "PUT", "/dvr/files/%s/visibility/hidden" % f),
-                   sorted(want - done))
-        self._pool(CREATE_WORKERS, lambda f: self._call(cfg, "PUT", "/dvr/files/%s/visibility/main" % f),
-                   sorted(done - want))
-        st["hidden"] = sorted(want)
+
+        def put(path):
+            """True when it took (or the item is gone); a failure is tried again next sync."""
+            try:
+                self._call(cfg, "PUT", path)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                return "answered 404 " in str(exc)
+        hide = sorted(want - done)
+        show = sorted(done - want)
+        hid = [f for f, ok in zip(hide, self._pool(CREATE_WORKERS, lambda f: put("/dvr/files/%s/visibility/hidden" % f),
+                                                   hide)) if ok]
+        shown = [f for f, ok in zip(show, self._pool(CREATE_WORKERS, lambda f: put("/dvr/files/%s/visibility/main" % f),
+                                                     show)) if ok]
+        st["hidden"] = sorted((done - set(shown)) | set(hid))
         groups = set(st["groups"]) & set(pl.shows)
         want_g = groups - pl.visible_shows
         done_g = set(st.get("hidden_shows") or []) & groups
-        for gid in sorted(want_g - done_g):
-            self._call(cfg, "PUT", "/dvr/groups/%s/visibility/hidden" % gid)
-        for gid in sorted(done_g - want_g):
-            self._call(cfg, "PUT", "/dvr/groups/%s/visibility/main" % gid)
-        st["hidden_shows"] = sorted(want_g)
+        hid_g = [g for g in sorted(want_g - done_g) if put("/dvr/groups/%s/visibility/hidden" % g)]
+        shown_g = [g for g in sorted(done_g - want_g) if put("/dvr/groups/%s/visibility/main" % g)]
+        st["hidden_shows"] = sorted((done_g - set(shown_g)) | set(hid_g))
 
     def _drop_missing(self, cfg, pid, pl):
         """Delete from the DVR the items and shows the picks no longer have."""
@@ -1015,7 +1060,12 @@ class Library:
         def relabel(item):
             fid, want = item
             try:
-                cur = self._call(cfg, "GET", "/dvr/files/%s" % fid)
+                try:
+                    cur = self._call(cfg, "GET", "/dvr/files/%s" % fid)
+                except channels_dvr.DvrError as exc:
+                    if "answered 404 " not in str(exc):
+                        raise
+                    cur = None   # gone from Channels DVR: nothing to label
                 if isinstance(cur, dict) and cur.get("ID") and not cur.get("Deleted"):
                     have = set(cur.get("Labels") or ())
                     for label in want:
@@ -1024,12 +1074,7 @@ class Library:
                     for label in set(mine.get(fid) or ()) - set(want):
                         if label in have:
                             self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
-            except channels_dvr.DvrError as exc:
-                if "answered 404 " not in str(exc):   # gone from Channels DVR: nothing to label
-                    failed.append(str(exc))
-                    resting[fid] = time.time()
-                    return
-            except Exception as exc:  # noqa: BLE001 - tried again in an hour
+            except Exception as exc:  # noqa: BLE001 - tried again in an hour (a 404 here: no label calls)
                 failed.append(str(exc))
                 resting[fid] = time.time()
                 return
@@ -1336,9 +1381,11 @@ class Library:
         self._titles.update(pl.titles)
         st = self._pstate(pid)
         if ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+            self._adopt(cfg, pid, pl)   # adds that timed out: take in what Channels DVR made, before adding anything
             # Hand-picks first, before rewriting every Stream File and before any removal: on a big library both
             # take a long time, and a title picked for tonight must not wait for them.
-            first = [rel for rel in pl.files if rel in pl.picked and rel not in st["files"]]
+            unsure = st.get("uncertain") or {}   # still being looked for: never added meanwhile
+            first = [rel for rel in pl.files if rel in pl.picked and rel not in st["files"] and rel not in unsure]
             tried = set(first)
             if first:
                 self.running[pid] = "adding hand-picked titles to Channels DVR (0 of %d)" % len(first)
@@ -1368,9 +1415,8 @@ class Library:
             return
         st.pop("dvr_note", None)
         removed = self._drop_missing(cfg, pid, pl)
-        self._adopt(cfg, pid, pl)
         # Newest first, so what the provider added last is in the library first (movies before episodes: _create).
-        new = [rel for rel in pl.files if rel not in st["files"]]
+        new = [rel for rel in pl.files if rel not in st["files"] and rel not in (st.get("uncertain") or {})]
         new.sort(key=lambda r: -(pl.meta[r].get("added") or 0))
         picked = [rel for rel in new if rel in pl.picked and rel not in tried]   # tried above: next sync again
         rest = [rel for rel in new if rel not in pl.picked]

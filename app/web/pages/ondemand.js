@@ -408,11 +408,11 @@ function sizeText(t) {
   }
   return parts.join(" and ") || "No titles";
 }
-// How long Channels DVR takes to add these titles (S.frame.pace, measured): movies start at about 125 a minute and
-// slow in step with the movie library (about 60 a minute at 92,000 movies); episodes go at about 145 a minute, and a
+// How long Channels DVR takes to add these titles (S.frame.pace, measured): movies start at about 95 a minute and
+// slow in step with the movie library (about 45 a minute at 92,000 movies); episodes go at about 110 a minute, and a
 // show whose episode list is not read yet counts as one. `back`: the titles were just taken out and come back.
 function estimate(t, back = false) {
-  const pace = S.frame?.pace || { movies_first: 125, movies_slow: 60, movies_slow_at: 92000, episodes: 145 };
+  const pace = S.frame?.pace || { movies_first: 95, movies_slow: 45, movies_slow_at: 92000, episodes: 110 };
   const have = Math.max(0, (S.frame?.movies_in_channels || 0) - (back ? t.movies : 0));
   const k = (pace.movies_first - pace.movies_slow) / pace.movies_slow_at;   // slowdown per movie in the library
   // minutes for the movies: the integral of 1/rate over the movies being added. The rate falls in a line from

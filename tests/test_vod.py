@@ -677,6 +677,50 @@ class LibraryTests(unittest.TestCase):
         finally:
             vodcat.load, vodcat.episodes_for = orig
 
+    def test_a_first_episode_that_timed_out_is_taken_in_and_its_show_named(self):
+        dvr, calls, sections, files = self._fake_dvr()
+        cfg = {"server": {"base_url": "http://coax:7780"}, "channels_dvr": {"url": "http://dvr:8089"},
+               "providers": [self.provider]}
+        first_ep = ".coax/p2/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm"
+        busy = [False]
+
+        def flaky(cfg, method, path, body=None):
+            if busy[0] and method == "GET" and path.startswith("/dvr/files/"):
+                from app import channels_dvr
+                raise channels_dvr.DvrError("Channels DVR answered 503 for GET %s: busy" % path)
+            answer = dvr(cfg, method, path, body)
+            if method == "POST" and path == "/dvr/files" and body["Path"] == first_ep:
+                from app import channels_dvr
+                raise channels_dvr.DvrError("could not reach Channels DVR at http://dvr:8089: Read timed out.")
+            return answer
+        lib = self._library(flaky, cfg)
+        orig = self._patched()
+        try:
+            lib.sync("p2")
+            st = lib.state["p2"]
+            rel = "TV/" + first_ep
+            self.assertIn(rel, st["uncertain"])
+            self.assertNotIn("coax-p2-s1", st["groups"])   # never named: its first episode had no answer
+            # Channels DVR busy while coax looks: nothing is decided, and nothing is added again
+            busy[0] = True
+            calls.clear()
+            lib.sync("p2")
+            self.assertIn(rel, st["uncertain"])
+            self.assertFalse([b for m, p, b in calls if m == "POST" and b and b.get("Path") == first_ep])
+            # then it answers: the episode is taken in and its show named
+            busy[0] = False
+            lib._dvr_call = dvr
+            calls.clear()
+            lib.sync("p2")
+            self.assertEqual(len([f for f, b in files.items() if b["Path"] == first_ep]), 1)
+            self.assertIn(rel, st["files"])
+            self.assertEqual(st["uncertain"], {})
+            named = [b for m, p, b in calls if m == "PUT" and p == "/dvr/groups/coax-p2-s1"]
+            self.assertEqual(named[0]["Name"], "Breaking Bad")
+            self.assertIn("coax-p2-s1", st["groups"])
+        finally:
+            vodcat.load, vodcat.episodes_for = orig
+
     def test_earlier_scanned_layout_is_taken_out_once(self):
         old = os.path.join(self.imports, "Movies", "coax", "p2")
         os.makedirs(old)
