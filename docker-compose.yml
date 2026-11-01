@@ -8,11 +8,54 @@ services:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
+      - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server. Plex apps connect here. Unused until Plex is switched on in coax Settings
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
+      - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
+      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
+
+  # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
+  # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
+  # stores or plays your titles; coax serves them on its own Plex port (PLEX_PORT, 32499).
+  # OFF by default: set PLEX=1 in .env and run docker compose up -d to start it. Nothing to uncomment here.
+  # Its identity server URL in coax Settings: http://coax-plex:32400 (this compose file's network), or
+  # http://<this host's LAN IP>:33400 (or your PLEX_IDENTITY_PORT).
+  coax-plex:
+    image: plexinc/pms-docker:latest # Not pinned on purpose: it talks to Plex's servers, so take Plex's fixes
+    container_name: ${PLEX_CONTAINER_NAME:-coax-plex}
+    hostname: Coax # The server's name in Plex. Keep it Coax
+    deploy:
+      replicas: ${PLEX:-0} # 0 = off (the default), 1 = on. Set PLEX=1 in .env for on demand in Plex
+    ports:
+      - ${PLEX_IDENTITY_PORT:-33400}:32400 # Its admin address, for coax only: http://<host>:33400. Never forward it to the internet
+    environment:
+      - TZ=${TZ:-Etc/UTC} # Your timezone
+      - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax reach it before it is claimed (Connect to Plex), from your LAN and Docker's networks. Leave as is
+      - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
+      - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
+      - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
+    volumes:
+      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+    restart: unless-stopped
+
+  # On demand in Jellyfin only. Jellyfin runs in its own container: yours, or one like this example. It needs the same
+  # JELLYFIN_FOLDER, read-only, at the path typed as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed).
+  # jellyfin:
+  #   image: jellyfin/jellyfin:latest
+  #   container_name: jellyfin
+  #   ports:
+  #     - 8096:8096
+  #   volumes:
+  #     - ./jellyfin/config:/config
+  #     - ./jellyfin/cache:/cache
+  #     - ${JELLYFIN_FOLDER}:/media/coax:ro # coax's .strm files; Jellyfin only reads them
+  #   restart: unless-stopped

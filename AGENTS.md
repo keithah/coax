@@ -31,6 +31,8 @@ app/
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
   vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
+  plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
+  jellyfin.py        on demand in Jellyfin: .strm files per group in a shared folder, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
@@ -61,7 +63,9 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `autosave_minutes` (unused since the held suggestions replaced autosave),
+`backups`, `timezone`, `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
+and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
+suggestions replaced autosave),
 `next_provider_id` (provider ids are never reused), and per channel `number_stream` (the stream whose provider
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
@@ -364,6 +368,25 @@ pass record every one of them).
   demand page) into Add all for every available group, so an upgrade changes nothing; `library` is ignored.
   Helpers in `app/vod.py`: `selected`, `add_all`, `picks`, `materialize` (writes the implied `all` out before any
   edit), `quality` (DV/4K/HD from the provider's labels, else HD).
+- **Plex choices.** Beside `all`/`picks`, `plex_all` (groups) and `plex_picks` (title ids) say what coax's Plex
+  server lists; a title is in Plex when its group is in `plex_all` or its id in `plex_picks`, available groups
+  only. No implied default (an older config sends nothing to Plex). Helpers `vodlib.plex_all`/`plex_picks` (sets;
+  `app/plexserver/library.py` reads them). Nothing is imported for Plex, so the Channels DVR `Library` never reads
+  them, and a Plex change never calls `request()`. `ondemand.Choices(provider, dest)` reads either destination;
+  `tidy`, `apply`, `set_add_all` take `dest`; `apply_availability` prunes both. Channels DVR slows down badly with
+  tens of thousands of titles (every movie request walks its library): Plex is the recommended destination for
+  big groups, and every Channels on demand description says so.
+- **Plex server (`app/plexserver/`).** `library.py` makes one section per Plex group (movie groups movie sections,
+  series groups show sections, titled with the group, prefixed with the provider when several send groups; ids from
+  100 by `section_ids`, stable, never 1 or 2). The sidecar's control libraries are the keys: "Coax Movies" (section
+  1, or matched by title) grants every movie section, "Coax TV Shows" every show section (`auth.grant_of`); the
+  facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
+  the install id in `<data>/cache/plex-client-id`, then (user token, never kept) claim, FriendlyName "Coax", the
+  missing control libraries. `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
+  own token (TMDB id, else title and year; 4 at once, backoff on 429/5xx, a miss retried after 7 days) into
+  `<data>/cache/plex-metadata.json`; the library merges it (pictures as `/photo/coax/poster|backdrop/<key>`, so apps
+  refetch) and asks for what apps open first. Episodes keep provider data. `/api/plex/status` adds `connected`,
+  `sections` and `metadata`. `COAX_PLEX_VOD_BASE` and `COAX_PLEX_DEBUG` are test-only.
 - **Plan.** `plan()` files Add all groups first exactly as before (one copy stands for a title two of them list,
   labeled with both groups), then hand-picks of available groups. A pick an Add all group already carries is the
   group's. A pick of another copy of a title already planned is a second copy, folder `<Title (year)> - <group>`
@@ -441,7 +464,40 @@ pass record every one of them).
   carry `duplicates`), `POST /api/ondemand/save` (applies adds/removes to `vod.picks`, clears the draft, `request(
   urgent=True)`), `POST /api/ondemand/add-all` (applies at once after the page's confirm; on absorbs the group's
   picks; drops unsaved changes inside the group). The Providers save (`PUT /api/providers/<id>/vod`) sets
-  availability only and prunes `all` and `picks` of groups made unavailable.
+  availability only and prunes `all` and `picks` (and `plex_all`, `plex_picks`) of groups made unavailable.
+  Destinations: the draft file holds `pending` (Channels DVR) and `plex` (same shape); `PUT` without `plex` keeps
+  the stored Plex changes; Save applies both (answer adds `plex_added`, `plex_removed`) and requests a Channels DVR
+  sync only for `pending`. `add-all` and `preview`'s `add_all` take `dest` (`channels` default, or `plex`). Rows
+  carry `plex_via`, `in_plex`, `plex_pick`, `plex_draft`; the frame's groups carry `plex_all`, `plex_picked`,
+  `in_plex`, and the frame has `plex.enabled`. The Content view lists titles chosen for either; filters `picked`,
+  `add_all`, `draft`, `chosen`, `not_added` cover both, `in_plex` is Plex's, the rest are Channels DVR's.
+  `keys=1&dest=channels,plex` skips only titles every listed destination carries by Add all (`dest` defaults to
+  channels, the old answer).
+  Jellyfin is the third destination, the same way: `jellyfin_all`/`jellyfin_picks` (helpers
+  `vodlib.jellyfin_all`/`jellyfin_picks`), draft key `jellyfin` (`ondemand.DRAFT_KEYS`; `Draft.write_dest`), Save
+  answers `jellyfin_added`/`jellyfin_removed` and calls `app.jellyfin.request()`, `dest` `jellyfin` on add-all and
+  preview, rows `jellyfin_via`/`in_jellyfin`/`jellyfin_pick`/`jellyfin_draft`, groups `jellyfin_all`/
+  `jellyfin_picked`/`in_jellyfin`, frame `jellyfin.enabled`, filter `in_jellyfin`. `ondemand.DESTS`, `_FIELDS`,
+  `_READERS` and `LABELS` list every destination; a new one is added there.
+- **Jellyfin (app/jellyfin.py).** Config `jellyfin` {enabled, url, api_key (masked like line passwords), folder
+  (coax's mount, `/jellyfin`), jellyfin_folder (the same folder in Jellyfin, `/media/coax`)}. One thread: a sync on
+  `request()` (Save, add-all, `POST /api/jellyfin/sync`, `on_refresh`, the config listener `on_config`), when a
+  provider's `vod-<pid>.json` changes, at `continue_at`, and daily. `plan()`: per (kind, group) with a Jellyfin Add
+  all or a pick, `<Provider - Group>/<Title (Year)>/<Title (Year)>.strm` (another copy in the group:
+  `<Title (Year)> - <quality>.strm`, a Jellyfin version) and `<Show (Year)>/Season NN/<Show (Year)> - SxxEyy.strm`
+  (a second show of one name in a group is left out); folder names unique (`(TV Shows)`, `(<pid>)` suffixes).
+  Episodes: `episodes_for` cache first, then `BATCH_SERIES` batches within `EPISODE_BUDGET`, skipped while the
+  Channels DVR `Library.running` has that provider (`busy`); left-overs set `continue_at`. Libraries: `GET/POST/
+  DELETE /Library/VirtualFolders` with `X-Emby-Token` (and the `Authorization: MediaBrowser Token=` form), made
+  with chapter images and trickplay off, `POST /Library/Refresh` at most every `REFRESH_EVERY` (300 s; a tick does
+  only the scan when that is all that is owed). `cache/jellyfin-state.json` keeps `folders` and `libraries` coax
+  made; only those are removed (libraries only while every path is under jellyfin_folder; a library of the user's
+  that already reads a folder is left to them), and only `.strm` files inside them. A provider switched off keeps
+  its folders; Jellyfin switched off is a pause. `GET /api/jellyfin/status`: enabled, reachable (`/System/Info`,
+  cached 30 s), server, libraries, files, last_sync, error, running, series_left, scan_due.
+- **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
+  `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series
+  outside `keep` (the Channels DVR sync passes the provider's whole series list), so no caller drops another's.
 
 ## Web UI (app/web)
 
@@ -461,6 +517,14 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   panes paged by the server (100 a page), selection Maps per pane keyed `provider|key` (Shift ranges skip locked
   Add all rows), the sticky draft bar (`#odDraft`), status line polled every 15 s (lists reload when the In
   Channels count moves). Panes are CSS containers: narrow panes wrap rows (470 px) and drop First/Last (380 px).
+  Destinations: `S.pending` (Channels DVR) and `S.plexPending`, sent together (`draftText`); the Channels and
+  Plex boxes in both pane footers (`S.dests`, `localStorage` `coax.ondemand.dests`; first default Plex when
+  `plex.enabled`, else Channels) decide where Add and Remove act; Undo clears both. A row is locked only when Add
+  all carries it to both. Each group has two Add all switches (`data-dest`); the Plex confirm gives counts, no time
+  estimate. A Channels Add all or selection of `LARGE` (5,000) titles or more shows the slows-down-badly warning.
+- Settings page Plex card: `plex.enabled`, `identity_url` (required when on), `identity_dir`, `port` (not coax's
+  own), and a status line from `GET /api/plex/status` (`running`, `cert_ok`, `claimed`, `sections_ok`, `message`;
+  a 404 reads "not available in this build").
 - Channels page state `S`. Unsaved Auto-match suggestions (`S.pending`, checks included) are a holding area
   kept on the server: `GET/PUT /api/suggestions` (`/data/suggestions.json`, a `rev` counter, 409 on a stale
   rev, after which the page takes the server copy). `saveDraft()` runs from `renderFrame`/`refreshPendingBar`
@@ -516,7 +580,14 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Compose: `docker-compose.yml` and `docker-compose.vpn.yml` need no editing; every setting is a
   `${VAR:-default}` read from `.env` (`TAG`, `CONTAINER_NAME`, `HOST_PORT`, `HOST_DIR` (coax appends `/data`), `TZ`, `GPU_DEVICE`,
   `DOCKER_RUNTIME`, plus the common Gluetun values; `LAN_SUBNETS` and `VPN_SERVICE_PROVIDER` are required). The README embeds these files and the
-  `.env` examples verbatim in collapsed blocks; change them together.
+  `.env` examples verbatim in collapsed blocks; change them together. The `coax-plex` identity container
+  (`plexinc/pms-docker`, hostname Coax, admin `PLEX_IDENTITY_PORT` 33400, optional `ADVERTISE_IP`
+  override, `ALLOWED_NETWORKS` set to the private ranges: an unclaimed PMS answers "Not authorized" to
+  anything outside its own network, Docker NAT included, so Connect to Plex could not reach it) is off by default
+  (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
+  the VPN file it is on its own network, never `network_mode: service:gluetun`; its
+  `${PLEX_IDENTITY_DIR:-./coax-plex}/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
+  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499`).
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f
   compose.override.yaml pull coax && ... up -d --no-deps coax`.

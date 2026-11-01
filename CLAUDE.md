@@ -229,6 +229,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
   is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
   titles there).
+- **On demand goes to Plex first** (Oct 31): coax serves a virtual Plex server ("Coax", WonkVOD's design,
+  MIT, credited in the README and THIRD_PARTY_NOTICES.md) with identity, certificate and access checks from the
+  `coax-plex` sidecar (official `plexinc/pms-docker`, never patched) and its two control libraries *Coax Movies*
+  and *Coax TV Shows*. Channels DVR stays possible but slowed to a crawl at 92,000 movies (every movie request
+  walks its library): every Channels on demand description says large libraries slow it badly and points to
+  Plex. Each title and each group's Add all has its own Channels and Plex choice (`plex_all`, `plex_picks`).
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s
