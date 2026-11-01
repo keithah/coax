@@ -753,7 +753,35 @@ class Library:
                 k, _sep, i = key.partition(":")
                 self._titles.setdefault((k, i), value)
             name = self._titles.get((kind, str(item_id)))
+        if name is None and provider_id is not None:
+            name = self._catalog_title(kind, item_id, provider_id)
         return name
+
+    def _catalog_title(self, kind, item_id, provider_id):
+        """A title's name from the provider's catalog, for plays of titles that are not in Channels DVR (Plex,
+        Jellyfin, Emby). The names are read once per catalog and episode list version."""
+        from app.providers import vod as vodcat
+        paths = (vodcat.cache_path(provider_id), vodcat.cache_path(provider_id, "-episodes"))
+        stamp = tuple(os.path.getmtime(x) if os.path.exists(x) else 0 for x in paths)
+        held = getattr(self, "_catalog_names", {}).get(provider_id)
+        if held is None or held[0] != stamp:
+            names = {}
+            catalog = vodcat._load_json(paths[0]) or {}
+            for m in catalog.get("movies") or []:
+                names["m:%s" % m.get("id")] = vodcat.display_name(m.get("name") or "", m.get("year") or "")
+            shows = {str(x.get("id")): vodcat.display_name(x.get("name") or "", x.get("year") or "")
+                     for x in catalog.get("series") or []}
+            for sid, held_eps in (vodcat._load_json(paths[1]) or {}).items():
+                eps = held_eps.get("episodes") if isinstance(held_eps, dict) else held_eps
+                for ep in eps or []:
+                    label = "%s S%02dE%02d" % (shows.get(str(sid), ""), int(ep.get("season") or 0),
+                                               int(ep.get("episode") or 0))
+                    names["e:%s" % ep.get("id")] = label.strip() if shows.get(str(sid)) else (ep.get("title") or label)
+            if not hasattr(self, "_catalog_names"):
+                self._catalog_names = {}
+            self._catalog_names[provider_id] = held = (stamp, names)
+        short = "m" if str(kind) in ("m", "movie") else "e"
+        return held[1].get("%s:%s" % (short, item_id))
 
     def status(self, provider_id):
         ok, why = imports_ready(self.imports_dir)
