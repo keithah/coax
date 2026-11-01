@@ -19,6 +19,7 @@ into <data>/cache/plex-transcode/<session>/, and the app reads them under .../se
   anything of for IDLE seconds is killed.
 """
 
+import collections
 import logging
 import os
 import re
@@ -30,7 +31,7 @@ import time
 
 log = logging.getLogger("coax.plex")
 
-IDLE = 60.0                 # a session nobody asked a segment (or a ping) of this long is killed
+IDLE = 20.0                 # a session nobody asked a segment (or a ping) of this long is killed: its line goes
 READY_WAIT = 30.0           # a playlist or segment request waits this long for ffmpeg to write it
 FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first output, is retried the next way
 SEGMENT = 4                 # seconds per segment
@@ -265,6 +266,8 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
     if offset and offset > 0:
         cmd += ["-ss", "%.3f" % offset]
     cmd += ["-i", url]
+    if protocol == "dash" and offset and offset > 0:
+        cmd += ["-output_ts_offset", "%.3f" % offset]   # segments carry their real time in the title
     vmap = "0:%d" % the_plan["video_index"] if the_plan.get("video_index") is not None else "0:v:0"
     cmd += ["-map", vmap]
     if the_plan["audio"] is not None:
@@ -277,7 +280,11 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
         cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000"]
     if protocol == "dash":
         sets = "id=0,streams=v" + (" id=1,streams=a" if the_plan["audio"] is not None else "")
-        cmd += ["-f", "dash", "-seg_duration", str(SEGMENT), "-use_template", "1", "-use_timeline", "1",
+        # frag_discont: every piece carries its real place in the title (its tfdt), not a time counted from the
+        # run's start. A player keeps the init segment of the first run, so after a jump the pieces themselves must
+        # say where they belong. The edit list (the B-frame delay) is the same in every run.
+        cmd += ["-f", "dash", "-format_options", "movflags=+frag_discont", "-seg_duration", str(SEGMENT), "-use_template", "1",
+                "-use_timeline", "0",
                 "-window_size", "0", "-adaptation_sets", sets,
                 "-init_seg_name", "init-$RepresentationID$.m4s",
                 "-media_seg_name", "chunk-$RepresentationID$-$Number%05d$.m4s",
@@ -306,7 +313,10 @@ def describe(the_plan, way):
 class Session:
     def __init__(self, sid, outdir, protocol, title, client, viewer, kind, plan_, duration):
         self.id = sid
-        self.dir = outdir
+        self.root = outdir         # the session's folder; each run (a start, a jump) writes in its own subfolder
+        self.run = 0
+        self.dir = os.path.join(outdir, "r0")
+        self.moving = threading.Lock()
         self.protocol = protocol
         self.title = title
         self.client = client
@@ -315,18 +325,25 @@ class Session:
         self.plan = plan_
         self.duration = duration   # ms, or None
         self.offset = 0.0
+        self.base = 1              # DASH: the global number of the current run's first segment
+        self.url = None
+        self.ways = None
         self.proc = None
         self.way = None
         self.started = time.time()
         self.last = time.monotonic()
         self.ended = False
+        self.args = None           # how it was started (Transcoder.start's arguments), for a revive
+        self.paused = False        # the player paused: no ffmpeg, no line; the pieces made are still served
         self.cond = threading.Condition()
 
     def touch(self):
         self.last = time.monotonic()
 
     def done(self):
-        return self.proc is None or self.proc.poll() is not None
+        """The current run's ffmpeg has ended. Between runs (a jump: the old one killed, the new one about to
+        start) there is no ffmpeg, and that is not the end."""
+        return self.ended or (self.proc is not None and self.proc.poll() is not None)
 
 
 def _kill(proc, wait=5.0):
@@ -358,8 +375,11 @@ class Transcoder:
         self.clock = clock
         self._lock = threading.Lock()
         self._sessions = {}
+        self._idle_ended = collections.OrderedDict()   # sid -> how it was started, for revive()
         self._janitor = None
         self._stopping = threading.Event()
+        # What a crash or a restart left behind: no conversion survives coax, so its files go.
+        shutil.rmtree(root, ignore_errors=True)
 
     def hw(self):
         if self._hw is None:
@@ -390,7 +410,47 @@ class Transcoder:
             idle = [s for s in self._sessions.values() if not s.ended and now - s.last > self.idle]
         for session in idle:
             log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
-            self.stop(session.id, quiet=True)
+            if self.stop(session.id, quiet=True) and session.args:
+                with self._lock:   # the player may only have had a full buffer: revive() brings it back
+                    self._idle_ended[session.id] = session.args
+                    while len(self._idle_ended) > 20:
+                        self._idle_ended.popitem(last=False)
+
+    def pause_viewer(self, viewer):
+        """The app at this address paused: its DASH conversions stop, so they hold no provider line. The pieces
+        already made stay and are served; the first piece it asks for that is not made starts the conversion
+        again there. Returns how many paused."""
+        with self._lock:
+            mine = [s for s in self._sessions.values() if s.viewer == viewer and not s.ended
+                    and s.protocol == "dash" and not s.paused]
+        for s in mine:
+            with s.moving:
+                with s.cond:
+                    proc, s.proc = s.proc, None
+                    s.paused = True
+                    s.cond.notify_all()
+                _kill(proc)
+            log.info("Plex: %s paused %s; its line is free until it plays on", s.client, s.title)
+        return len(mine)
+
+    def touch_viewer(self, viewer):
+        """The app at this address says it is still playing (its timeline): its conversions are not idle, even
+        while its buffer is full and it asks for nothing."""
+        with self._lock:
+            for s in self._sessions.values():
+                if s.viewer == viewer and not s.ended:
+                    s.touch()
+
+    def revive(self, sid, viewer):
+        """A request for a conversion ended for being idle, from the app that had it: start it again (a DASH
+        request for a later piece then moves it there). None if there is nothing to revive."""
+        with self._lock:
+            args = self._idle_ended.get(sid)
+            if args is None or args["viewer"] != viewer or sid in self._sessions:
+                return self.get(sid) if args is not None else None
+            del self._idle_ended[sid]
+        log.info("Plex: %s is back on %s", args["client"], args["title"])
+        return self.start(sid, **args)
 
     def start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration=None):
         """Start (or restart, for a seek) a session's ffmpeg. The old one is gone before the new one opens."""
@@ -419,10 +479,19 @@ class Transcoder:
         shutil.rmtree(outdir, ignore_errors=True)
         os.makedirs(outdir, exist_ok=True)
         session = Session(sid, outdir, protocol, title, client, viewer, kind, the_plan, duration)
+        os.makedirs(session.dir, exist_ok=True)
         session.offset = float(offset or 0)
+        session.base = int(session.offset // SEGMENT) + 1
+        session.url = url
+        session.args = dict(url=url, viewer=viewer, the_plan=the_plan, protocol=protocol, offset=offset,
+                            title=title, client=client, kind=kind, duration=duration)
         with self._lock:
+            self._idle_ended.pop(sid, None)
             self._sessions[sid] = session
         ways = attempts(the_plan, self.hw())
+        session.ways = ways
+        if protocol == "dash":
+            offset = (session.base - 1) * SEGMENT   # runs start on a segment boundary
         self._launch(session, url, offset, ways)
         if old is None:
             log.info("Plex: converting %s for %s (%s)", title, client, describe(the_plan, session.way))
@@ -475,7 +544,7 @@ class Transcoder:
             proc = session.proc
             session.cond.notify_all()
         _kill(proc)
-        shutil.rmtree(session.dir, ignore_errors=True)
+        shutil.rmtree(session.root, ignore_errors=True)
 
     def stop(self, sid, quiet=False):
         with self._lock:
@@ -487,6 +556,20 @@ class Transcoder:
             log.info("Plex: %s stopped watching %s", session.client, session.title)
         return True
 
+    def stop_viewer(self, viewer):
+        """The app at this address stopped playing (its timeline said so): its conversions end now, freeing the
+        provider line. Returns how many."""
+        with self._lock:
+            gone = [s for s in self._sessions.values() if s.viewer == viewer]
+            for s in gone:
+                self._sessions.pop(s.id, None)
+            for sid in [k for k, a in self._idle_ended.items() if a["viewer"] == viewer]:
+                del self._idle_ended[sid]
+        for s in gone:
+            self._end(s)
+            log.info("Plex: %s stopped watching %s", s.client, s.title)
+        return len(gone)
+
     def stop_all(self):
         self._stopping.set()
         with self._lock:
@@ -494,11 +577,61 @@ class Transcoder:
         for session in sessions:
             self._end(session)
 
+    # -- seeking (DASH)
+    AHEAD = 8   # segments past what the run has made that a request may wait for; further on, the run moves there
+
+    def _made(self, session, rep):
+        """The highest local segment number the current run has written for a stream (0: none yet)."""
+        best = 0
+        try:
+            for name in os.listdir(session.dir):
+                match = re.match(r"^chunk-%s-(\d+)\.m4s$" % re.escape(str(rep)), name)
+                if match:
+                    best = max(best, int(match.group(1)))
+        except OSError:
+            pass
+        return best
+
+    def dash_segment(self, session, rep, number):
+        """The file of global segment `number` of stream `rep`: from the current run, or from a new run started
+        there when the player jumped (before the run, or well past what it has made). None if it never comes."""
+        with session.moving:   # one jump at a time; the other stream's request then sees the new run
+            local = number - session.base + 1
+            if session.paused:
+                # Paused: a piece already made is served as it is; the first one missing starts it again there.
+                if local < 1 or not os.path.isfile(os.path.join(session.dir, "chunk-%s-%05d.m4s" % (rep, local))):
+                    self._move(session, number)
+            elif local < 1 or local > self._made(session, rep) + self.AHEAD:
+                self._move(session, number)
+            local = number - session.base + 1
+            folder = session.dir
+        name = "chunk-%s-%05d.m4s" % (rep, local)
+        return self.wait_for(session, name, self.segment_ready(session, name, folder), folder=folder)
+
+    def _move(self, session, number):
+        """Start the session's conversion again at global segment `number` (a jump in the player), in a new folder:
+        a piece of the old run can never be served for the new place. The old run's folder goes."""
+        with session.cond:
+            if session.ended:
+                return
+            old_dir = session.dir
+            session.paused = False
+            session.run += 1
+            session.base = number
+            session.dir = os.path.join(session.root, "r%d" % session.run)
+            proc, session.proc = session.proc, None
+        os.makedirs(session.dir, exist_ok=True)
+        _kill(proc)   # its provider line is the one the new run reads with
+        shutil.rmtree(old_dir, ignore_errors=True)
+        log.info("Plex: %s jumped to %d:%02d in %s", session.client, (number - 1) * SEGMENT // 60,
+                 (number - 1) * SEGMENT % 60, session.title)
+        self._launch(session, session.url, (number - 1) * SEGMENT, session.ways)
+
     # -- files
-    def wait_for(self, session, name, ready, timeout=READY_WAIT):
+    def wait_for(self, session, name, ready, timeout=READY_WAIT, folder=None):
         """The path of a session file once ready(path) holds, or None after `timeout` (or once ffmpeg is gone and
         the file never came)."""
-        path = os.path.join(session.dir, name)
+        path = os.path.join(folder or session.dir, name)
         deadline = time.monotonic() + timeout
         gone_since = None
         while not session.ended:
@@ -517,25 +650,25 @@ class Transcoder:
                 session.cond.wait(0.1)
         return None
 
-    def segment_ready(self, session, name):
+    def segment_ready(self, session, name, folder=None):
         """A segment is whole once the playlist lists it (HLS), once a later one of its stream exists (DASH), or
         once ffmpeg is done."""
         def ready(path):
-            if session.done():
+            if session.done() or session.paused:   # paused: no ffmpeg is writing; a file there is whole
                 return True
             if session.protocol != "dash":
                 try:
-                    with open(os.path.join(session.dir, "index.m3u8")) as handle:
+                    with open(os.path.join(folder or session.dir, "index.m3u8")) as handle:
                         return name in handle.read().split()
                 except OSError:
                     return False
             if name.startswith("init-"):
-                return os.path.isfile(os.path.join(session.dir, "manifest.mpd"))
+                return os.path.isfile(os.path.join(folder or session.dir, "manifest.mpd"))
             match = re.match(r"^chunk-(\d+)-(\d+)\.m4s$", name)
             if not match:
                 return False
             later = "chunk-%s-%05d.m4s" % (match.group(1), int(match.group(2)) + 1)
-            return os.path.isfile(os.path.join(session.dir, later))
+            return os.path.isfile(os.path.join(folder or session.dir, later))
         return ready
 
 
@@ -548,6 +681,35 @@ def master_playlist(session):
         codecs += ",mp4a.40.2" if the_plan["audio"] == "aac" or the_plan["source_audio"] == "aac" else ",ac-3"
     return ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"%s\"\nsession/%s/base/index.m3u8\n"
             % (bandwidth, codecs, session.id)).encode("utf-8")
+
+
+def static_manifest(session):
+    """The DASH manifest Plex Web plays from: the whole title (so it can seek anywhere), fixed segments numbered
+    from 1 for the start of the title, addressed under the session. coax makes any segment asked for."""
+    the_plan = session.plan
+    seconds = max((session.duration or 0) / 1000.0, SEGMENT)
+    rate = the_plan["bitrate"] * 1000
+    width = int(round(the_plan["height"] * 16 / 9 / 2)) * 2
+    prefix = "session/%s/base/" % session.id
+    template = ('<SegmentTemplate timescale="1000" duration="%d" startNumber="1" '
+                'initialization="%sinit-$RepresentationID$.m4s" media="%schunk-$RepresentationID$-$Number%%05d$.m4s"/>'
+                % (SEGMENT * 1000, prefix, prefix))
+    parts = ['<?xml version="1.0" encoding="utf-8"?>',
+             '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" '
+             'type="static" mediaPresentationDuration="PT%.3fS" minBufferTime="PT%dS">' % (seconds, SEGMENT * 2),
+             '<Period id="0" start="PT0S">',
+             '<AdaptationSet id="0" contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">',
+             '<Representation id="0" codecs="avc1.640028" bandwidth="%d" width="%d" height="%d">%s</Representation>'
+             % (rate, width, the_plan["height"], template),
+             '</AdaptationSet>']
+    if the_plan["audio"] is not None:
+        parts += ['<AdaptationSet id="1" contentType="audio" mimeType="audio/mp4" segmentAlignment="true" '
+                  'startWithSAP="1">',
+                  '<Representation id="1" codecs="mp4a.40.2" bandwidth="192000" audioSamplingRate="48000">%s'
+                  '</Representation>' % template,
+                  '</AdaptationSet>']
+    parts += ['</Period>', '</MPD>']
+    return "\n".join(parts).encode("utf-8")
 
 
 def dash_manifest(session, text):

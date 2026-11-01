@@ -51,6 +51,7 @@ from app.plexserver import playback
 from app.plexserver import tls as tlsmod
 from app.plexserver import transcode as transcodemod
 
+CONVERT_OFF = ("This app cannot play the file as it is, and converting is switched off in coax Settings, Plex.")
 HEAVY_OFF = ("This title is 4K, HDR or Dolby Vision and this app cannot play it as it is. Converting such video "
              "is off in coax Settings, Plex.")
 log = logging.getLogger("coax.plex")
@@ -493,8 +494,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         """What a server says about its converter. Plex Web reads these from / and from /media/providers (its
         connection test) before it plays anything: without them it decides on its own that the server cannot
         convert and says "not powerful enough" without ever asking."""
-        return dict(transcoderActiveVideoSessions=self.service.transcoder.count(), transcoderAudio=True,
-                    transcoderVideo=True, transcoderSubtitles=True, transcoderLyrics=False,
+        on = self._converting()
+        return dict(transcoderActiveVideoSessions=self.service.transcoder.count(), transcoderAudio=on,
+                    transcoderVideo=on, transcoderSubtitles=on, transcoderLyrics=False,
                     transcoderVideoBitrates=",".join(str(b) for b in transcodemod.QUALITY_BITRATES),
                     transcoderVideoQualities=",".join(str(i) for i in range(len(transcodemod.QUALITY_BITRATES))),
                     transcoderVideoResolutions="128,128,160,240,320,480,768,720,720,1080,1080,1080,1080",
@@ -739,11 +741,12 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not direct:
             facts = self.service.facts.get(part.get("id")) or {}
             the_plan = transcodemod.plan(facts, self.query, fields)
-            if self._heavy_refused(the_plan):
+            refused = CONVERT_OFF if not self._converting() else HEAVY_OFF if self._heavy_refused(the_plan) else None
+            if refused:
                 return self._answer(container(
-                    size=0, generalDecisionCode=2000, generalDecisionText=HEAVY_OFF, directPlayDecisionCode=3000,
+                    size=0, generalDecisionCode=2000, generalDecisionText=refused, directPlayDecisionCode=3000,
                     directPlayDecisionText="This app cannot play the file as it is.", transcodeDecisionCode=4005,
-                    transcodeDecisionText=HEAVY_OFF))
+                    transcodeDecisionText=refused))
             return self._answer(self._conversion(item, the_plan))
         audio = self.query.get("audioStreamID")
         for index, media in enumerate(item.get("Media") or []):
@@ -770,6 +773,10 @@ class PlexHandler(BaseHTTPRequestHandler):
             generalDecisionText="Direct play OK.", directPlayDecisionCode=1000,
             directPlayDecisionText="Direct play OK.", mdeDecisionCode=1000, mdeDecisionText="Direct play OK.",
             Metadata=[item]))
+
+    def _converting(self):
+        """Converting for apps that cannot play a file as is: on unless switched off in Settings."""
+        return self.service.settings().get("convert", True) is not False
 
     def _heavy_refused(self, the_plan):
         """A full conversion of 4K, HDR or Dolby Vision video while Settings does not allow it."""
@@ -861,10 +868,13 @@ class PlexHandler(BaseHTTPRequestHandler):
             raise Refused(404, "Not Found")
         facts = self.service.facts.ensure(part.get("id"), wait=True) or {}
         fields = transcodemod.client_fields(self.query, self.headers)
-        the_plan = transcodemod.plan(facts, self.query, fields)
+        protocol = "dash" if extension == "mpd" else "hls"
+        the_plan = transcodemod.plan(facts, dict(self.query, directStream="0", directStreamAudio="0")
+                                     if protocol == "dash" else self.query, fields)
+        if not self._converting():
+            raise Refused(403, CONVERT_OFF)
         if self._heavy_refused(the_plan):
             raise Refused(403, HEAVY_OFF)
-        protocol = "dash" if extension == "mpd" else "hls"
         offset = max(float(_num(self.query.get("offset")) or 0.0), 0.0)
         title = item.get("title") or info.get("title") or "a title"
         if item.get("grandparentTitle"):
@@ -876,15 +886,11 @@ class PlexHandler(BaseHTTPRequestHandler):
             # the app reads index.m3u8 next; it waits there for ffmpeg's first segment
             return self._send(200, transcodemod.master_playlist(session), "application/vnd.apple.mpegurl",
                               (("Cache-Control", "no-cache"),))
-        path = self.service.transcoder.wait_for(session, "manifest.mpd", lambda p: os.path.getsize(p) > 0)
-        if path is None:
-            raise Refused(500, "the conversion did not start")
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            body = transcodemod.dash_manifest(session, handle.read()).encode("utf-8")
-        self._send(200, body, "application/dash+xml", (("Cache-Control", "no-cache"),))
+        self._send(200, transcodemod.static_manifest(session), "application/dash+xml",
+                   (("Cache-Control", "no-cache"),))
 
     def h_transcode_file(self, sid, _stream, name):
-        session = self.service.transcoder.get(sid)
+        session = self.service.transcoder.get(sid) or self.service.transcoder.revive(sid, self.client_address[0])
         if session is None:
             raise Refused(404, "Not Found")
         if authmod.token_of(self.headers, self.query):
@@ -904,6 +910,10 @@ class PlexHandler(BaseHTTPRequestHandler):
                 body = transcodemod.dash_manifest(session, _read_text(path)).encode("utf-8")
                 return self._send(200, body, "application/dash+xml", (("Cache-Control", "no-cache"),))
             content_type = "application/dash+xml"
+        elif session.protocol == "dash" and re.match(r"^chunk-\d+-\d+\.m4s$", name):
+            rep, number = re.match(r"^chunk-(\d+)-(\d+)\.m4s$", name).groups()
+            path = transcoder.dash_segment(session, rep, int(number))
+            content_type = "video/iso.segment"
         elif name.endswith((".ts", ".m4s")):
             path = transcoder.wait_for(session, name, transcoder.segment_ready(session, name))
             content_type = "video/mp2t" if name.endswith(".ts") else "video/iso.segment"
@@ -1003,6 +1013,21 @@ class PlexHandler(BaseHTTPRequestHandler):
         if key is not None:
             self.service.views.timeline(key, self.query.get("state"), _int(self.query.get("time")),
                                         _int(self.query.get("duration")))
+        if self.query.get("state") in ("playing", "paused", "buffering"):
+            self.service.transcoder.touch_viewer(self.client_address[0])
+        if self.query.get("state") == "paused":
+            # Paused holds no provider line: the conversion stops (its pieces stay), a direct play's connection
+            # closes. Playing on asks again from where the player is, which opens the line again.
+            self.service.transcoder.pause_viewer(self.client_address[0])
+            plays = getattr(self.service, "plays", None)
+            if plays is not None and hasattr(plays, "stop_viewer"):
+                plays.stop_viewer(self.client_address[0])
+        if self.query.get("state") == "stopped":
+            # The player closed: its conversion and its provider line go at once, not after the idle wait.
+            self.service.transcoder.stop_viewer(self.client_address[0])
+            plays = getattr(self.service, "plays", None)
+            if plays is not None and hasattr(plays, "stop_idle"):
+                plays.stop_idle(self.client_address[0])
         self._answer(container())
 
     def h_scrobble(self):

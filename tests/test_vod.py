@@ -252,6 +252,17 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         self.assertEqual((status, body), (206, DATA[100:1100]))
 
+    def test_a_paused_viewer_with_its_connection_open_gives_the_line_back(self):
+        _s, body, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)   # left open, not read
+        self.assertEqual(body, DATA[:1000])
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.assertEqual(self.plays.stop_viewer("127.0.0.1"), 1)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        conn.close()
+        status, body, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=1000-", read=1000)   # plays on
+        conn.close()
+        self.assertEqual((status, body), (206, DATA[1000:2000]))
+
     def test_line_held_between_seeks_then_released(self):
         get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)[2].close()
         self.assertEqual(self.hub.line_status()[0]["used"], 1)

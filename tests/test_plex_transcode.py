@@ -279,7 +279,86 @@ class TranscodeFacadeTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
         self.assertEqual(len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]), 1)
         resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=r1&protocol=dash&offset=300" % PATH)
+        deadline = time.monotonic() + 5   # the manifest answers at once; ffmpeg starts beside it
+        while len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]), 2)   # a seek restarts
+
+    def test_an_idle_ended_conversion_comes_back_on_the_players_next_request(self):
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=rv1&protocol=dash" % PATH)
+        self.assertEqual(resp.status, 200)
+        tx = self.service.transcoder
+        tx.get("rv1").last -= 10 * tx.idle
+        tx.sweep()
+        self.assertIsNone(tx.get("rv1"))
+        again = tx.revive("rv1", "127.0.0.1")
+        self.assertIsNotNone(again)
+        self.assertIs(tx.get("rv1"), again)
+        self.assertIsNone(tx.revive("rv1", "10.9.9.9"))   # someone else: nothing
+        tx.stop("rv1")
+        time.sleep(0.3)
+
+    def test_a_timeline_keeps_a_full_buffered_player_from_going_idle(self):
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=tl1&protocol=dash" % PATH)
+        tx = self.service.transcoder
+        tx.get("tl1").last -= 10 * tx.idle
+        self.request("/:/timeline?ratingKey=303&key=%2Flibrary%2Fmetadata%2F303&state=playing&time=5000&duration=9000")
+        tx.sweep()
+        self.assertIsNotNone(tx.get("tl1"))
+        tx.stop("tl1")
+        time.sleep(0.3)
+
+    def test_a_paused_player_holds_no_ffmpeg_and_plays_on_where_it_is(self):
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=pz1&protocol=dash" % PATH)
+        self.assertEqual(resp.status, 200)
+        tx = self.service.transcoder
+        s = tx.get("pz1")
+        os.makedirs(s.dir, exist_ok=True)
+        with open(os.path.join(s.dir, "chunk-0-00001.m4s"), "wb") as f:
+            f.write(b"made")
+        before = len(self.runs())
+        self.request("/:/timeline?ratingKey=303&key=%2Flibrary%2Fmetadata%2F303&state=paused&time=1000&duration=9000")
+        self.assertTrue(s.paused)
+        self.assertIsNone(s.proc)                         # no ffmpeg: no provider line
+        self.assertEqual(tx.dash_segment(s, "0", 1), os.path.join(s.dir, "chunk-0-00001.m4s"))   # made: served
+        self.assertEqual(len(self.runs()), before)        # without starting anything
+        tx.dash_segment(s, "0", 2)                        # not made: the conversion starts again there
+        self.assertFalse(s.paused)
+        self.assertEqual(s.base, 2)
+        tx.stop("pz1")
+        time.sleep(0.3)
+
+    def test_a_stopped_player_ends_its_conversion_at_once(self):
+        resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=st1&protocol=dash" % PATH)
+        self.assertEqual(resp.status, 200)
+        self.assertIsNotNone(self.service.transcoder.get("st1"))
+        self.request("/:/timeline?ratingKey=%s&key=%%2Flibrary%%2Fmetadata%%2F%s&state=stopped&time=0&duration=1000"
+                     % ("303", "303"))
+        self.assertIsNone(self.service.transcoder.get("st1"))
+
+    def test_dash_pieces_carry_their_place_in_the_title(self):
+        cmd = transcode.build_command("ffmpeg", "http://x/1.mkv", "1.2.3.4", "/t", transcode.plan(h264_facts(), {
+            "directStream": "0"}, {}), "dash", 80, "cpu", False)
+        self.assertEqual(cmd[cmd.index("-format_options") + 1], "movflags=+frag_discont")
+        self.assertEqual(cmd[cmd.index("-output_ts_offset") + 1], "80.000")
+
+    def test_converting_switched_off(self):
+        self.cfg["plex"]["convert"] = False
+        try:
+            before = len(self.runs())
+            box = json.loads(self.request("/media/providers")[1])["MediaContainer"]
+            self.assertIs(box["transcoderVideo"], False)   # Plex Web explains it on its own
+            box = json.loads(self.request("/video/:/transcode/universal/decision?path=%s&session=c1&directPlay=0"
+                                          % PATH)[1])["MediaContainer"]
+            self.assertEqual(box["generalDecisionCode"], 2000)
+            self.assertIn("switched off", box["generalDecisionText"])
+            self.assertEqual(self.request("/video/:/transcode/universal/start.mpd?path=%s&session=c1" % PATH)[0].status,
+                             403)
+            self.assertEqual(len(self.runs()), before)
+            box = json.loads(self.request("/video/:/transcode/universal/decision?path=%s&session=c1" % PATH)[1])
+            self.assertEqual(box["MediaContainer"]["generalDecisionCode"], 1000)   # direct play untouched
+        finally:
+            self.cfg["plex"]["convert"] = True
 
     def test_hls_start_segments_and_one_ffmpeg_per_session(self):
         resp, body = self.request("/video/:/transcode/universal/start.m3u8?path=%s&session=h1&protocol=hls" % PATH)

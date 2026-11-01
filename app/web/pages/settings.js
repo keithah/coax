@@ -36,7 +36,7 @@ export async function mount(el) {
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
-    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert_heavy: cfg.plex?.convert_heavy === true },
+    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
@@ -84,8 +84,9 @@ function render() {
     ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
-        <label class="switch"><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Convert 4K, HDR and Dolby Vision video</span></label>
-        <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can. When an app cannot (a web browser, often), coax converts what it needs to: usually only the audio, which costs almost nothing. Re-encoding 4K, HDR or Dolby Vision video is heavy work for the server (on the GPU when coax has one), so it is off unless you switch it on here.</p>
+        <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
+        <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
+        <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the second switch.</p>
         <div class="form-grid">
           <div class="field"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
           <div class="field"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
@@ -99,7 +100,7 @@ function render() {
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
 
-    <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes one Jellyfin library per group. Jellyfin plays them from coax.</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes one Jellyfin library per group. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
@@ -113,7 +114,7 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and one Emby library per group. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not.</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and one Emby library per group. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <div class="form-grid">
@@ -423,7 +424,7 @@ function wire() {
       draft.audio_language = t.value;
     } else if (t.dataset.plx) {
       const k = t.dataset.plx;
-      draft.plex[k] = k === "enabled" || k === "convert_heavy" ? t.checked : k === "port" ? Number(t.value) : t.value;
+      draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" ? t.checked : k === "port" ? Number(t.value) : t.value;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.dataset.em) {
@@ -521,7 +522,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
-      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert_heavy: !!d.plex.convert_heavy },
+      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy },
       jellyfin,
       emby,
     });

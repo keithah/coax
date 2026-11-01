@@ -81,6 +81,7 @@ def default_config():
         # mounted read-only (its certificate and machine id); identity_url is that container's address, which
         # checks each Plex client's token. No address is guessed: the user types it in Settings.
         "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": "",
+                 "convert": True,          # convert for apps that cannot play a file as is (off: never)
                  "convert_heavy": False},   # full conversion of 4K, HDR and Dolby Vision video (heavy): off
         # Jellyfin plays coax's .strm files from a folder both containers mount: `folder` is where coax writes it,
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
@@ -322,6 +323,7 @@ def validate(cfg):
     _require(isinstance(plex, dict), "plex must be an object")
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
     _require(isinstance(plex.get("convert_heavy", False), bool), "plex.convert_heavy must be true or false")
+    _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
     _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")

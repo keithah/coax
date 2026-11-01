@@ -197,6 +197,15 @@ class Plays:
                 return stopped
             time.sleep(0.05)
 
+    def stop_viewer(self, client_ip):
+        """End every play of this viewer now, even one with a connection open (a paused player that keeps its
+        connection holds the provider line otherwise). The player asks again from where it is when it plays on."""
+        with self._lock:
+            mine = [p for (ip, _pid, _i), p in self._plays.items() if ip == client_ip and not p.stopped]
+        for play in mine:
+            play.stop()
+        return len(mine)
+
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
         with self._lock:

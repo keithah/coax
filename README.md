@@ -1636,10 +1636,11 @@ CPU. HDR and Dolby Vision become SDR when the picture is converted. A conversion
 through coax, on one provider line like any other play; a seek restarts it at the new point, and one that nobody
 watches for a minute is stopped. Apps that play the file directly (Apple TV and most TV apps) are not affected.
 
-Direct play always comes first, then a conversion of the sound only, and only then of the picture. Converting the
-picture of a 4K, HDR or Dolby Vision title is heavy work for the server, so it is off until you switch on
-*Convert 4K, HDR and Dolby Vision video* on the Plex card in Settings. While it is off, an app that cannot play such
-a title as it is says so instead of converting it.
+Direct play always comes first; coax converts only for an app that cannot play the title as it is. Converting is
+on by default and can be switched off on the Plex card in Settings (*Convert for apps that cannot play a title as it
+is*), for a server without a GPU or anyone who never wants it: such an app then says it cannot play the title. Re-encoding
+the picture of a 4K, HDR or Dolby Vision title is heavy work, so it also needs *Also convert 4K, HDR and Dolby
+Vision video*; while that is off, such a title is not converted and the app says so.
 
 **Setting it up**
 
