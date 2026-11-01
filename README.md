@@ -1609,6 +1609,12 @@ and recordings come first). Where you stopped and what you watched are kept by c
    creates its two control libraries, **Coax Movies** (`/control-media/movies`) and **Coax TV Shows**
    (`/control-media/tv`). Your Plex sign-in is used for these steps only and is never stored or logged. Pressing
    it again on a server that is already claimed only checks the name and the control libraries.
+
+   > [!NOTE]
+   > **With the VPN compose, Plex shows a Security Alert** ("Another device is attempting to sign in using your
+   > Plex account") with an address and city that are not yours. That device is coax: it runs inside Gluetun, so
+   > its sign-in request reaches Plex from your VPN's address. Press **Sign In**. The `coax-plex` container
+   > itself is not behind the VPN.
 4. **Share it, if you like.** The two control libraries are the keys: an account that can see *Coax Movies* sees
    every movie library of the Coax server, and one that can see *Coax TV Shows* sees every TV show library. To
    share with your household, share these two libraries with them (or grant them to managed users in Plex
