@@ -174,6 +174,7 @@ class Play:
             self.gen += 1
             if self.upstream is not None:
                 _hard_close(self.upstream)
+                self.upstream = None   # closed here; the thread serving it may sit in a write to a stalled player
             # A connection still being opened is closed by its opener the moment it answers (it sees `stopped`).
             deadline = time.monotonic() + STOP_WAIT
             while (self.upstream is not None or self.opening) and time.monotonic() < deadline:
@@ -232,11 +233,16 @@ class Plays:
                 return stopped
             time.sleep(0.05)
 
-    def stop_viewer(self, client_ip):
+    def stop_viewer(self, client_ip, files=None):
         """End every play of this viewer now, even one with a connection open (a paused player that keeps its
-        connection holds the provider line otherwise). The player asks again from where it is when it plays on."""
+        connection holds the provider line otherwise). The player asks again from where it is when it plays on.
+        `files`, [(provider id, "m" or "e", item id)], limits it to those: another title at this address may be
+        another app's."""
+        only = None if files is None else {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id))
+                                           for pid, kind, item_id in files}
         with self._lock:
-            mine = [p for (ip, _pid, _i), p in self._plays.items() if ip == client_ip and not p.stopped]
+            mine = [p for (ip, pid, item), p in self._plays.items() if ip == client_ip and not p.stopped
+                    and (only is None or (pid, item[0], item[1]) in only)]
         for play in mine:
             play.stop()
         return len(mine)
@@ -295,7 +301,8 @@ class Plays:
         if hold is None:
             # No free line: this viewer's own play of another title gives its line up once it is idle (nothing
             # open). The player closes the old title's connection as it starts the new one, so wait a moment for it.
-            # coax's own reads (the Plex server's probe of a title, from this machine) always give way to a viewer.
+            # coax's own reads (the Plex server's probe of a title, from this machine) always give way to a viewer
+            # and never take a viewer's line.
             # A media server's probe from its own address (Jellyfin, Emby) gives way to the client's play that follows.
             deadline = time.monotonic() + TAKEOVER_WAIT
             while hold is None:
@@ -304,7 +311,7 @@ class Plays:
                     if same is not None and not same.stopped:   # another request of this title got the line
                         return same
                     mine = [p for (ip, pid, _i), p in self._plays.items()
-                            if (ip == client_ip or (ip == OWN_READS and client_ip != OWN_READS) or p.sent <= PROBE)
+                            if (ip == client_ip or (client_ip != OWN_READS and (ip == OWN_READS or p.sent <= PROBE)))
                             and pid == provider["id"] and not p.stopped]
                 # A viewer's own plays give way only once idle: nothing open and no request for BURST. A new play
                 # whose first request has not started yet, or a player between two reads, is not idle; neither is
@@ -327,13 +334,19 @@ class Plays:
                 time.sleep(0.1)
         if hold is None:
             return None
-        play.hold = hold
         with self._lock:
             other = self._plays.get(key)
             if other is not None and not other.stopped:   # a second request for it got there first
                 self.hub.vod_release(hold)
                 return other
-            self._plays[key] = play
+            with play.cond:
+                play.hold = hold
+                freed = play.give_back()
+            if freed is None:
+                self._plays[key] = play
+        if freed is not None:   # a tune's eviction stopped it before it had its hold: the line goes back now
+            self.hub.vod_release(freed)
+            return None
         log.log(logging.DEBUG if client_ip == OWN_READS else logging.INFO,
                 "VOD: %s playing %s on %s / %s", client_ip, name, hold.provider_name, hold.line_name)
         return play
@@ -497,7 +510,13 @@ class Plays:
             burst = now - play.last_start < BURST
             play.last_start = now
             if play.upstream is not None:
-                _hard_close(play.upstream)   # the player has moved on from it
+                # The player has moved on from it. Once its socket is shut the panel has no connection of it, so the
+                # new request may open its own at once: the old request's thread can stay blocked writing to a
+                # player that is not reading (Infuse reads the end of the file while its first read is still open),
+                # and waiting for that thread meant a 503 and a retry loop.
+                _hard_close(play.upstream)
+                play.upstream = None
+                play.cond.notify_all()
         if burst:
             time.sleep(DEBOUNCE)
             if play.stopped:

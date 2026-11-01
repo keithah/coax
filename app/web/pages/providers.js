@@ -1,9 +1,17 @@
 // Providers: Xtream or M3U sources, each with one or more lines (connection pools), test, refresh, group picker.
 import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
-import { invalidate, normalizeGroups } from "../state.js";
+import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [];
+let root, providers = [], plexAvailable = false;
+
+// Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
+const plexPlace = () => (plexAvailable ? "Plex, " : "");
+function vodIntro() {
+  return `Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for Channels DVR, ${plexPlace()}Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. ${plexAvailable
+    ? "Titles play as the provider sends them; coax converts one only for a Plex app that cannot play it, and only with that switched on in Settings, Plex."
+    : "Titles play as the provider sends them; coax never transcodes them."}`;
+}
 
 export async function mount(el) {
   root = el;
@@ -22,6 +30,7 @@ export function unmount() {}
 
 async function load() {
   try {
+    plexAvailable = (await loadConfig()).plex_available === true;
     providers = await api.listProviders();
   } catch (e) {
     toastError("Could not load providers", e);
@@ -115,7 +124,7 @@ async function onClick(e) {
       });
       break;
     case "delete": {
-      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (Channels DVR, Plex, Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
+      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (Channels DVR, " + plexPlace() + "Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
       if (!ok) return;
       let r;
       try {
@@ -320,7 +329,7 @@ async function vodModal(p) {
   const m = openModal({
     title: `On demand groups · ${p.name}`,
     wide: true,
-    body: `<p class="muted small" style="margin-bottom:10px">Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for Channels DVR, Plex, Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. Titles play as the provider sends them, never transcoded.</p>
+    body: `<p class="muted small" style="margin-bottom:10px">${vodIntro()}</p>
       <div class="tabs" role="tablist" id="vTabs"><button role="tab" data-kind="movies" aria-selected="true">Movies <span class="badge num" data-n="movies" style="display:none"></span></button><button role="tab" data-kind="series" aria-selected="false">Series <span class="badge num" data-n="series" style="display:none"></span></button></div>
       <div class="row row-wrap" style="margin-bottom:12px">
         <label class="search" style="flex:1;min-width:220px"><span class="sr-only">Search groups</span>${icon("search")}<input class="input" id="vQ" placeholder="Search groups"></label>
@@ -401,7 +410,7 @@ async function vodModal(p) {
           const parts = [];
           if (l.movies) parts.push(`${fmtInt(l.movies)} movie${l.movies === 1 ? "" : "s"}`);
           if (l.shows) parts.push(`${fmtInt(l.shows)} show${l.shows === 1 ? "" : "s"}${l.episodes ? ` (${fmtInt(l.episodes)} episodes)` : ""}`);
-          const ok = await confirmDialog({ title: `Remove ${fmtInt(l.titles)} title${l.titles === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, and their titles from Plex, Jellyfin and Emby wherever they were sent, along with their watch history.`, confirm: "Make unavailable", danger: true });
+          const ok = await confirmDialog({ title: `Remove ${fmtInt(l.titles)} title${l.titles === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, and their titles from ${plexPlace()}Jellyfin and Emby wherever they were sent, along with their watch history.`, confirm: "Make unavailable", danger: true });
           if (!ok) return;
         }
       }

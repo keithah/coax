@@ -1,6 +1,6 @@
 // Status: live sessions with sparklines, line usage, refresh results, network, and the log tail. Polls every 3 s.
 import { api } from "../api.js";
-import { $, esc, flag, icon, logo, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
+import { $, $$, esc, flag, icon, logo, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
 import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
@@ -303,6 +303,11 @@ function timeLeft(t) {
   const m = Math.max(1, Math.round(((Number(t) || 0) * 1000 - Date.now()) / 60000));
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 }
+// The Stop button shown now for the same play or channel as b: a poll may have replaced it (or removed its card).
+function sameStop(b) {
+  const same = (x) => ["stop", "ip", "p", "k", "i", "ch", "inst"].every((f) => x.dataset[f] === b.dataset[f]);
+  return $$("[data-stop]", root).find(same) || null;
+}
 async function onStop(b) {
   if (b.disabled) return;
   const live = b.dataset.stop === "channel";
@@ -315,13 +320,19 @@ async function onStop(b) {
     danger: true,
   });
   if (!ok) return;
-  b.disabled = true;
+  const shown = sameStop(b);
+  if (shown) shown.disabled = true;
   try {
-    await api.stopStream(live
+    const r = await api.stopStream(live
       ? { type: "channel", channel_id: Number(b.dataset.ch), instance: Number(b.dataset.inst) }
       : { type: "vod", client_ip: b.dataset.ip, provider_id: b.dataset.p, kind: b.dataset.k, item_id: b.dataset.i });
-    toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);
-  } catch (err) { toastError("Could not stop the stream", err); b.disabled = false; }
+    if (r?.ok === false) toast("Nothing to stop", `${b.dataset.n}: ${r.text}`, "warn", 5000);
+    else toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);
+  } catch (err) {
+    toastError("Could not stop the stream", err);
+    const again = sameStop(b);
+    if (again) again.disabled = false;
+  }
   poll();
 }
 async function onFeedClick(e) {

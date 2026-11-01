@@ -217,6 +217,24 @@ _QUALITY = ((re.compile(r"\b(cam|hdcam|ts|telesync|tc|scr|screener)\b", re.I), -
             (re.compile(r"\b(720p?|hd)\b", re.I), 2),
             (re.compile(r"\b(480p?|576p?|sd)\b", re.I), -6))
 _NOT_A_LANGUAGE = {"4k", "4kdv", "uhd", "hd", "fhd", "sd", "dv", "hdr", "new", "top", "vip", "the", "a"}
+# The tags that are not ISO 639 codes: dub and subtitle tags, and the country codes providers write for a language.
+_LANGUAGE_TAGS = {"sub", "dub", "multi", "vose", "vost", "vos", "vo", "vf",
+                  "dk", "jp", "cz", "gr", "ua", "cn", "vn", "mx", "ir", "il"}
+_language_codes = None
+
+
+def _is_language(tag):
+    """Whether the tag in front of a name or group is a language: an ISO 639 code (app/engine/languages.json) or a
+    dub or subtitle tag, and not a title's own word ("Up - 4K", "War: The Movie")."""
+    global _language_codes
+    if _language_codes is None:
+        import json
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine", "languages.json")
+        with open(path, encoding="utf-8") as handle:
+            _language_codes = {code for entry in json.load(handle)["languages"]
+                               for code in [entry["code"]] + entry.get("aliases", [])}
+    word = tag.lower()
+    return word not in _NOT_A_LANGUAGE and not tag.istitle() and (word in _language_codes or word in _LANGUAGE_TAGS)
 
 
 def _groups_of(item):
@@ -239,11 +257,11 @@ def copy_tier(item):
 def copy_language(item):
     """The language tag a copy carries ('fr', 'sub', ...), from its name's prefix or its group, else ''."""
     match = _LANG.match(str(item.get("name") or ""))
-    if match and match.group(1).lower() not in _NOT_A_LANGUAGE:
+    if match and _is_language(match.group(1)):
         return match.group(1).lower()
     for group in _groups_of(item):
         match = _GROUP_LANG.match(group)
-        if match and match.group(1).lower() not in _NOT_A_LANGUAGE:
+        if match and _is_language(match.group(1)):
             return match.group(1).lower()
     return ""
 
@@ -272,9 +290,20 @@ def _score(item):
     return (points, ext == "mkv", added)
 
 
+def _oldest(item):
+    """Sort key of a title's copies, the one the provider listed first ahead: by date, then by id."""
+    try:
+        added = int(item.get("added") or 0)
+    except (TypeError, ValueError):
+        added = 0
+    text = str(item.get("id"))
+    return (added or float("inf"), 0 if text.isdigit() else 1, int(text) if text.isdigit() else 0, text)
+
+
 def best_copies(vod):
     """The catalog with duplicate copies left out: per title, language and tier the best one stays. The groups of the
-    copies that go are added to the one that stays, so it still shows in every group a copy was in."""
+    copies that go are added to the one that stays, so it still shows in every group a copy was in; `other_ids` names
+    them and `first_id` the oldest copy, so whatever is keyed by a copy can stay put when a better duplicate arrives."""
     for list_key, kind in (("movies", "m"), ("series", "s")):
         items = vod.get(list_key)
         if not isinstance(items, list) or len(items) < 2:
@@ -291,7 +320,7 @@ def best_copies(vod):
             if other is None or _score(item) > _score(items[other]):
                 best[key] = index
         keep = set(best.values())
-        groups = {}
+        groups, left_out = {}, {}
         for index, item in enumerate(items):
             if not isinstance(item, dict):
                 continue
@@ -301,12 +330,16 @@ def best_copies(vod):
             winner = best[title + (copy_language(item), copy_tier(item))]
             if winner != index:
                 groups.setdefault(winner, []).extend(_groups_of(item))
+                left_out.setdefault(winner, []).append(item)
         out = []
         for index, item in enumerate(items):
             if not isinstance(item, dict) or _title_key(item, kind) is None or index in keep:
                 if index in groups:
                     mine = _groups_of(item)
-                    item = dict(item, groups=mine + [g for g in dict.fromkeys(groups[index]) if g not in mine])
+                    others = [o for o in left_out[index] if o.get("id") is not None]
+                    item = dict(item, groups=mine + [g for g in dict.fromkeys(groups[index]) if g not in mine],
+                                other_ids=[o["id"] for o in others],
+                                first_id=min([item] + others, key=_oldest).get("id"))
                 out.append(item)
         vod[list_key] = out
     return vod

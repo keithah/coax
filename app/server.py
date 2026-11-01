@@ -39,6 +39,7 @@ STREAM_CHUNK_TIMEOUT = 60
 ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -772,6 +773,8 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith("/api/")
         try:
+            if method in ("POST", "PUT", "DELETE"):
+                self._refuse_cross_site()
             lookup = "GET" if method == "HEAD" else method
             path_matched = False
             for route_method, pattern, name in self.COMPILED:
@@ -813,6 +816,37 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_error(500, "internal error: %s" % exc, is_api)
             except DISCONNECT_ERRORS:
                 pass
+
+    def _own_origin(self, origin):
+        """True when a browser's Origin is this server: the address it asked for, or the Base URL (behind a proxy
+        that changes the Host)."""
+        def where(url):
+            try:
+                part = urllib.parse.urlsplit(url)
+                return (part.hostname or "").lower(), part.port or DEFAULT_PORTS.get(part.scheme)
+            except ValueError:
+                return "", None
+        scheme = origin.partition("://")[0].lower()
+        mine = where(origin)
+        if not mine[0] or scheme not in DEFAULT_PORTS:
+            return False
+        base = (self.app.store.get().get("server") or {}).get("base_url") or ""
+        return mine in (where("%s://%s" % (scheme, self.headers.get("Host") or "")), where(base))
+
+    def _refuse_cross_site(self):
+        """A web page anywhere can make a browser send requests here, so changes come only from coax's own page or
+        from a client that is not a browser (no Origin, no Sec-Fetch-Site), and only as JSON, which a plain form
+        cannot send. A page cannot set Sec-Fetch-Site; plain HTTP addresses often do not get one, so Origin decides
+        then."""
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        origin = (self.headers.get("Origin") or "").strip()
+        if site not in ("", "same-origin", "none") or (site != "same-origin" and origin and not self._own_origin(origin)):
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "cross-site request refused")
+        kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
+            self.close_connection = True
+            raise ApiError(415, "the request body must be application/json")
 
     # -- response helpers
     def _send_bytes(self, status, body, content_type, extra_headers=None, head_only=False):
@@ -2145,12 +2179,14 @@ class Handler(BaseHTTPRequestHandler):
             kind, item = str(body.get("kind") or ""), str(body.get("item_id") or "")
             if plays is None or not (ip and pid and kind and item):
                 raise bad_request("nothing to stop")
-            # A Plex conversion reads the title from coax itself: end it first, or its ffmpeg reconnects.
+            # A Plex conversion reads the title from coax itself: end this viewer's first, or its ffmpeg reconnects.
             plex = self.app.plex
+            stopped = 0
             if plex is not None and getattr(plex, "transcoder", None) is not None:
-                plex.transcoder.stop_reading("/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item))
-            plays.stop_title(ip, pid, kind, item)
-            return {"ok": True, "text": "Stopped."}
+                stopped += plex.transcoder.stop_reading(
+                    "/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item), ip)
+            stopped += plays.stop_title(ip, pid, kind, item)
+            return {"ok": True, "text": "Stopped."} if stopped else {"ok": False, "text": "Nothing was playing."}
         raise bad_request("type must be channel or vod")
 
     def h_channel_unblock(self, channel_id):

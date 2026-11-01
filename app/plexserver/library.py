@@ -10,7 +10,10 @@ Versions: a provider lists one title in up to three tiers (HD, 4K, 4K Dolby Visi
 keeps one copy per title, language and tier). Plex shows one title per title and language: a movie carries each
 tier's copy as its own Media and Part (Play Version picks one), a show takes its episodes from its best tier's copy
 (HD, else 4K, else Dolby Vision). The title keeps that copy's ratingKey; the other copies' ratingKeys still answer
-with the merged title, since apps cached them.
+with the merged title, since apps cached them. When a better duplicate of one title, language and tier replaces a
+copy, the title plays the better file but keeps the ratingKey of the oldest copy (best_copies' first_id), so watch
+state stays; the left-out copies' keys and parts answer with it. A copy in another language than most of the
+provider's list is labeled ("Up (FR)"). Details are looked up by the title without its labels.
 
 Plex's own details (posters, summaries, ratings, cast) come from metadata.py's store when it has them, through
 `details` (get(key), want(keys), set_catalog(catalog)); the provider's data fills in until then and for episodes.
@@ -29,7 +32,8 @@ Memory: a provider's catalog file can be 200 MB parsed. It is read only to build
 let go. Episodes are never read for a list page: a show's episodes are read when a Plex app opens it (children,
 allLeaves; one provider call at most, through app.providers.vod.episodes_for), and kept for the shows opened last.
 When a request names an episode or a season that is not in memory (Continue Watching after a restart), the cached
-episode lists are read once, from disk, to find it; that read never asks the provider.
+episode lists are read once, from disk, to find it; that read never asks the provider. A sync that pages through a
+library's seasons or episodes (type 3 or 4) gets them read once too, and they stay with the catalog's snapshot.
 
 Media facts come from the server's prober through facts(part): None while unknown. Without them a title still lists
 its Media and Part (container from the file extension, duration from the provider), so lists and play work. The
@@ -56,8 +60,9 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 from app.plexserver import metadata as metamod
 
@@ -140,11 +145,13 @@ class Version:
 
 class Movie:
     __slots__ = ("pid", "id", "title", "year", "sort", "hay", "added", "ext", "plot", "logo", "backdrop", "genres",
-                 "tmdb", "key", "part", "media", "secs", "groups", "tags", "sections", "meta_key", "tier", "others")
+                 "tmdb", "key", "part", "media", "secs", "groups", "tags", "sections", "meta_key", "tier", "others",
+                 "plain", "first", "aliases")
     kind = "movie"
 
-    def __init__(self, pid, item, title, year, added, groups=(), copies=()):
-        """`item` is the best tier's copy; `copies` every tier's ([(tier, catalog item)], `item` first)."""
+    def __init__(self, pid, item, title, year, added, groups=(), copies=(), plain=None):
+        """`item` is the best tier's copy; `copies` every tier's ([(tier, catalog item)], `item` first); `plain` the
+        title without its labels."""
         self.pid = pid
         self.id = str(item.get("id"))
         self.title = title
@@ -159,13 +166,18 @@ class Movie:
         self.genres = _genres(item.get("genre"))
         self.tmdb = str(item.get("tmdb") or "")
         self.secs = _int(item.get("secs"))
-        self.key = stable_id(NS_MOVIE, pid, "m", self.id)
+        self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
+        self.key = stable_id(NS_MOVIE, pid, "m", self.first)
         self.part = stable_id(NS_PART, pid, "m", self.id)
         self.media = stable_id(NS_MEDIA, pid, "m", self.id)
+        left_out = [str(i) for i in item.get("other_ids") or ()]
+        self.aliases = tuple(stable_id(ns, pid, "m", i) for ns in (NS_MOVIE, NS_PART) for i in left_out) + \
+            (stable_id(NS_MOVIE, pid, "m", self.id),) if left_out else ()
         self.groups = tuple(groups)   # the Plex groups it is in, shown as Genre tags
         self.tags = _group_tags(self.groups)
         self.sections = ()            # its section id, set by each build
-        self.meta_key = metamod.key_for("movie", title, self.year, self.tmdb)
+        self.plain = plain or title
+        self.meta_key = metamod.key_for("movie", self.plain, self.year, self.tmdb)
         self.tier = copies[0][0] if copies else "hd"
         self.others = tuple(Version(pid, c, tier) for tier, c in copies[1:])   # the other tiers' copies
 
@@ -180,10 +192,11 @@ class Movie:
 
 class Show:
     __slots__ = ("pid", "id", "title", "year", "sort", "hay", "added", "modified", "plot", "logo", "backdrop",
-                 "genres", "tmdb", "release", "key", "m3u", "groups", "tags", "sections", "meta_key", "aliases")
+                 "genres", "tmdb", "release", "key", "m3u", "groups", "tags", "sections", "meta_key", "aliases", "plain",
+                 "first", "tier")
     kind = "show"
 
-    def __init__(self, pid, item, title, year, added, groups=(), aliases=()):
+    def __init__(self, pid, item, title, year, added, groups=(), aliases=(), plain=None, tier="hd"):
         self.pid = pid
         self.id = str(item.get("id"))
         self.title = title
@@ -198,13 +211,19 @@ class Show:
         self.genres = _genres(item.get("genre"))
         self.tmdb = str(item.get("tmdb") or "")
         self.release = _date(item.get("release"))
-        self.key = stable_id(NS_SHOW, self.pid, "s", self.id)
+        self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
+        self.key = stable_id(NS_SHOW, self.pid, "s", self.first)
         self.m3u = None   # an M3U provider's episodes, which come with its catalog
         self.groups = tuple(groups)
         self.tags = _group_tags(self.groups)
         self.sections = ()
-        self.meta_key = metamod.key_for("show", title, self.year, self.tmdb)
-        self.aliases = tuple(aliases)   # the ratingKeys of its other tiers' copies: they answer with this show
+        self.plain = plain or title
+        self.meta_key = metamod.key_for("show", self.plain, self.year, self.tmdb)
+        self.tier = tier
+        left_out = [str(i) for i in item.get("other_ids") or ()]
+        # the ratingKeys of its other copies, and of the copy its episodes come from: they answer with this show
+        self.aliases = tuple(aliases) + (tuple(stable_id(NS_SHOW, pid, "s", i) for i in left_out + [self.id])
+                                         if left_out else ())
 
 
 class Season:
@@ -214,7 +233,7 @@ class Season:
     def __init__(self, show, number):
         self.show = show
         self.number = number
-        self.key = stable_id(NS_SEASON, show.pid, "s", show.id, number)
+        self.key = stable_id(NS_SEASON, show.pid, "s", show.first, number)
         self.episodes = []
 
     @property
@@ -296,7 +315,7 @@ def _leaf_ids(show, raw):
         eid = str(ep.get("id"))
         ids += [stable_id(NS_EPISODE, show.pid, "e", eid), stable_id(NS_PART, show.pid, "e", eid)]
     seasons = {number for number, _index in seen}
-    ids += [stable_id(NS_SEASON, show.pid, "s", show.id, number) for number in seasons]
+    ids += [stable_id(NS_SEASON, show.pid, "s", show.first, number) for number in seasons]
     return len(seasons), len(seen), ids
 
 
@@ -340,6 +359,8 @@ class Snapshot:
         self.per_pid = {}       # pid -> ([Movie], [Show]) to reuse when a provider did not change
         self._sorted = {}
         self._lock = threading.Lock()
+        self.leaves = {}        # section id -> (episode lists' stamp, [Season], [Episode]): see _known_leaves
+        self.leaves_lock = threading.Lock()
         self.generation = 0
 
     def ordered(self, section, sort):
@@ -390,6 +411,7 @@ class PlexLibrary:
         self._episodes = OrderedDict()   # (pid, show id) -> Episodes, the shows opened last
         self._where = {}                  # season, episode or part id -> (pid, show id)
         self._leaves = {}                 # (pid, show id) -> (seasons, episodes), once known
+        self._leaves_stamp = 0            # moves when an episode list opened later changes what is known
         self._scanned = {}              # (pid, signature) -> Event set once its cached episode lists were read
 
     # -- building --
@@ -466,7 +488,7 @@ class PlexLibrary:
             snap.by_key[item.key] = item
             # a movie's part ids and its other versions' old keys, a show's other copies' keys: all answer with it
             others = ([item.part] + [v.part for v in item.others] + [v.key for v in item.others]
-                      if item.kind == "movie" else item.aliases)
+                      + list(item.aliases) if item.kind == "movie" else item.aliases)
             for key in others:
                 snap.by_key.setdefault(key, item)
         snap.movies.sort(key=lambda t: (-t.added, t.sort))
@@ -486,7 +508,7 @@ class PlexLibrary:
                  len(snap.shows), len(snap.sections), len(snap.per_pid))
         if self.details is not None:
             try:
-                self.details.set_catalog({t.meta_key: {"kind": t.kind, "title": t.title, "year": t.year,
+                self.details.set_catalog({t.meta_key: {"kind": t.kind, "title": t.plain, "year": t.year,
                                                         "tmdb": t.tmdb} for t in snap.movies + snap.shows})
             except Exception:  # noqa: BLE001 - details are a bonus; the library serves without them
                 log.exception("Plex library: could not hand the titles to the details worker")
@@ -520,7 +542,7 @@ class PlexLibrary:
             group of a hand-pick. Empty: not in Plex."""
             groups = [g for g in item.get("groups") or () if isinstance(g, str)]
             out = [g for g in groups if g in everything]
-            if str(item.get("id")) in picked:
+            if str(item.get("id")) in picked or any(str(i) in picked for i in item.get("other_ids") or ()):
                 out += [g for g in groups if g in avail and g not in out]
             return list(OrderedDict.fromkeys(out))
 
@@ -553,21 +575,39 @@ class PlexLibrary:
                     copies.setdefault(vodcat.copy_tier(copy), copy)   # one copy per tier: the first
                 yield merged, sorted(copies.items(), key=lambda c: TIERS.index(c[0]))
 
+        def labeled(item, year, main):
+            """(title as shown, title without labels, year). The provider's language tag moves behind the title, for
+            a copy in another language than `main`, and its tier words become the one tier label."""
+            raw, language = str(item.get("name") or ""), vodcat.copy_language(item)
+            tag = vodcat._LANG.match(raw)
+            if tag and tag.group(1).lower() == language and not tag.group(1).istitle():
+                raw = raw[tag.end():]
+            plain, year = vodcat.title_year(raw, year)
+            plain = vodlib.untier(vodlib.tier_title(plain, item))
+            title = "%s (%s)" % (plain, language.upper()) if language not in ("", main) else plain
+            return vodlib.tier_title(title, item), plain, year
+
+        def main_language(items):
+            """The language most of the list carries, from the whole list so that picking titles renames nothing."""
+            counts = Counter(vodcat.copy_language(item) for item in items or () if isinstance(item, dict))
+            return counts.most_common(1)[0][0] if counts else ""
+
         movies, shows = [], []
+        main = main_language(vod.get("movies"))
         for groups, copies in titles(vod.get("movies"), "m", avail_m, all_m, pick_m):
             item = copies[0][1]
-            title, year = vodcat.title_year(item.get("name"), item.get("year"))
-            title = vodlib.tier_title(title, item)
-            movies.append(Movie(pid, item, title, year, _int(item.get("added")) or fallback, groups, copies))
+            title, plain, year = labeled(item, item.get("year"), main)
+            movies.append(Movie(pid, item, title, year, _int(item.get("added")) or fallback, groups, copies, plain))
         m3u = (provider.get("type") or "xtream").lower() != "xtream"
         stored = (vod.get("episodes") or {}) if m3u else {}
+        main = main_language(vod.get("series"))
         for groups, copies in titles(vod.get("series"), "s", avail_s, all_s, pick_s):
             item = copies[0][1]   # the best tier's copy gives the show its episodes
             year = item.get("year") or (re.search(r"(?:19|20)\d\d", item.get("release") or "") or [""])[0]
-            title, year = vodcat.title_year(item.get("name"), year)
-            title = vodlib.tier_title(title, item)
+            title, plain, year = labeled(item, year, main)
             aliases = [stable_id(NS_SHOW, pid, "s", str(c.get("id"))) for _tier, c in copies[1:]]
-            show = Show(pid, item, title, year, _int(item.get("modified")) or fallback, groups, aliases)
+            show = Show(pid, item, title, year, _int(item.get("modified")) or fallback, groups, aliases, plain,
+                        copies[0][0])
             if m3u:
                 show.m3u = stored.get(show.id) or []
             shows.append(show)
@@ -584,7 +624,10 @@ class PlexLibrary:
                 self._episodes.popitem(last=False)
             for k in episodes.by_key:
                 self._where[k] = key
-            self._leaves[key] = (len(episodes.seasons), episodes.leaves)
+            counts = (len(episodes.seasons), episodes.leaves)
+            if self._leaves.get(key) != counts:
+                self._leaves_stamp += 1
+            self._leaves[key] = counts
 
     def episodes(self, show, fetch=False):
         """A show's seasons and episodes. fetch=True may ask the provider for this one show's list (when the cached
@@ -860,7 +903,7 @@ class PlexLibrary:
         if not duration:   # Plex's running time stands in until the file has been read
             duration = _int((self._meta(movie) or {}).get("duration"))
         thumb, art = self._names(movie)
-        out = {"ratingKey": key, "key": "/library/metadata/" + key, "guid": "coax://movie/%s/%s" % (movie.pid, movie.id),
+        out = {"ratingKey": key, "key": "/library/metadata/" + key, "guid": "coax://movie/%s/%s" % (movie.pid, movie.first),
                "type": "movie", "title": movie.title, "titleSort": _title_sort(movie.title), "summary": movie.plot,
                "thumb": self._image(key, thumb), "art": self._image(key, art), "addedAt": movie.added,
                "updatedAt": self._updated(movie)}
@@ -876,7 +919,7 @@ class PlexLibrary:
             known = self._facts(other)
             secs = _int((known or {}).get("duration") or (known or {}).get("duration_ms")) or version.secs * 1000
             out["Media"].append(self._media(version, other, known, secs or duration, detail))
-        if movie.others:   # what tells the versions apart in Play Version
+        if movie.others or movie.tier != "hd":   # what tells the versions apart in Play Version, and the DV flag
             for version, media in zip(movie.versions, out["Media"]):
                 _label(media, version.tier)
         out["Image"] = [{"alt": movie.title, "type": "coverPoster", "url": out["thumb"]},
@@ -891,7 +934,7 @@ class PlexLibrary:
         key = str(show.key)
         thumb, art = self._names(show)
         out = {"ratingKey": key, "key": "/library/metadata/%s/children" % key,
-               "guid": "coax://show/%s/%s" % (show.pid, show.id), "type": "show", "title": show.title,
+               "guid": "coax://show/%s/%s" % (show.pid, show.first), "type": "show", "title": show.title,
                "titleSort": _title_sort(show.title), "summary": show.plot, "index": 1,
                "thumb": self._image(key, thumb), "art": self._image(key, art), "addedAt": show.added,
                "updatedAt": self._updated(show)}
@@ -980,10 +1023,10 @@ class PlexLibrary:
         show, key, show_key = season.show, str(season.key), str(season.show.key)
         thumb, art = self._names(show)   # a season shows its show's pictures
         out = {"ratingKey": key, "key": "/library/metadata/%s/children" % key,
-               "guid": "coax://season/%s/%s/%d" % (show.pid, show.id, season.number), "type": "season",
+               "guid": "coax://season/%s/%s/%d" % (show.pid, show.first, season.number), "type": "season",
                "title": season.title, "index": season.number, "summary": "",
                "parentRatingKey": show_key, "parentKey": "/library/metadata/" + show_key,
-               "parentGuid": "coax://show/%s/%s" % (show.pid, show.id), "parentTitle": show.title,
+               "parentGuid": "coax://show/%s/%s" % (show.pid, show.first), "parentTitle": show.title,
                "parentThumb": self._image(show_key, thumb), "parentIndex": 1,
                "thumb": self._image(key, thumb), "art": self._image(show_key, art),
                "leafCount": len(season.episodes),
@@ -1009,10 +1052,10 @@ class PlexLibrary:
                "type": "episode", "title": episode.title, "titleSort": episode.title, "summary": episode.plot,
                "index": episode.number, "parentIndex": season.number,
                "parentRatingKey": season_key, "parentKey": "/library/metadata/" + season_key,
-               "parentGuid": "coax://season/%s/%s/%d" % (show.pid, show.id, season.number),
+               "parentGuid": "coax://season/%s/%s/%d" % (show.pid, show.first, season.number),
                "parentTitle": season.title, "parentThumb": self._image(season_key, thumb),
                "grandparentRatingKey": show_key, "grandparentKey": "/library/metadata/" + show_key,
-               "grandparentGuid": "coax://show/%s/%s" % (show.pid, show.id), "grandparentTitle": show.title,
+               "grandparentGuid": "coax://show/%s/%s" % (show.pid, show.first), "grandparentTitle": show.title,
                "grandparentThumb": self._image(show_key, thumb), "grandparentArt": self._image(show_key, art),
                "thumb": self._image(key, own), "art": self._image(show_key, art),
                "addedAt": show.added, "updatedAt": self._updated(show)}
@@ -1024,6 +1067,8 @@ class PlexLibrary:
         out.update(self._section_fields(self._section_of(episode, sid)))
         self._watch(out, key)
         out["Media"] = [self._media(episode, part, facts, duration, detail)]
+        if show.tier != "hd":
+            _label(out["Media"][0], show.tier)
         out["Image"] = [{"alt": episode.title, "type": "snapshot", "url": out["thumb"]}]
         return out
 
@@ -1042,6 +1087,20 @@ class PlexLibrary:
             self._apply_facts(media, part_out, facts, part, detail)
         media["Part"] = [part_out]
         return media
+
+    def _preferred_audio(self, audio):
+        """The index of the audio track a title plays with: the one in Settings' Audio language when the file has it
+        (a provider's file may list another language first and mark it default), else the file's default track."""
+        wanted = str((self.get_config() or {}).get("audio_language") or "").lower()
+        if wanted:
+            from app import config as configmod
+            entry = next((l for l in configmod.languages()["languages"]
+                          if wanted == l["code"] or wanted in l.get("aliases", ())), None)
+            names = {wanted} | ({entry["code"], *entry.get("aliases", ())} if entry else set())
+            for i, a in enumerate(audio):
+                if str(_get(a, "languageCode", "language") or "").lower() in names:
+                    return i
+        return next((i for i, a in enumerate(audio) if _get(a, "default")), 0)
 
     def _apply_facts(self, media, part_out, facts, part, detail):
         bitrate = _int(facts.get("bitrate"))
@@ -1065,7 +1124,7 @@ class PlexLibrary:
             if rate:
                 media["videoFrameRate"] = _rate_label(rate)
         if audio:
-            a = audio[0]
+            a = audio[self._preferred_audio(audio)]
             if _get(a, "codec"):
                 media["audioCodec"] = _codec(_get(a, "codec"))
             if _int(_get(a, "channels")):
@@ -1073,7 +1132,7 @@ class PlexLibrary:
         if not detail:
             return
         out, pid, kind, item_id = [], part["provider_id"], part["kind"], part["item_id"]
-        first_audio = next((i for i, a in enumerate(audio) if _get(a, "default")), 0)
+        first_audio = self._preferred_audio(audio)
         for n, v in enumerate(video):
             index = _int(_get(v, "index"), n)
             codec = _codec(_get(v, "codec") or "")
@@ -1198,7 +1257,7 @@ class PlexLibrary:
             return self._container(section.id, [], title1=section.title, title2="All " + section.title,
                                    viewGroup=section.kind, totalSize=0, offset=_int(start, 0) or 0)
         if section.kind == SHOW and type_ in (3, 4):
-            items = self._known_leaves(snap, seasons=type_ == 3, shows=section.items)
+            items = self._known_leaves(snap, section)[0 if type_ == 3 else 1]
             view = "season" if type_ == 3 else "episode"
         else:
             items = snap.ordered(section.id, sort)
@@ -1219,19 +1278,36 @@ class PlexLibrary:
             extra["Meta"] = _list_meta(section)
         return self._container(section.id, rendered, **extra)
 
-    def _known_leaves(self, snap, seasons, shows):
-        """Every season or episode of these shows the cached episode lists know of, in the shows' order."""
-        known, by_pid = {}, {}
-        for show in shows:
-            by_pid.setdefault(show.pid, []).append(show)
-        for pid, mine in by_pid.items():
-            known.update({(pid, sid): eps for sid, eps in self._cached(pid, mine).items()})
-        out = []
-        for show in shows:
-            episodes = known.get((show.pid, show.id))
-            for season in episodes.seasons if episodes else ():
-                out.extend([season] if seasons else season.episodes)
-        return out
+    def _known_leaves(self, snap, section):
+        """([Season], [Episode]) of a section's shows as the cached episode lists know them, in the shows' order. Built
+        once per snapshot (a sync pages through them, and each page must not read every list again), and again only
+        when a show opened since changed what is known or a provider's episode lists were written to disk."""
+        from app.providers import vod as vodcat
+
+        def written(pid):
+            try:
+                return os.stat(vodcat.cache_path(pid, "-episodes")).st_mtime_ns
+            except OSError:
+                return None
+
+        with snap.leaves_lock:
+            stamp = (self._leaves_stamp, [written(pid) for pid in sorted(snap.per_pid)])
+            hit = snap.leaves.get(section.id)
+            if hit is not None and hit[0] == stamp:
+                return hit[1:]
+            known, by_pid = {}, {}
+            for show in section.items:
+                by_pid.setdefault(show.pid, []).append(show)
+            for pid, mine in by_pid.items():
+                known.update({(pid, sid): eps for sid, eps in self._cached(pid, mine).items()})
+            seasons, leaves = [], []
+            for show in section.items:
+                episodes = known.get((show.pid, show.id))
+                for season in episodes.seasons if episodes else ():
+                    seasons.append(season)
+                    leaves.extend(season.episodes)
+            snap.leaves[section.id] = (stamp, seasons, leaves)
+            return seasons, leaves
 
     def _filter(self, items, filters):
         genre = str(filters.get("genre") or "").strip()
@@ -1667,7 +1743,10 @@ class PlexLibrary:
         if item is None or item.kind not in ("movie", "episode"):
             return None
         if item.kind == "movie":
-            version = item.version(_int(part_id, None))
+            part_id = _int(part_id, None)
+            version = item.version(part_id)
+            if version is None and part_id // _SPAN == NS_PART:
+                version = item   # a left-out copy's part, from an app's cached answer: the title's file plays
             return self._part_info(item, version) if version is not None else None
         return self._part_info(item) if item.part == _int(part_id, None) else None
 

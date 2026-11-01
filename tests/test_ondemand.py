@@ -929,6 +929,27 @@ class OnDemandApiTests(ApiTestCase):
         self.assertGreaterEqual(play["seconds"], 64)
         self.assertNotIn("started", play)
 
+    def test_status_stop_names_the_viewer_to_the_plex_conversions(self):
+        calls = []
+
+        class Transcoder:
+            def stop_reading(self, fragment, viewer):
+                calls.append((fragment, viewer))
+                return 1
+
+        class Plex:
+            transcoder = Transcoder()
+
+        class Plays:
+            def stop_title(self, *args):
+                calls.append(args)
+                return 1
+        self.app.plex, self.app.vod_plays = Plex(), Plays()
+        status, body, _ = self.request("POST", "/api/status/stop", {"type": "vod", "client_ip": "10.0.0.5",
+                                                                    "provider_id": "p1", "kind": "movie", "item_id": "7"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(calls, [("/vod/p1/m/7.", "10.0.0.5"), ("10.0.0.5", "p1", "movie", "7")])
+
     # ---------------------------------------------------------------- Plex as a destination
     def test_plex_helpers_only_count_available_groups_and_an_upgrade_sends_nothing_to_plex(self):
         p = self.store.get()["providers"][0]

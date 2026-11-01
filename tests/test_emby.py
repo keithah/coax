@@ -201,6 +201,22 @@ class EmbyWriterTests(EmbyTestCase):
         self.assertEqual(self.sync.remove_all(), {"libraries": ["Movies (coax)", "TV Shows"], "folder_cleared": True})
         self.assertEqual((self.fake.names(), os.listdir(self.root)), (["Mine", "Movies"], []))
 
+    def test_remove_all_keeps_a_users_strm_folder_and_a_root_folder_is_refused(self):
+        own = os.path.join(self.root, "Home Videos", "Trip.strm")
+        os.makedirs(os.path.dirname(own))
+        with open(own, "w") as handle:
+            handle.write("http://my-nas/clips/home-video.mp4\n")
+        self.fake.add({"Name": "Home", "Locations": ["/media/coax/Home Videos"], "CollectionType": "homevideos"})
+        self.sync.sync()
+        self.cfg["emby"]["enabled"] = False
+        self.cfg["emby"]["emby_folder"] = "/"
+        with self.assertRaises(embymod.JellyfinError):
+            self.sync.remove_all()
+        self.cfg["emby"]["emby_folder"] = "/media/coax"
+        self.assertEqual(self.sync.remove_all(), {"libraries": ["Movies (coax)", "TV Shows"], "folder_cleared": True})
+        self.assertEqual((self.fake.names(), os.listdir(self.root)), (["Home", "Movies"], ["Home Videos"]))
+        self.assertTrue(os.path.exists(own))
+
     def test_a_wrong_key_and_an_unmounted_folder_are_reported(self):
         self.cfg["emby"]["api_key"] = "wrong"
         self.sync.sync()

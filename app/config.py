@@ -325,7 +325,8 @@ def validate(cfg):
     _require(isinstance(plex.get("convert_heavy", False), bool), "plex.convert_heavy must be true or false")
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
-    _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
+    if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
+        _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
     _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
     if plex["enabled"]:

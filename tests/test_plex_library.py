@@ -14,7 +14,7 @@ VOD = {
     "movie_groups": ["Action", "Comedy", "Hidden"],
     "series_groups": ["Drama"],
     "movies": [
-        {"id": "1", "name": "EN - Up (2009)", "ext": "mkv", "groups": ["Action"], "added": 300,
+        {"id": "1", "name": "Up (2009)", "ext": "mkv", "groups": ["Action"], "added": 300,
          "logo": "http://img.example/up.jpg", "plot": "Balloons.", "genre": "Animation, Family", "tmdb": "14160"},
         {"id": "3", "name": "Heat (1995)", "ext": "mp4", "groups": ["Action"], "added": 100},
         {"id": "4", "name": "Amélie (2001)", "ext": "mp4", "groups": ["Comedy"], "added": 400},
@@ -150,9 +150,9 @@ class SectionTests(LibraryCase):
         self.config["providers"][0]["vod"].update(movies=["Action", "Comedy", "EN| Kids"],
                                                   plex_all={"movies": ["Action", "EN| Kids"], "series": ["Drama"]})
         self.lib.refresh()
-        coco = next(m for m in self.movies() if m["title"] == "Coco")
+        coco = next(m for m in self.movies() if m["title"] == "Coco (EN)")   # most of this list has no language tag
         self.assertEqual([g["tag"] for g in coco["Genre"]], ["action", "Family", "Kids"])
-        self.assertEqual(self.titles(self.movies("Kids")), ["Coco"])
+        self.assertEqual(self.titles(self.movies("Kids")), ["Coco (EN)"])
 
     def test_a_title_in_two_groups_is_listed_once_with_both_tags(self):
         vod = dict(VOD, movies=[dict(VOD["movies"][0], groups=["Action", "Comedy"])] + VOD["movies"][1:])
@@ -210,7 +210,7 @@ class VersionTests(LibraryCase):
     def test_each_tier_and_language_is_a_title_of_its_own(self):
         found = self.amelie()
         self.assertEqual(sorted(m["title"] for m in found),
-                         ["Amélie", "Amélie (4K Dolby Vision)", "Amélie (4K)", "FR: Amélie"])
+                         ["Amélie", "Amélie (4K Dolby Vision)", "Amélie (4K)", "Amélie (FR)"])
         keys = {m["title"]: m["ratingKey"] for m in found}
         self.assertEqual(keys["Amélie"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))
         self.assertEqual(keys["Amélie (4K)"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "41")))
@@ -237,6 +237,254 @@ class VersionTests(LibraryCase):
                       if s["title"].startswith("Lost"))
         self.assertEqual(lost, [("Lost", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s2"))),
                                 ("Lost (4K)", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")))])
+
+
+class AudioLanguageTests(LibraryCase):
+    def test_the_settings_audio_language_is_the_track_offered_first(self):
+        audio = [{"streamType": 2, "codec": "eac3", "languageCode": "ger", "default": True},
+                 {"streamType": 2, "codec": "eac3", "languageCode": "eng"}]
+        self.assertEqual(self.lib._preferred_audio(audio), 0)        # no language set: the file's default
+        self.config["audio_language"] = "en"
+        self.assertEqual(self.lib._preferred_audio(audio), 1)        # English, by its alias
+        self.config["audio_language"] = "fra"
+        self.assertEqual(self.lib._preferred_audio(audio), 0)        # not in the file: the file's default
+        self.config["audio_language"] = ""
+
+
+class FakeDetails:
+    def __init__(self, known=None):
+        self.known, self.catalog = known or {}, {}
+
+    def get(self, key):
+        return self.known.get(key)
+
+    def want(self, keys):
+        pass
+
+    def set_catalog(self, catalog):
+        self.catalog = catalog
+
+
+class LabelTests(LibraryCase):
+    def with_movies(self, *movies):
+        vodcat.save("p2", dict(VOD, movies=VOD["movies"] + list(movies)))
+        self.lib.refresh()
+
+    def test_a_tier_label_is_never_doubled(self):
+        for name, title in (("Up 4K (2009)", "Up (4K)"), ("Up (2009) 4K", "Up (4K)"), ("Up - 4K (2009)", "Up (4K)"),
+                            ("Up [4K] (2009)", "Up (4K)"), ("Up UHD (2009)", "Up (4K)"), ("Up 2160p (2009)", "Up (4K)"),
+                            ("Up 4K HDR (2009)", "Up (4K)"), ("Up [4K/HDR] (2009)", "Up (4K)"),
+                            ("4K-DV: Up (2009)", "Up (4K Dolby Vision)"), ("Up DV (2009)", "Up (4K Dolby Vision)"),
+                            ("Up 4K Dolby Vision (2009)", "Up (4K Dolby Vision)"), ("Up DoVi (2009)", "Up (4K Dolby Vision)"),
+                            ("Up 4K - Director's Cut (2009)", "Up - Director's Cut (4K)"),
+                            ("Up - 4K - Director's Cut (2009)", "Up - Director's Cut (4K)"),
+                            ("E.T. 4K (1982)", "E.T. (4K)")):
+            self.with_movies({"id": "70", "name": name, "ext": "mkv", "groups": ["Action"], "added": 5})
+            part = self.lib.part(lib.stable_id(lib.NS_PART, "p2", "m", "70"))
+            found = next(m for m in self.movies() if m["ratingKey"] == part["rating_key"])
+            self.assertEqual(found["title"], title, name)
+
+    def test_details_are_looked_up_without_the_labels(self):
+        self.lib.details = FakeDetails()
+        vodcat.save("p2", dict(VOD, movies=VOD["movies"] + [
+            {"id": "70", "name": "4K: Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5},
+            {"id": "71", "name": "Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5},
+            {"id": "72", "name": "FR: Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5}],
+            series=VOD["series"] + [{"id": "s9", "name": "4K: Lost (2004)", "groups": ["Drama"], "modified": 30}]))
+        self.lib.refresh()
+        catalog = self.lib.details.catalog
+        self.assertEqual(catalog["movie|t:ronin|1998"]["title"], "Ronin")   # one key: the labels are not in it
+        self.assertFalse([k for k in catalog if "(4k" in k or "(fr" in k], catalog)
+        self.assertEqual(catalog["show|t:lost|2004"]["title"], "Lost")
+        self.assertEqual(sorted(t["title"] for t in catalog.values() if "Ronin" in t["title"]), ["Ronin"])
+
+    def test_language_copies_are_labeled(self):
+        self.with_movies({"id": "70", "name": "FR - Heat (1995)", "ext": "mkv", "groups": ["Action"], "added": 5},
+                         {"id": "71", "name": "SUB: Heat (1995)", "ext": "mkv", "groups": ["Action"], "added": 5},
+                         {"id": "72", "name": "4K: Heat (1995)", "ext": "mkv", "groups": ["FR | Action", "Action"],
+                          "added": 5})
+        titles = sorted(m["title"] for m in self.movies() if "Heat" in m["title"])
+        self.assertEqual(titles, ["Heat", "Heat (FR)", "Heat (FR) (4K)", "Heat (SUB)"])
+
+    def test_a_country_tag_keeps_a_language_copy_its_own_title(self):
+        self.with_movies({"id": "70", "name": "Heat (1995)", "ext": "mkv", "groups": ["Action"], "added": 5, "tmdb": "949"},
+                         {"id": "71", "name": "JP - Heat (1995)", "ext": "mkv", "groups": ["Action"], "added": 5,
+                          "tmdb": "949"})
+        titles = sorted(m["title"] for m in self.movies() if "Heat" in m["title"])
+        self.assertEqual(titles, ["Heat", "Heat", "Heat (JP)"])   # VOD's own Heat has no TMDB id: another title
+
+    def test_the_main_language_gets_no_label(self):
+        movies = [{"id": str(n), "name": "EN - Film %d (2001)" % n, "ext": "mkv", "groups": ["Action"], "added": n}
+                  for n in range(70, 77)] + [{"id": "79", "name": "FR - Film 70 (2001)", "ext": "mkv",
+                                              "groups": ["Action"], "added": 9}]
+        self.with_movies(*movies)
+        titles = [m["title"] for m in self.movies()]
+        self.assertIn("Film 70", titles)
+        self.assertIn("Film 70 (FR)", titles)
+
+    def test_a_language_is_a_known_code_not_a_word_of_the_title(self):
+        for name, language in (("FR: X", "fr"), ("fr: X", "fr"), ("[ES] - X", "es"), ("ENG - X", "eng"), ("SUB: X", "sub"),
+                               ("MULTI - X", "multi"), ("IT: X", "it"), ("JP - X", "jp"), ("DK: X", "dk"),
+                               ("Up - 4K (2009)", ""), ("It - Chapter Two", ""),
+                               ("War: The Movie", ""), ("NF - X", ""), ("XQ: X", ""), ("4K: X", "")):
+            self.assertEqual(vodcat.copy_language({"name": name}), language, name)
+        self.assertEqual(vodcat.copy_language({"name": "X", "groups": ["ES | Movies"]}), "es")
+        self.assertEqual(vodcat.copy_language({"name": "X", "groups": ["Kids: Movies", "Fox | Movies"]}), "")
+
+    def test_dolby_vision_titles_carry_the_flag(self):
+        self.with_movies({"id": "70", "name": "4KDV: Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5},
+                         {"id": "71", "name": "4K: Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5},
+                         {"id": "72", "name": "Ronin (1998)", "ext": "mkv", "groups": ["Action"], "added": 5})
+        part = lib.stable_id(lib.NS_PART, "p2", "m", "70")
+        self.facts[part] = {"video": [{"index": 0, "codec": "hevc", "width": 3840, "height": 2160}], "audio": []}
+        rows = {m["title"]: m for m in self.movies()}
+        self.assertIs(rows["Ronin (4K Dolby Vision)"]["Media"][0]["DOVIPresent"], True)
+        self.assertNotIn("DOVIPresent", rows["Ronin (4K)"]["Media"][0])
+        self.assertNotIn("DOVIPresent", rows["Ronin"]["Media"][0])
+        key = rows["Ronin (4K Dolby Vision)"]["ratingKey"]
+        stream = self.lib.metadata(key)["MediaContainer"]["Metadata"][0]["Media"][0]["Part"][0]["Stream"][0]
+        self.assertIs(stream["DOVIPresent"], True)
+
+    def test_episodes_of_a_dolby_vision_show_carry_the_flag(self):
+        EPISODES["s9"] = [{"id": "e90", "season": 1, "episode": 1, "title": "Pilot", "ext": "mkv"}]
+        self.addCleanup(EPISODES.pop, "s9")
+        vodcat.save("p2", dict(VOD, series=VOD["series"] + [
+            {"id": "s9", "name": "4KDV: Lost (2004)", "groups": ["Drama"], "modified": 30}]))
+        self.lib.refresh()
+        leaves = self.lib.grandchildren(lib.stable_id(lib.NS_SHOW, "p2", "s", "s9"), None, None)
+        self.assertIs(leaves["MediaContainer"]["Metadata"][0]["Media"][0]["DOVIPresent"], True)
+
+
+class BetterDuplicateTests(LibraryCase):
+    OLD = {"id": "70", "name": "Ronin (1998)", "ext": "mp4", "groups": ["Action"], "added": 100, "tmdb": "8195"}
+    BETTER = {"id": "71", "name": "Ronin 1080p (1998)", "ext": "mkv", "groups": ["Action"], "added": 200, "tmdb": "8195"}
+
+    def key(self, item_id, namespace=lib.NS_MOVIE):
+        return lib.stable_id(namespace, "p2", "m", item_id)
+
+    def save(self, *movies):
+        vodcat.save("p2", dict(VOD, movies=VOD["movies"] + list(movies)))
+        self.lib.refresh()
+
+    def ronin(self):
+        return next(m for m in self.movies() if m["title"].startswith("Ronin"))
+
+    def test_the_title_keeps_its_key_and_watch_state(self):
+        self.save(self.OLD)
+        before = self.ronin()
+        self.assertEqual(before["ratingKey"], str(self.key("70")))
+        self.view.states[before["ratingKey"]] = {"viewCount": 1, "viewOffset": 5000, "lastViewedAt": 20}
+        self.save(self.OLD, self.BETTER)
+        after = self.ronin()
+        self.assertEqual((after["ratingKey"], after["guid"]), (before["ratingKey"], before["guid"]))
+        self.assertEqual((after["viewCount"], after["viewOffset"]), (1, 5000))
+        self.assertEqual([r["ratingKey"] for r in self.lib.continue_watching(lib.MOVIES_SECTION)], [before["ratingKey"]])
+        self.assertEqual(after["Media"][0]["Part"][0]["id"], self.key("71", lib.NS_PART))   # the better file plays
+
+    def test_every_copys_ids_answer_and_play_the_better_file(self):
+        self.save(self.OLD, self.BETTER)
+        for key in (self.key("70"), self.key("71")):
+            row = self.lib.metadata(key)["MediaContainer"]["Metadata"][0]
+            self.assertEqual(row["ratingKey"], str(self.key("70")))
+        for part in (self.key("70", lib.NS_PART), self.key("71", lib.NS_PART)):
+            info = self.lib.part(part)
+            self.assertEqual((info["item_id"], info["ext"], info["rating_key"]), ("71", "mkv", str(self.key("70"))))
+        self.assertIsNone(self.lib.part(self.key("70")))   # a ratingKey is not a part
+
+    def test_a_hand_pick_of_the_replaced_copy_stays(self):
+        self.config["providers"][0]["vod"].update(plex_all={"movies": [], "series": []},
+                                                  plex_picks={"movies": ["70"], "series": []})
+        self.save(self.OLD, self.BETTER)
+        self.assertEqual(self.ronin()["ratingKey"], str(self.key("70")))
+
+    def test_a_show_keeps_its_key_and_its_seasons(self):
+        old = {"id": "s70", "name": "Ronin (1998)", "groups": ["Drama"], "modified": 10, "tmdb": "8195", "added": 100}
+        new = {"id": "s71", "name": "Ronin 1080p (1998)", "groups": ["Drama"], "modified": 11, "tmdb": "8195", "added": 200}
+        EPISODES.update(s70=[{"id": "e70", "season": 1, "episode": 1, "title": "Pilot", "ext": "mp4"}],
+                        s71=[{"id": "e71", "season": 1, "episode": 1, "title": "Pilot", "ext": "mkv"}])
+        self.addCleanup(EPISODES.pop, "s70")
+        self.addCleanup(EPISODES.pop, "s71")
+        key = lib.stable_id(lib.NS_SHOW, "p2", "s", "s70")
+        vodcat.save("p2", dict(VOD, series=VOD["series"] + [old]))
+        self.lib.refresh()
+        season = self.lib.metadata(key, children=True)["MediaContainer"]["Metadata"][0]["ratingKey"]
+        vodcat.save("p2", dict(VOD, series=VOD["series"] + [old, new]))
+        self.lib.refresh()
+        for asked in (key, lib.stable_id(lib.NS_SHOW, "p2", "s", "s71")):
+            self.assertEqual(self.lib.metadata(asked)["MediaContainer"]["Metadata"][0]["ratingKey"], str(key))
+        seasons = self.lib.metadata(key, children=True)["MediaContainer"]["Metadata"]
+        self.assertEqual(seasons[0]["ratingKey"], season)
+        episode = self.lib.grandchildren(key, None, None)["MediaContainer"]["Metadata"][0]
+        self.assertEqual(episode["ratingKey"], str(lib.stable_id(lib.NS_EPISODE, "p2", "e", "e71")))
+        self.assertEqual(self.lib.metadata(episode["ratingKey"])["MediaContainer"]["Metadata"][0]["grandparentRatingKey"],
+                         str(key))   # the episode finds its way back to the show
+
+
+class MenuAndListTests(LibraryCase):
+    def test_the_content_rating_menu_answers(self):
+        self.lib.details = FakeDetails({"movie|tmdb:14160": {"contentRating": "TV MA"}})
+        rows = self.lib.directories(lib.MOVIES_SECTION, "contentRating")["MediaContainer"]["Directory"]
+        self.assertEqual([(d["title"], d["size"]) for d in rows], [("TV MA", 1)])
+        self.assertTrue(rows[0]["fastKey"].endswith("/all?contentRating=TV%20MA"))
+
+    def read_lists_from_disk_only(self):
+        """Every show's list on disk and none in memory, as after a restart; counts the reads of the disk cache."""
+        for key in ("s1", "s2"):
+            self.lib.metadata(lib.stable_id(lib.NS_SHOW, "p2", "s", key), children=True)
+        with self.lib._lock:
+            self.lib._episodes.clear()
+        reads, real = [], vodcat.episodes_for
+
+        def counted(*args, **kwargs):
+            reads.append(1)
+            return real(*args, **kwargs)
+        vodcat.episodes_for = counted
+        self.addCleanup(setattr, vodcat, "episodes_for", real)
+        return reads
+
+    def test_a_sync_paging_through_episodes_reads_the_lists_once(self):
+        reads = self.read_lists_from_disk_only()
+        for type_, start, want in ((4, 0, 2), (4, 2, 2), (3, 0, 2), (3, 2, 1)):
+            box = self.lib.section_all(lib.SHOWS_SECTION, start, 2, type_=type_)["MediaContainer"]
+            self.assertEqual(box["size"], want)
+        self.assertEqual(box["totalSize"], 3)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_show_opened_later_joins_the_list(self):
+        vodcat.save("p2", dict(VOD, series=VOD["series"] + [
+            {"id": "s3", "name": "Dark (2017)", "groups": ["Drama"], "modified": 5}]))
+        self.lib.refresh()
+        EPISODES["s3"] = [{"id": "e30", "season": 1, "episode": 1, "title": "Secrets", "ext": "mkv"}]
+        self.addCleanup(EPISODES.pop, "s3")
+        self.assertEqual(self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"], 0)
+        self.lib.metadata(lib.stable_id(lib.NS_SHOW, "p2", "s", "s3"), children=True)
+        self.assertEqual(self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"], 1)
+
+    def test_a_list_another_sync_wrote_joins_the_list(self):
+        self.assertEqual(self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"], 0)
+        vodcat.episodes_for(self.config["providers"][0], [{"id": "s1", "modified": 10}])
+        self.assertEqual(self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"], 3)
+
+    def test_a_new_catalog_builds_the_list_again(self):
+        self.lib.metadata(lib.stable_id(lib.NS_SHOW, "p2", "s", "s1"), children=True)
+        before = self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"]
+        self.assertEqual(before, 3)
+        vodcat.save("p2", dict(VOD, series=VOD["series"][1:]))
+        self.lib.refresh()
+        self.assertEqual(self.lib.section_all(lib.SHOWS_SECTION, 0, 50, type_=4)["MediaContainer"]["totalSize"], 0)
+
+    def test_episode_lists_are_read_once_for_all_leaves(self):
+        key = lib.stable_id(lib.NS_SHOW, "p2", "s", "s1")
+        built, real = [], lib.Episodes
+
+        def counted(*args):
+            built.append(1)
+            return real(*args)
+        lib.Episodes = counted
+        self.addCleanup(setattr, lib, "Episodes", real)
+        for start in (0, 1, 2):
+            self.assertEqual(self.lib.grandchildren(key, start, 1)["MediaContainer"]["size"], 1)
+        self.assertEqual(len(built), 1)
 
 
 class IdTests(LibraryCase):

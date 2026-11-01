@@ -113,6 +113,34 @@ class PanelHandler(BaseHTTPRequestHandler):
                 srv.open -= 1
 
 
+class StalledPlayer:
+    """A request handler whose player stopped reading: the first write of the body blocks until `release`."""
+
+    client_address = ("10.0.0.7", 1)
+    command = "GET"
+    headers = {"Range": "bytes=0-"}
+
+    def __init__(self):
+        self.writing, self.release = threading.Event(), threading.Event()
+        self.wfile = self
+
+    def write(self, _data):
+        self.writing.set()
+        self.release.wait(30)
+
+    def send_response(self, *a):
+        pass
+
+    def send_header(self, *a):
+        pass
+
+    def end_headers(self):
+        pass
+
+    def send_error(self, *a):
+        pass
+
+
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -408,6 +436,62 @@ class ProxyTests(unittest.TestCase):
         threading.Thread(target=finish, daemon=True).start()
         self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
         self.assertEqual(released, [True])
+
+    def test_a_tune_stopping_a_play_that_has_no_hold_yet_leaves_the_line_free(self):
+        real = self.hub.vod_hold
+
+        def evicted_at_once(provider_id, name, stop):
+            hold = real(provider_id, name, stop)
+            stop()   # the tune's eviction: Play.stop finds no hold to give back yet
+            return hold
+        self.hub.vod_hold = evicted_at_once
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        self.assertIsNone(plays._play_for("10.0.0.9", self.cfg["providers"][0], ("movie", "8", "mkv")))
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(plays.status(), [])
+
+    def test_a_stopped_play_gives_its_line_back_while_a_write_to_its_player_is_blocked(self):
+        player = StalledPlayer()
+        self.addCleanup(player.release.set)
+        serving = threading.Thread(target=self.plays.serve, args=(player, "p1", "m", "7", "mp4"), daemon=True)
+        serving.start()
+        self.assertTrue(player.writing.wait(10))
+        started = time.monotonic()
+        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
+        self.assertLess(time.monotonic() - started, vodproxy.STOP_WAIT)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        end = time.monotonic() + 3
+        while self.panel.open and time.monotonic() < end:   # the panel notices the close on its next write
+            time.sleep(0.02)
+        self.assertEqual(self.panel.open, 0)
+        self.assertTrue(serving.is_alive())   # still in the write
+        player.release.set()
+        serving.join(5)
+        self.assertFalse(serving.is_alive())
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
+    def test_coaxs_own_probe_never_takes_a_viewers_line(self):
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        viewer = plays._play_for("10.0.0.9", provider, ("movie", "8", "mkv"))
+        viewer.sent, viewer.last_end = 1_000_000, time.monotonic() - 5   # just started, then idle for a moment
+        self.assertIsNone(plays._play_for(vodproxy.OWN_READS, provider, ("movie", "7", "mkv")))
+        self.assertFalse(viewer.stopped)
+        viewer.stop()
+
+    def test_stop_viewer_can_be_limited_to_the_files_named(self):
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 3
+        plays = vodproxy.Plays(self.hub, lambda: self.cfg)
+        provider = self.cfg["providers"][0]
+        paused = plays._play_for("10.0.0.9", provider, ("movie", "7", "mkv"))
+        episode = plays._play_for("10.0.0.9", provider, ("episode", "7", "mkv"))
+        other = plays._play_for("10.0.0.9", provider, ("movie", "8", "mkv"))
+        self.assertEqual(plays.stop_viewer("10.0.0.9", [("p1", "m", "7"), ("p1", "m", "99")]), 1)
+        self.assertEqual((paused.stopped, episode.stopped, other.stopped), (True, False, False))
+        self.assertEqual(plays.stop_viewer("10.0.0.10", [("p1", "e", "7")]), 0)   # another address
+        self.assertEqual(plays.stop_viewer("10.0.0.9", [("p1", "e", "7")]), 1)
+        self.assertEqual(plays.stop_viewer("10.0.0.9"), 1)                        # no files named: all of them
+        self.assertTrue(other.stopped)
 
     def test_a_new_play_is_not_stopped_by_its_own_second_request(self):
         def slow_title(kind, item_id, provider_id=None):

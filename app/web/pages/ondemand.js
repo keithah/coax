@@ -356,7 +356,9 @@ function statusHtml(p) {
   const who = multi() ? `<b>${esc(p.name)}:</b> ` : "";
   if (!p.enabled) return `<div class="callout small od-callout">${icon("info")}<div>${who}This provider is switched off on the Providers page. Its titles stay where they are; nothing new is added until it is switched on.</div></div>`;
   if (!lib) return "";
-  if (!lib.imports_ok) return `<div class="callout small od-callout">${icon("alert")}<div>${who}${esc(lib.imports_message)}</div></div>`;
+  // Sync now also serves the other destinations, so it stays when Channels DVR's Imports folder is missing.
+  const sync = `<button class="btn btn-sm" data-act="sync" data-provider="${esc(p.id)}">${icon("refresh")}Sync now</button>`;
+  if (!lib.imports_ok) return `<div class="callout small od-callout">${icon("alert")}<div style="flex:1;min-width:0">${who}${esc(lib.imports_message)}</div>${sync}</div>`;
   const bits = [];
   if (lib.movies != null) bits.push(`In Channels DVR: ${fmtInt(lib.movies)} movies, ${fmtInt(lib.shows || 0)} shows (${fmtInt(lib.episodes || 0)} episodes)`);
   if (lib.matching) bits.push(`${fmtInt(lib.matching)} still getting TMDB details`);
@@ -366,7 +368,7 @@ function statusHtml(p) {
   const running = lib.running ? `<span class="badge badge-info od-running"><span class="dot pulse"></span>${esc(lib.running)}</span>` : "";
   const err = lib.error ? `<div class="callout small" style="margin-top:8px">${icon("alert")}<div>${who}${esc(lib.error)}</div></div>` : "";
   const note = lib.dvr_note ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(lib.dvr_note)}</div>` : "";
-  return `<div class="card od-status"><div class="row row-wrap small" style="gap:8px">${running}<span class="faint" style="flex:1;min-width:0">${who}${bits.join(" · ") || "Nothing in Channels DVR yet."}</span><button class="btn btn-sm" data-act="sync" data-provider="${esc(p.id)}">${icon("refresh")}Sync now</button></div>${err}${note}</div>`;
+  return `<div class="card od-status"><div class="row row-wrap small" style="gap:8px">${running}<span class="faint" style="flex:1;min-width:0">${who}${bits.join(" · ") || "Nothing in Channels DVR yet."}</span>${sync}</div>${err}${note}</div>`;
 }
 
 // ---------- Unsaved changes ----------

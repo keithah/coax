@@ -1,5 +1,8 @@
 /* coax web UI. Copper-core accent on layered dark surfaces; light theme via [data-theme="light"]. */
 
+/* The hidden attribute always hides: a class that sets display (.switch) would otherwise win over the browser's rule. */
+[hidden] { display: none !important; }
+
 @font-face {
   font-family: "Inter";
   src: url("vendor/fonts/InterVariable.woff2") format("woff2");

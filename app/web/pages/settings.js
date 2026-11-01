@@ -68,8 +68,8 @@ function render() {
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
             <p class="faint small" style="margin-top:6px">For providers that send Dolby audio. Every channel goes to Channels DVR as Dolby Digital 5.1 at 640 kbps, all the time, so your receiver never switches formats. Stereo channels and stereo ads are upmixed to 5.1 (dialog to the center), as your receiver's own upmixer would do. Off: AAC stereo at 192 kbps.</p></div>
           <div class="field"><label for="sLang">Audio language</label><select class="input" id="sLang" data-alang>${langOptions(d.audio_language)}</select>
-            <span class="hint">When a channel carries this language, coax plays it; otherwise the provider's main track.</span></div>
-          <p class="faint small">Both apply only while transcoding, to channels tuned after you save. Passthrough sends the provider's audio untouched. Keeping the sound seamless through format changes costs a little CPU: about 1.5 to 2% of one core per transcoded channel on a modern CPU (about 0.5% before), more on very low-power hardware.</p>
+            <span class="hint">When a channel or an on demand title carries this language, coax plays it (on demand: the track it offers apps first); otherwise the provider's main track.</span></div>
+          <p class="faint small">On live channels both apply only while transcoding, to channels tuned after you save. Passthrough sends the provider's audio untouched. Keeping the sound seamless through format changes costs a little CPU: about 1.5 to 2% of one core per transcoded channel on a modern CPU (about 0.5% before), more on very low-power hardware.</p>
         </div></div>
       <div class="help">
         <h4>Which frame rate?</h4><p>Pick the highest one your channels use.</p>
@@ -173,8 +173,8 @@ async function loadPlexStatus() {
   if (connected != null) parts.push(badge(connected === true, "Connected to Plex", "Not connected yet"));
   // coax's own libraries carry a type; the sidecar's two control sections do not.
   const libs = Array.isArray(s.sections) ? s.sections.filter((x) => x && x.type) : [];
-  if (libs.length) parts.push(`<span class="badge">${fmtN(libs.length)} ${libs.length === 1 ? "library" : "libraries"}</span>`);
-  else if (connected === true && s.sections_ok === false) parts.push(badge(false, "", "Control libraries missing"));
+  // coax serves Movies and TV Shows: no count of libraries, only a warning when the control ones are missing
+  if (!libs.length && connected === true && s.sections_ok === false) parts.push(badge(false, "", "Control libraries missing"));
   const m = s.metadata;
   // Plex's own details (posters, summaries, cast) are looked up title by title in the background.
   const detailsTip = "coax looks up Plex's own details (posters, summaries, cast, ratings) for every title in its Plex libraries, a few at a time. Whatever a Plex app opens is looked up first, so what you browse already has them; the rest show the provider's poster and plot until their turn.";
@@ -366,8 +366,6 @@ async function loadServerStatus(dest) {
   const parts = [];
   if (!s.enabled) parts.push(`<span class="badge">Off</span>`);
   else if (s.reachable != null) parts.push(badge(s.reachable === true, "Reachable", "Not reachable"));
-  const libs = Array.isArray(s.libraries) ? s.libraries.length : s.libraries;
-  if (s.enabled && libs != null) parts.push(`<span class="badge">${fmtN(libs)} ${libs === 1 ? "library" : "libraries"}</span>`);
   if (s.enabled && s.files != null) parts.push(`<span class="badge">${fmtN(s.files)} ${s.files === 1 ? "file" : "files"}</span>`);
   if (s.running) parts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing</span>`);
   const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;

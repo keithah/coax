@@ -10,7 +10,7 @@ The sidecar must refuse a stranger. It is started with ALLOWED_NETWORKS (the pri
 on Connect, but Plex lets anyone on an allowed network in with any token, or none. So Connect clears the setting,
 and before trusting the sidecar's answers coax checks (every CANARY_EVERY seconds) that it refuses a made-up
 token. If it does not, coax clears the setting itself; if it still lets the made-up token in, every client is
-refused (503) until it does: coax fails closed.
+refused (503) until it does: coax fails closed. Requests passed through to the sidecar wait on the same check.
 
 Tokens are never logged.
 """
@@ -45,6 +45,10 @@ def token_of(headers, query):
     return ((headers.get("X-Plex-Token") or "").strip() or (query.get("X-Plex-Token") or "").strip())
 
 
+def token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
 class Authorizer:
     def __init__(self, get_url, session=None, clock=time.monotonic):
         self.get_url = get_url              # the sidecar's address (config plex.identity_url), read each time
@@ -61,7 +65,7 @@ class Authorizer:
         """Grant for a token. Raises Unavailable when the sidecar cannot be asked."""
         if not token:
             return DENIED
-        key = hashlib.sha256(token.encode("utf-8")).digest()
+        key = token_hash(token)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None and self.clock() < hit[1]:
@@ -124,6 +128,10 @@ class Authorizer:
         if root.tag != "MediaContainer":
             raise Unavailable("the Plex sidecar answered something that is not a section list")
         return grant_of(root.iter("Directory"))
+
+    def check_closed(self):
+        """Raises Unavailable unless the sidecar refuses strangers: for requests forwarded to it with no token check."""
+        self._check_canary()
 
     def _check_canary(self):
         """Make sure the sidecar refuses a made-up token; else clear its allowed networks, else fail closed."""

@@ -116,8 +116,7 @@ COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/data"]
 EXPOSE 7780
 
-# The UI port defaults to 7780. If you change server.port in the UI, the
-# health check still probes 7780, so change it here as well (or ignore it).
+# The health check follows the port set in Settings (app/healthcheck.py reads it, 7780 by default).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-m", "app.healthcheck"]
 

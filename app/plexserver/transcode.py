@@ -721,11 +721,11 @@ class Transcoder:
             log.info("Plex: %s stopped watching %s", s.client, s.title)
         return len(gone)
 
-    def stop_reading(self, fragment):
-        """End every conversion whose input address contains `fragment` (a title's /vod/ path): a play stopped by
-        hand must not be reopened by its ffmpeg. Returns how many."""
+    def stop_reading(self, fragment, viewer):
+        """End this viewer's conversions whose input address contains `fragment` (a title's /vod/ path): a play stopped
+        by hand must not be reopened by its ffmpeg. Another viewer's conversion of the title goes on. Returns how many."""
         with self._lock:
-            gone = [s for s in self._sessions.values() if fragment in (s.url or "")]
+            gone = [s for s in self._sessions.values() if s.viewer == viewer and fragment in (s.url or "")]
             for s in gone:
                 self._sessions.pop(s.id, None)
                 self._idle_ended.pop(s.id, None)

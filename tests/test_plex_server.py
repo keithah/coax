@@ -584,12 +584,12 @@ class FacadeTest(unittest.TestCase):
 
     def test_artwork_is_proxied_and_never_an_arbitrary_address(self):
         # The fake artwork host runs on this machine, which the real check refuses: allowed for this test only.
-        saved = plexserver._local_host
-        plexserver._local_host = lambda url: False
+        saved = plexserver._public_addresses
+        plexserver._public_addresses = lambda host: [host]
         try:
             self._artwork_checks()
         finally:
-            plexserver._local_host = saved
+            plexserver._public_addresses = saved
 
     def test_artwork_never_comes_from_this_network(self):
         for url in ("http://127.0.0.1/x.jpg", "http://192.168.1.5/x.jpg", "http://10.0.0.2/x.jpg",

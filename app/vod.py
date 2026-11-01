@@ -284,6 +284,10 @@ def _copy_names(name, groups):
 
 
 TIER_LABELS = {"4k": "4K", "dv": "4K Dolby Vision"}
+_TIER_WORDS = re.compile(r"(?<![a-z0-9])(?:4k[ ._-]?dv|dolby[ ._-]?vision|dovi|dv|4k|uhd|2160p?|hdr(?:10)?\+?)(?![a-z0-9])",
+                         re.I)
+_EMPTY_BRACKETS = re.compile(r"[(\[][\s/|+,&_.-]*[)\]]")
+_LEFT_SEPARATORS = re.compile(r"([-–:|_])(?:\s+[-–:|_])+")
 
 
 def tier_title(title, item):
@@ -292,7 +296,10 @@ def tier_title(title, item):
     the files and folders keep their names."""
     from app.providers import vod as vodcat
     label = TIER_LABELS.get(vodcat.copy_tier(item))
-    return "%s (%s)" % (title, label) if label else title
+    if not label:
+        return title
+    bare = _EMPTY_BRACKETS.sub("", _TIER_WORDS.sub("", title))   # the name's own tier words go: the label says it
+    return "%s (%s)" % (_LEFT_SEPARATORS.sub(r"\1", " ".join(bare.split())).strip(" -–:|_") or title, label)
 
 
 def untier(title):

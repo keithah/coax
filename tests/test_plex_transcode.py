@@ -357,6 +357,16 @@ class SessionTest(unittest.TestCase):
         self.assertIsNotNone(self.tx.get("b"))
         self.assertEqual(self.tx.stop_viewer(self.IP, self.IP), 1)   # no identifier: every app there
 
+    def test_the_status_stop_ends_only_the_chosen_viewers_conversion(self):
+        self.start("a")
+        self.tx.start("b", "http://127.0.0.1:7780/vod/p1/m/1.mkv", "192.168.1.10", self.plan, "hls", 0, "T", "App",
+                      "movie", 7200000)
+        self.assertEqual(self.tx.stop_reading("/vod/p1/m/1.", self.IP), 1)
+        self.assertIsNone(self.tx.get("a"))
+        self.assertFalse(self.tx.get("b").ended)   # the same title, another viewer
+        self.assertEqual(self.tx.stop_reading("/vod/p1/m/2.", "192.168.1.10"), 0)
+        self.assertEqual(self.tx.stop_reading("/vod/p1/m/1.", "192.168.1.10"), 1)
+
     def test_a_fallback_waits_for_a_jump_and_leaves_its_run_alone(self):
         self.tx = transcode.Transcoder(os.path.join(self.root, "tx2"), ffmpeg="ff", hw="vaapi", popen=self.popen)
         s = self.start(protocol="dash")
@@ -518,6 +528,33 @@ class TranscodeFacadeTest(unittest.TestCase):
         self.assertIsNotNone(tx.get("cb"))
         tx.stop("cb")
         time.sleep(0.3)
+
+    def test_a_pause_stops_only_the_plays_of_the_title_it_names(self):
+        stopped, plays, library = [], self.service.plays, self.service.library
+        plays.stop_viewer = lambda viewer, files=None: stopped.append((viewer, files))
+        self.addCleanup(delattr, plays, "stop_viewer")
+        saved = plexserver.PAUSE_GRACE
+        plexserver.PAUSE_GRACE = 0   # the direct play closes once the pause outlasts the grace; here at once
+        self.addCleanup(setattr, plexserver, "PAUSE_GRACE", saved)
+        self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")
+        self.assertEqual(stopped.pop(), ("127.0.0.1", [("p1", "e", "77")]))
+        one = library._media
+        library._media = lambda _part: one(201) + one(401)   # two versions: a timeline does not say which one plays
+        self.addCleanup(delattr, library, "_media")
+        self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")
+        self.assertEqual(stopped.pop(), ("127.0.0.1", [("p1", "m", "42"), ("p1", "e", "77")]))
+        self.request("/:/timeline?state=paused&time=1000&duration=9000")   # names no title: all of this address's
+        self.assertEqual(stopped.pop(), ("127.0.0.1", None))
+
+    def test_a_moment_s_pause_keeps_the_direct_play_connection(self):
+        stopped, plays = [], self.service.plays
+        plays.stop_viewer = lambda viewer, files=None: stopped.append((viewer, files))
+        self.addCleanup(delattr, plays, "stop_viewer")
+        self.service._paused.clear()
+        self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")   # changing subtitles
+        self.request("/:/timeline?ratingKey=303&state=playing&time=2000&duration=9000")
+        self.assertEqual(stopped, [])
+        self.assertEqual(self.service._paused, {})
 
     def test_the_server_says_it_can_convert_where_plex_web_looks(self):
         # Plex Web reads these from its connection test (/media/providers) and from /; without them it refuses to

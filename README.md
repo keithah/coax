@@ -68,6 +68,7 @@ Everything you set lives in one folder, `./data`.
   - [What coax can't fix](#what-coax-cant-fix)
 - [Building from source](#building-from-source)
 - [Credits](#credits)
+- [Acknowledgments](#acknowledgments)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -125,7 +126,8 @@ Channel names, providers and logos below are made up for the demo.
 - **Optional VPN** for all provider traffic using Gluetun.
 - A web UI with a live Status page: sessions, viewers, line usage, throughput, and the log. Each playing
   channel lists all its streams, with **Switch** to move to another one now, **Disable** to stop using one, and
-  a grip to drag them into a new order. The sidebar shows the public IP address coax uses, with its country
+  a grip to drag them into a new order. **Stop stream** on a channel or an on demand play ends it at once and
+  frees its provider line. The sidebar shows the public IP address coax uses, with its country
   and city, so you can see your VPN exit at a glance. The UI works on a phone too.
 
 **User agent.** coax always identifies itself to providers as `TiviMate/5.1.6 (Android 12)`. This is
@@ -1074,7 +1076,7 @@ The *Settings* page. Everything is saved in `data/config.json`.
 | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
 | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell and each channel's stream history. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress. See [On demand in Plex](#on-demand-in-plex). |
+| Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 
@@ -1461,14 +1463,12 @@ Transcode setting applies to live TV only.
    provider adds later start unavailable.
 4. Open the **On demand** page and pick titles, or switch on *Add all* for a group.
 
-If you had groups picked before the On demand page existed, each of them is an *Add all* group, so your
-library stays exactly as it was.
-
 **The On demand page.** It works like the Channels page:
 
 - **Groups** on the left, with the number of titles in each and an *Add all* switch for each destination,
-  *Channels*, *Plex* and *Jellyfin* (on a phone, the *Groups* button). With all three switched on the switches
-  become small *C*, *P* and *J* buttons so the group names still fit; hover or focus one to see which it is.
+  *Channels*, *Plex*, *Jellyfin* and *Emby* (on a phone, the *Groups* button). With three or more shown the
+  switches become small *C*, *P*, *J* and *E* buttons so the group names still fit; hover or focus one to see
+  which it is.
   Click a group to show only its titles.
 - The **Catalog** lists every title in the available groups, newest first. Each row shows the year, the
   group, the copy's quality (*DV*, *4K* or *HD*, from the provider's labels; a copy without one counts as HD) and
@@ -1479,7 +1479,7 @@ library stays exactly as it was.
   Shows or both, provider, group, and *Not added*, *Added* (saved for any destination), *In Channels*, *In Plex*,
   *In Jellyfin* or *In Emby*.
 - The **Content** list shows everything that is or will be in one of the destinations, including every title of
-  an *Add all* group. A title that *Add all* sends to every destination is greyed out without a checkbox: an
+  an *Add all* group. A title that *Add all* sends to every destination is grayed out without a checkbox: an
   *Add all* group is all or nothing, so to remove its titles switch *Add all* off. A title *Add all* sends to one
   of them can still be picked for the others. Hand-picked titles can be checked and removed. Filters:
   *Hand-picked*, *Add all*, *Pending*, *Duplicates* and *Unsaved*.
@@ -1493,12 +1493,14 @@ library stays exactly as it was.
   thousands of titles are headed for Channels DVR, the page warns that this makes Channels DVR slow and unstable and points
   to Plex, Jellyfin or Emby. The unsaved changes are kept in coax as you
   work, so a reload, another device or a restart never loses them; another open window shows the newest copy
-  instead of saving over it. A change to a title the provider no longer offers is dropped, and the page says so.
+  instead of saving over it. A change to a title the provider has stopped offering is dropped, and the page says so.
 - **Hand-picks go first.** Saved picks are added before anything an *Add all* group is still importing, so a
   movie never waits behind a long import.
-- **Duplicates.** The same movie is often offered more than once (HD in one group, 4K or Dolby Vision in
-  another). You can pick more than one copy, for example a smaller one for a slow connection. The page tags
-  them *Duplicate* and the save bar says how many of the titles to add are another copy. Channels DVR lists
+- **Duplicates.** The same movie is often offered more than once. Of the copies with the same title, language
+  and quality, coax keeps only the best one (an HD copy listed twice shows once, in every group either copy was
+  in). HD, 4K and 4K Dolby Vision copies, and copies in another language, are separate titles, and you can pick
+  more than one of them. The page tags them *Duplicate* and the save bar says how many of the titles to add are
+  another copy. Channels DVR lists
   copies as one title under Movies, and each copy carries its own group's label; a 4K or Dolby Vision copy
   has it in its name (*Heat (4K)*, *Heat (4K Dolby Vision)*). Within *Add all* groups
   the same title in two groups is added once and labeled with both.
@@ -1506,8 +1508,9 @@ library stays exactly as it was.
 - Switching *Add all* for Channels DVR on asks first, with the number of movies, shows and episodes and about
   how long they take (from the speeds measured below; movies go in more slowly as the movie library grows), and
   warns when the group is large. The group's hand-picked titles become part of it. Switching it off asks first
-  too: every title of the group leaves Channels DVR, including titles you had picked by hand before. The *Plex*
-  and *Jellyfin* switches ask the same way, with the counts but no time. Each switch only changes its own
+  too: every title of the group leaves Channels DVR, including titles you had picked by hand before. The *Plex*,
+  *Jellyfin* and *Emby* switches turn on at once, without asking; switching *Jellyfin* or *Emby* off asks first,
+  with the counts, since their titles leave with their watch history. Each switch only changes its own
   destination.
 - The page also shows the library's progress (titles being added, TMDB details still to fill in, the last
   sync), **Sync now**, and a warning when the Imports folder is not connected or Channels DVR answers with an
@@ -1556,8 +1559,8 @@ coax fills the gaps in two steps:
 **How it looks in Channels DVR.** Every title carries a Channels DVR label named after the provider and the
 group it came from (for example *My Provider · New Releases*; an episode, its show's), so you can filter by group
 or build your own Smart Rule on it. coax makes no collections or sections: a collection of tens of thousands of
-titles is slow to open. Collections and the section an earlier version made are deleted on the first sync (only
-those coax made), and the titles already in Channels DVR get their labels in the background after that, at the
+titles is slow to open. Any collection or section coax finds that it made itself is deleted on the next sync
+(only those coax made), and titles in Channels DVR without their labels get them in the background, at the
 same gentle pace as new titles; the On demand page shows *labeling titles in Channels DVR (N of M)* meanwhile.
 Labels you add yourself are kept. The titles are listed in Movies and TV
 Shows next to your own media:
@@ -1570,7 +1573,7 @@ Titles the provider adds to an *Add all* group appear, new episodes of a hand-pi
 provider removes are removed. A list that suddenly has less than half its titles is treated as a provider hiccup
 and ignored, unless the provider keeps answering that way for three days. Switch *Add all* off, or make a group
 unavailable on the Providers page, and its titles go away. A hand-picked title you delete
-inside Channels DVR (for a show: all its episodes) is no longer picked, so coax does not add it back; titles of
+inside Channels DVR (for a show: all its episodes) stops being a pick, so coax does not add it back; titles of
 an *Add all* group you delete there are not added back either. A provider
 switched off keeps its library (watch state and resume included) but does not sync or play until it is back
 on. Nothing else in Channels DVR is touched: coax only writes inside `Imports/Movies/.coax` and
@@ -1598,7 +1601,7 @@ never more than one, however the player reads the file:
   coax stops the movie to free its line.
 - When no line is free, the movie does not start. On the Status page every movie or episode playing has its
   own card next to the channels (title, viewer, provider and line, bitrate, time playing and data sent), and it
-  counts in the line usage like a channel.
+  counts in the line usage like a channel. **Stop stream** on its card ends the play and frees the line.
 
 Movies and episodes play from coax's Base URL, so they play on your home network. Outside it they play only if
 the device can reach coax.
@@ -1616,9 +1619,9 @@ every provider) and **TV Shows** (every show). The groups a title is in are its 
 provider's own, so you can still browse by group from a library's genre list. This is the way to go for big groups:
 nothing is imported anywhere, so a group of tens of thousands of titles is in Plex as soon as its *Add all*
 switch is on, and browsing stays fast. Titles you pick for Plex appear at Plex's next refresh after *Save*. When
-a provider has a title in HD, 4K and 4K Dolby Vision, Plex shows it once with each copy as a version (*Play
-Version* in the app picks one; HD plays unless you pick another); copies in another language stay titles of their
-own. coax fills in posters, summaries, ratings and cast from Plex's own metadata service as it
+a provider has a title in HD, 4K and 4K Dolby Vision, each copy is a title of its own, labeled *Heat (4K)* and
+*Heat (4K Dolby Vision)* (the HD copy keeps the plain name), each with its own watched state; copies in another
+language are titles of their own too. coax fills in posters, summaries, ratings and cast from Plex's own metadata service as it
 matches each title, a few at a time in the background, starting with what you open.
 
 **How it works.** A Plex app needs a real Plex server: one claimed with your Plex account, with Plex's own
@@ -1661,7 +1664,9 @@ Vision video*; while that is off, such a title is not converted and the app says
    waits up to five minutes for you). coax then claims `coax-plex` for your account, names it **Coax** and
    creates its two control libraries, **Coax Movies** (`/control-media/movies`) and **Coax TV Shows**
    (`/control-media/tv`). Your Plex sign-in is used for these steps only and is never stored or logged. Pressing
-   it again on a server that is already claimed only checks the name and the control libraries.
+   it again on a server that is already claimed only checks the name and the control libraries. Connecting also
+   clears `coax-plex`'s allowed networks: `ALLOWED_NETWORKS` in the compose file only lets coax claim it, and
+   once claimed Plex would let anyone on those networks in without signing in.
 
    > [!NOTE]
    > **With the VPN compose, Plex shows a Security Alert** ("Another device is attempting to sign in using your
@@ -1676,7 +1681,7 @@ Vision video*; while that is off, such a title is not converted and the app says
    *Plex* *Add all*. Save, and they are in the Coax server in your Plex apps.
 
 The status line on the Plex card shows whether coax's Plex server is running and on which port, whether the
-certificate was found, whether it is connected to your Plex account, how many libraries it serves and how far
+certificate was found, whether it is connected to your Plex account and how far
 the details from Plex have come (*Plex details looked up: 12,400 of 92,000 titles*). coax looks up Plex's own
 posters, summaries and cast for every title in the background, a few at a time; whatever a Plex app opens is
 looked up first, so what you browse already has them.
@@ -1698,7 +1703,7 @@ right away: every Coax library disappears from the Plex apps.
 ### Uninstalling (Plex)
 
 1. In coax *Settings*, under **Plex**, press **Disconnect from Plex**. Coax leaves your Plex account and the Plex
-   apps no longer show it. Nothing in your own Plex server changes.
+   apps stop showing it. Nothing in your own Plex server changes.
 2. Switch off *Serve on demand titles to Plex* and save.
 3. Stop and remove the `coax-plex` container (turn it off in the `.env` and run `docker compose up -d`, or
    `docker rm -f coax-plex`), then delete its folder, `coax-plex` inside `HOST_DIR`.
@@ -1720,17 +1725,17 @@ counted against your provider's lines (live TV and recordings come first), byte 
 The folder holds a Movies and a TV Shows folder:
 
 ```
-Movies/Heat (1995)/Heat (1995) - 1080p.strm
-Movies/Heat (1995)/Heat (1995) - 4K.strm
-Movies/Heat (1995)/Heat (1995) - 4K Dolby Vision.strm
-Movies/Heat (1995) - FR/Heat (1995) - FR - 1080p.strm
+Movies/Heat (1995)/Heat (1995).strm
+Movies/Heat (1995) [4K]/Heat (1995) [4K].strm
+Movies/Heat (1995) [4K Dolby Vision]/Heat (1995) [4K Dolby Vision].strm
+Movies/Heat (1995) - FR/Heat (1995) - FR.strm
 TV Shows/Lost (2004)/Season 01/Lost (2004) - S01E01.strm
 ```
 
-The HD, 4K and 4K Dolby Vision copies of a movie are one title with versions, which Jellyfin offers to choose from
-(*1080p*, *4K*, *4K Dolby Vision*). A copy in another language than most of the provider's titles is a title of its
-own, with the language after its name. A show is one title too, with the episodes of its HD copy (or 4K, or Dolby
-Vision, when that is all there is). A title in two groups is there once. coax makes each library with chapter
+The HD, 4K and 4K Dolby Vision copies of a movie or show are separate titles, each in its own folder: the HD copy
+under the plain name, the others with *[4K]* or *[4K Dolby Vision]* after it. A copy in another language than most
+of the provider's titles is a title of its own, with the language after its name. A title in two groups is there
+once. coax makes each library with chapter
 images and trickplay previews off: both read every video from start to end, and for coax that would mean holding a
 provider line for every movie in the library. When you turn a group off for Jellyfin (its *Add all* switch, or its
 last hand-pick), its titles leave the two libraries. coax only ever removes files and libraries it made: nothing
@@ -1783,7 +1788,8 @@ dashboard, not in coax.
 
 Emby works the same way as [Jellyfin](#on-demand-in-jellyfin) (Jellyfin started as a copy of Emby): coax writes a
 `.strm` file for each movie and episode into a folder both containers share, and makes the same two libraries,
-*Movies* and *TV Shows*, through Emby's API, with versions of a movie exactly as for Jellyfin. Each file holds coax's own address, so every play goes
+*Movies* and *TV Shows*, through Emby's API, with the same folders as Jellyfin (a 4K or Dolby Vision copy is a
+title of its own, *[4K]* or *[4K Dolby Vision]*). Each file holds coax's own address, so every play goes
 through coax. Chapter images, video preview thumbnails and intro detection are off in coax's libraries: each reads
 every video through and would hold a provider line for it. Emby, Jellyfin, Plex and Channels DVR are chosen apart
 on the **On demand** page: a title can go to any of them.
@@ -2072,7 +2078,7 @@ make the folder writable yourself (`sudo chown -R 1000:1000 data`).
 
 ### Automatic cleanup
 
-coax deletes files it no longer needs so the data folder does not grow forever. The cleanup runs once when
+coax deletes files it does not need anymore so the data folder does not grow forever. The cleanup runs once when
 coax starts and then every 24 hours. It only ever touches the files listed here, and only coax's own files:
 
 | What | Where | Deleted when |
@@ -2120,7 +2126,9 @@ it.
   into a local index on the device, which Firecore recommends for small or medium libraries; a provider's on
   demand catalog easily holds 100,000 titles. In Infuse, edit the Coax share and turn off *Library Mode* on its
   *Advanced* tab (*Direct Mode*, which Firecore recommends for large libraries, fetches titles as you browse).
-  Or keep Library Mode and leave Coax's libraries you do not need unchecked under *Settings > Library*. See
+  Or keep Library Mode and leave Coax's libraries you do not need unchecked under *Settings > Library*. coax
+  answers Library Mode's background sync from what it already knows and never starts a file lookup for it, so
+  the sync does not hold provider lines. See
   Firecore's [Streaming from Plex, Emby, and Jellyfin](https://support.firecore.com/hc/en-us/articles/360006462093).
 
 ### Check that it's working
@@ -2239,6 +2247,30 @@ Actions by commit SHA.
 - [Gluetun](https://github.com/qdm12/gluetun) by qdm12 (MIT), used unmodified as a separate container.
 - [FFmpeg](https://ffmpeg.org/), [Requests](https://requests.readthedocs.io/) and
   [cryptography](https://cryptography.io/).
+
+## Acknowledgments
+
+Thank you to these projects. Each of them did work that made coax's Plex server better: coax learned from
+them, and took no code from any of them.
+
+- [plex-gateway](https://github.com/InfinityPacer/plex-gateway) by InfinityPacer (GPL-3.0): its documentation of
+  how Infuse's background library sync walks a library item by item led to coax's sync guard.
+- [Plezy](https://github.com/edde746/plezy) by edde746 (GPL-3.0),
+  [python-plexapi](https://github.com/pkkid/python-plexapi) (BSD-3-Clause) and
+  [PlexKodiConnect](https://github.com/croneter/PlexKodiConnect) by croneter (GPL-2.0): their source showed which
+  requests real Plex clients send and which fields they read.
+- The community [Plex API spec](https://github.com/LukeHagar/plex-api-spec) (MIT), an OpenAPI description of Plex
+  Media Server, used as a reference.
+
+What the image and the compose files bring along:
+
+- [Jellyfin's ffmpeg build](https://github.com/jellyfin/jellyfin-ffmpeg) (GPL-3.0), installed unmodified as the
+  image's `ffmpeg` and `ffprobe` for live TV transcoding and Plex conversions.
+- The official [Plex Media Server image](https://github.com/plexinc/pms-docker) (`plexinc/pms-docker`), used
+  unmodified as the separate `coax-plex` identity container. It is not part of the coax image; Plex Media Server
+  is Plex's own software under Plex's terms.
+- The [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
+  fonts (SIL Open Font License) in the web UI, with their licenses in `app/web/vendor/fonts/`.
 
 ## Contributing
 

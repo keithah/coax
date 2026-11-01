@@ -27,6 +27,7 @@ Two environment variables exist for testing only and are never set in a real ins
 """
 
 import copy
+import collections
 import hashlib
 import shutil
 import subprocess
@@ -45,7 +46,10 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
+import requests.adapters
 import urllib3
+import urllib3.connection
+import urllib3.connectionpool
 
 from app import USER_AGENT
 from app.plexserver import auth as authmod
@@ -73,6 +77,10 @@ SIDECAR_HINT = "Start the Plex container: set PLEX=1 in .env and run docker comp
 PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.tv", "artworks.thetvdb.com")
 MAX_BODY = 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
+PAUSE_GRACE = 30.0                # a direct play is closed after this long paused (not for a moment's pause)
+IMAGE_FETCHES = 8                 # pictures fetched at once: a grid asks for hundreds, each holding a thread
+IMAGE_WAIT = 15.0                 # seconds a picture waits for its turn, then the app is told to ask again (503)
+CONVERSION_OWNERS = 1024          # conversions remembered with the token that started them
 QUEUE_AHEAD = 50                  # a play queue started on an episode holds it and the next 49
 POSTER_WIDTH = 600                # pictures as Plex Media Server serves them in a grid: a poster this wide...
 BACKDROP_WIDTH = 1280             # ...a backdrop this wide
@@ -163,11 +171,12 @@ def to_xml(doc):
 
 class DetailGate:
     """How many detail reads (/library/metadata/<key>) run at once: some apps fan out hundreds when a big library
-    opens. One title at a time: 16 overall and 16 per app; lists of titles (1,2,3): 4 at once. A read waits at most
-    WAIT seconds for its turn, then gets 429 instead of piling up."""
+    opens. One title at a time: 16 overall and 4 per app, so one app cannot take every turn; lists of titles (1,2,3):
+    4 at once. A read waits at most WAIT seconds for its turn, then gets 429 instead of piling up. A turn covers making
+    the answer, not sending it: a slow reader never holds one."""
 
     WAIT = 10.0
-    SINGLE, PER_APP, LISTS = 16, 16, 4
+    SINGLE, PER_APP, LISTS = 16, 4, 4
 
     def __init__(self):
         self._cond = threading.Condition()
@@ -239,24 +248,84 @@ def _plain_url(url):
         (mine.port or None) == (theirs.port or None)
 
 
+def _public_ip(text):
+    """True for an address on the public internet. is_global alone lets multicast through, and 6to4 and Teredo
+    addresses carry another address inside."""
+    address = ipaddress.ip_address(text.split("%")[0])
+    return address.is_global and not (address.is_multicast or address.is_reserved or
+                                      getattr(address, "sixtofour", None) or getattr(address, "teredo", None))
+
+
+def _public_addresses(host):
+    """The addresses a name resolves to, or [] when it does not resolve or any of them is not public."""
+    try:
+        found = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)))
+    except (OSError, UnicodeError):
+        return []
+    return found if all(_public_ip(address) for address in found) else []
+
+
 def _local_host(url):
-    """True when an artwork address points at this machine or a private network (never fetched for an app), or
-    cannot be read the same way by every parser (then it is treated as local: never fetched)."""
+    """True when an artwork address does not point at the public internet (never fetched for an app), or cannot be
+    read the same way by every parser (then it is treated as local: never fetched)."""
     if not _plain_url(url):
         return True
     host = urllib.parse.urlsplit(url).hostname or ""
     if host.lower() in ("localhost", "") or host.lower().endswith(".local"):
         return True
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, UnicodeError):
-        return True
-    for info in infos:
-        address = ipaddress.ip_address(info[4][0].split("%")[0])
-        if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or \
-                address.is_multicast or address.is_unspecified:
-            return True
-    return False
+    return not _public_addresses(host)
+
+
+class _PublicOnly:
+    """A connection that resolves its host once, checks the answer and connects to exactly the address it checked: a
+    name that answers differently the second time (DNS rebinding) cannot lead it to this network. The certificate is
+    still checked against the name."""
+
+    def _new_conn(self):
+        addresses = _public_addresses(self.host)
+        if not addresses:
+            raise urllib3.exceptions.NewConnectionError(self, "not a public address")
+        error = None
+        for address in addresses:
+            try:
+                return urllib3.util.connection.create_connection(
+                    (address, self.port), self.timeout, source_address=self.source_address,
+                    socket_options=self.socket_options)
+            except OSError as exc:
+                error = exc
+        raise urllib3.exceptions.NewConnectionError(self, "no public address answered (%s)" % error.__class__.__name__)
+
+
+class _PublicHTTPConnection(_PublicOnly, urllib3.connection.HTTPConnection):
+    pass
+
+
+class _PublicHTTPSConnection(_PublicOnly, urllib3.connection.HTTPSConnection):
+    pass
+
+
+class _PublicHTTPPool(urllib3.connectionpool.HTTPConnectionPool):
+    ConnectionCls = _PublicHTTPConnection
+
+
+class _PublicHTTPSPool(urllib3.connectionpool.HTTPSConnectionPool):
+    ConnectionCls = _PublicHTTPSConnection
+
+
+class _PublicAdapter(requests.adapters.HTTPAdapter):
+    """Sends a requests session through the connections above: what artwork is fetched with."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _PublicHTTPPool, "https": _PublicHTTPSPool}
+
+
+def _artwork_session():
+    session = requests.Session()
+    session.trust_env = False
+    session.mount("http://", _PublicAdapter())
+    session.mount("https://", _PublicAdapter())
+    return session
 
 
 def _key_of(value):
@@ -787,9 +856,10 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not admitted:
             raise Refused(429, "Too Many Requests")
         try:
-            self._metadata(keys)
+            doc = self._metadata(keys)
         finally:
             self.service.detail_gate.leave(admitted)
+        self._answer(doc)
 
     def _metadata(self, keys):
         found, base = [], None
@@ -813,7 +883,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             raise Refused(404, "Not Found")
         box = dict(base["MediaContainer"])
         box.update(Metadata=found, size=len(found))
-        self._answer({"MediaContainer": box})
+        return {"MediaContainer": box}
 
     def h_children(self, key):
         self._item(key)
@@ -933,8 +1003,9 @@ class PlexHandler(BaseHTTPRequestHandler):
             try:
                 body, content_type = self.service.small_image(target, which in ("art", "backdrop"))
                 return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
-            except Refused:
-                pass
+            except Refused as exc:
+                if exc.status == 503:   # too many at once: the app asks again, a blank would stay for an hour
+                    raise
         # The title is known (the caller checked) but has no picture, or its picture cannot be fetched: a blank
         # image, never a 404 (an app holding an old picture address may not cope with one). Short cache: the
         # real picture may come with Plex's details.
@@ -1099,6 +1170,17 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _client_name(self, fields):
         return fields.get("X-Plex-Device-Name") or fields.get("X-Plex-Product") or self.client_address[0]
 
+    def _started_conversion(self, sid, viewer, client_id):
+        """True when this request comes from whoever started conversion `sid`: the same token (by its hash), else the
+        same Plex app at the same address. Segment addresses carry no token: then the same address."""
+        token = authmod.token_of(self.headers, self.query)
+        address = self.client_address[0]
+        if not token:
+            return address == viewer
+        if self.service.conversion_owner(sid) == authmod.token_hash(token):
+            return True
+        return address == viewer and self._client_key() == (client_id or viewer)
+
     def h_transcode_start(self, extension):
         key = _key_of(self.query.get("path"))
         item, part = self._playable(key)
@@ -1120,6 +1202,10 @@ class PlexHandler(BaseHTTPRequestHandler):
         title = item.get("title") or info.get("title") or "a title"
         if item.get("grandparentTitle"):
             title = "%s %s" % (item["grandparentTitle"], title)
+        running = self.service.transcoder.get(sid)
+        if running is not None and not self._started_conversion(sid, running.viewer, running.client_id):
+            raise Refused(404, "Not Found")   # someone else's: never restarted or taken over
+        self.service.own_conversion(sid, authmod.token_of(self.headers, self.query))
         session = self.service.transcoder.start(
             sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
             self._client_name(fields), item.get("type"), facts.get("duration"), client_id=self._client_key())
@@ -1141,14 +1227,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             session = transcoder.revive(
                 sid, self.client_address[0], number=int(chunk.group(1)) if chunk else None,
                 allowed=lambda args: (self._converting() and not self._heavy_refused(args["the_plan"])
+                                      and self._started_conversion(sid, args["viewer"], args.get("client_id"))
                                       and (not token or self._kind_allowed({"type": args["kind"]}))))
         if session is None:
             raise Refused(404, "Not Found")
-        if token:
-            if not self._kind_allowed({"type": session.kind}):
-                raise Refused(404, "Not Found")
-        elif self.client_address[0] != session.viewer:
-            raise Refused(401, "Unauthorized")   # segment addresses carry no token: only the app that started it
+        if not self._started_conversion(sid, session.viewer, session.client_id):
+            raise Refused(404, "Not Found") if token else Refused(401, "Unauthorized")
+        if token and not self._kind_allowed({"type": session.kind}):
+            raise Refused(404, "Not Found")
         session.touch()
         if name == "index.m3u8" and session.protocol == "hls":
             body = transcoder.hls_index(session)
@@ -1182,13 +1268,17 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._send(200, body, content_type, (("Cache-Control", "no-cache"),))
 
     def h_transcode_ping(self):
-        session = self.service.transcoder.get(self._session_id())
-        if session is not None:
+        sid = self._session_id()
+        session = self.service.transcoder.get(sid)
+        if session is not None and self._started_conversion(sid, session.viewer, session.client_id):
             session.touch()
         self._answer(container())
 
     def h_transcode_stop(self):
-        self.service.transcoder.stop(self._session_id())
+        sid = self._session_id()
+        session = self.service.transcoder.get(sid)
+        if session is None or self._started_conversion(sid, session.viewer, session.client_id):
+            self.service.transcoder.stop(sid)
         self._answer(container())
 
     def h_part(self, part_id):
@@ -1277,6 +1367,18 @@ class PlexHandler(BaseHTTPRequestHandler):
             return None
         return str(item.get("ratingKey") or key)   # the title's own key, as for a scrobble
 
+    def _timeline_files(self, key):
+        """The files of the title a timeline names, as vodproxy.Plays.stop_viewer takes them: every version, since a
+        timeline does not say which one plays. None when it names no title that can be found."""
+        if key is None:
+            return None
+        try:
+            media = _metadata(self._item(key))[0].get("Media") or []
+        except Refused:
+            return None
+        parts = [self.library.part(int(part["id"])) for m in media for part in m.get("Part") or [] if part.get("id")]
+        return [(p["provider_id"], p["kind"], p["item_id"]) for p in parts if p] or None
+
     def h_timeline(self):
         key = self._state_key()
         if key is not None:
@@ -1292,9 +1394,16 @@ class PlexHandler(BaseHTTPRequestHandler):
             # Paused holds no provider line: the conversion stops (its pieces stay), a direct play's connection
             # closes. Playing on asks again from where the player is, which opens the line again.
             self.service.transcoder.pause_viewer(ip, client)
+            # A direct play's connection closes only after a real pause (PAUSE_GRACE seconds of paused reports): an
+            # app pauses for a moment to change subtitles or audio, and a cut connection then can end its playback.
+            since = self.service._paused.setdefault(client or ip, time.monotonic())
             plays = getattr(self.service, "plays", None)
-            if plays is not None and hasattr(plays, "stop_viewer"):
-                plays.stop_viewer(self.client_address[0])
+            if time.monotonic() - since >= PAUSE_GRACE and plays is not None and hasattr(plays, "stop_viewer"):
+                # Only the title it paused: another title at this address may be another app's. A timeline that
+                # names no known title stops them all, since a paused player must not hold a line.
+                plays.stop_viewer(self.client_address[0], self._timeline_files(key))
+        else:
+            self.service._paused.pop(client or ip, None)
         if self.query.get("state") == "stopped":
             # The player closed: its conversion and its provider line go at once, not after the idle wait.
             self.service.transcoder.stop_viewer(ip, client)
@@ -1336,6 +1445,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         want, got = urllib3.util.parse_url(base), urllib3.util.parse_url(url)
         if (got.scheme, got.host, got.port, got.auth) != (want.scheme, want.host, want.port, None):
             raise Refused(400, "Bad Request")   # only ever the sidecar
+        try:
+            # No token is checked here: this path is only safe while the sidecar itself refuses strangers.
+            self.service.auth.check_closed()
+        except authmod.Unavailable:
+            raise Refused(503, "Authorization service unavailable") from None
         headers = {k: self.headers[k] for k in FORWARD_HEADERS if self.headers.get(k)}
         headers.update({k: v for k, v in self.headers.items() if k.lower().startswith("x-plex-")})
         try:
@@ -1441,6 +1555,7 @@ class PlexService:
         self.host = host
         self.http = session or requests.Session()
         self.http.trust_env = False
+        self.artwork_http = _artwork_session()
         cache = os.path.join(data_dir, "cache")
         self.certs = tlsmod.CertStore(lambda: self.settings().get("identity_dir") or DEFAULT_IDENTITY_DIR)
         self.auth = authmod.Authorizer(self.identity_url, session=self.http)
@@ -1451,7 +1566,11 @@ class PlexService:
         self.transcoder = transcodemod.Transcoder(os.path.join(cache, "plex-transcode"))
         self.data_dir = data_dir
         self._shrinking = threading.BoundedSemaphore(3)   # pictures shrunk at once
+        self._fetching = threading.BoundedSemaphore(IMAGE_FETCHES)
+        self._owners = collections.OrderedDict()   # conversion session id -> hash of the token that started it
+        self._owners_lock = threading.Lock()
         self.detail_gate = DetailGate()
+        self._paused = {}   # client (or address) -> when its paused reports began
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
@@ -1579,8 +1698,27 @@ class PlexService:
             except OSError:
                 pass
 
+    def own_conversion(self, sid, token):
+        with self._owners_lock:
+            self._owners[sid] = authmod.token_hash(token)
+            self._owners.move_to_end(sid)
+            while len(self._owners) > CONVERSION_OWNERS:
+                self._owners.popitem(last=False)
+
+    def conversion_owner(self, sid):
+        with self._owners_lock:
+            return self._owners.get(sid)
+
     def fetch_image(self, url):
-        """(bytes, content type) of an artwork address from the catalog. Raises Refused."""
+        """(bytes, content type) of an artwork address from the catalog, IMAGE_FETCHES at a time. Raises Refused."""
+        if not self._fetching.acquire(timeout=IMAGE_WAIT):
+            raise Refused(503, "artwork busy")
+        try:
+            return self._fetch_image(url)
+        finally:
+            self._fetching.release()
+
+    def _fetch_image(self, url):
         try:
             resp = None
             for _hop in range(4):   # redirects are followed by hand: none may lead to this network
@@ -1588,8 +1726,8 @@ class PlexService:
                     raise Refused(404, "artwork unavailable")
                 if resp is not None:
                     resp.close()
-                resp = self.http.get(url, headers={"User-Agent": USER_AGENT}, timeout=(5, 20), stream=True,
-                                     allow_redirects=False)
+                resp = self.artwork_http.get(url, headers={"User-Agent": USER_AGENT}, timeout=(5, 20), stream=True,
+                                             allow_redirects=False)
                 if resp.status_code not in (301, 302, 303, 307, 308) or not resp.headers.get("Location"):
                     break
                 url = urllib.parse.urljoin(url, resp.headers["Location"])
