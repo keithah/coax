@@ -1615,8 +1615,8 @@ the others are movies.
 
 coax can be a Plex server of its own. It shows up as **Coax** in every official Plex app (Apple TV, Roku, phones,
 smart TVs, the web), with two libraries: **Movies** (every movie you send to Plex on the **On demand** page, from
-every provider) and **TV Shows** (every show). The groups a title is in are its genres in Plex, next to the
-provider's own, so you can still browse by group from a library's genre list. This is the way to go for big groups:
+every provider) and **TV Shows** (every show). Each title carries real genres (Plex's own, else the
+provider's, plus any group of it that is a genre, such as Comedy), so a library's genre list browses by genre. This is the way to go for big groups:
 nothing is imported anywhere, so a group of tens of thousands of titles is in Plex as soon as its *Add all*
 switch is on, and browsing stays fast. Titles you pick for Plex appear at Plex's next refresh after *Save*. When
 a provider has a title in HD, 4K and 4K Dolby Vision, each copy is a title of its own, labeled *Heat (4K)* and

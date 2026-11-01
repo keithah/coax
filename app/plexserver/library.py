@@ -825,11 +825,15 @@ class PlexLibrary:
             log.warning("Plex library: details not queued: %s", exc)
 
     def _genres(self, item):
-        """A title's genres: Plex's when known (the details show those), else the provider's; then its groups."""
+        """A title's genres: Plex's when known (the details show those), else the provider's, else its groups that are
+        genres. Real genres only: other group names are no genre."""
         meta = self._meta(item) if item.kind in ("movie", "show") else None
         genres = tuple(meta["Genre"]) if meta and meta.get("Genre") else getattr(item, "genres", ())
+        # Plus the provider groups that are genres ("Comedy", "Action & Adventure"), never the others ("Netflix",
+        # "2025 Releases", "4K Movies").
         known = {g.lower() for g in genres}
-        return genres + tuple(t for t in getattr(item, "tags", ()) if t.lower() not in known)
+        return genres + tuple(OrderedDict.fromkeys(GENRE_NAMES[t.lower()] for t in getattr(item, "tags", ())
+                                                   if t.lower() in GENRE_NAMES and t.lower() not in known))
 
     def _merge(self, out, item, detail):
         """Plex's details over the provider's, where Plex has them. External ids go on lists too (includeGuids)."""
@@ -1810,6 +1814,9 @@ def _label(media, tier):
         for stream in (media.get("Part") or [{}])[0].get("Stream") or []:
             if stream.get("streamType") == 1:
                 stream.setdefault("DOVIPresent", True)
+
+
+GENRE_NAMES = {g.lower(): g for g in ('Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy', 'History', 'Horror', 'Music', 'Mystery', 'Romance', 'Science Fiction', 'Thriller', 'War', 'Western', 'TV Movie', 'Kids', 'Reality', 'Talk', 'News', 'Soap', 'Sci-Fi & Fantasy', 'Action & Adventure', 'War & Politics', 'Biography', 'Sport', 'Musical', 'Anime', 'Cartoons')}
 
 
 def _genre_tag(name):

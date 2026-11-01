@@ -241,6 +241,13 @@ class VersionTests(LibraryCase):
                                 ("Lost (4K)", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")))])
 
 
+class GenreTests(LibraryCase):
+    def test_only_groups_that_are_genres_become_genres(self):
+        class Item:
+            kind, tags, genres = "movie", ("Netflix", "2025 Releases", "4K Movies", "comedy", "Action"), ("Drama",)
+        self.assertEqual(self.lib._genres(Item()), ("Drama", "Comedy", "Action"))
+
+
 class AudioLanguageTests(LibraryCase):
     def test_the_settings_audio_language_is_the_track_offered_first(self):
         audio = [{"streamType": 2, "codec": "eac3", "languageCode": "ger", "default": True},
