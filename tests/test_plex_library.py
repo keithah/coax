@@ -261,6 +261,20 @@ class RecommendedRowTests(LibraryCase):
 
 
 class GenreTests(LibraryCase):
+    def test_genres_differing_only_in_case_are_one_genre(self):
+        sid = self.lib.sections()["MediaContainer"]["Directory"][0]["key"]
+        section = self.lib._section(sid)
+        first = section.items[0].key
+        real = self.lib._genres
+        self.lib._genres = lambda item: ("Comedy",) if item.key == first else ("comedy",)
+        try:
+            menu = self.lib.genres(sid)["MediaContainer"]["Directory"]
+            self.assertEqual([(d["title"], d["size"]) for d in menu], [("Comedy", len(section.items))])
+            names = [c["title"] for c in self.lib.collections(sid)["MediaContainer"]["Metadata"]]
+            self.assertEqual(names, ["Comedy"])
+        finally:
+            self.lib._genres = real
+
     def test_only_groups_that_are_genres_become_genres(self):
         class Item:
             kind, tags, genres = "movie", ("Netflix", "2025 Releases", "4K Movies", "comedy", "Action"), ("Drama",)
@@ -276,6 +290,21 @@ class AudioLanguageTests(LibraryCase):
         self.assertEqual(self.lib._preferred_audio(audio), 1)        # English, by its alias
         self.config["audio_language"] = "fra"
         self.assertEqual(self.lib._preferred_audio(audio), 0)        # not in the file: the file's default
+        self.config["audio_language"] = ""
+
+    def test_another_languages_subtitles_are_no_default_once_a_language_is_set(self):
+        facts = {"audio": [{"codec": "eac3", "language": "ger", "default": True}, {"codec": "eac3", "language": "eng"}],
+                 "subtitles": [{"codec": "subrip", "language": "ger", "default": True},
+                               {"codec": "subrip", "language": "eng"}]}
+        part = {"provider_id": "p2", "kind": "m", "item_id": "1"}
+
+        def defaults():
+            media, out = {}, {}
+            self.lib._apply_facts(media, out, facts, part, True)
+            return [(st["languageCode"], st["default"]) for st in out["Stream"] if st["streamType"] in (2, 3)]
+        self.assertEqual(defaults(), [("ger", True), ("eng", False), ("ger", True), ("eng", False)])
+        self.config["audio_language"] = "eng"
+        self.assertEqual(defaults(), [("ger", False), ("eng", True), ("ger", False), ("eng", False)])
         self.config["audio_language"] = ""
 
 

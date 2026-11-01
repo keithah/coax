@@ -84,6 +84,7 @@ RECHECK_SECONDS = 15        # how often a request looks for a changed config or 
 SHOWS_KEPT = 300            # shows whose episodes stay in memory (the ones opened last)
 FETCH_REST = 60             # seconds before a show whose episode list failed is asked for again
 RANK_EVERY = 600.0   # seconds a library's ranking by rating is kept (details keep arriving)
+LEAVES_IDLE = 300.0   # seconds an unused episode list (a TV sync's) stays in memory
 HUB_SIZE = 10               # titles per home or section hub (Plex apps fetch more through the hub's key)
 
 _ARTICLE = re.compile(r"^(the|a|an)\s+", re.IGNORECASE)
@@ -363,6 +364,7 @@ class Snapshot:
         self._lock = threading.Lock()
         self.leaves = {}        # section id -> (episode lists' stamp, [Season], [Episode]): see _known_leaves
         self.leaves_lock = threading.Lock()
+        self.leaves_used = {}   # section id -> when a sync last read its episode list
         self.generation = 0
 
     def ordered(self, section, sort):
@@ -414,6 +416,7 @@ class PlexLibrary:
         self._where = {}                  # season, episode or part id -> (pid, show id)
         self._leaves = {}                 # (pid, show id) -> (seasons, episodes), once known
         self._ranks = {}                  # (snapshot generation, section id) -> (when, titles best rated first)
+        self._genre_names = {}            # genre id -> genre name (lower case), as the genre filter takes it
         self._leaves_stamp = 0            # moves when an episode list opened later changes what is known
         self._scanned = {}              # (pid, signature) -> Event set once its cached episode lists were read
 
@@ -1095,15 +1098,21 @@ class PlexLibrary:
         media["Part"] = [part_out]
         return media
 
+    def _language_names(self):
+        """Every code of Settings' Audio language ("eng", "en", ...), or an empty set when none is set."""
+        wanted = str((self.get_config() or {}).get("audio_language") or "").lower()
+        if not wanted:
+            return set()
+        from app import config as configmod
+        entry = next((l for l in configmod.languages()["languages"]
+                      if wanted == l["code"] or wanted in l.get("aliases", ())), None)
+        return {wanted} | ({entry["code"], *entry.get("aliases", ())} if entry else set())
+
     def _preferred_audio(self, audio):
         """The index of the audio track a title plays with: the one in Settings' Audio language when the file has it
         (a provider's file may list another language first and mark it default), else the file's default track."""
-        wanted = str((self.get_config() or {}).get("audio_language") or "").lower()
-        if wanted:
-            from app import config as configmod
-            entry = next((l for l in configmod.languages()["languages"]
-                          if wanted == l["code"] or wanted in l.get("aliases", ())), None)
-            names = {wanted} | ({entry["code"], *entry.get("aliases", ())} if entry else set())
+        names = self._language_names()
+        if names:
             for i, a in enumerate(audio):
                 if str(_get(a, "languageCode", "language") or "").lower() in names:
                     return i
@@ -1140,6 +1149,7 @@ class PlexLibrary:
             return
         out, pid, kind, item_id = [], part["provider_id"], part["kind"], part["item_id"]
         first_audio = self._preferred_audio(audio)
+        spoken = self._language_names()
         for n, v in enumerate(video):
             index = _int(_get(v, "index"), n)
             codec = _codec(_get(v, "codec") or "")
@@ -1171,7 +1181,11 @@ class PlexLibrary:
             codec = _codec(_get(t, "codec") or "")
             title = _get(t, "title") or _get(t, "language") or "Subtitle"
             s = {"id": stable_id(NS_SUB, pid, kind, item_id, index), "streamType": 3, "index": index,
-                 "codec": "srt" if codec == "subrip" else codec, "default": bool(_get(t, "default")),
+                 "codec": "srt" if codec == "subrip" else codec,
+                 # With an Audio language set, another language's subtitles are no default: a file that marks its
+                 # German subtitles default would otherwise show them over the English audio.
+                 "default": bool(_get(t, "default")) and (not spoken or
+                                                          str(_get(t, "language") or "").lower() in spoken),
                  "forced": bool(_get(t, "forced")), "streamIdentifier": str(index + 1),
                  "displayTitle": title, "extendedDisplayTitle": title}
             _copy(s, t, (("language", "language"), ("languageCode", "language"), ("title", "title")))
@@ -1303,6 +1317,7 @@ class PlexLibrary:
             stamp = (self._leaves_stamp, [written(pid) for pid in sorted(snap.per_pid)])
             hit = snap.leaves.get(section.id)
             if hit is not None and hit[0] == stamp:
+                snap.leaves_used[section.id] = time.monotonic()
                 return hit[1:]
             known, by_pid = {}, {}
             for show in section.items:
@@ -1316,7 +1331,26 @@ class PlexLibrary:
                     seasons.append(season)
                     leaves.extend(season.episodes)
             snap.leaves[section.id] = (stamp, seasons, leaves)
+            snap.leaves_used[section.id] = time.monotonic()
+            self._forget_leaves_later(snap, section.id)
             return seasons, leaves
+
+    def _forget_leaves_later(self, snap, sid):
+        """Let a section's episode list go once no sync has paged through it for LEAVES_IDLE seconds, so one full
+        TV sync does not hold every known episode in memory until the next catalog."""
+        def check():
+            with snap.leaves_lock:
+                idle = time.monotonic() - snap.leaves_used.get(sid, 0)
+                if idle >= LEAVES_IDLE:
+                    snap.leaves.pop(sid, None)
+                    snap.leaves_used.pop(sid, None)
+                    return
+            timer = threading.Timer(LEAVES_IDLE - idle + 1, check)
+            timer.daemon = True
+            timer.start()
+        timer = threading.Timer(LEAVES_IDLE + 1, check)
+        timer.daemon = True
+        timer.start()
 
     def _filter(self, items, filters):
         genre = str(filters.get("genre") or "").strip()
@@ -1351,7 +1385,8 @@ class PlexLibrary:
         viewed = self._viewed_by_show() if unwatched else None
         wanted = {genre.lower()}
         if genre.isdigit():
-            wanted.add(next((g.lower() for g in self._all_genres(items) if str(genre_id(g)) == genre), genre))
+            known = self._genre_names.get(int(genre))
+            wanted.add(known or next((g.lower() for g in self._all_genres(items) if str(genre_id(g)) == genre), genre))
         out = []
         for item in items:
             if genre and not wanted.intersection(g.lower() for g in self._genres(item)):
@@ -1393,13 +1428,17 @@ class PlexLibrary:
         hit = self._ranks.get(key)
         if hit is not None and time.monotonic() - hit[0] < RANK_EVERY:
             return hit[1]
-        counts, newest = Counter(), {}
+        counts, newest, spelled = Counter(), {}, {}
         for item in section.items:   # newest first: a genre's first title is its newest, the collection's picture
             for g in self._genres(item):
-                counts[g] += 1
-                newest.setdefault(g, item)
+                name = spelled.setdefault(g.lower(), g)   # "Comedy" and "comedy" are one genre, one id
+                counts[name] += 1
+                newest.setdefault(name, item)
         counts.newest = newest
-        self._ranks[key] = (time.monotonic(), counts)
+        with self._lock:
+            self._genre_names.update({genre_id(n): n.lower() for n in counts})
+            self._ranks = {k: v for k, v in self._ranks.items() if k[0] == snap.generation}
+            self._ranks[key] = (time.monotonic(), counts)
         return counts
 
     def _collection_entry(self, section, name, count):
@@ -1457,10 +1496,7 @@ class PlexLibrary:
         section = self._section(sid)
         if section is None:
             return None
-        counts = {}
-        for item in section.items:
-            for g in self._genres(item):
-                counts[g] = counts.get(g, 0) + 1
+        counts = self._genre_counts(section)
         directories = [{"fastKey": "/library/sections/%d/all?genre=%d" % (section.id, genre_id(g)),
                         "key": str(genre_id(g)), "title": g, "type": "genre", "size": counts[g]}
                        for g in sorted(counts, key=str.lower)]
@@ -1767,8 +1803,9 @@ class PlexLibrary:
         rated = [(r, t) for t in section.items for r in (self._rating(t),) if r > 0]
         rated.sort(key=lambda rt: -rt[0])
         ranked = ([t for _r, t in rated], self._released(section))
-        self._ranks = {k: v for k, v in self._ranks.items() if k[0] == snap.generation}
-        self._ranks[key] = (time.monotonic(), ranked)
+        with self._lock:
+            self._ranks = {k: v for k, v in self._ranks.items() if k[0] == snap.generation}
+            self._ranks[key] = (time.monotonic(), ranked)
         return ranked
 
     def _ranked_hub(self, section, which):

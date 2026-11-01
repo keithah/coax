@@ -831,7 +831,11 @@ class Handler(BaseHTTPRequestHandler):
         if not mine[0] or scheme not in DEFAULT_PORTS:
             return False
         base = (self.app.store.get().get("server") or {}).get("base_url") or ""
-        return mine in (where("%s://%s" % (scheme, self.headers.get("Host") or "")), where(base))
+        # A reverse proxy that rewrites Host names the address the browser used in X-Forwarded-Host (a page on
+        # another site cannot set that header without a CORS preflight, which coax never allows).
+        forwarded = (self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+        hosts = [self.headers.get("Host") or ""] + ([forwarded] if forwarded else [])
+        return mine in [where("%s://%s" % (scheme, h)) for h in hosts] + [where(base)]
 
     def _refuse_cross_site(self):
         """A web page anywhere can make a browser send requests here, so changes come only from coax's own page or

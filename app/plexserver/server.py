@@ -78,6 +78,7 @@ PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.
 MAX_BODY = 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
 PAUSE_GRACE = 30.0                # a direct play is closed after this long paused (not for a moment's pause)
+PAUSE_STALE = 60.0                # seconds without a paused report after which a client's pause is over
 IMAGE_FETCHES = 8                 # pictures fetched at once: a grid asks for hundreds, each holding a thread
 IMAGE_WAIT = 15.0                 # seconds a picture waits for its turn, then the app is told to ask again (503)
 CONVERSION_OWNERS = 1024          # conversions remembered with the token that started them
@@ -1425,7 +1426,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             self.service.transcoder.pause_viewer(ip, client)
             # A direct play's connection closes only after a real pause (PAUSE_GRACE seconds of paused reports): an
             # app pauses for a moment to change subtitles or audio, and a cut connection then can end its playback.
-            since = self.service._paused.setdefault(client or ip, time.monotonic())
+            now = time.monotonic()
+            who = client or ip
+            since, last = self.service._paused.get(who, (now, now))
+            if now - last > PAUSE_STALE:   # an app that vanished while paused: this is a new pause, with its grace
+                since = now
+            self.service._paused[who] = (since, now)
+            while len(self.service._paused) > 256:
+                self.service._paused.pop(next(iter(self.service._paused)))
             plays = getattr(self.service, "plays", None)
             if time.monotonic() - since >= PAUSE_GRACE and plays is not None and hasattr(plays, "stop_viewer"):
                 # Only the title it paused: another title at this address may be another app's. A timeline that
@@ -1599,7 +1607,7 @@ class PlexService:
         self._owners = collections.OrderedDict()   # conversion session id -> hash of the token that started it
         self._owners_lock = threading.Lock()
         self.detail_gate = DetailGate()
-        self._paused = {}   # client (or address) -> when its paused reports began
+        self._paused = {}   # client (or address) -> (when its paused reports began, the latest one)
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
