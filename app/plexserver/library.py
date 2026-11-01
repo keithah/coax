@@ -926,7 +926,7 @@ class PlexLibrary:
                         {"alt": movie.title, "type": "background", "url": out["art"]}]
         genres = self._genres(movie)
         if genres:
-            out["Genre"] = [{"tag": g} for g in genres]
+            out["Genre"] = [_genre_tag(g) for g in genres]
         self._merge(out, movie, detail)
         return out
 
@@ -953,7 +953,7 @@ class PlexLibrary:
                         {"alt": show.title, "type": "background", "url": out["art"]}]
         genres = self._genres(show)
         if genres:
-            out["Genre"] = [{"tag": g} for g in genres]
+            out["Genre"] = [_genre_tag(g) for g in genres]
         self._merge(out, show, detail)
         return out
 
@@ -1810,6 +1810,13 @@ def _label(media, tier):
         for stream in (media.get("Part") or [{}])[0].get("Stream") or []:
             if stream.get("streamType") == 1:
                 stream.setdefault("DOVIPresent", True)
+
+
+def _genre_tag(name):
+    """A title's genre as Plex Media Server lists it: its id, the filter that lists the genre's titles, and the name.
+    Apps such as Infuse build genre rows and filters from the id and filter."""
+    gid = genre_id(name)
+    return {"id": gid, "filter": "genre=%d" % gid, "tag": name}
 
 
 def genre_id(name):

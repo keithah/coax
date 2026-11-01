@@ -137,6 +137,8 @@ class SectionTests(LibraryCase):
     def test_groups_are_genre_tags_and_the_genre_menu(self):
         up = next(m for m in self.movies() if m["title"] == "Up")
         self.assertEqual([g["tag"] for g in up["Genre"]], ["Animation", "Family", "Action"])
+        self.assertEqual(up["Genre"][0], {"id": lib.genre_id("Animation"), "filter": "genre=%d" % lib.genre_id("Animation"),
+                                          "tag": "Animation"})   # as Plex lists it: apps browse by id and filter
         self.assertEqual(self.titles(self.movies("Comedy")), ["Amélie"])   # a pick carries its group
         self.assertEqual(sorted(self.titles(self.movies("Action"))), ["Heat", "Up"])
         menu = {d["title"]: d["size"] for d in self.lib.genres(lib.MOVIES_SECTION)["MediaContainer"]["Directory"]}
