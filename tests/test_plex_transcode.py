@@ -322,9 +322,9 @@ class TranscodeFacadeTest(unittest.TestCase):
         self.assertIsNone(s.proc)                         # no ffmpeg: no provider line
         self.assertEqual(tx.dash_segment(s, "0", 1), os.path.join(s.dir, "chunk-0-00001.m4s"))   # made: served
         self.assertEqual(len(self.runs()), before)        # without starting anything
-        tx.dash_segment(s, "0", 2)                        # not made: the conversion starts again there
+        tx.dash_segment(s, "0", 500)                      # not made: the conversion starts again there
         self.assertFalse(s.paused)
-        self.assertEqual(s.base, 2)
+        self.assertEqual(s.base, 500)
         tx.stop("pz1")
         time.sleep(0.3)
 
