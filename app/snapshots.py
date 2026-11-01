@@ -149,8 +149,9 @@ def _write_file(path, data):
     os.replace(tmp, path)
 
 
-def restore(store, name, on_data_restored=None):
-    """Replace the live data with a backup. The current state is backed up first."""
+def restore(store, name, on_data_restored=None, writers=None):
+    """Replace the live data with a backup. The current state is backed up first. `writers` maps a file in the
+    backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too)."""
     path = _path(store, name)
     data = _config_of(path)
     if not isinstance(data, dict):
@@ -176,8 +177,11 @@ def restore(store, name, on_data_restored=None):
         else:
             target = os.path.join(d, "cache", arc)
         try:
-            _write_file(target, blob)
-        except OSError as exc:
+            if writers and arc in writers:
+                writers[arc](blob)
+            else:
+                _write_file(target, blob)
+        except (OSError, ValueError) as exc:
             log.warning("could not restore %s: %s", arc, exc)
     if extras and on_data_restored is not None:
         try:

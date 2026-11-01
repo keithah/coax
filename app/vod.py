@@ -685,6 +685,17 @@ class _Preempted(Exception):
     """New hand-picks arrived while a long Add all import ran: the sync starts over with the picks first."""
 
 
+CATALOG_NAMES_EVERY = 600.0   # seconds before a changed catalog's names are read again
+
+
+def _number(value):
+    """A season or episode number for a name, 0 when the provider's value is not a number."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 class Library:
     """Creates the provider's items in the DVR, matches them on TMDB, keeps their labels."""
 
@@ -707,6 +718,9 @@ class Library:
         self._matcher = None
         self._titles = {}
         self._titles_read = set()
+        self._catalog_names = {}               # provider id -> (catalog stamp, {"m:id"/"e:id": name}, when read)
+        self._names_reading = set()
+        self._names_lock = threading.Lock()
         self._local = threading.local()
         self._saved_at = 0.0
         self.running = {}                      # provider id -> what the running sync is doing
@@ -759,12 +773,25 @@ class Library:
 
     def _catalog_title(self, kind, item_id, provider_id):
         """A title's name from the provider's catalog, for plays of titles that are not in Channels DVR (Plex,
-        Jellyfin, Emby). The names are read once per catalog and episode list version."""
+        Jellyfin, Emby), or None while the names are not read yet. The names are read in the background (a catalog
+        is tens of MB), never on a play's way to its first byte, and again at most every CATALOG_NAMES_EVERY seconds
+        once the catalog or episode lists change."""
         from app.providers import vod as vodcat
         paths = (vodcat.cache_path(provider_id), vodcat.cache_path(provider_id, "-episodes"))
         stamp = tuple(os.path.getmtime(x) if os.path.exists(x) else 0 for x in paths)
-        held = getattr(self, "_catalog_names", {}).get(provider_id)
-        if held is None or held[0] != stamp:
+        with self._names_lock:
+            held = self._catalog_names.get(provider_id)
+            stale = held is None or (held[0] != stamp and time.monotonic() - held[2] >= CATALOG_NAMES_EVERY)
+            if stale and provider_id not in self._names_reading:
+                self._names_reading.add(provider_id)
+                threading.Thread(target=self._read_catalog_names, args=(provider_id, paths, stamp),
+                                 name="vod-names", daemon=True).start()
+        short = "m" if str(kind) in ("m", "movie") else "e"
+        return held[1].get("%s:%s" % (short, item_id)) if held is not None else None
+
+    def _read_catalog_names(self, provider_id, paths, stamp):
+        from app.providers import vod as vodcat
+        try:
             names = {}
             catalog = vodcat._load_json(paths[0]) or {}
             for m in catalog.get("movies") or []:
@@ -774,14 +801,23 @@ class Library:
             for sid, held_eps in (vodcat._load_json(paths[1]) or {}).items():
                 eps = held_eps.get("episodes") if isinstance(held_eps, dict) else held_eps
                 for ep in eps or []:
-                    label = "%s S%02dE%02d" % (shows.get(str(sid), ""), int(ep.get("season") or 0),
-                                               int(ep.get("episode") or 0))
-                    names["e:%s" % ep.get("id")] = label.strip() if shows.get(str(sid)) else (ep.get("title") or label)
-            if not hasattr(self, "_catalog_names"):
-                self._catalog_names = {}
-            self._catalog_names[provider_id] = held = (stamp, names)
-        short = "m" if str(kind) in ("m", "movie") else "e"
-        return held[1].get("%s:%s" % (short, item_id))
+                    show = shows.get(str(sid), "")
+                    names["e:%s" % ep.get("id")] = ("%s S%02dE%02d" % (show, _number(ep.get("season")),
+                                                                      _number(ep.get("episode")))
+                                                    if show else (ep.get("title") or "episode %s" % ep.get("id")))
+            for sid, eps in (catalog.get("episodes") or {}).items():   # M3U providers keep episodes in the catalog
+                for ep in eps or []:
+                    show = shows.get(str(sid), "")
+                    names.setdefault("e:%s" % ep.get("id"), "%s S%02dE%02d" % (show, _number(ep.get("season")),
+                                                                               _number(ep.get("episode")))
+                                     if show else (ep.get("title") or "episode %s" % ep.get("id")))
+            with self._names_lock:
+                self._catalog_names[provider_id] = (stamp, names, time.monotonic())
+        except Exception as exc:  # noqa: BLE001 - only names for the Status page and the log
+            log.warning("VOD: titles of provider %s not read for names: %s", provider_id, exc)
+        finally:
+            with self._names_lock:
+                self._names_reading.discard(provider_id)
 
     def status(self, provider_id):
         ok, why = imports_ready(self.imports_dir)

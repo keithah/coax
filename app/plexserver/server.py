@@ -34,6 +34,7 @@ import subprocess
 import ipaddress
 import importlib
 import json
+import random
 import logging
 import os
 import re
@@ -422,6 +423,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/metadata/(\d+)/related", "h_empty_hubs", True),
         (("GET",), r"/library/metadata/(\d+)/(thumb|art|banner|poster|clearLogo|theme)(?:/\d+)?", "h_item_image", True),
         (("GET",), r"/library/metadata/(\d+)/.*", "h_empty", True),
+        (("GET",), r"/library/parts/(\d+)/indexes/.*", "h_not_found", True),   # scrub thumbnails: coax has none
         (("GET",), r"/library/parts/(\d+)(?:/.*)?", "h_part", True),
         (("PUT",), r"/library/parts/(\d+)(?:/.*)?", "h_ack", True),
         (("GET",), r"/library/search", "h_universal_search", True),
@@ -434,6 +436,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/hubs", "h_hubs", True),
         (("GET",), r"/hubs/promoted", "h_hubs", True),
         (("GET",), r"/hubs/search", "h_search", True),
+        (("GET",), r"/hubs/continueWatching", "h_continue_hub", True),   # the hub itself (Plezy reads Hub)
         (("GET",), r"/hubs/(?:home/)?continueWatching(?:/items)?", "h_continue", True),
         (("GET",), r"/hubs/sections/(\d+)/continueWatching(?:/items)?", "h_continue", True),
         (("GET",), r"/hubs/sections/(\d+)(?:/.*)?", "h_section_hubs", True),
@@ -451,7 +454,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET", "PUT"), r"/playQueues/(\d+)(?:/.*)?", "h_queue", True),
         (("DELETE",), r"/playQueues/(\d+)(?:/.*)?", "h_ack", True),
         (("GET", "POST", "PUT"), r"/:/timeline", "h_timeline", True),
-        (("GET", "POST", "PUT"), r"/:/progress", "h_timeline", True),
+        (("GET", "POST", "PUT"), r"/:/progress", "h_progress", True),
+        (("PUT", "POST"), r"/actions/removeFromContinueWatching", "h_remove_continue", True),
         (("GET", "POST", "PUT"), r"/:/scrobble", "h_scrobble", True),
         (("GET", "POST", "PUT"), r"/:/unscrobble", "h_unscrobble", True),
         (("GET",), r"/:/prefs", "h_prefs", True),
@@ -971,6 +975,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             return self._answer(self.library.continue_watching_container(self._need_section(sid), start, size))
         self._answer(self._filter(self.library.continue_watching_container(None, start, size)))
 
+    def h_continue_hub(self):
+        """/hubs/continueWatching: the Continue Watching hub with its titles, as Plex Media Server answers it."""
+        hub = self.library._continue_hub(None)
+        self._answer(self._filter({"MediaContainer": {"size": 1, "allowSync": False, "Hub": [hub]}}))
+
+    def h_not_found(self, *_args):
+        raise Refused(404, "Not Found")
+
     def h_library_recent(self):
         """/library/recentlyAdded: every library's newest movies and shows the client may see, merged."""
         start, size = self._paging()
@@ -1126,7 +1138,24 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _plan_query(self, protocol):
         """The query a conversion is planned with: DASH always converts both streams (the decision and start.mpd
         must agree)."""
-        return dict(self.query, directStream="0", directStreamAudio="0") if protocol == "dash" else self.query
+        query = dict(self.query, directStream="0", directStreamAudio="0") if protocol == "dash" else dict(self.query)
+        index = self._audio_index()
+        if index is not None:
+            query["audioIndex"] = index
+        return query
+
+    def _audio_index(self):
+        """The file's place (index) of the audio track to play: the one the app chose (audioStreamID is coax's id
+        for it), else the one coax offers first (Settings' Audio language), else None (the file's default)."""
+        key = _key_of(self.query.get("path"))
+        if not key:
+            return None
+        wanted = str(self.query.get("audioStreamID") or "")
+        audio = [s for item in _metadata(self.library.metadata(str(key))) for media in item.get("Media") or []
+                 for part in media.get("Part") or [] for s in part.get("Stream") or [] if s.get("streamType") == 2]
+        chosen = next((s for s in audio if wanted and str(s.get("id")) == wanted), None) or \
+            next((s for s in audio if s.get("selected")), None)
+        return chosen.get("index") if chosen else None
 
     def _client_key(self):
         """Which Plex app asks: its client identifier, else its session identifier, else its address."""
@@ -1173,7 +1202,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                     if the_plan["video"] == "transcode":
                         stream.update(codec="h264", height=the_plan["height"], bitrate=the_plan["bitrate"])
                 elif kind == 2:
-                    if str(stream.get("id")) != str(the_plan.get("audio_id")):
+                    if str(stream.get("index")) != str(the_plan.get("audio_index")):
                         continue
                     stream.update(decision="copy" if the_plan["audio"] == "copy" else "transcode",
                                   location="segments-audio", selected=True)
@@ -1341,7 +1370,8 @@ class PlexHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(60)   # like /vod/: a vanished player must not hold the line
         except OSError:
             pass
-        plays.serve(self, info["provider_id"], info["kind"], str(info["item_id"]), info.get("ext") or "mkv")
+        plays.serve(self, info["provider_id"], info["kind"], str(info["item_id"]), info.get("ext") or "mkv",
+                    title=info.get("title"))
 
     def _queue_doc(self, queue_id, selected, context_key):
         doc = self.library.metadata(selected)
@@ -1370,7 +1400,7 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_queue_create(self):
         uri_key = _key_of(self.query.get("uri"))
-        chosen = _key_of(self.query.get("key")) or uri_key
+        chosen = _key_of(self.query.get("key")) or uri_key or self._first_of_list(self.query.get("uri"))
         if not chosen:
             raise Refused(400, "no title to play")
         doc = self._item(chosen)
@@ -1387,6 +1417,25 @@ class PlexHandler(BaseHTTPRequestHandler):
         context_key = uri_key or chosen
         queue_id = self.service.queues.create(chosen, context_key)
         self._answer(self._queue_doc(queue_id, chosen, context_key))
+
+    def _first_of_list(self, uri):
+        """A play queue made from a collection or a whole library (Play or Shuffle on it): the title to start with,
+        the first one, or a random one when the app shuffles. The queue holds that title."""
+        text = urllib.parse.unquote(uri or "")
+        match = re.search(r"/library/(?:collections/(\d+)|sections/(\d+)/all)", text)
+        if not match:
+            return ""
+        if match.group(1):
+            page = lambda at: self.library.metadata(match.group(1), children=True, start=at, size=1)  # noqa: E731
+        else:
+            sid = self._need_section(match.group(2))
+            page = lambda at: self.library.section_all(sid, at, 1)  # noqa: E731
+        first = page(0)
+        total = _int(((first or {}).get("MediaContainer") or {}).get("totalSize"), 0)
+        if str(self.query.get("shuffle") or "0") == "1" and total > 1:   # any title of the whole list
+            first = page(random.randrange(total))
+        items = _metadata(first)
+        return str(items[0].get("ratingKey") or "") if items else ""
 
     def h_queue(self, queue_id):
         queue = self.service.queues.get(int(queue_id))
@@ -1416,6 +1465,25 @@ class PlexHandler(BaseHTTPRequestHandler):
             return None
         parts = [self.library.part(int(part["id"])) for m in media for part in m.get("Part") or [] if part.get("id")]
         return [(p["provider_id"], p["kind"], p["item_id"]) for p in parts if p] or None
+
+    def h_progress(self):
+        """/:/progress: an app saving where it is in a title (or 0 to start over). Only the resume point changes:
+        unlike a timeline it says nothing about the player, so no conversion or connection is touched."""
+        key = self._state_key()
+        if key is not None:
+            time_ms = _int(self.query.get("time"))
+            if time_ms > 0:
+                self.service.views.timeline(key, "playing", time_ms, _int(self.query.get("duration")) or None)
+            else:
+                self.service.views.forget_place(key)
+        self.h_ack()
+
+    def h_remove_continue(self):
+        """Remove from Continue Watching: the title's resume point goes, its watched count stays."""
+        key = self._state_key()
+        if key is not None:
+            self.service.views.forget_place(key)
+        self.h_ack()
 
     def h_timeline(self):
         key = self._state_key()

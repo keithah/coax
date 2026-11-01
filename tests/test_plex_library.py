@@ -292,6 +292,24 @@ class AudioLanguageTests(LibraryCase):
         self.assertEqual(self.lib._preferred_audio(audio), 0)        # not in the file: the file's default
         self.config["audio_language"] = ""
 
+    def test_the_probes_language_codes_name_and_flag_the_tracks(self):
+        facts = {"streams": [{"streamType": 2, "index": 1, "codec": "eac3", "channels": 6, "languageCode": "ger",
+                              "default": True},
+                             {"streamType": 2, "index": 2, "codec": "eac3", "channels": 6, "languageCode": "eng"},
+                             {"streamType": 3, "index": 3, "codec": "subrip", "languageCode": "ger", "default": True},
+                             {"streamType": 3, "index": 4, "codec": "subrip", "languageCode": "eng",
+                              "default": True}]}
+        part = {"provider_id": "p2", "kind": "m", "item_id": "1"}
+        self.config["audio_language"] = "eng"
+        self.addCleanup(self.config.__setitem__, "audio_language", "")
+        out = {}
+        self.lib._apply_facts({}, out, facts, part, True)
+        audio = [s for s in out["Stream"] if s["streamType"] == 2]
+        subs = [s for s in out["Stream"] if s["streamType"] == 3]
+        self.assertEqual([s["displayTitle"] for s in audio], ["German (Dolby Digital+ 5.1)", "English (Dolby Digital+ 5.1)"])
+        self.assertEqual([s["default"] for s in subs], [False, True])   # English subtitles keep their default
+        self.assertEqual([s["displayTitle"] for s in subs], ["German", "English"])
+
     def test_another_languages_subtitles_are_no_default_once_a_language_is_set(self):
         facts = {"audio": [{"codec": "eac3", "language": "ger", "default": True}, {"codec": "eac3", "language": "eng"}],
                  "subtitles": [{"codec": "subrip", "language": "ger", "default": True},

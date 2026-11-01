@@ -132,10 +132,12 @@ class FakePlays:
 
     def __init__(self):
         self.served = []
+        self.titles = []
         self.released = []
 
-    def serve(self, handler, provider_id, kind, item_id, ext):
+    def serve(self, handler, provider_id, kind, item_id, ext, title=None):
         self.served.append((provider_id, kind, item_id, ext, handler.headers.get("Range")))
+        self.titles.append(title)
         handler.close_connection = True
         start, _, end = (handler.headers.get("Range") or "bytes=0-").replace("bytes=", "").partition("-")
         start, end = int(start or 0), int(end) if end else len(DATA) - 1
@@ -368,6 +370,9 @@ class ViewStateTest(unittest.TestCase):
             handle.write('{"303": {"viewOffset": 5000}}')
         views.reload()   # a restored backup
         self.assertEqual(views.items(), {"303": {"viewOffset": 5000}})
+        views.restore(b'{"404": {"viewOffset": 7000}}')   # file and memory together
+        self.assertEqual(views.items(), {"404": {"viewOffset": 7000}})
+        self.assertEqual(playback.ViewState(path).items(), {"404": {"viewOffset": 7000}})
         views.timeline("202", "paused", 30000, 100000)
         self.assertEqual(playback.ViewState(path).items()["202"]["viewOffset"], 30000)   # Continue Watching lists it
 
@@ -707,6 +712,64 @@ class SectionsFacadeTest(unittest.TestCase):
         conn.close()
         is_json = (resp.getheader("Content-Type") or "").startswith("application/json")
         return resp.status, (json.loads(body)["MediaContainer"] if resp.status == 200 and is_json else body)
+
+    def call(self, method, path, token="good"):
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ctx, timeout=10)
+        conn.request(method, path, headers={"X-Plex-Token": token, "Accept": "application/json"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        return resp.status
+
+    def first_movie(self):
+        movies = self.sections()["Movies"]["key"]
+        key = self.get("/library/sections/%s/all" % movies)[1]["Metadata"][0]["ratingKey"]
+        return self.get("/library/metadata/%s" % key)[1]["Metadata"][0]
+
+    def test_the_continue_watching_hub_is_a_hub(self):
+        movie = self.first_movie()
+        self.service.views.timeline(movie["ratingKey"], "paused", 60000, 6000000)
+        self.addCleanup(self.service.views.unscrobble, movie["ratingKey"])
+        status, box = self.get("/hubs/continueWatching")
+        self.assertEqual(status, 200)
+        self.assertEqual([m["ratingKey"] for m in box["Hub"][0]["Metadata"]], [movie["ratingKey"]])
+        self.assertEqual(self.get("/hubs/continueWatching", "tv")[0], 401)
+
+    def test_scrub_thumbnails_are_not_the_video(self):
+        part = self.first_movie()["Media"][0]["Part"][0]["id"]
+        served = len(self.service.plays.served)
+        self.assertEqual(self.get("/library/parts/%s/indexes/sd" % part)[0], 404)
+        self.assertEqual(len(self.service.plays.served), served)   # no provider connection for it
+        self.assertEqual(self.call("GET", "/library/parts/%s/file.mkv" % part), 200)
+        self.assertTrue(self.service.plays.titles[-1].startswith(self.first_movie()["title"]))   # the play's name
+
+    def test_progress_saves_the_place_and_remove_from_continue_watching_forgets_it(self):
+        key = self.first_movie()["ratingKey"]
+        self.addCleanup(self.service.views.unscrobble, key)
+        self.assertEqual(self.call("PUT", "/:/progress?key=%s&identifier=com.plexapp.plugins.library&time=90000"
+                                          "&state=stopped" % key), 200)
+        self.assertEqual(self.service.views.get(key).get("viewOffset"), 90000)
+        self.assertEqual(self.call("PUT", "/actions/removeFromContinueWatching?ratingKey=%s" % key), 200)
+        self.assertNotIn("viewOffset", self.service.views.get(key))
+        self.service.views.timeline(key, "paused", 5000, 6000000)
+        self.call("PUT", "/:/progress?key=%s&time=0" % key)   # starting over
+        self.assertNotIn("viewOffset", self.service.views.get(key))
+
+    def test_a_play_queue_from_a_collection_or_a_library_starts_with_one_of_its_titles(self):
+        movies = self.sections()["Movies"]["key"]
+        titles = {m["ratingKey"] for m in self.get("/library/sections/%s/all" % movies)[1]["Metadata"]}
+        collections = self.get("/library/sections/%s/collections" % movies)[1]["Metadata"]
+        for uri in ("library://x/directory/%2Flibrary%2Fcollections%2F" + collections[0]["ratingKey"],
+                    "library://x/directory/%2Flibrary%2Fsections%2F" + str(movies) + "%2Fall"):
+            for shuffle in ("0", "1"):
+                status = self.call("POST", "/playQueues?type=video&shuffle=%s&uri=%s" % (shuffle, uri))
+                self.assertEqual(status, 200, uri)
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ctx, timeout=10)
+        conn.request("POST", "/playQueues?type=video&uri=library://x/directory/%2Flibrary%2Fsections%2F"
+                     + str(movies) + "%2Fall", headers={"X-Plex-Token": "good", "Accept": "application/json"})
+        box = json.loads(conn.getresponse().read())["MediaContainer"]
+        conn.close()
+        self.assertIn(box["Metadata"][0]["ratingKey"], titles)
 
     def sections(self, token="good"):
         return {d["title"]: d for d in self.get("/library/sections", token)[1]["Directory"]}

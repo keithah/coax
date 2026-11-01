@@ -348,6 +348,24 @@ class ViewState:
         with self._lock:
             self._data = fresh._data
 
+    def restore(self, blob):
+        """Take a backup's state: the file and what is in memory change together, so a progress report arriving
+        meanwhile cannot write the old state back over it."""
+        data = json.loads(blob or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("not a watch state")
+        with self._lock:
+            self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            self._save()
+
+    def forget_place(self, rating_key):
+        """Drop a title's resume point (Remove from Continue Watching, or an app starting over); watched stays."""
+        with self._lock:
+            entry = self._data.get(str(rating_key))
+            if entry and entry.pop("viewOffset", None) is not None:
+                entry["finished"] = False
+                self._save()
+
     def items(self):
         """Every title's state, {rating key: state}: Continue Watching and the watched counts of shows read it."""
         with self._lock:

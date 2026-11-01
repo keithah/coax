@@ -721,6 +721,29 @@ class LibraryTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
+    def test_titles_not_in_channels_dvr_are_named_from_the_catalog_without_waiting(self):
+        import json
+        saved = vodcat.catalog.DATA_DIR
+        vodcat.catalog.DATA_DIR = self.tmp
+        self.addCleanup(setattr, vodcat.catalog, "DATA_DIR", saved)
+        for path, data in ((vodcat.cache_path("p2"), self.vod),
+                           (vodcat.cache_path("p2", "-episodes"), {"s1": self.episodes["s1"] + [{"id": "e9", "season": "x"}]})):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as handle:
+                json.dump(data, handle)
+
+        class Store:
+            def get(self):
+                return {}
+        lib = vodlib.Library(Store(), self.tmp, imports_dir=self.imports, dvr_call=lambda *a: {})
+        self.assertIsNone(lib.title("movie", "3", "p2"))   # not read yet: a play never waits for the catalog
+        deadline = time.monotonic() + 10
+        while lib.title("movie", "3", "p2") is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(lib.title("movie", "3", "p2"), "Heat: Redux (1995)")
+        self.assertEqual(lib.title("episode", "e1", "p2"), "Breaking Bad (2008) S01E01")
+        self.assertEqual(lib.title("episode", "e9", "p2"), "Breaking Bad (2008) S00E00")   # a number that is not one
+
     def test_plan(self):
         pl = vodlib.plan(self.provider, self.vod, self.episodes, "http://coax:7780")
         self.assertEqual(pl.visible, set(pl.files))   # every title shows in the main listings (search)

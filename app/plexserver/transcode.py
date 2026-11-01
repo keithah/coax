@@ -117,8 +117,12 @@ def _video_stream(streams):
     return next((s for s in streams or [] if s.get("streamType") == 1), None)
 
 
-def _audio_stream(streams, wanted=None):
+def _audio_stream(streams, wanted=None, index=None):
     audio = [s for s in streams or [] if s.get("streamType") == 2]
+    if index is not None:   # the track's place in the file, which coax's ids for it map to
+        for stream in audio:
+            if str(stream.get("index")) == str(index):
+                return stream
     if wanted:
         for stream in audio:
             if str(stream.get("id")) == str(wanted):
@@ -132,7 +136,7 @@ def plan(facts, query, fields):
     facts = facts or {}
     streams = facts.get("streams") or []
     video = _video_stream(streams) or {}
-    audio = _audio_stream(streams, query.get("audioStreamID"))
+    audio = _audio_stream(streams, query.get("audioStreamID"), query.get("audioIndex"))
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())

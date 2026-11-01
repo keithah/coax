@@ -107,6 +107,9 @@ class FullBackupTests(unittest.TestCase):
         self.assertIn("plex-viewstate.json", r["files"])
         self.assertEqual(json.load(open(os.path.join(cache, "plex-viewstate.json"))), {"101": {"viewOffset": 60000}})
         self.assertEqual(open(os.path.join(cache, "plex-client-id")).read(), "coax-abc")
+        taken = []
+        snapshots.restore(self.store, b["name"], writers={"plex-viewstate.json": taken.append})
+        self.assertEqual(json.loads(taken[0]), {"101": {"viewOffset": 60000}})   # handed over, not written
         # what coax put into Channels DVR follows Channels DVR, never an older copy
         self.assertEqual(json.load(open(os.path.join(cache, "vod-state.json"))), {"now": 2})
 

@@ -1179,13 +1179,13 @@ class PlexLibrary:
         for n, t in enumerate(subs):
             index = _int(_get(t, "index"), len(video) + len(audio) + n)
             codec = _codec(_get(t, "codec") or "")
-            title = _get(t, "title") or _get(t, "language") or "Subtitle"
+            title = _get(t, "title") or _language_label(_get(t, "languageCode", "language")) or "Subtitle"
             s = {"id": stable_id(NS_SUB, pid, kind, item_id, index), "streamType": 3, "index": index,
                  "codec": "srt" if codec == "subrip" else codec,
                  # With an Audio language set, another language's subtitles are no default: a file that marks its
                  # German subtitles default would otherwise show them over the English audio.
                  "default": bool(_get(t, "default")) and (not spoken or
-                                                          str(_get(t, "language") or "").lower() in spoken),
+                                                          str(_get(t, "languageCode", "language") or "").lower() in spoken),
                  "forced": bool(_get(t, "forced")), "streamIdentifier": str(index + 1),
                  "displayTitle": title, "extendedDisplayTitle": title}
             _copy(s, t, (("language", "language"), ("languageCode", "language"), ("title", "title")))
@@ -2165,12 +2165,24 @@ def _video_title(v, codec):
     return "%dp (%s)" % (height, label) if height else label or "Video"
 
 
+def _language_label(code):
+    """A language code's name for a track label ("ger" -> "German"), the code itself if unknown, "" for none."""
+    code = str(code or "").strip().lower()
+    if not code or code == "und":
+        return ""
+    from app import config as configmod
+    for entry in configmod.languages()["languages"]:
+        if code == entry["code"] or code in entry.get("aliases", ()):
+            return entry["name"]
+    return code.upper()
+
+
 def _audio_title(a, codec):
     channels = _int(_get(a, "channels"))
     layout = {1: "Mono", 2: "Stereo", 6: "5.1", 8: "7.1"}.get(channels, "%d ch" % channels if channels else "")
     label = {"aac": "AAC", "ac3": "Dolby Digital", "eac3": "Dolby Digital+", "dca": "DTS", "mp3": "MP3",
              "truehd": "TrueHD", "flac": "FLAC", "opus": "Opus"}.get(codec, codec.upper())
-    language = _get(a, "title") or ""
+    language = _get(a, "title") or _language_label(_get(a, "languageCode", "language"))
     parts = " ".join(p for p in (label, layout) if p)
     return "%s (%s)" % (language, parts) if language and parts else (parts or language or "Audio")
 

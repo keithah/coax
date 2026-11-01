@@ -207,6 +207,8 @@ class Plays:
         out = []
         for p in plays:
             hold = p.hold
+            if p.name == "%s %s" % (p.item[0], p.item[1]):   # no name when it started: the names may be read now
+                p.name = self.title(p.item[0], p.item[1], p.provider_id) or p.name
             out.append({"provider_id": p.provider_id, "provider_name": getattr(hold, "provider_name", "") or "",
                         "line_id": getattr(hold, "line_id", None), "line_name": getattr(hold, "line_name", "") or "",
                         "client_ip": p.client_ip, "name": p.name, "item_id": p.item[1], "kind": "episode" if p.item[0] == "episode" else "movie",
@@ -285,7 +287,7 @@ class Plays:
             for play in idle:
                 play.stop()
 
-    def _play_for(self, client_ip, provider, item):
+    def _play_for(self, client_ip, provider, item, title=None):
         kind, item_id, _ext = item
         key = (client_ip, provider["id"], item)
         with self._lock:
@@ -295,7 +297,7 @@ class Plays:
             play = self._plays.get(key)
             if play is not None and not play.stopped:
                 return play
-        name = self.title(kind, item_id, provider["id"]) or ("%s %s" % (kind, item_id))
+        name = title or self.title(kind, item_id, provider["id"]) or ("%s %s" % (kind, item_id))
         play = Play(self, client_ip, provider["id"], item, name)
         hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop) if self.hub else None
         if hold is None:
@@ -439,7 +441,7 @@ class Plays:
             _hard_close(resp)
 
     # -- one request ------------------------------------------------------------------------------------------------
-    def serve(self, handler, provider_id, kind, item_id, ext):
+    def serve(self, handler, provider_id, kind, item_id, ext, title=None):
         cfg = self.get_config() or {}
         provider = next((p for p in cfg.get("providers") or [] if p.get("id") == provider_id), None)
         if provider is None:
@@ -450,7 +452,7 @@ class Plays:
         viewer = viewer_of(handler)
         if self._was_stopped(viewer, provider_id, item):
             return handler.send_error(410, "stopped from coax's Status page")
-        play = self._play_for(viewer, provider, item)
+        play = self._play_for(viewer, provider, item, title)
         if play is None:
             return handler.send_error(503, "no free provider line")
         if viewer != handler.client_address[0]:

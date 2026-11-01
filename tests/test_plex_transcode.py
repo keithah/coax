@@ -62,6 +62,16 @@ def h264_facts():
     return playback.facts_from_probe(data, {"provider_id": "p1", "kind": "e", "item_id": "77", "ext": "mkv"})
 
 
+class AudioTrackPlanTest(unittest.TestCase):
+    def test_the_track_is_found_by_its_place_in_the_file(self):
+        facts = {"streams": [{"streamType": 1, "index": 0, "codec": "h264", "height": 1080},
+                             {"streamType": 2, "index": 1, "id": 11, "codec": "eac3", "channels": 6},
+                             {"streamType": 2, "index": 2, "id": 12, "codec": "eac3", "channels": 6}]}
+        plan = transcode.plan(facts, {"audioIndex": 2}, {})
+        self.assertEqual(plan["audio_index"], 2)
+        self.assertEqual(transcode.plan(facts, {}, {})["audio_index"], 1)
+
+
 class BrowserTest(unittest.TestCase):
     MKV = {"container": "mkv", "videoCodec": "h264", "audioCodec": "flac"}
 

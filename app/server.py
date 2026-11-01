@@ -2747,7 +2747,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_backup_restore(self, name):
         try:
-            result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health)
+            plex = getattr(self.app, "plex", None)
+            views = getattr(plex, "views", None) if plex is not None else None
+            writers = {"plex-viewstate.json": views.restore} if hasattr(views, "restore") else None
+            result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
+                                                    writers=writers)
             self.app.forget_suggestions()
             return result
         except FileNotFoundError:
@@ -2765,9 +2769,6 @@ class Handler(BaseHTTPRequestHandler):
                                                          "Cache-Control": "no-store"})
 
     def _reload_health(self):
-        plex = getattr(self.app, "plex", None)
-        if plex is not None and hasattr(getattr(plex, "views", None), "reload"):
-            plex.views.reload()   # restored resume points and watched marks
         if self.app.health is not None:
             fresh = type(self.app.health)(self.app.store, self.app.store.data_dir)
             with self.app.health.lock:
