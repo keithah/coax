@@ -342,6 +342,12 @@ class ViewState:
             entry = self._data.get(str(rating_key)) or {}
             return {k: entry[k] for k in ("viewOffset", "viewCount", "lastViewedAt") if entry.get(k)}
 
+    def reload(self):
+        """Read the file again (a backup was restored into it)."""
+        fresh = ViewState(self.path, self.clock)
+        with self._lock:
+            self._data = fresh._data
+
     def items(self):
         """Every title's state, {rating key: state}: Continue Watching and the watched counts of shows read it."""
         with self._lock:

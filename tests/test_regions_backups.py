@@ -93,6 +93,23 @@ class FullBackupTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.dir, "cache", "history", "5.jsonl")))
         self.assertEqual(called, [1])
 
+    def test_plex_watch_state_is_backed_up_and_restored(self):
+        cache = os.path.join(self.dir, "cache")
+        os.makedirs(cache)
+        open(os.path.join(cache, "plex-viewstate.json"), "w").write('{"101": {"viewOffset": 60000}}')
+        open(os.path.join(cache, "plex-client-id"), "w").write("coax-abc")
+        open(os.path.join(cache, "vod-state.json"), "w").write('{"now": 1}')
+        b = snapshots.create(self.store, "manual")
+        open(os.path.join(cache, "plex-viewstate.json"), "w").write("{}")
+        os.remove(os.path.join(cache, "plex-client-id"))
+        open(os.path.join(cache, "vod-state.json"), "w").write('{"now": 2}')
+        r = snapshots.restore(self.store, b["name"])
+        self.assertIn("plex-viewstate.json", r["files"])
+        self.assertEqual(json.load(open(os.path.join(cache, "plex-viewstate.json"))), {"101": {"viewOffset": 60000}})
+        self.assertEqual(open(os.path.join(cache, "plex-client-id")).read(), "coax-abc")
+        # what coax put into Channels DVR follows Channels DVR, never an older copy
+        self.assertEqual(json.load(open(os.path.join(cache, "vod-state.json"))), {"now": 2})
+
     def test_old_json_backup_still_restores(self):
         self.store.update(lambda c: c["server"].update(base_url="http://old:7780"))
         os.makedirs(snapshots.folder(self.store), exist_ok=True)

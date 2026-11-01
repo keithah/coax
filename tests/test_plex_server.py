@@ -364,6 +364,11 @@ class ViewStateTest(unittest.TestCase):
         views.unscrobble("101")
         self.assertEqual(playback.ViewState(path).get("101"), {})
         views.timeline("202", "paused", 30000, 100000)
+        with open(path, "w") as handle:
+            handle.write('{"303": {"viewOffset": 5000}}')
+        views.reload()   # a restored backup
+        self.assertEqual(views.items(), {"303": {"viewOffset": 5000}})
+        views.timeline("202", "paused", 30000, 100000)
         self.assertEqual(playback.ViewState(path).items()["202"]["viewOffset"], 30000)   # Continue Watching lists it
 
 

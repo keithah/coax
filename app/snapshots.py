@@ -5,7 +5,11 @@ A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords
   feedhealth.json        Smart Standby history and blocks (cache/feedhealth.json)
   notifications.json     the bell
   history/*.jsonl        each channel's 10-minute stream history (cache/history)
-Caches coax rebuilds on its own (catalogs, guides, Gracenote index) are left out.
+  plex-viewstate.json    Plex resume points and watched marks (cache/plex-viewstate.json)
+  plex-client-id         the id plex.tv knows coax by (cache/plex-client-id)
+Caches coax rebuilds on its own (catalogs, guides, Gracenote index, Plex details and pictures) are left out, and so
+is what coax keeps about the titles it put into Channels DVR, Jellyfin and Emby: that follows what those servers
+hold now, and an older copy would make coax add titles again that are already there.
 
 Restoring first saves the current state as a "pre-restore" backup, so a restore can always be undone.
 Older backups that are a plain config.json are still listed and restore the config only.
@@ -25,6 +29,7 @@ from app import config as configmod
 log = logging.getLogger("coax.backups")
 NAME = re.compile(r"^config-\d{8}-\d{6}(?:-\d+)?-(auto|manual|pre-restore)\.(json|tar\.gz)$")
 _lock = threading.Lock()
+CACHE_FILES = ("plex-viewstate.json", "plex-client-id")   # kept as they are in data/cache
 
 
 def folder(store):
@@ -42,6 +47,7 @@ def _extras(store):
     d = store.data_dir
     out = [("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
            ("notifications.json", os.path.join(d, "notifications.json"))]
+    out += [(name, os.path.join(d, "cache", name)) for name in CACHE_FILES]
     hist = os.path.join(d, "cache", "history")
     try:
         for n in sorted(os.listdir(hist)):
@@ -156,7 +162,8 @@ def restore(store, name, on_data_restored=None):
                 arc = m.name
                 if not m.isfile():
                     continue
-                if arc in ("feedhealth.json", "notifications.json") or re.match(r"^history/[0-9A-Za-z_-]+\.jsonl$", arc):
+                if arc in ("feedhealth.json", "notifications.json") + CACHE_FILES or \
+                        re.match(r"^history/[0-9A-Za-z_-]+\.jsonl$", arc):
                     extras[arc] = tar.extractfile(m).read()
     safety = create(store, "pre-restore")
     store.replace(data)

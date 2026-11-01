@@ -2765,6 +2765,9 @@ class Handler(BaseHTTPRequestHandler):
                                                          "Cache-Control": "no-store"})
 
     def _reload_health(self):
+        plex = getattr(self.app, "plex", None)
+        if plex is not None and hasattr(getattr(plex, "views", None), "reload"):
+            plex.views.reload()   # restored resume points and watched marks
         if self.app.health is not None:
             fresh = type(self.app.health)(self.app.store, self.app.store.data_dir)
             with self.app.health.lock:
