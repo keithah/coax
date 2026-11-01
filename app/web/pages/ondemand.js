@@ -468,31 +468,26 @@ async function toggleAddAll(input) {
   if (sw()) sw().checked = on;
   let changed = false;
   try {
-    let diff;
-    try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on, dest } }); }
-    catch (e) { if (S === st) toastError("Could not count the titles", e); return; }
-    if (S !== st) return;
-    let ok;
+    // Only Channels DVR asks before Add all: it imports every title and slows down with big libraries. Plex and
+    // Jellyfin take any number of titles, so turning them on is instant. Turning Jellyfin off deletes its library
+    // (and Jellyfin's watch history for it), so that one still asks; Plex's watch history stays in coax.
+    const asks = dest === "channels" || (!on && dest !== "plex");
+    let diff = null;
+    if (asks) {
+      try { diff = await api.ondemandPreview({ provider, add_all: { kind, group: name, on, dest } }); }
+      catch (e) { if (S === st) toastError("Could not count the titles", e); return; }
+      if (S !== st) return;
+    }
+    let ok = true;
     const picked = Number(input.dataset.picked) || 0;
-    if (dest === "plex") {
-      // Nothing is imported into Plex: coax's Plex server lists the titles as soon as the switch is on.
-      const moving = on ? diff.joining : diff.leaving;
+    if (!asks) {
+      // no question
+    } else if (dest !== "channels") {
+      const moving = diff.leaving, n = DEST_NAME[dest];
       ok = await confirmDialog({
-        title: on ? `Add all of ${where} to Plex?` : `Turn off Add all to Plex for ${where}?`,
-        message: on
-          ? `${sizeText(moving)} show in coax's Plex server, in a library of their own named for the group, and so does everything the provider adds to this group later. Nothing is imported: they are there as soon as Plex refreshes. ${picked ? `The ${fmtInt(picked)} title${picked === 1 ? "" : "s"} hand-picked for Plex in it ${picked === 1 ? "becomes" : "become"} part of the group. ` : ""}Unsaved Plex changes in this group are dropped. The other destinations are not affected.`
-          : `${moving.titles ? `${sizeText(moving)} leave coax's Plex server, including any you picked by hand for Plex before Add all was on.` : "Nothing leaves Plex: another group with Add all to Plex carries these titles."} Unsaved Plex changes in this group are dropped. The other destinations are not affected.`,
-        confirm: on ? "Add all to Plex" : "Turn off", danger: !on && moving.titles > 0,
-      });
-    } else if (dest === "jellyfin") {
-      // coax writes a .strm file per title into the group's own Jellyfin library; Jellyfin reads them at its scan.
-      const moving = on ? diff.joining : diff.leaving;
-      ok = await confirmDialog({
-        title: on ? `Add all of ${where} to Jellyfin?` : `Turn off Add all to Jellyfin for ${where}?`,
-        message: on
-          ? `${sizeText(moving)} go to Jellyfin, in a library of their own named for the group, and so does everything the provider adds to this group later. coax writes a small .strm file for each title; Jellyfin shows them after its library scan. ${picked ? `The ${fmtInt(picked)} title${picked === 1 ? "" : "s"} hand-picked for Jellyfin in it ${picked === 1 ? "becomes" : "become"} part of the group. ` : ""}Unsaved Jellyfin changes in this group are dropped. The other destinations are not affected.`
-          : `${moving.titles ? `${sizeText(moving)} leave Jellyfin, including any you picked by hand for Jellyfin before Add all was on.` : "Nothing leaves Jellyfin: another group with Add all to Jellyfin carries these titles."} Unsaved Jellyfin changes in this group are dropped. The other destinations are not affected.`,
-        confirm: on ? "Add all to Jellyfin" : "Turn off", danger: !on && moving.titles > 0,
+        title: `Turn off Add all to ${n} for ${where}?`,
+        message: `${moving.titles ? `${sizeText(moving)} leave ${n}, including any you picked by hand for ${n} before Add all was on, with ${n}'s watch history for them.` : `Nothing leaves ${n}: another group with Add all to ${n} carries these titles.`} Unsaved ${n} changes in this group are dropped. The other destinations are not affected.`,
+        confirm: "Turn off", danger: moving.titles > 0,
       });
     } else if (on) {
       const j = diff.joining, l = diff.leaving;
