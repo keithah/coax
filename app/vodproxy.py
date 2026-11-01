@@ -10,8 +10,14 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
 
 - the play holds one line slot in the hub (Hub.vod_hold), like a tune, for as long as it lasts and a few seconds
   after its last request, so a seek never loses the line to someone else between two requests;
-- one provider connection at a time: a request that needs the provider closes the older connection first and
-  waits until it is closed; the player has already given up on it;
+- one provider connection at a time, read in order by one reader: a request for bytes the reader holds or will
+  reach soon (from where it holds bytes to JOIN past its read position) is served from it, so a player that reads
+  one title over several connections at once (Native Player reads two neighboring 13 MB pieces side by side)
+  shares that connection instead of each request cutting off the one before it;
+- a request outside that reach is a seek: it closes the reader (the player has given up on what it was reading)
+  and waits until its connection is closed before opening its own;
+- the reader stays at most AHEAD past the furthest open request and keeps BEHIND before the earliest, so memory
+  stays bounded (and never above KEEP), and the beginning of the file (HEAD) is kept like its end;
 - a burst of seeks (requests less than a second apart) waits a moment and only the newest one connects;
 - the end of the file is read once, at the player's first index read, and kept in memory: its later index
   reads (one per seek) are answered by coax without touching the provider;
@@ -44,6 +50,11 @@ from app import USER_AGENT
 log = logging.getLogger("coax.vod")
 
 TAIL = 4 * 1024 * 1024       # end of the file kept in memory (the player's index reads)
+HEAD = 8 * 1024 * 1024       # beginning of the file kept in memory (headers read again while playing on)
+AHEAD = 32 * 1024 * 1024     # the reader reads this far past the furthest open request, then waits
+JOIN = 24 * 1024 * 1024      # a request starting up to this far past the reader's position waits for it
+BEHIND = 4 * 1024 * 1024     # bytes kept before the earliest open request
+KEEP = 128 * 1024 * 1024     # most bytes a reader keeps; a request left behind that ends
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
 LINGER = 8.0                 # a play keeps its line this long after its last request ends
 BURST = 1.0                  # requests closer together than this are a burst of seeks...
@@ -56,6 +67,7 @@ OWN_READS = "127.0.0.1"   # coax's own reads of a title (the Plex server probes 
 VIEWER_HEADER = "X-Coax-Viewer"   # coax's own converter names the Plex app it reads for (from OWN_READS only)
 STOP_WAIT = 2.5              # a tune taking the line waits at most this long for the movie's connection to go
 CLOSE_WAIT = 20.0            # longest wait for an older connection of the play to open or close (slow panels: 5 s)
+RESUME = 300.0               # a viewer back on a title this soon after its play ended carries on its time and bytes
 TIMEOUT = (5, 30)
 CHUNK = 256 * 1024
 BUSY = {429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524}
@@ -127,6 +139,45 @@ def _hard_close(resp):
         pass
 
 
+class Reader:
+    """The one provider connection of a play, read in order into a window of bytes that every request of the play
+    within reach reads from. Guarded by its play's `cond`."""
+
+    def __init__(self, base):
+        self.base = base               # file offset of buf[0]
+        self.buf = bytearray()
+        self.cursors = {}              # open request -> the next byte it sends
+        self.hi = base                 # furthest a request has asked for
+        self.ready = False             # the provider answered
+        self.eof = False
+        self.failed = None             # an UpstreamError status, or 502 for a broken read
+        self.dead = False              # replaced by a seek, or the play stopped
+        self.users = set()             # requests for a piece with an end that this reader serves or will
+        self.asked = False             # its provider request is out: where it starts is fixed
+
+    @property
+    def pos(self):
+        return self.base + len(self.buf)
+
+    def joinable(self, start):
+        if self.dead or self.failed is not None:
+            return False
+        if self.eof:
+            return self.base <= start < self.pos
+        return self.base <= start <= self.pos + JOIN
+
+    def front(self):
+        return max(self.cursors.values(), default=self.hi)
+
+    def trim(self):
+        low = min(self.cursors.values(), default=self.hi) - BEHIND
+        low = max(low, self.pos - KEEP)
+        low = min(low, self.pos)
+        if low > self.base:
+            del self.buf[:low - self.base]
+            self.base = low
+
+
 class Play:
     """One viewer playing one title from one provider. The title never changes: its size and kept end of file
     belong to it."""
@@ -149,10 +200,14 @@ class Play:
         self.last_end = time.monotonic()
         self.size = None
         self.tail = None               # (offset, bytes) of the end of the file
+        self.head = bytearray()        # the first HEAD bytes, as the reader passes them
+        self.reader = None             # the Reader holding the provider connection
+        self.serial = 0                # bumped by every request the reader serves; an open-ended one older ends
         self.content_type = None
         self.source = None             # an M3U title's provider address
         self.converting = False        # coax's Plex server converts it for the viewer (read with VIEWER_HEADER)
         self.sent = 0
+        self.earlier = 0               # bytes sent by this viewer's earlier plays of the title (see RESUME)
         self.started = time.time()
 
     def give_back(self):
@@ -172,6 +227,9 @@ class Play:
                 return
             self.stopped = True
             self.gen += 1
+            if self.reader is not None:
+                self.reader.dead = True
+            self.cond.notify_all()
             if self.upstream is not None:
                 _hard_close(self.upstream)
                 self.upstream = None   # closed here; the thread serving it may sit in a write to a stalled player
@@ -181,6 +239,7 @@ class Play:
                 self.cond.wait(0.1)
             hold = self.give_back()
         self.plays.forget(self)
+        self.plays.remember(self)
         if hold is not None:
             self.plays.hub.vod_release(hold)
         # coax's own format check of a title (OWN_READS) is reported by the Plex server, not as a play
@@ -197,6 +256,7 @@ class Plays:
         self._lock = threading.Lock()
         self._plays = {}               # (client ip, provider id, item) -> Play
         self._refused = {}             # (client ip, provider id, kind, item id) -> until (monotonic): stopped by hand
+        self._ended = {}               # (client ip, provider id, item) -> (started, bytes, ended (monotonic))
         self._janitor = None
 
     # -- bookkeeping ------------------------------------------------------------------------------------------------
@@ -212,7 +272,7 @@ class Plays:
             out.append({"provider_id": p.provider_id, "provider_name": getattr(hold, "provider_name", "") or "",
                         "line_id": getattr(hold, "line_id", None), "line_name": getattr(hold, "line_name", "") or "",
                         "client_ip": p.client_ip, "name": p.name, "item_id": p.item[1], "kind": "episode" if p.item[0] == "episode" else "movie",
-                        "started": p.started, "sent": p.sent, "streaming": p.active > 0,
+                        "started": p.started, "sent": p.earlier + p.sent, "streaming": p.active > 0,
                         "converting": p.converting})
         out.sort(key=lambda x: x["started"])
         return out
@@ -272,6 +332,17 @@ class Plays:
                 until = None
         return until is not None
 
+    def remember(self, play):
+        """A play that ended: a player that reads ahead in bursts (Native Player) lets its play end between them, so
+        the next play of the title by the same viewer soon after carries on its start time and bytes on the Status
+        page instead of starting from nothing."""
+        key = (play.client_ip, play.provider_id, play.item)
+        now = time.monotonic()
+        with self._lock:
+            for old in [k for k, v in self._ended.items() if now - v[2] > RESUME]:
+                del self._ended[old]
+            self._ended[key] = (play.started, play.earlier + play.sent, now)
+
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
         with self._lock:
@@ -299,6 +370,10 @@ class Plays:
                 return play
         name = title or self.title(kind, item_id, provider["id"]) or ("%s %s" % (kind, item_id))
         play = Play(self, client_ip, provider["id"], item, name)
+        with self._lock:
+            ended = self._ended.get(key)
+        if ended is not None and time.monotonic() - ended[2] <= RESUME:
+            play.started, play.earlier = ended[0], ended[1]
         hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop) if self.hub else None
         if hold is None:
             # No free line: this viewer's own play of another title gives its line up once it is idle (nothing
@@ -465,6 +540,7 @@ class Plays:
             self._serve(handler, provider, play, item, head, wanted)
         finally:
             with play.cond:
+                self._attach(handler, None)
                 play.active -= 1
                 play.last_end = time.monotonic()
                 play.cond.notify_all()
@@ -479,6 +555,16 @@ class Plays:
         end = play.size - 1 if end is None else min(end, play.size - 1)
         if play.tail[0] <= start <= end:
             return start, end
+        return None
+
+    def _from_head(self, play, wanted):
+        """(start, end) of a closed range wholly within the kept beginning of the file, or None."""
+        if play.size is None or wanted is None or wanted[0] is None or wanted[1] is None:
+            return None
+        start, end = wanted[0], min(wanted[1], play.size - 1)
+        with play.cond:
+            if start <= end < len(play.head):
+                return start, end
         return None
 
     def _send_head(self, handler, status, play, length, content_range=None):
@@ -502,29 +588,89 @@ class Plays:
                 offset = play.tail[0]
                 handler.wfile.write(play.tail[1][start - offset:end - offset + 1])
             return
+        span = self._from_head(play, wanted)
+        if span is not None:   # the beginning read again: from memory too
+            start, end = span
+            self._send_head(handler, 206, play, end - start + 1, "bytes %d-%d/%d" % (start, end, play.size))
+            if not head:
+                with play.cond:
+                    body = bytes(play.head[start:end + 1])
+                handler.wfile.write(body)
+            return
         if head and play.size is not None:
             return self._send_head(handler, 200, play, play.size)
 
+        start = 0 if wanted is None else wanted[0]
+        closed = not head and wanted is not None and wanted[0] is not None and wanted[1] is not None
+        joined = None
+        wait_until = time.monotonic() + CLOSE_WAIT
         with play.cond:
-            play.gen += 1
-            my = play.gen
-            now = time.monotonic()
-            burst = now - play.last_start < BURST
-            play.last_start = now
-            if play.upstream is not None:
-                # The player has moved on from it. Once its socket is shut the panel has no connection of it, so the
-                # new request may open its own at once: the old request's thread can stay blocked writing to a
-                # player that is not reading (Infuse reads the end of the file while its first read is still open),
-                # and waiting for that thread meant a 503 and a retry loop.
-                _hard_close(play.upstream)
-                play.upstream = None
-                play.cond.notify_all()
-        if burst:
+            # Joining and seeking are decided under one lock, so two pieces asked for at once never both seek.
+            while True:
+                current = play.reader
+                # An index read near the end goes to the kept end of the file (read once), never to the reader.
+                index_read = start is not None and play.size is not None and start >= play.size - TAIL
+                if not head and start is not None and not index_read and current is not None \
+                        and current.joinable(start):
+                    joined = current   # bytes the reader holds or reaches soon: no new provider connection
+                    break
+                if not head and start is not None and not index_read and current is not None \
+                        and not current.asked and not current.dead and start < current.base <= start + JOIN:
+                    current.base = current.hi = start   # pieces asked for out of order: start the reader earlier
+                    joined = current
+                    break
+                # A piece with an end waits its turn while the reader serves other such pieces: Native Player asks
+                # for several far-apart pieces at once, and each read in turn beats each seek cutting the others.
+                busy = play.opening or (current is not None and current.users and not current.dead
+                                        and current.failed is None)
+                if closed and busy and not play.stopped and time.monotonic() < wait_until:
+                    play.cond.wait(0.2)
+                    continue
+                break
+            if joined is not None:
+                if closed:
+                    self._attach(handler, joined)
+            else:
+                play.gen += 1
+                my = play.gen
+                now = time.monotonic()
+                burst = now - play.last_start < BURST
+                play.last_start = now
+                if play.reader is not None:   # a seek: the reader's requests end, the player has moved on
+                    play.reader.dead = True
+                    play.reader = None
+                begin = None                   # where this request's reader starts reading
+                if not head:
+                    if wanted is None:
+                        begin = 0
+                    elif wanted[0] is not None:
+                        begin = wanted[0]
+                    elif play.size is not None:
+                        begin = max(play.size - wanted[1], 0)
+                index = begin is not None and wanted is not None and play.size is not None and play.tail is None \
+                    and begin >= play.size - TAIL
+                # The reader exists from now on, so the player's next piece joins it instead of seeking over this one
+                # while this one still waits out a burst or the old connection's close.
+                reader = Reader(begin) if begin is not None and not index else None
+                play.reader = reader
+                if closed and reader is not None:
+                    self._attach(handler, reader)
+                if play.upstream is not None:
+                    # The player has moved on from it. Once its socket is shut the panel has no connection of it, so the
+                    # new request may open its own at once: the old request's thread can stay blocked writing to a
+                    # player that is not reading (Infuse reads the end of the file while its first read is still open),
+                    # and waiting for that thread meant a 503 and a retry loop.
+                    _hard_close(play.upstream)
+                    play.upstream = None
+                    play.cond.notify_all()
+        if joined is not None:
+            return self._send_from(handler, play, joined, wanted)
+        if burst and not closed:   # a burst of seeks: only the newest connects (pieces with an end take turns)
             time.sleep(DEBOUNCE)
             if play.stopped:
                 return handler.send_error(503, "play stopped")
-            if play.gen != my:
-                return   # a newer seek came in; this one is already abandoned
+            if play.gen != my:   # a newer request opened its own reader: carry on with it if it reaches this one
+                return self._superseded(handler, provider, play, item, head, wanted, start)
         with play.cond:
             deadline = time.monotonic() + CLOSE_WAIT
             while (play.upstream is not None or play.opening) and play.gen == my and time.monotonic() < deadline:
@@ -532,10 +678,18 @@ class Plays:
             if play.stopped:
                 return handler.send_error(503, "play stopped")
             if play.gen != my:
-                return
-            if play.upstream is not None or play.opening:
+                rejoin = True
+            elif play.upstream is not None or play.opening:
+                if reader is not None and play.reader is reader:
+                    reader.dead = True
+                    play.reader = None
+                    play.cond.notify_all()
                 return handler.send_error(503, "provider connection still closing")
-            play.opening = True
+            else:
+                rejoin = False
+                play.opening = True
+        if rejoin:
+            return self._superseded(handler, provider, play, item, head, wanted, start)
         resp = span = None
         try:
             url = self._url(provider, play)
@@ -548,26 +702,52 @@ class Plays:
                 self._fetch_tail(play, my, url)
                 span = self._from_tail(play, wanted)
             if not head and span is None and play.gen == my and not play.stopped:
-                rng = handler.headers.get("Range")
-                if wanted is not None and wanted[0] is None and play.size is not None:
-                    rng = "bytes=%d-%d" % (max(play.size - wanted[1], 0), play.size - 1)
-                resp = self._open(play, my, url, rng)
+                if begin is None and wanted is not None and wanted[0] is None and play.size is not None:
+                    begin = max(play.size - wanted[1], 0)   # the size was learned just now
+                if begin is None:   # last bytes of a file of unknown size: ask as the player did
+                    resp = self._open(play, my, url, handler.headers.get("Range"))
+                else:
+                    if reader is None:   # an index read the kept end could not answer: read it in order
+                        reader = Reader(begin)
+                        with play.cond:
+                            if play.gen == my:
+                                play.reader = reader
+                    with play.cond:
+                        reader.asked = True
+                        begin = reader.base   # an earlier piece may have moved it back
+                    resp = self._open(play, my, url, "bytes=%d-" % begin)
         except UpstreamError as exc:
             log.warning("VOD: %s: %s", play.name, exc)
+            if reader is not None:
+                with play.cond:
+                    reader.failed = exc.status
+                    play.cond.notify_all()
             return handler.send_error(exc.status if exc.status < 500 else 502, "provider error")
         finally:
+            pump = False
             with play.cond:
                 if play.opening:
                     play.opening = False
-                    if resp is not None and play.gen == my and not play.stopped:
+                    if resp is not None and play.gen == my and not play.stopped \
+                            and (reader is None or play.reader is reader):
                         play.upstream = resp
+                        pump = reader is not None
                     elif resp is not None:
                         _hard_close(resp)
                         resp = None
+                if reader is not None and not pump:
+                    reader.dead = True
                 hold = play.give_back()
                 play.cond.notify_all()
             if hold is not None:
                 self.hub.vod_release(hold)
+        if pump:
+            self._note(play, resp)
+            with play.cond:
+                reader.ready = True
+                play.cond.notify_all()
+            threading.Thread(target=self._pump, args=(play, reader, resp), name="vod-reader", daemon=True).start()
+            return self._send_from(handler, play, reader, wanted)
         if head and resp is None:
             return self._send_head(handler, 200, play, play.size)   # without a length when the provider gave none
         if span is not None:
@@ -575,7 +755,7 @@ class Plays:
         if resp is None:
             if play.stopped:
                 return handler.send_error(503, "play stopped")
-            return
+            return self._superseded(handler, provider, play, item, head, wanted, start)
         try:
             match = self._note(play, resp)
             status, headers, window = resp.status_code, requests.structures.CaseInsensitiveDict(resp.headers), None
@@ -623,3 +803,202 @@ class Plays:
                 play.cond.notify_all()
             if hold is not None:
                 self.hub.vod_release(hold)
+
+    # -- the shared reader ------------------------------------------------------------------------------------------
+    def _pump(self, play, reader, resp):
+        """Read the provider connection in order into the reader, staying at most AHEAD past the furthest request."""
+        match = _CONTENT_RANGE.search(resp.headers.get("Content-Range") or "")
+        offset = int(match.group(1)) if match else 0   # a provider that ignores ranges sends from byte 0
+        try:
+            for chunk in resp.iter_content(CHUNK):
+                if not chunk:
+                    continue
+                with play.cond:
+                    if reader.dead:
+                        break
+                    at = reader.pos
+                    if offset + len(chunk) <= at:   # before what was asked for (a provider ignoring ranges)
+                        offset += len(chunk)
+                        continue
+                    if offset > at:   # the provider started past what was asked for: never send wrong bytes
+                        reader.failed = 502
+                        break
+                    piece = chunk[at - offset:] if offset < at else chunk
+                    offset += len(chunk)
+                    have = len(play.head)
+                    if have < HEAD and at <= have < at + len(piece):
+                        play.head += piece[have - at:HEAD - at]
+                    reader.buf += piece
+                    reader.trim()
+                    play.cond.notify_all()
+                    while not reader.dead and reader.pos - reader.front() >= AHEAD:
+                        play.cond.wait(1.0)
+                    if reader.dead:
+                        break
+            else:
+                with play.cond:
+                    reader.eof = True
+        except Exception:  # noqa: BLE001 - closed for a seek or a stop, or the provider dropped it
+            with play.cond:
+                if not reader.dead:
+                    reader.failed = 502
+        finally:
+            _hard_close(resp)
+            with play.cond:
+                if play.upstream is resp:
+                    play.upstream = None
+                if reader.failed is not None and play.reader is reader:
+                    play.reader = None
+                hold = play.give_back()
+                play.cond.notify_all()
+            if hold is not None:
+                self.hub.vod_release(hold)
+
+    @staticmethod
+    def _attach(handler, reader):
+        """Under the play's `cond`: count `handler` among the users of `reader` (None: of no reader)."""
+        old = getattr(handler, "_coax_reader", None)
+        if old is not None and old is not reader:
+            old.users.discard(id(handler))
+        if reader is not None:
+            reader.users.add(id(handler))
+        try:
+            handler._coax_reader = reader
+        except AttributeError:
+            pass
+
+    def _superseded(self, handler, provider, play, item, head, wanted, start):
+        """A request whose reader a newer request replaced. A piece with an end is still wanted (the player asked
+        for several at once): it asks again, a few times at most. Anything else carries on with the newer reader if
+        that reaches it, or ends as an abandoned seek."""
+        if not head and wanted is not None and wanted[0] is not None and wanted[1] is not None and not play.stopped:
+            tries = getattr(handler, "_coax_tries", 0)
+            if tries < 8:
+                try:
+                    handler._coax_tries = tries + 1
+                except AttributeError:
+                    pass
+                return self._serve(handler, provider, play, item, head, wanted)
+        return self._rejoin(handler, play, None if head else start, wanted)
+
+    def _rejoin(self, handler, play, start, wanted):
+        """A request whose own reader was replaced by a newer request's: served by the play's reader when that one
+        reaches it (pieces asked for out of order), else dropped as an abandoned seek."""
+        with play.cond:
+            reader = play.reader
+            ok = start is not None and reader is not None and reader.joinable(start)
+        if ok:
+            return self._send_from(handler, play, reader, wanted)
+        return None
+
+    @staticmethod
+    def _successor(play, reader, offset):
+        """Under `cond`: the play's newer reader when `reader` was replaced and the newer one reaches `offset`."""
+        newer = play.reader
+        if newer is not None and newer is not reader and newer.joinable(offset):
+            return newer
+        return None
+
+    def _send_from(self, handler, play, reader, wanted):
+        """Answer one request from the play's reader: the bytes it asked for as the reader brings them in. A reader
+        replaced while the request runs hands the request to its successor when that one reaches it."""
+        if wanted is None:
+            start, last = 0, None
+        elif wanted[0] is None:
+            start, last = (max(play.size - wanted[1], 0) if play.size is not None else None), None
+        else:
+            start, last = wanted
+        closed = last is not None
+        deadline = time.monotonic() + RETRY_FOR + CLOSE_WAIT
+        with play.cond:
+            if closed:
+                self._attach(handler, reader)
+            while not play.stopped and time.monotonic() < deadline:
+                if reader.dead or reader.failed is not None:
+                    newer = self._successor(play, reader, start) if start is not None else None
+                    if newer is None:
+                        break
+                    reader = newer
+                    if closed:
+                        self._attach(handler, reader)
+                    continue
+                if reader.ready:
+                    break
+                play.cond.wait(0.2)
+            ready = reader.ready and not reader.dead and reader.failed is None and not play.stopped
+            failed = reader.failed
+        if not ready:
+            if play.stopped:
+                return handler.send_error(503, "play stopped")
+            if failed is not None:
+                return handler.send_error(failed if failed < 500 else 502, "provider error")
+            return handler.send_error(503, "provider connection replaced")
+        # A read to the end of the file (bytes=N-, as Infuse and Plex ask) is given up by its player when the next
+        # one comes: it ends then, as it did when each request had its own connection. Pieces with an end (Native
+        # Player) run side by side.
+        open_ended = last is None
+        size = play.size
+        if start is None:
+            start = max(size - wanted[1], 0)
+        if size is not None:
+            if start >= size:
+                handler.send_response(416)
+                handler.send_header("Content-Range", "bytes */%d" % size)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+            last = size - 1 if last is None else min(last, size - 1)
+            if wanted is None:
+                self._send_head(handler, 200, play, size)
+            else:
+                self._send_head(handler, 206, play, last - start + 1, "bytes %d-%d/%d" % (start, last, size))
+        else:
+            self._send_head(handler, 206 if wanted is not None else 200, play, None)
+        token = object()
+        cur = start
+        with play.cond:
+            reader.cursors[token] = cur
+            reader.hi = max(reader.hi, cur)
+            play.serial += 1
+            mine = play.serial
+            play.cond.notify_all()
+        try:
+            while last is None or cur <= last:
+                with play.cond:
+                    data = None
+                    while not play.stopped and not (open_ended and play.serial != mine):
+                        if reader.dead or cur < reader.base:
+                            newer = self._successor(play, reader, cur)
+                            if newer is None:
+                                break
+                            reader.cursors.pop(token, None)
+                            reader = newer
+                            if not open_ended:
+                                self._attach(handler, reader)
+                            reader.cursors[token] = cur
+                            reader.hi = max(reader.hi, cur)
+                            play.cond.notify_all()
+                            continue
+                        if reader.pos > cur:
+                            stop = reader.pos if last is None else min(reader.pos, last + 1)
+                            stop = min(stop, cur + CHUNK)
+                            data = bytes(reader.buf[cur - reader.base:stop - reader.base])
+                            break
+                        if reader.eof or reader.failed is not None:
+                            break
+                        play.cond.wait(1.0)
+                if not data:
+                    break
+                handler.wfile.write(data)
+                play.sent += len(data)
+                cur += len(data)
+                with play.cond:
+                    reader.cursors[token] = cur
+                    reader.hi = max(reader.hi, cur)
+                    play.cond.notify_all()
+        except Exception:  # noqa: BLE001 - the player went away
+            pass
+        finally:
+            with play.cond:
+                reader.cursors.pop(token, None)
+                play.cond.notify_all()

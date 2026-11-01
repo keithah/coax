@@ -173,6 +173,11 @@ def get(port, path, rng=None, read=None):
 class ProxyTests(unittest.TestCase):
     def setUp(self):
         vodproxy.LINGER = 0.5
+        vodproxy.HEAD = 64 * 1024        # small reaches, so a seek of a few MB in this 12 MB file is a real seek
+        vodproxy.AHEAD = 256 * 1024
+        vodproxy.JOIN = 256 * 1024
+        vodproxy.BEHIND = 64 * 1024
+        vodproxy.KEEP = 4 * 1024 * 1024
         vodproxy.RETRY_FOR = 4.0
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
@@ -231,6 +236,90 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.panel.max_open, 1)
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
+    def test_native_player_reading_two_pieces_side_by_side_shares_one_provider_connection(self):
+        # Native Player: the beginning, the index at the end, then the file in fixed pieces, two requests open at
+        # once, each next piece asked for as soon as one finishes. Each piece must not cut off the other.
+        vodproxy.HEAD, vodproxy.AHEAD, vodproxy.JOIN = 256 * 1024, 2 * 1024 * 1024, 1024 * 1024
+        path = "/vod/p1/m/42.mkv"
+        piece = 700_000
+        status, body, conn, _ = get(self.port, path, "bytes=0-262143")
+        conn.close()
+        self.assertEqual((status, body), (206, DATA[:262144]))
+        status, body, conn, _ = get(self.port, path, "bytes=%d-%d" % (SIZE - 11363, SIZE - 1))
+        conn.close()
+        self.assertEqual((status, body), (206, DATA[SIZE - 11363:]))
+        starts = list(range(1_000_000, SIZE - 4 * 1024 * 1024, piece))
+        expected = set(starts)
+        got, lock = {}, threading.Lock()
+
+        def reader():
+            while True:
+                with lock:
+                    if not starts:
+                        return
+                    start = starts.pop(0)
+                end = min(start + piece, SIZE) - 1
+                try:
+                    st, data, c, _ = get(self.port, path, "bytes=%d-%d" % (start, end))
+                    c.close()
+                    got[start] = (st, data == DATA[start:end + 1])
+                except (OSError, http.client.HTTPException) as exc:
+                    got[start] = (type(exc).__name__, False)
+        threads = [threading.Thread(target=reader) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(set(got), expected)
+        self.assertEqual(set(got.values()), {(206, True)})
+        self.assertEqual(self.panel.max_open, 1)
+        # a handful of provider connections (the start, the index, the pieces; one more when two pieces arrive out
+        # of order), not one per piece; the same range twice is only a busy answer asked again
+        self.assertLessEqual(len(set(self.panel.requests)), 5, self.panel.requests)
+        status, body, conn, _ = get(self.port, path, "bytes=1000-5000")   # the beginning again: from memory
+        conn.close()
+        self.assertEqual((status, body), (206, DATA[1000:5001]))
+        self.wait_idle()
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
+    def test_native_player_asking_for_far_apart_pieces_at_once_gets_every_one(self):
+        # At its start Native Player asks for several pieces far apart, all at once, and asks again for any that
+        # fails. Each must be read in turn over the one provider connection, none dropped for another.
+        path = "/vod/p1/m/42.mkv"
+        get(self.port, path, "bytes=0-0")[2].close()
+        spans = [(1_000_000, 1_600_000), (4_000_000, 4_500_000), (6_000_000, 6_400_000), (7_500_000, 7_900_000)]
+        got = {}
+
+        def ask(span):
+            try:
+                st, data, c, _ = get(self.port, path, "bytes=%d-%d" % span)
+                c.close()
+                got[span] = (st, data == DATA[span[0]:span[1] + 1])
+            except (OSError, http.client.HTTPException) as exc:
+                got[span] = (type(exc).__name__, False)
+        threads = [threading.Thread(target=ask, args=(span,)) for span in spans]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(got, {span: (206, True) for span in spans})
+        self.assertEqual(self.panel.max_open, 1)
+        self.wait_idle()
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
+    def test_a_viewer_back_on_a_title_soon_carries_on_its_playing_time(self):
+        # Native Player reads ahead in bursts: its play ends between them and starts again. The Status page must
+        # show how long the title has been playing, not the latest burst.
+        path = "/vod/p1/m/42.mkv"
+        get(self.port, path, "bytes=0-99999")[2].close()
+        first = self.plays.status()[0]["started"]
+        self.wait_idle()
+        self.assertEqual(self.plays.status(), [])
+        get(self.port, path, "bytes=100000-199999")[2].close()
+        now = self.plays.status()[0]
+        self.assertEqual((now["started"], now["sent"]), (first, 200000))
+        self.wait_idle()
 
     def test_a_read_by_the_plex_converter_shows_as_converting(self):
         _s, _b, direct, _ = get(self.port, "/vod/p1/m/42.mkv", "bytes=0-", read=1000)
