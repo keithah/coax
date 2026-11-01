@@ -536,7 +536,9 @@ class PlexLibrary:
                     continue
                 seen.add(item["id"])
                 key = vodcat._title_key(item, kind)
-                key = (key, vodcat.copy_language(item)) if key else ("id", item["id"])
+                # one title per title, language and tier: the 4K and Dolby Vision copies are titles of their own
+                # ("Title (4K)"), each with its own watched state, as the owner wants to pick them
+                key = (key, vodcat.copy_language(item), vodcat.copy_tier(item)) if key else ("id", item["id"])
                 if key in first:
                     more.setdefault(key, []).append((groups, item))
                 else:
@@ -555,6 +557,7 @@ class PlexLibrary:
         for groups, copies in titles(vod.get("movies"), "m", avail_m, all_m, pick_m):
             item = copies[0][1]
             title, year = vodcat.title_year(item.get("name"), item.get("year"))
+            title = vodlib.tier_title(title, item)
             movies.append(Movie(pid, item, title, year, _int(item.get("added")) or fallback, groups, copies))
         m3u = (provider.get("type") or "xtream").lower() != "xtream"
         stored = (vod.get("episodes") or {}) if m3u else {}
@@ -562,6 +565,7 @@ class PlexLibrary:
             item = copies[0][1]   # the best tier's copy gives the show its episodes
             year = item.get("year") or (re.search(r"(?:19|20)\d\d", item.get("release") or "") or [""])[0]
             title, year = vodcat.title_year(item.get("name"), year)
+            title = vodlib.tier_title(title, item)
             aliases = [stable_id(NS_SHOW, pid, "s", str(c.get("id"))) for _tier, c in copies[1:]]
             show = Show(pid, item, title, year, _int(item.get("modified")) or fallback, groups, aliases)
             if m3u:

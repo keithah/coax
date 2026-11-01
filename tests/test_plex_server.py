@@ -784,7 +784,7 @@ class SectionsFacadeTest(unittest.TestCase):
         self.assertEqual(self.titles("/library/all?type=2", "movies"), [])
         self.assertEqual(self.titles("/library/all?type=2&X-Plex-Container-Size=1"), ["Breaking Bad"])
 
-    def test_versions_play_their_own_part_and_keep_one_view_state(self):
+    def test_a_4k_copy_is_its_own_title_and_keeps_its_own_view_state(self):
         from app.plexserver import library as lib
         from tests.test_plex_library import VOD
         self.vodcat.save("p2", dict(VOD, movies=VOD["movies"] + [
@@ -792,26 +792,19 @@ class SectionsFacadeTest(unittest.TestCase):
         library = self.service.library
         library.refresh()
         try:
-            heat, old = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("3", "41"))
-            parts = [lib.stable_id(lib.NS_PART, "p2", "m", i) for i in ("3", "41")]
-            status, box = self.get("/library/metadata/%s" % old)   # an app's cached key of the 4K copy
-            self.assertEqual((status, box["Metadata"][0]["ratingKey"]), (200, heat))
-            self.assertEqual([m["Part"][0]["id"] for m in box["Metadata"][0]["Media"]], parts)
-            path = urllib.parse.quote("/library/metadata/%s" % heat, safe="")
-            for index, part in enumerate(parts):   # Play Version: the decision answers with the chosen file
-                media = self.get("/video/:/transcode/universal/decision?path=%s&mediaIndex=%d"
-                                 % (path, index))[1]["Metadata"][0]["Media"]
-                self.assertEqual([m["Part"][0]["id"] for m in media], [part])
-                self.assertEqual(self.service.library.part(part)["item_id"], ("3", "41")[index])
+            heat, uhd = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("3", "41"))
+            status, box = self.get("/library/metadata/%s" % uhd)
+            self.assertEqual((status, box["Metadata"][0]["ratingKey"], box["Metadata"][0]["title"]),
+                             (200, uhd, "Heat (4K)"))
+            part = lib.stable_id(lib.NS_PART, "p2", "m", "41")
+            self.assertEqual([m["Part"][0]["id"] for m in box["Metadata"][0]["Media"]], [part])
+            self.assertEqual(self.service.library.part(part)["item_id"], "41")
             self.get("/:/timeline?ratingKey=%s&key=%%2Flibrary%%2Fmetadata%%2F%s&state=paused&time=60000"
-                     "&duration=6000000" % (old, old))
-            self.assertEqual(self.service.views.get(heat)["viewOffset"], 60000)   # kept under the title's key
-            self.assertFalse(self.service.views.get(old))
-            self.get("/:/scrobble?key=%s&identifier=com.plexapp.plugins.library" % old)
-            self.assertEqual(self.service.views.get(heat)["viewCount"], 1)
-            self.assertFalse(self.service.views.get(old))
+                     "&duration=6000000" % (uhd, uhd))
+            self.assertEqual(self.service.views.get(uhd)["viewOffset"], 60000)   # its own resume point
+            self.assertFalse(self.service.views.get(heat))
         finally:
-            self.service.views.unscrobble(heat)
+            self.service.views.unscrobble(uhd)
             self.vodcat.save("p2", VOD)
             library.refresh()
 

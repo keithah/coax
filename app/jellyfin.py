@@ -3,7 +3,7 @@
 Jellyfin plays a ".strm" file (a text file holding one video address) as a regular library item, and it looks every
 title up itself (its own TMDB and TVDB access), so coax only writes the files and manages the libraries:
 
-  <folder>/Movies/<Title (Year)>/<Title (Year)> - 1080p.strm
+  <folder>/Movies/<Title (Year)>/<Title (Year)>.strm, a 4K or Dolby Vision copy in <Title (Year)> [4K]/...
   <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K.strm
   <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K Dolby Vision.strm
   <folder>/TV Shows/<Show (Year)>/Season 01/<Show (Year)> - S01E02.strm
@@ -155,13 +155,15 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
     for movie in movies:
         b = bucket("movies")
         name = _title_name(movie, main, movie.get("year"))
+        label = VERSION_LABELS[vodcat.copy_tier(movie)]
+        if label != VERSION_LABELS["hd"]:
+            name = "%s [%s]" % (name, label)   # a 4K or Dolby Vision copy is a title of its own
         if name.lower() not in titles:
             titles.add(name.lower())
             b["titles"] += 1
-        # Each copy is a version of the title, named by its quality (a second copy of one tier gets a number).
-        label = VERSION_LABELS[vodcat.copy_tier(movie)]
+        # A second copy of the same title and tier (another provider) is a version of it, numbered.
         for n in range(1, 10000):
-            rel = "%s/%s - %s.strm" % (name, name, label if n == 1 else "%s %d" % (label, n))
+            rel = "%s/%s.strm" % (name, name) if n == 1 else "%s/%s - %d.strm" % (name, name, n)
             if rel.lower() not in paths:
                 break
         paths.add(rel.lower())
@@ -172,8 +174,11 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
     main = _main_language(vod.get("series") or [])
     shows = {}   # lower-case show name -> (rank, name, show): the first tier there is, a hand-pick ahead of another
     for show in series:   # copy of that tier
-        rank = (TIER_ORDER.index(vodcat.copy_tier(show)), str(show["id"]) not in pick_s)
+        rank = (0, str(show["id"]) not in pick_s)
         name = _show_name(show, main)
+        tier = vodcat.copy_tier(show)
+        if tier != "hd":
+            name = "%s [%s]" % (name, VERSION_LABELS[tier])   # a 4K or Dolby Vision copy is a show of its own
         if name.lower() not in shows or rank < shows[name.lower()][0]:
             shows[name.lower()] = (rank, name, show)
     for _rank, name, show in shows.values():
@@ -200,7 +205,7 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
 def merge(plans):
     """Every provider's plan ({provider id: plan()}, in provider order) as one folder per kind: {kind: {"files",
     "titles", "waiting"}}. Another provider's movie of the same name is one more version of it ("<Title (Year)> -
-    1080p (<provider id>).strm"); its show of the same name is left out (the episode files would collide)."""
+    <provider id>.strm"); its show of the same name is left out (the episode files would collide)."""
     out = {}
     for pid, planned in plans.items():
         for kind, b in planned.items():
@@ -210,7 +215,7 @@ def merge(plans):
                 if m["owners"].setdefault(rel.split("/", 1)[0].lower(), pid) != pid:
                     if kind == "series":
                         continue
-                    rel = "%s (%s).strm" % (rel[:-len(".strm")], pid)
+                    rel = "%s - %s.strm" % (rel[:-len(".strm")], pid)   # " - <label>": a version of it
                 m["files"][rel] = content
     for m in out.values():
         m["titles"] = len({rel.split("/", 1)[0].lower() for rel in m["files"]})

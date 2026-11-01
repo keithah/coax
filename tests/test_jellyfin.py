@@ -33,12 +33,12 @@ EPISODES = {"s1": {"modified": 10, "episodes": [{"id": "e1", "season": 1, "episo
                                                 {"id": "e2", "season": 1, "episode": 2, "ext": "mkv"},
                                                 {"id": "e2b", "season": 1, "episode": 2, "ext": "mkv"}]}}
 FILES = {
-    "Movies/Up (2009)/Up (2009) - 1080p.strm": "http://coax:7780/vod/p1/m/1.mkv\n",
-    "Movies/Up (2009)/Up (2009) - 4K.strm": "http://coax:7780/vod/p1/m/2.mkv\n",
-    "Movies/Up (2009)/Up (2009) - 4K Dolby Vision.strm": "http://coax:7780/vod/p1/m/6.mkv\n",
-    "Movies/Up (2009) - FR/Up (2009) - FR - 1080p.strm": "http://coax:7780/vod/p1/m/7.mkv\n",
-    "Movies/Heat (1995)/Heat (1995) - 1080p.strm": "http://coax:7780/vod/p1/m/3.mp4\n",
-    "Movies/Amélie (2001)/Amélie (2001) - 1080p.strm": "http://coax:7780/vod/p1/m/4.mp4\n",   # its pick
+    "Movies/Up (2009)/Up (2009).strm": "http://coax:7780/vod/p1/m/1.mkv\n",
+    "Movies/Up (2009) [4K]/Up (2009) [4K].strm": "http://coax:7780/vod/p1/m/2.mkv\n",
+    "Movies/Up (2009) [4K Dolby Vision]/Up (2009) [4K Dolby Vision].strm": "http://coax:7780/vod/p1/m/6.mkv\n",
+    "Movies/Up (2009) - FR/Up (2009) - FR.strm": "http://coax:7780/vod/p1/m/7.mkv\n",
+    "Movies/Heat (1995)/Heat (1995).strm": "http://coax:7780/vod/p1/m/3.mp4\n",
+    "Movies/Amélie (2001)/Amélie (2001).strm": "http://coax:7780/vod/p1/m/4.mp4\n",   # its pick
     "TV Shows/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm": "http://coax:7780/vod/p1/e/e1.mkv\n",
     "TV Shows/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02.strm": "http://coax:7780/vod/p1/e/e2.mkv\n",
 }
@@ -197,7 +197,7 @@ class WriterTests(JellyfinTestCase):
         self.assertEqual((status["enabled"], status["reachable"], status["server"], status["files"]),
                          (True, True, {"name": "Den", "version": "10.10.7"}, 8))
         self.assertEqual([(l["name"], l["kind"], l["titles"]) for l in status["libraries"]],
-                         [("Movies (coax)", "movies", 4), ("TV Shows", "series", 1)])
+                         [("Movies (coax)", "movies", 6), ("TV Shows", "series", 1)])
         # nothing changed: nothing made again, no scan
         self.sync.sync()
         self.assertEqual((len(self.fake.made()), self.fake.scans()), (2, 1))
@@ -213,7 +213,7 @@ class WriterTests(JellyfinTestCase):
         self.vod()["jellyfin_picks"]["movies"] = ["5"]   # Amélie leaves, The Thing joins
         self.sync.sync()
         self.assertEqual(sorted(f for f in self.files() if not f.startswith("TV Shows")), [
-            "Movies/Heat (1995)/poster.jpg", "Movies/The Thing (1982)/The Thing (1982) - 1080p.strm", "notes.txt"])
+            "Movies/Heat (1995)/poster.jpg", "Movies/The Thing (1982)/The Thing (1982).strm", "notes.txt"])
         self.assertFalse(os.path.exists(os.path.join(self.root, "Movies", "Up (2009)")))
         self.assertEqual(self.fake.removed(), [])   # the library stays
         self.assertEqual(self.fake.scans(), 1)            # a scan a moment ago: this one waits...
@@ -297,7 +297,7 @@ class WriterTests(JellyfinTestCase):
     def test_a_title_in_two_chosen_groups_is_there_once(self):
         self.vod()["jellyfin_all"]["movies"] = ["Action", "Crime"]
         self.sync.sync()
-        self.assertEqual([f for f in self.files() if "Heat" in f], ["Movies/Heat (1995)/Heat (1995) - 1080p.strm"])
+        self.assertEqual([f for f in self.files() if "Heat" in f], ["Movies/Heat (1995)/Heat (1995).strm"])
 
     def test_the_old_group_folders_and_libraries_go_and_only_those(self):
         # what coax made before: a folder and a library per group, recorded in its state
@@ -401,20 +401,20 @@ class WriterTests(JellyfinTestCase):
         self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Movies", "Movies (coax)", "TV Shows"])
         self.assertEqual(len(self.fake.made()), 2)
         # the second provider's copy of a title already there is one more version of it
-        self.assertEqual(self.files()["Movies/Amélie (2001)/Amélie (2001) - 1080p (p2).strm"],
+        self.assertEqual(self.files()["Movies/Amélie (2001)/Amélie (2001) - p2.strm"],
                          "http://coax:7780/vod/p2/m/4.mp4\n")
-        self.assertIn("Movies/The Thing (1982)/The Thing (1982) - 1080p.strm", self.files())
-        self.assertEqual(self.sync.status()["libraries"][0]["titles"], 5)
+        self.assertIn("Movies/The Thing (1982)/The Thing (1982).strm", self.files())
+        self.assertEqual(self.sync.status()["libraries"][0]["titles"], 7)   # Up, Up [4K], Up [4K Dolby Vision], ...
 
     def test_a_paused_providers_files_stay_in_the_shared_folder_a_deleted_ones_go(self):
         self.add_second_provider()
         self.sync.sync()
-        thing = "Movies/The Thing (1982)/The Thing (1982) - 1080p.strm"
+        thing = "Movies/The Thing (1982)/The Thing (1982).strm"
         self.cfg["providers"][1]["enabled"] = False
         self.vod()["jellyfin_all"]["movies"] = []   # the first provider's change...
         self.sync.sync()
         self.assertIn(thing, self.files())          # ...never takes the paused provider's files
-        self.assertNotIn("Movies/Heat (1995)/Heat (1995) - 1080p.strm", self.files())
+        self.assertNotIn("Movies/Heat (1995)/Heat (1995).strm", self.files())
         self.cfg["providers"].pop()
         self.sync.sync()
         self.assertNotIn(thing, self.files())
@@ -452,19 +452,21 @@ class PlanTests(unittest.TestCase):
         out = jf.plan(self.PROVIDER, vod, episodes, "http://coax")["series"]
         self.assertEqual(sorted(out["files"]), [
             "Dark (2017) - DE/Season 01/Dark (2017) - DE - S01E01.strm",
+            "Dark (2017) [4K]/Season 01/Dark (2017) [4K] - S01E01.strm",   # a 4K copy is a show of its own
             "Dark (2017)/Season 01/Dark (2017) - S01E01.strm",
+            "Lupin (2021) [4K Dolby Vision]/Season 01/Lupin (2021) [4K Dolby Vision] - S01E01.strm",
             "Ozark (2017)/Season 01/Ozark (2017) - S01E01.strm"])
         self.assertIn("/e/b1.mp4", out["files"]["Dark (2017)/Season 01/Dark (2017) - S01E01.strm"])   # the HD copy
-        self.assertEqual((out["titles"], out["waiting"]), (3, 1))   # Lupin waits for its HD copy's episodes
+        self.assertEqual((out["titles"], out["waiting"]), (5, 1))   # the HD Lupin waits for its episodes
 
     def test_untagged_copies_are_the_main_language(self):
         vod = {"movies": [{"id": "1", "name": "Heat (1995)", "groups": ["Movies"]},
                           {"id": "2", "name": "4K: Heat (1995)", "groups": ["Movies"]},
                           {"id": "3", "name": "EN - Heat (1995)", "groups": ["Movies"]}], "series": []}
         out = jf.plan(self.PROVIDER, vod, {}, "http://coax")["movies"]
-        self.assertEqual(sorted(out["files"]), ["Heat (1995) - EN/Heat (1995) - EN - 1080p.strm",
-                                                "Heat (1995)/Heat (1995) - 1080p.strm",
-                                                "Heat (1995)/Heat (1995) - 4K.strm"])
+        self.assertEqual(sorted(out["files"]), ["Heat (1995) - EN/Heat (1995) - EN.strm",
+                                                "Heat (1995) [4K]/Heat (1995) [4K].strm",
+                                                "Heat (1995)/Heat (1995).strm"])
 
     def test_a_language_tag_in_front_moves_after_the_name(self):
         vod = {"movies": [{"id": "1", "name": "Heat (1995)", "groups": ["Movies"]},
@@ -473,10 +475,10 @@ class PlanTests(unittest.TestCase):
                           {"id": "4", "name": "Up - The Short", "groups": ["Movies"]}], "series": []}
         out = jf.plan(self.PROVIDER, vod, {}, "http://coax")["movies"]
         self.assertEqual(sorted(out["files"]), [
-            "Heat (1995) - FR/Heat (1995) - FR - 1080p.strm",
-            "Heat (1995)/Heat (1995) - 1080p.strm",
-            "Up (2009)/Up (2009) - 1080p.strm",
-            "Up - The Short - UP/Up - The Short - UP - 1080p.strm"])   # only an upper-case tag leaves the name
+            "Heat (1995) - FR/Heat (1995) - FR.strm",
+            "Heat (1995)/Heat (1995).strm",
+            "Up (2009)/Up (2009).strm",
+            "Up - The Short - UP/Up - The Short - UP.strm"])   # only an upper-case tag leaves the name
 
     def test_the_main_language_comes_from_the_whole_list_not_the_picks(self):
         provider = {"id": "p1", "vod": {"movies": ["Movies", "FR | Movies"], "series": [],
@@ -485,7 +487,7 @@ class PlanTests(unittest.TestCase):
                           {"id": "2", "name": "Up (2009)", "groups": ["Movies"]},
                           {"id": "3", "name": "Amelie (2001)", "groups": ["FR | Movies"]}], "series": []}
         out = jf.plan(provider, vod, {}, "http://coax")["movies"]
-        self.assertEqual(sorted(out["files"]), ["Amelie (2001) - FR/Amelie (2001) - FR - 1080p.strm"])
+        self.assertEqual(sorted(out["files"]), ["Amelie (2001) - FR/Amelie (2001) - FR.strm"])
 
     def test_merge_keeps_the_first_providers_show_of_a_name(self):
         one = {"series": {"files": {"Dark/Season 01/Dark - S01E01.strm": "x/vod/p1/e/1.mp4\n"}, "titles": 1,
@@ -529,7 +531,7 @@ class EpisodeTests(JellyfinTestCase):
         self.sync.sync()
         self.assertEqual(self.asked, ["s2"])
         self.assertIn("TV Shows/Lost (2004)/Season 02/Lost (2004) - S02E03.strm", self.files())
-        self.assertIn("Movies/Heat (1995)/Heat (1995) - 1080p.strm", self.files())   # an episode batch keeps movies
+        self.assertIn("Movies/Heat (1995)/Heat (1995).strm", self.files())   # an episode batch keeps movies
         self.assertNotIn("continue_at", self.sync.state)
         # the shared cache kept Breaking Bad's list (the Channels DVR sync's) beside Lost's
         self.assertEqual(sorted(vodcat._load_json(vodcat.cache_path("p1", "-episodes"))), ["s1", "s2"])

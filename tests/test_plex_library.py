@@ -207,59 +207,36 @@ class VersionTests(LibraryCase):
     def amelie(self):
         return [m for m in self.movies() if "Amélie" in m["title"]]
 
-    def test_one_title_per_language_with_a_media_per_tier(self):
+    def test_each_tier_and_language_is_a_title_of_its_own(self):
         found = self.amelie()
-        self.assertEqual(sorted(m["title"] for m in found), ["Amélie", "FR: Amélie"])   # a language is its own title
-        merged = next(m for m in found if len(m["Media"]) > 1)
-        self.assertEqual(merged["ratingKey"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))   # the HD copy's
-        self.assertEqual([(m["title"], m["videoResolution"]) for m in merged["Media"]],
-                         [("HD", "1080"), ("4K", "4k"), ("4K Dolby Vision", "4k")])
-        self.assertTrue(merged["Media"][2]["DOVIPresent"])
-        parts = [m["Part"][0]["id"] for m in merged["Media"]]
-        self.assertEqual(parts, [lib.stable_id(lib.NS_PART, "p2", "m", i) for i in ("4", "41", "42")])
-        self.assertEqual(sorted(g["tag"] for g in merged["Genre"]), ["Action", "Comedy"])
-        self.assertFalse(any("4K" in m["title"] for m in self.movies()))   # no tier prefixes in titles
+        self.assertEqual(sorted(m["title"] for m in found),
+                         ["Amélie", "Amélie (4K Dolby Vision)", "Amélie (4K)", "FR: Amélie"])
+        keys = {m["title"]: m["ratingKey"] for m in found}
+        self.assertEqual(keys["Amélie"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))
+        self.assertEqual(keys["Amélie (4K)"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "41")))
+        self.assertEqual(keys["Amélie (4K Dolby Vision)"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "42")))
+        self.assertTrue(all(len(m["Media"]) == 1 for m in found))
+        self.assertFalse(any(m["title"].startswith(("4K:", "4KDV:")) for m in self.movies()))   # no tier prefixes
 
     def test_each_part_plays_its_own_copy(self):
         for item_id in ("4", "41", "42"):
             info = self.lib.part(lib.stable_id(lib.NS_PART, "p2", "m", item_id))
             self.assertEqual(info["item_id"], item_id)
             self.assertTrue(info["url"].endswith("/vod/p2/m/%s.%s" % (item_id, "mp4" if item_id == "4" else "mkv")))
-            self.assertEqual(info["rating_key"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))
+            self.assertEqual(info["rating_key"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", item_id)))
 
-    def test_old_keys_of_the_other_copies_answer_the_merged_title(self):
-        hd = str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4"))
-        for item_id in ("41", "42"):
-            old = lib.stable_id(lib.NS_MOVIE, "p2", "m", item_id)
-            doc = self.lib.metadata(str(old))["MediaContainer"]["Metadata"][0]
-            self.assertEqual((doc["ratingKey"], len(doc["Media"])), (hd, 3))
-
-    def test_continue_watching_lists_the_title_once_under_its_own_key(self):
-        hd, old = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("4", "41"))
-        self.view.states[old] = {"viewOffset": 5000, "lastViewedAt": 20}   # kept before the copies were merged
-        self.assertEqual(self.lib.continue_watching(), [])
-        self.view.states[hd] = {"viewOffset": 9000, "lastViewedAt": 10}
+    def test_each_copy_keeps_its_own_watched_state(self):
+        hd, uhd = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("4", "41"))
+        self.view.states[uhd] = {"viewOffset": 5000, "lastViewedAt": 20}
         rows = self.lib.continue_watching(lib.MOVIES_SECTION)
-        self.assertEqual([(r["ratingKey"], r["viewOffset"]) for r in rows], [(hd, 9000)])
+        self.assertEqual([(r["ratingKey"], r["viewOffset"]) for r in rows], [(uhd, 5000)])
 
-    def test_a_copy_in_one_tier_only_is_a_plain_title(self):
-        vodcat.save("p2", dict(VOD, movies=VOD["movies"] + [
-            {"id": "50", "name": "4KDV: Dune (2021)", "ext": "mkv", "groups": ["Action"], "added": 800}]))
-        self.lib.refresh()
-        dune = next(m for m in self.movies() if m["year"] == 2021)
-        self.assertEqual((dune["title"], dune["ratingKey"]), ("Dune", str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "50"))))
-        self.assertEqual(len(dune["Media"]), 1)
-        self.assertNotIn("title", dune["Media"][0])   # nothing to tell apart
-
-    def test_a_show_takes_its_best_tiers_episodes_and_answers_to_the_other_key(self):
-        lost = [s for s in self.lib.section_all(lib.SHOWS_SECTION, None, None)["MediaContainer"]["Metadata"]
-                if s["title"] == "Lost"]
-        self.assertEqual([s["ratingKey"] for s in lost], [str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s2"))])
-        old = lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")
-        self.assertEqual(self.lib.metadata(str(old))["MediaContainer"]["Metadata"][0]["ratingKey"], lost[0]["ratingKey"])
-        seasons = self.lib.metadata(lost[0]["ratingKey"], children=True)["MediaContainer"]
-        self.assertEqual(seasons["leafCount"], 1)
-        self.assertEqual(self.calls, ["s2"])   # the HD copy's episode list
+    def test_a_4k_show_is_a_show_of_its_own(self):
+        lost = sorted((s["title"], s["ratingKey"]) for s in
+                      self.lib.section_all(lib.SHOWS_SECTION, None, None)["MediaContainer"]["Metadata"]
+                      if s["title"].startswith("Lost"))
+        self.assertEqual(lost, [("Lost", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s2"))),
+                                ("Lost (4K)", str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")))])
 
 
 class IdTests(LibraryCase):
