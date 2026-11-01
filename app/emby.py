@@ -1,4 +1,4 @@
-"""Video on demand in Emby: the same .strm folders and one library per group as Jellyfin (app/jellyfin.py).
+"""Video on demand in Emby: the same .strm folders and Movies and TV Shows libraries as Jellyfin (app/jellyfin.py).
 
 Jellyfin was forked from Emby, and the calls coax makes (GET/POST/DELETE /Library/VirtualFolders, POST
 /Library/VirtualFolders/Name, POST /Library/Refresh, GET /System/Info, GET /Environment/DirectoryContents) are in
@@ -17,7 +17,7 @@ from app.jellyfin import JellyfinError
 
 
 class Emby(jellyfinmod.Jellyfin):
-    """Writes the .strm files, keeps one Emby library per group, asks Emby to scan."""
+    """Writes the .strm files, keeps the Movies and TV Shows libraries, asks Emby to scan."""
 
     DEST = "emby"
     LABEL = "Emby"

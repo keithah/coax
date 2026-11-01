@@ -1765,7 +1765,13 @@ class Handler(BaseHTTPRequestHandler):
         find_provider(self.app.store.get(), provider_id)
         if self.app.vod is None:
             raise ApiError(503, "video on demand is not running")
-        self.app.vod.request(provider_id)
+        self.app.vod.request(provider_id)   # Channels DVR
+        # ...and every other destination switched on: Plex's libraries, Jellyfin's and Emby's folders
+        if self.app.plex is not None:
+            self.app.plex.refresh_library()
+        for server in (self.app.jellyfin, self.app.emby):
+            if server is not None:
+                server.request()
         return {"requested": True}
 
     # ------------------------------------------------------------ catalog

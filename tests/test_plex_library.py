@@ -79,18 +79,20 @@ class LibraryCase(unittest.TestCase):
     def sid(self, title):
         return int(next(d["key"] for d in self.lib.sections()["MediaContainer"]["Directory"] if d["title"] == title))
 
-    def movies(self, group="Action", **kw):
-        return self.lib.section_all(self.sid(group), None, None, **kw)["MediaContainer"]["Metadata"]
+    def movies(self, group=None, **kw):
+        """The Movies library, or its titles of one group (a Genre tag)."""
+        if group:
+            kw["filters"] = dict(kw.get("filters") or {}, genre=group)
+        return self.lib.section_all(self.sid("Movies"), None, None, **kw)["MediaContainer"]["Metadata"]
 
     def every_movie(self):
-        return [m for d in self.lib.sections()["MediaContainer"]["Directory"] if d["type"] == "movie"
-                for m in self.lib.section_all(d["key"], None, None)["MediaContainer"]["Metadata"]]
+        return self.movies()
 
     def titles(self, items):
         return [m["title"] for m in items]
 
-    def show_key(self, name, group="Drama"):
-        return next(s["ratingKey"] for s in self.lib.section_all(self.sid(group), None, None)["MediaContainer"]
+    def show_key(self, name):
+        return next(s["ratingKey"] for s in self.lib.section_all(self.sid("TV Shows"), None, None)["MediaContainer"]
                     ["Metadata"] if s["title"] == name)
 
 
@@ -99,14 +101,13 @@ class SelectionTests(LibraryCase):
         # Action is Add all; Amélie is a pick from an available group; Secret is a pick from a group that is not
         # available, so it stays out; The Thing is neither.
         self.assertEqual(sorted(self.titles(self.every_movie())), ["Amélie", "Heat", "Up"])
-        shows = self.lib.section_all(self.sid("Drama"), None, None)["MediaContainer"]["Metadata"]
+        shows = self.lib.section_all(self.sid("TV Shows"), None, None)["MediaContainer"]["Metadata"]
         self.assertEqual(sorted(self.titles(shows)), ["Breaking Bad", "Lost"])
 
     def test_provider_switched_off_leaves(self):
         self.config["providers"][0]["enabled"] = False
         self.lib.refresh()
-        self.assertEqual(self.lib.sections()["MediaContainer"]["Directory"], [])
-        self.assertEqual(self.lib.section_list(), [])
+        self.assertEqual([(s["title"], s["count"]) for s in self.lib.section_list()], [("Movies", 0), ("TV Shows", 0)])
 
     def test_choice_change_is_seen_on_refresh(self):
         self.config["providers"][0]["vod"]["plex_picks"] = {"movies": ["5"], "series": []}
@@ -123,81 +124,63 @@ class SelectionTests(LibraryCase):
 
 
 class SectionTests(LibraryCase):
-    def test_one_library_per_group_movies_first_each_a_to_z(self):
+    def test_two_libraries_movies_and_tv_shows(self):
         dirs = self.lib.sections()["MediaContainer"]["Directory"]
-        self.assertEqual([(d["type"], d["title"]) for d in dirs],
-                         [("movie", "Action"), ("movie", "Comedy"), ("show", "Drama")])
-        self.assertEqual(self.titles(self.movies("Comedy")), ["Amélie"])   # a pick goes to its group's library
+        self.assertEqual([(d["type"], d["title"], d["key"]) for d in dirs],
+                         [("movie", "Movies", str(lib.MOVIES_SECTION)), ("show", "TV Shows", str(lib.SHOWS_SECTION))])
         self.assertEqual(self.lib.section_list(),
-                         [{"id": self.sid("Action"), "title": "Action", "type": "movie", "count": 2},
-                          {"id": self.sid("Comedy"), "title": "Comedy", "type": "movie", "count": 1},
-                          {"id": self.sid("Drama"), "title": "Drama", "type": "show", "count": 2}])
-
-    def test_ids_are_stable_small_and_never_the_control_libraries(self):
-        first = {d["title"]: d["key"] for d in self.lib.sections()["MediaContainer"]["Directory"]}
-        again = PlexLibrary(lambda: self.config, lambda: "")
-        self.assertEqual(first, {d["title"]: d["key"] for d in again.sections()["MediaContainer"]["Directory"]})
-        for key in first.values():
-            self.assertTrue(lib.SECTION_BASE <= int(key) < lib.SECTION_BASE + lib.SECTION_SLOTS)
-        self.assertIsNone(self.lib.section_all(1, 0, 10))
+                         [{"id": lib.MOVIES_SECTION, "title": "Movies", "type": "movie", "count": 3},
+                          {"id": lib.SHOWS_SECTION, "title": "TV Shows", "type": "show", "count": 2}])
+        self.assertIsNone(self.lib.section_all(1, 0, 10))   # the sidecar's control libraries are not ours
         self.assertIsNone(self.lib.section(2))
 
-    def test_colliding_slots_get_distinct_ids(self):
-        keys = [("p", "movie", "g%d" % n) for n in range(2000)]
-        ids = lib.section_ids(keys)
-        self.assertEqual(len(set(ids.values())), len(keys))
-        slot = lib.section_slot("p", "movie", "g1")
-        forced = lib.section_ids([("p", "movie", "g1"), ("p", "movie", "g1 clash")])
-        self.assertEqual(forced[("p", "movie", "g1")], slot)
-        orig = lib.section_slot
-        try:   # every group wants the same slot: each still gets its own id, in a fixed order
-            lib.section_slot = lambda *key: 500
-            self.assertEqual(lib.section_ids([("p", "movie", "b"), ("p", "movie", "a")]),
-                             {("p", "movie", "a"): 500, ("p", "movie", "b"): 501})
-        finally:
-            lib.section_slot = orig
+    def test_groups_are_genre_tags_and_the_genre_menu(self):
+        up = next(m for m in self.movies() if m["title"] == "Up")
+        self.assertEqual([g["tag"] for g in up["Genre"]], ["Animation", "Family", "Action"])
+        self.assertEqual(self.titles(self.movies("Comedy")), ["Amélie"])   # a pick carries its group
+        self.assertEqual(sorted(self.titles(self.movies("Action"))), ["Heat", "Up"])
+        menu = {d["title"]: d["size"] for d in self.lib.genres(lib.MOVIES_SECTION)["MediaContainer"]["Directory"]}
+        self.assertEqual(menu, {"Action": 2, "Animation": 1, "Comedy": 1, "Family": 1})
+        shows = {d["title"] for d in self.lib.genres(lib.SHOWS_SECTION)["MediaContainer"]["Directory"]}
+        self.assertEqual(shows, {"Drama"})
 
-    def test_a_title_in_two_groups_shows_in_both(self):
+    def test_group_tags_drop_the_prefix_and_never_repeat_a_genre(self):
+        vodcat.save("p2", dict(VOD, movie_groups=VOD["movie_groups"] + ["EN| Kids"], movies=VOD["movies"] + [
+            {"id": "60", "name": "Coco (2017)", "groups": ["EN| Kids", "Action"], "genre": "action, Family"}]))
+        self.config["providers"][0]["vod"].update(movies=["Action", "Comedy", "EN| Kids"],
+                                                  plex_all={"movies": ["Action", "EN| Kids"], "series": ["Drama"]})
+        self.lib.refresh()
+        coco = next(m for m in self.movies() if m["title"] == "Coco")
+        self.assertEqual([g["tag"] for g in coco["Genre"]], ["action", "Family", "Kids"])
+        self.assertEqual(self.titles(self.movies("Kids")), ["Coco"])
+
+    def test_a_title_in_two_groups_is_listed_once_with_both_tags(self):
         vod = dict(VOD, movies=[dict(VOD["movies"][0], groups=["Action", "Comedy"])] + VOD["movies"][1:])
         vodcat.save("p2", vod)
-        self.lib.refresh()
-        self.assertNotIn("Up", self.titles(self.movies("Comedy")))   # Add all of Action only: Action only
         self.config["providers"][0]["vod"]["plex_picks"]["movies"].append("1")
-        self.lib.refresh()   # a hand-pick shows in every available group it is in
-        self.assertIn("Up", self.titles(self.movies("Action")))
+        self.lib.refresh()   # a hand-pick is tagged with every available group it is in
+        self.assertEqual(self.titles(self.movies()).count("Up"), 1)
         self.assertIn("Up", self.titles(self.movies("Comedy")))
-        up = next(m for m in self.movies("Comedy") if m["title"] == "Up")
-        self.assertEqual(up["librarySectionID"], self.sid("Comedy"))   # the library it was listed in
-        detail = self.lib.metadata(up["ratingKey"])["MediaContainer"]["Metadata"][0]
-        self.assertEqual(detail["librarySectionID"], self.sid("Action"))   # its first library
+        up = next(m for m in self.movies() if m["title"] == "Up")
+        self.assertEqual(up["librarySectionID"], lib.MOVIES_SECTION)
 
-    def test_several_providers_name_their_libraries(self):
+    def test_several_providers_share_the_two_libraries(self):
         vodcat.save("p3", {"movie_groups": ["Action"], "series_groups": [], "series": [],
                            "movies": [{"id": "7", "name": "Ran (1985)", "groups": ["Action"]}]})
         self.config["providers"].append({"id": "p3", "name": "Other", "type": "xtream",
                                          "vod": {"movies": ["Action"], "plex_all": {"movies": ["Action"]}}})
         self.lib.refresh()
-        titles = [d["title"] for d in self.lib.sections()["MediaContainer"]["Directory"]]
-        self.assertEqual(titles, ["Other · Action", "Second · Action", "Second · Comedy", "Second · Drama"])
-        self.assertEqual(self.titles(self.movies("Other · Action")), ["Ran"])
+        self.assertEqual([d["title"] for d in self.lib.sections()["MediaContainer"]["Directory"]],
+                         ["Movies", "TV Shows"])
+        self.assertEqual(sorted(self.titles(self.movies("Action"))), ["Heat", "Ran", "Up"])
 
-    def test_add_all_off_drops_the_library_at_once(self):
-        self.config["providers"][0]["vod"]["plex_all"] = {"movies": [], "series": ["Drama"]}
-        self.lib.refresh()
-        titles = [d["title"] for d in self.lib.sections()["MediaContainer"]["Directory"]]
-        self.assertEqual(titles, ["Comedy", "Drama"])   # Action had no picks: its library is gone
-        self.config["providers"][0]["vod"]["plex_picks"] = {"movies": [], "series": []}
-        self.lib.refresh()
-        self.assertEqual([d["title"] for d in self.lib.sections()["MediaContainer"]["Directory"]], ["Drama"])
-
-    def test_a_movie_and_a_series_group_of_one_name_are_two_libraries_of_that_name(self):
-        vodcat.save("p2", dict(VOD, series_groups=["Drama", "Action"],
-                               series=VOD["series"] + [{"id": "s3", "name": "24 (2001)", "groups": ["Action"]}]))
-        self.config["providers"][0]["vod"].update(series=["Drama", "Action"],
-                                                  plex_all={"movies": ["Action"], "series": ["Drama", "Action"]})
-        self.lib.refresh()
-        dirs = [(d["type"], d["title"]) for d in self.lib.sections()["MediaContainer"]["Directory"]]
-        self.assertEqual(dirs, [("movie", "Action"), ("movie", "Comedy"), ("show", "Action"), ("show", "Drama")])
+    def test_section_rows_keep_to_their_library(self):
+        # a show never appears in a movie library's rows, nor a movie in the TV library's
+        for sid, kind in ((lib.MOVIES_SECTION, "movie"), (lib.SHOWS_SECTION, "show")):
+            for hub in self.lib.hubs(sid)["MediaContainer"]["Hub"]:
+                self.assertTrue(all(m["type"] in (kind, "episode") for m in hub.get("Metadata") or []))
+            recent = self.lib.section_all(sid, 0, 50, sort="addedAt:desc")["MediaContainer"]["Metadata"]
+            self.assertTrue(recent and all(m["type"] == kind for m in recent))
 
     def test_search_and_hubs_span_every_library(self):
         hubs = {h["type"]: h for h in self.lib.search("e")["MediaContainer"]["Hub"]}
@@ -206,8 +189,77 @@ class SectionTests(LibraryCase):
         self.assertEqual(home[1]["key"], "/hubs/home/recentlyAdded?type=1")
         page = self.lib.recently_added(1, 0, 2)["MediaContainer"]
         self.assertEqual((self.titles(page["Metadata"]), page["totalSize"]), (["Amélie", "Up"], 3))
-        comedy = self.lib.section_search(self.sid("Comedy"), "heat")["MediaContainer"]
-        self.assertEqual(comedy["size"], 0)   # a library's search keeps to that library
+        shows = self.lib.section_search(self.sid("TV Shows"), "heat")["MediaContainer"]
+        self.assertEqual(shows["size"], 0)   # a library's search keeps to that library
+
+
+class VersionTests(LibraryCase):
+    def setUp(self):
+        super().setUp()
+        movies = VOD["movies"] + [
+            {"id": "41", "name": "4K: Amélie (2001)", "ext": "mkv", "groups": ["Action"], "added": 500},
+            {"id": "42", "name": "4KDV: Amélie (2001)", "ext": "mkv", "groups": ["Action"], "added": 600},
+            {"id": "43", "name": "FR: Amélie (2001)", "ext": "mkv", "groups": ["Action"], "added": 700}]
+        series = VOD["series"] + [{"id": "s9", "name": "4K: Lost (2004)", "groups": ["Drama"], "modified": 30}]
+        vodcat.save("p2", dict(VOD, movies=movies, series=series))
+        self.lib.refresh()
+
+    def amelie(self):
+        return [m for m in self.movies() if "Amélie" in m["title"]]
+
+    def test_one_title_per_language_with_a_media_per_tier(self):
+        found = self.amelie()
+        self.assertEqual(sorted(m["title"] for m in found), ["Amélie", "FR: Amélie"])   # a language is its own title
+        merged = next(m for m in found if len(m["Media"]) > 1)
+        self.assertEqual(merged["ratingKey"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))   # the HD copy's
+        self.assertEqual([(m["title"], m["videoResolution"]) for m in merged["Media"]],
+                         [("HD", "1080"), ("4K", "4k"), ("4K Dolby Vision", "4k")])
+        self.assertTrue(merged["Media"][2]["DOVIPresent"])
+        parts = [m["Part"][0]["id"] for m in merged["Media"]]
+        self.assertEqual(parts, [lib.stable_id(lib.NS_PART, "p2", "m", i) for i in ("4", "41", "42")])
+        self.assertEqual(sorted(g["tag"] for g in merged["Genre"]), ["Action", "Comedy"])
+        self.assertFalse(any("4K" in m["title"] for m in self.movies()))   # no tier prefixes in titles
+
+    def test_each_part_plays_its_own_copy(self):
+        for item_id in ("4", "41", "42"):
+            info = self.lib.part(lib.stable_id(lib.NS_PART, "p2", "m", item_id))
+            self.assertEqual(info["item_id"], item_id)
+            self.assertTrue(info["url"].endswith("/vod/p2/m/%s.%s" % (item_id, "mp4" if item_id == "4" else "mkv")))
+            self.assertEqual(info["rating_key"], str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4")))
+
+    def test_old_keys_of_the_other_copies_answer_the_merged_title(self):
+        hd = str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "4"))
+        for item_id in ("41", "42"):
+            old = lib.stable_id(lib.NS_MOVIE, "p2", "m", item_id)
+            doc = self.lib.metadata(str(old))["MediaContainer"]["Metadata"][0]
+            self.assertEqual((doc["ratingKey"], len(doc["Media"])), (hd, 3))
+
+    def test_continue_watching_lists_the_title_once_under_its_own_key(self):
+        hd, old = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("4", "41"))
+        self.view.states[old] = {"viewOffset": 5000, "lastViewedAt": 20}   # kept before the copies were merged
+        self.assertEqual(self.lib.continue_watching(), [])
+        self.view.states[hd] = {"viewOffset": 9000, "lastViewedAt": 10}
+        rows = self.lib.continue_watching(lib.MOVIES_SECTION)
+        self.assertEqual([(r["ratingKey"], r["viewOffset"]) for r in rows], [(hd, 9000)])
+
+    def test_a_copy_in_one_tier_only_is_a_plain_title(self):
+        vodcat.save("p2", dict(VOD, movies=VOD["movies"] + [
+            {"id": "50", "name": "4KDV: Dune (2021)", "ext": "mkv", "groups": ["Action"], "added": 800}]))
+        self.lib.refresh()
+        dune = next(m for m in self.movies() if m["year"] == 2021)
+        self.assertEqual((dune["title"], dune["ratingKey"]), ("Dune", str(lib.stable_id(lib.NS_MOVIE, "p2", "m", "50"))))
+        self.assertEqual(len(dune["Media"]), 1)
+        self.assertNotIn("title", dune["Media"][0])   # nothing to tell apart
+
+    def test_a_show_takes_its_best_tiers_episodes_and_answers_to_the_other_key(self):
+        lost = [s for s in self.lib.section_all(lib.SHOWS_SECTION, None, None)["MediaContainer"]["Metadata"]
+                if s["title"] == "Lost"]
+        self.assertEqual([s["ratingKey"] for s in lost], [str(lib.stable_id(lib.NS_SHOW, "p2", "s", "s2"))])
+        old = lib.stable_id(lib.NS_SHOW, "p2", "s", "s9")
+        self.assertEqual(self.lib.metadata(str(old))["MediaContainer"]["Metadata"][0]["ratingKey"], lost[0]["ratingKey"])
+        seasons = self.lib.metadata(lost[0]["ratingKey"], children=True)["MediaContainer"]
+        self.assertEqual(seasons["leafCount"], 1)
+        self.assertEqual(self.calls, ["s2"])   # the HD copy's episode list
 
 
 class IdTests(LibraryCase):
@@ -215,7 +267,7 @@ class IdTests(LibraryCase):
         first = {m["title"]: (m["ratingKey"], m["Media"][0]["Part"][0]["id"]) for m in self.movies()}
         again = PlexLibrary(lambda: self.config, lambda: "")
         second = {m["title"]: (m["ratingKey"], m["Media"][0]["Part"][0]["id"])
-                  for m in again.section_all(self.sid("Action"), None, None)["MediaContainer"]["Metadata"]}
+                  for m in again.section_all(self.sid("Movies"), None, None)["MediaContainer"]["Metadata"]}
         self.assertEqual(first, second)
         for key, part in first.values():
             self.assertEqual(len(key), 15)
@@ -227,12 +279,12 @@ class IdTests(LibraryCase):
 
 class PagingSortTests(LibraryCase):
     def test_paging_reports_total_and_offset(self):
-        action = self.sid("Action")
+        action = self.sid("Movies")
         page = self.lib.section_all(action, 1, 1, sort="titleSort")["MediaContainer"]
-        self.assertEqual((page["size"], page["totalSize"], page["offset"]), (1, 2, 1))
-        self.assertEqual(self.titles(page["Metadata"]), ["Up"])
+        self.assertEqual((page["size"], page["totalSize"], page["offset"]), (1, 3, 1))
+        self.assertEqual(self.titles(page["Metadata"]), ["Heat"])
         past = self.lib.section_all(action, 10, 5)["MediaContainer"]
-        self.assertEqual((past["size"], past["totalSize"], past["offset"]), (0, 2, 2))
+        self.assertEqual((past["size"], past["totalSize"], past["offset"]), (0, 3, 3))
         whole = self.lib.section_all(action, None, None)["MediaContainer"]
         self.assertNotIn("totalSize", whole)
         self.assertEqual(self.lib.section_all(action, "0", "1")["MediaContainer"]["size"], 1)
@@ -245,7 +297,7 @@ class PagingSortTests(LibraryCase):
         self.assertEqual(self.titles(self.movies("Comedy", sort="titleSort")), ["Amélie", "The Thing"])
         self.assertEqual(self.titles(self.movies("Comedy", sort="titleSort:desc")), ["The Thing", "Amélie"])
         self.assertEqual(self.titles(self.movies("Comedy", sort="year")), ["The Thing", "Amélie"])
-        self.assertEqual(self.titles(self.movies(sort="year:desc")), ["Up", "Heat"])
+        self.assertEqual(self.titles(self.movies("Action", sort="year:desc")), ["Up", "Heat"])
 
     def test_title_sort_drops_the_article_and_letters_count(self):
         self.config["providers"][0]["vod"]["plex_picks"] = {"movies": ["5"], "series": []}
@@ -255,8 +307,8 @@ class PagingSortTests(LibraryCase):
         thing = next(m for m in self.movies("Comedy") if m["title"] == "The Thing")
         self.assertEqual(thing["titleSort"], "Thing")
         self.assertEqual(self.titles(self.movies("Comedy", sort="titleSort")), ["Amélie", "The Thing"])
-        letters = self.lib.first_characters(self.sid("Comedy"))["MediaContainer"]["Directory"]
-        self.assertEqual([(d["key"], d["size"]) for d in letters], [("A", 1), ("T", 1)])
+        letters = self.lib.first_characters(self.sid("Movies"))["MediaContainer"]["Directory"]
+        self.assertEqual([(d["key"], d["size"]) for d in letters], [("A", 1), ("H", 1), ("T", 1), ("U", 1)])
 
     def test_filters(self):
         self.assertEqual(self.titles(self.movies(filters={"genre": "animation"})), ["Up"])
@@ -266,21 +318,21 @@ class PagingSortTests(LibraryCase):
         up = next(m for m in self.movies() if m["title"] == "Up")
         self.view.states[up["ratingKey"]] = {"viewCount": 1}
         self.assertNotIn("Up", self.titles(self.movies(filters={"unwatched": "1"})))
-        meta = self.lib.section_all(self.sid("Action"), 0, 1, filters={"includeMeta": "1"})["MediaContainer"]["Meta"]
+        meta = self.lib.section_all(self.sid("Movies"), 0, 1, filters={"includeMeta": "1"})["MediaContainer"]["Meta"]
         self.assertEqual(meta["Type"][0]["Sort"][0]["key"], "titleSort")
 
 
 class ShapeTests(LibraryCase):
     def test_section_menu(self):
-        drama = self.sid("Drama")
+        drama = self.sid("TV Shows")
         box = self.lib.section(drama)["MediaContainer"]
-        self.assertEqual((box["librarySectionID"], box["title1"]), (drama, "Drama"))
+        self.assertEqual((box["librarySectionID"], box["title1"]), (drama, "TV Shows"))
         self.assertIsNone(self.lib.section(9))
 
     def test_movie_detail_without_facts_still_lists_media(self):
         up = next(m for m in self.movies() if m["title"] == "Up")
         detail = self.lib.metadata(up["ratingKey"])["MediaContainer"]
-        self.assertEqual(detail["librarySectionID"], self.sid("Action"))
+        self.assertEqual(detail["librarySectionID"], self.sid("Movies"))
         movie = detail["Metadata"][0]
         self.assertEqual((movie["type"], movie["year"], movie["summary"]), ("movie", 2009, "Balloons."))
         self.assertEqual(movie["thumb"], "/photo/coax/thumb/%s" % up["ratingKey"])
@@ -320,7 +372,7 @@ class ShapeTests(LibraryCase):
 
 class ShowTests(LibraryCase):
     def test_lists_never_fetch_episodes(self):
-        self.lib.section_all(self.sid("Drama"), 0, 50)
+        self.lib.section_all(self.sid("TV Shows"), 0, 50)
         self.lib.hubs()
         self.lib.search("breaking")
         self.assertEqual(self.calls, [])
@@ -394,7 +446,7 @@ class ShowTests(LibraryCase):
 
     def test_all_episodes_lists_only_what_is_cached(self):
         self.lib.metadata(self.show_key("Lost"), children=True)
-        page = self.lib.section_all(self.sid("Drama"), 0, 10, type_=4)["MediaContainer"]
+        page = self.lib.section_all(self.sid("TV Shows"), 0, 10, type_=4)["MediaContainer"]
         self.assertEqual(self.titles(page["Metadata"]), ["Pilot"])
         self.assertEqual(self.calls, ["s2"])
 
@@ -406,7 +458,7 @@ class ShowTests(LibraryCase):
         self.config["providers"].append({"id": "m1", "type": "m3u",
                                          "vod": {"series": ["Shows"], "plex_all": {"series": ["Shows"]}}})
         self.lib.refresh()
-        key = self.show_key("Show", group="m1 · Shows")   # two providers now: libraries carry the provider
+        key = self.show_key("Show")   # two providers, one TV Shows library
         season = self.lib.metadata(key, children=True)["MediaContainer"]["Metadata"][0]
         episode = self.lib.metadata(season["ratingKey"], children=True)["MediaContainer"]["Metadata"][0]
         self.assertEqual((episode["index"], episode["title"]), (3, "Episode 3"))
@@ -445,7 +497,7 @@ class SearchHubTests(LibraryCase):
         self.lib.refresh()
         self.assertEqual(self.titles(self.lib.search("heat")["MediaContainer"]["Hub"][0]["Metadata"]),
                          ["Heat", "Heat Wave"])
-        self.assertEqual(self.lib.section_search(self.sid("Comedy"), "wave")["MediaContainer"]["size"], 1)
+        self.assertEqual(self.lib.section_search(self.sid("Movies"), "wave")["MediaContainer"]["size"], 1)
         universal = self.lib.universal_search("heat")["MediaContainer"]["SearchResult"]
         self.assertEqual(universal[0]["Metadata"]["title"], "Heat")
 
@@ -455,11 +507,11 @@ class SearchHubTests(LibraryCase):
                          ["home.continue", "home.movies.recent", "home.television.recent"])
         self.assertEqual(self.titles(home[1]["Metadata"]), ["Amélie", "Up", "Heat"])
         self.assertEqual(self.titles(home[2]["Metadata"]), ["Lost", "Breaking Bad"])
-        action = self.sid("Action")
+        action = self.sid("Movies")
         section = self.lib.hubs(action)["MediaContainer"]
         self.assertEqual([h["hubIdentifier"] for h in section["Hub"]],
                          ["movie.inprogress.%d" % action, "movie.recentlyadded.%d" % action])
-        self.assertEqual(self.titles(section["Hub"][1]["Metadata"]), ["Up", "Heat"])
+        self.assertEqual(self.titles(section["Hub"][1]["Metadata"]), ["Amélie", "Up", "Heat"])
         self.assertIsNone(self.lib.hubs(7))
 
     def test_continue_watching_from_view_state(self):
@@ -471,9 +523,8 @@ class SearchHubTests(LibraryCase):
         hub = self.lib.hubs()["MediaContainer"]["Hub"][0]
         self.assertEqual(self.titles(hub["Metadata"]), ["Up", "Heat"])
         self.assertEqual(hub["Metadata"][1]["viewOffset"], 60000)
-        self.assertEqual(self.lib.hubs(self.sid("Drama"))["MediaContainer"]["Hub"][0]["size"], 0)
-        self.assertEqual(self.lib.hubs(self.sid("Comedy"))["MediaContainer"]["Hub"][0]["size"], 0)
-        self.assertEqual(self.lib.hubs(self.sid("Action"))["MediaContainer"]["Hub"][0]["size"], 2)
+        self.assertEqual(self.lib.hubs(self.sid("TV Shows"))["MediaContainer"]["Hub"][0]["size"], 0)
+        self.assertEqual(self.lib.hubs(self.sid("Movies"))["MediaContainer"]["Hub"][0]["size"], 2)
 
 
 class ImageXmlTests(LibraryCase):
@@ -499,15 +550,15 @@ class ImageXmlTests(LibraryCase):
     def test_xml_is_well_formed_and_named_like_pms(self):
         self.facts[next(m for m in self.movies() if m["title"] == "Up")["Media"][0]["Part"][0]["id"]] = {
             "video": [{"codec": "h264", "width": 1280, "height": 720}]}
-        root = ET.fromstring(to_xml(self.lib.section_all(self.sid("Action"), 0, 10)))
+        root = ET.fromstring(to_xml(self.lib.section_all(self.sid("Movies"), 0, 10)))
         self.assertEqual(root.tag, "MediaContainer")
-        self.assertEqual(root.get("totalSize"), "2")
-        self.assertEqual(root.get("librarySectionTitle"), "Action")
+        self.assertEqual(root.get("totalSize"), "3")
+        self.assertEqual(root.get("librarySectionTitle"), "Movies")
         videos = root.findall("Video")
-        self.assertEqual(len(videos), 2)
+        self.assertEqual(len(videos), 3)
         self.assertIsNotNone(videos[0].find("Media/Part"))
         self.assertEqual(root.get("allowSync"), "0")
-        shows = ET.fromstring(to_xml(self.lib.section_all(self.sid("Drama"), None, None)))
+        shows = ET.fromstring(to_xml(self.lib.section_all(self.sid("TV Shows"), None, None)))
         self.assertEqual([d.get("title") for d in shows.findall("Directory")], ["Breaking Bad", "Lost"])
         hubs = ET.fromstring(to_xml(self.lib.hubs()))
         self.assertEqual(len(hubs.findall("Hub")), 3)

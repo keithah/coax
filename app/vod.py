@@ -283,6 +283,26 @@ def _copy_names(name, groups):
         yield safe_name("%s - %s %d" % (short, safe_name(tag, 24), n))
 
 
+TIER_LABELS = {"4k": "4K", "dv": "4K Dolby Vision"}
+
+
+def tier_title(title, item):
+    """A title as Channels DVR shows it: "Title (4K)" or "Title (4K Dolby Vision)" for those copies (the provider's
+    "4K:" prefix is gone from the name), so the copies of one title do not carry one name. Only the shown title:
+    the files and folders keep their names."""
+    from app.providers import vod as vodcat
+    label = TIER_LABELS.get(vodcat.copy_tier(item))
+    return "%s (%s)" % (title, label) if label else title
+
+
+def untier(title):
+    """A shown title without the label tier_title gave it, for a TMDB search."""
+    for label in TIER_LABELS.values():
+        if title.endswith(" (%s)" % label):
+            return title[:-len(" (%s)" % label)]
+    return title
+
+
 def group_label(provider, group):
     from app.names import clean_name
     return "%s · %s" % (provider.get("name") or provider.get("id"), clean_name(group))
@@ -369,8 +389,8 @@ def plan(provider, vod, episodes, base, keep=None):
         if rel.lower() not in taken:
             taken[rel.lower()] = rel
             out.files[rel] = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
-            out.meta[rel] = {"kind": "movie", "title": title, "year": year, "tmdb": movie.get("tmdb") or "",
-                             "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
+            out.meta[rel] = {"kind": "movie", "title": tier_title(title, movie), "year": year,
+                             "tmdb": movie.get("tmdb") or "", "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
                              "genres": _genres(movie.get("genre")), "added": movie.get("added") or 0}
             out.titles[("movie", str(movie["id"]))] = "%s (%s)" % (title, year) if year else title
             out.visible.add(rel)
@@ -459,7 +479,7 @@ def plan(provider, vod, episodes, base, keep=None):
                 out.picked.add(rel)
         out.present["s:%s" % show["id"]] = gid
         if seen:
-            out.shows[gid] = {"name": title, "year": year, "tmdb": show.get("tmdb") or "",
+            out.shows[gid] = {"name": tier_title(title, show), "year": year, "tmdb": show.get("tmdb") or "",
                               "image": show.get("logo") or "", "fanart": show.get("backdrop") or "",
                               "plot": show.get("plot") or "", "genres": _genres(show.get("genre")),
                               "release": show.get("release") or "", "added": added}
@@ -951,27 +971,29 @@ class Library:
         if not handle:
             return None
         from urllib.parse import quote
+        title = untier(meta["title"])
         try:
-            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(meta["title"])))
+            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(title)))
         except Exception as exc:  # noqa: BLE001
-            log.debug("VOD: TMDB search for %s failed: %s", meta["title"], exc)
+            log.debug("VOD: TMDB search for %s failed: %s", title, exc)
             return None
         if meta.get("tmdb"):
             return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(meta["tmdb"])),
                         None)
-        return best_match(results, meta["title"], meta.get("year"))
+        return best_match(results, title, meta.get("year"))
 
     def _search_show(self, cfg, gid, show):
         from urllib.parse import quote
+        name = untier(show["name"])
         try:
-            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(show["name"])))
+            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(name)))
         except Exception as exc:  # noqa: BLE001
-            log.debug("VOD: TMDB search for %s failed: %s", show["name"], exc)
+            log.debug("VOD: TMDB search for %s failed: %s", name, exc)
             return None
         if show.get("tmdb"):
             return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(show["tmdb"])),
                         None)
-        return best_match(results, show["name"], show.get("year"), ("name", "original_name"), "first_air_date")
+        return best_match(results, name, show.get("year"), ("name", "original_name"), "first_air_date")
 
     def _new_show(self, cfg, pid, pl, gid):
         st = self._pstate(pid)
@@ -1154,6 +1176,7 @@ class Library:
         """Match one movie or show on TMDB through the DVR. Returns True (matched), False (no match: not tried
         again) or None (an error: tried again later)."""
         tmdb, title, year = (list(hint) + ["", "", ""])[:3]
+        title = untier(title)
         kind, _sep, ident = key.partition(":")
         try:
             if kind == "f":

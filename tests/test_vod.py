@@ -654,6 +654,23 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(pl.shows["coax-p2-s1"]["name"], "Breaking Bad")
         self.assertEqual(pl.meta["Movies/.coax/p2/Up (2009)/Up (2009).strm"]["title"], "Up")
 
+    def test_4k_and_dolby_vision_copies_are_labeled_in_their_titles_only(self):
+        self.vod["movies"].append({"id": "5", "name": "4KDV: Up (2009)", "ext": "mkv", "groups": ["4K"]})
+        self.vod["series"].append({"id": "s2", "name": "4K: Dark (2017)", "groups": ["Drama"]})
+        self.episodes["s2"] = [{"id": "e9", "season": 1, "episode": 1, "ext": "mkv"}]
+        self.provider["vod"].update(all={"movies": ["Action"], "series": ["Drama"]},
+                                    picks={"movies": ["2", "5"], "series": []})
+        pl = vodlib.plan(self.provider, self.vod, self.episodes, "http://coax:7780")
+        titles = sorted((rel, meta["title"]) for rel, meta in pl.meta.items() if meta["kind"] == "movie")
+        self.assertEqual(titles, [
+            ("Movies/.coax/p2/Heat - Redux (1995)/Heat - Redux (1995).strm", "Heat: Redux"),
+            ("Movies/.coax/p2/Up (2009) - 4K 2/Up (2009) - 4K 2.strm", "Up (4K Dolby Vision)"),
+            ("Movies/.coax/p2/Up (2009) - 4K/Up (2009) - 4K.strm", "Up (4K)"),
+            ("Movies/.coax/p2/Up (2009)/Up (2009).strm", "Up")])   # the file names are as they were
+        self.assertEqual(pl.shows["coax-p2-s2"]["name"], "Dark (4K)")
+        self.assertEqual([vodlib.untier(t) for t in ("Up (4K)", "Up (4K Dolby Vision)", "Up (2009)")],
+                         ["Up", "Up", "Up (2009)"])
+
     def test_item_bodies_carry_what_channels_requires(self):
         pl = vodlib.plan(self.provider, self.vod, self.episodes, "http://coax:7780")
         rel = "Movies/.coax/p2/Up (2009)/Up (2009).strm"
@@ -973,7 +990,7 @@ class LibraryTests(unittest.TestCase):
         lib = self._library(dvr, cfg)
         lib.state = {"p2": {"todo": {"f:100": ["14160", "Up", "2009"], "f:101": ["", "Heat - Redux", "1995"],
                                      "f:102": ["", "Nothing Like It", "2001"],
-                                     "g:coax-p2-s1": ["", "Breaking Bad", "2008"]}}}
+                                     "g:coax-p2-s1": ["", "Breaking Bad (4K)", "2008"]}}}   # searched unlabeled
         self.assertEqual(lib.match_pending(), 4)
         puts = [(p, b) for m, p, b in calls if m == "PUT"]
         self.assertIn(("/dvr/files/100/matches/tmdb/movies/14160", None), puts)   # the provider's id, no search

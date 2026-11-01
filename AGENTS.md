@@ -32,7 +32,7 @@ app/
   vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
-  jellyfin.py        on demand in Jellyfin: .strm files per group in a shared folder, libraries through its API
+  jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
@@ -376,10 +376,17 @@ pass record every one of them).
   `tidy`, `apply`, `set_add_all` take `dest`; `apply_availability` prunes both. Channels DVR slows down badly with
   tens of thousands of titles (every movie request walks its library): Plex is the recommended destination for
   big groups, and every Channels on demand description says so.
-- **Plex server (`app/plexserver/`).** `library.py` makes one section per Plex group (movie groups movie sections,
-  series groups show sections, titled with the group, prefixed with the provider when several send groups; ids from
-  100 by `section_ids`, stable, never 1 or 2). The sidecar's control libraries are the keys: "Coax Movies" (section
-  1, or matched by title) grants every movie section, "Coax TV Shows" every show section (`auth.grant_of`); the
+- **Plex server (`app/plexserver/`).** `library.py` makes two sections, Movies (`MOVIES_SECTION` 100) and TV Shows
+  (`SHOWS_SECTION` 101), of every provider's titles; a title's groups are Genre tags (`tags`, cleaned names), so the
+  `/genre` menu and filter list them. One title per title and language (`vodcat._title_key` plus `copy_language`):
+  a movie's tiers (`copy_tier`, order `TIERS` hd, 4k, dv) are its versions, one Media and Part each (titled HD, 4K,
+  4K Dolby Vision, `DOVIPresent` on DV); the best tier's copy is the `Movie` itself (its ratingKey), the others are
+  `Version`s in `others`, whose old keys and part ids map to the movie in `by_key`. A show takes the best tier's copy
+  (its episodes), the others' keys are `aliases`. The facade's `_chosen_media` puts the `mediaIndex` an app sends
+  first for the decision and start; timeline and scrobble store view state under the title's own ratingKey, and
+  Continue Watching reads only those. The sidecar's control
+  libraries are the keys: "Coax Movies" (section 1, or matched by title) grants every movie section, "Coax TV Shows"
+  every show section (`auth.grant_of`); the
   facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
   the install id in `<data>/cache/plex-client-id`, then (user token, never kept) claim, FriendlyName "Coax", the
   missing control libraries. `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
@@ -482,10 +489,15 @@ pass record every one of them).
 - **Jellyfin (app/jellyfin.py).** Config `jellyfin` {enabled, url, api_key (masked like line passwords), folder
   (coax's mount, `/jellyfin`), jellyfin_folder (the same folder in Jellyfin, `/media/coax`)}. One thread: a sync on
   `request()` (Save, add-all, `POST /api/jellyfin/sync`, `on_refresh`, the config listener `on_config`), when a
-  provider's `vod-<pid>.json` changes, at `continue_at`, and daily. `plan()`: per (kind, group) with a Jellyfin Add
-  all or a pick, `<Provider - Group>/<Title (Year)>/<Title (Year)>.strm` (another copy in the group:
-  `<Title (Year)> - <quality>.strm`, a Jellyfin version) and `<Show (Year)>/Season NN/<Show (Year)> - SxxEyy.strm`
-  (a second show of one name in a group is left out); folder names unique (`(TV Shows)`, `(<pid>)` suffixes).
+  provider's `vod-<pid>.json` changes, at `continue_at`, and daily. `plan()`: per kind, every title with a Jellyfin Add
+  all group or picked from an available group, `Movies/<Title (Year)>/<Title (Year)> - <1080p|4K|4K Dolby
+  Vision>.strm` (by `copy_tier`: versions of one title) and `TV Shows/<Show (Year)>/Season NN/<Show (Year)> -
+  SxxEyy.strm` (one copy per show: HD, else 4K, else DV); a `copy_language` other than the provider's most common
+  one adds ` - <LANG>` to the title. `merge()` joins the providers' plans: another provider's movie of the same name
+  is one more version (`(<pid>)` after the label), its show of the same name is left out. Folder names `Movies`/`TV
+  Shows` (`(coax)` when taken); per-group folders and libraries of the older layout (state entries with a `group`)
+  are removed once their provider is read. `.strm` files of a provider not read in the sync (switched off, list
+  missing) are kept (`owner()` of the file's address).
   Episodes: `episodes_for` cache first, then `BATCH_SERIES` batches within `EPISODE_BUDGET`, skipped while the
   Channels DVR `Library.running` has that provider (`busy`); left-overs set `continue_at`. Libraries: `GET/POST/
   DELETE /Library/VirtualFolders` with `X-Emby-Token` (and the `Authorization: MediaBrowser Token=` form), made
@@ -493,7 +505,7 @@ pass record every one of them).
   only the scan when that is all that is owed). `cache/jellyfin-state.json` keeps `folders` and `libraries` coax
   made; only those are removed (libraries only while every path is under jellyfin_folder; a library of the user's
   that already reads a folder is left to them), and only `.strm` files inside them. A provider switched off keeps
-  its folders; Jellyfin switched off is a pause. `GET /api/jellyfin/status`: enabled, reachable (`/System/Info`,
+  its files; Jellyfin switched off is a pause. `GET /api/jellyfin/status`: enabled, reachable (`/System/Info`,
   cached 30 s), server, libraries, files, last_sync, error, running, series_left, scan_due.
 - **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
   `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series

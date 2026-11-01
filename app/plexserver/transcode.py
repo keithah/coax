@@ -530,7 +530,7 @@ class Transcoder:
             if allowed is not None and not allowed(args):
                 return None
             del self._idle_ended[sid]
-        log.info("Plex: %s is back on %s", args["client"], args["title"])
+        log.debug("Plex: %s is back on %s", args["client"], args["title"])
         if args["protocol"] == "dash":
             if number:
                 args = dict(args, offset=(number - 1) * SEGMENT)
@@ -681,7 +681,7 @@ class Transcoder:
         if proc is not None:
             self._hls_keep(session)
         session.paused = False
-        log.info("Plex: %s plays %s on from %d:%02d", session.client, session.title, session.hls_time // 60,
+        log.debug("Plex: %s plays %s on from %d:%02d", session.client, session.title, session.hls_time // 60,
                  session.hls_time % 60)
         self._launch(session, session.url, session.hls_time, session.ways)
 
@@ -790,7 +790,7 @@ class Transcoder:
         os.makedirs(session.dir, exist_ok=True)
         _kill(proc)   # its provider line is the one the new run reads with
         shutil.rmtree(old_dir, ignore_errors=True)
-        log.info("Plex: %s jumped to %d:%02d in %s", session.client, (number - 1) * SEGMENT // 60,
+        log.debug("Plex: %s jumped to %d:%02d in %s", session.client, (number - 1) * SEGMENT // 60,
                  (number - 1) * SEGMENT % 60, session.title)
         self._launch(session, session.url, (number - 1) * SEGMENT, session.ways)
 

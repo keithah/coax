@@ -120,7 +120,7 @@ Channel names, providers and logos below are made up for the demo.
   catalog and pick single movies and shows for Plex, Channels DVR or both, or add a whole group with **Add all**
   and let it keep up with the provider. No transcoding, no remuxing, no ffmpeg: coax only relays the provider's
   file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. Jellyfin and Emby
-  work too, with a library per group. See [Video on demand](#video-on-demand), [On demand in Plex](#on-demand-in-plex),
+  work too, with a Movies and a TV Shows library. See [Video on demand](#video-on-demand), [On demand in Plex](#on-demand-in-plex),
   [On demand in Jellyfin](#on-demand-in-jellyfin) and [On demand in Emby](#on-demand-in-emby).
 - **Optional VPN** for all provider traffic using Gluetun.
 - A web UI with a live Status page: sessions, viewers, line usage, throughput, and the log. Each playing
@@ -343,7 +343,7 @@ PLEX_CLAIM=
 # ----- JELLYFIN_FOLDER (on demand in Jellyfin) -------------------------------------------------------
 # Lets coax show your providers' movies and series in Jellyfin. Only needed for that; live TV works
 # without it. See "On demand in Jellyfin" in the README.
-# A shared folder: coax writes its .strm files here, one folder per group, and Jellyfin reads them.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Jellyfin reads them.
 # Mount the same folder into your Jellyfin container too (read-only is enough), at the path you type
 # as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed). Examples:
 #   Linux:     JELLYFIN_FOLDER=/opt/coax-jellyfin
@@ -356,7 +356,7 @@ JELLYFIN_FOLDER=
 # ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
 # Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
 # without it. See "On demand in Emby" in the README.
-# A shared folder: coax writes its .strm files here, one folder per group, and Emby reads them.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Emby reads them.
 # Mount the same folder into your Emby container too (read-only is enough), at the path you type
 # as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
 #   Linux:     EMBY_FOLDER=/opt/coax-emby
@@ -663,7 +663,7 @@ PLEX_CLAIM=
 # ----- JELLYFIN_FOLDER (on demand in Jellyfin) -------------------------------------------------------
 # Lets coax show your providers' movies and series in Jellyfin. Only needed for that; live TV works
 # without it. See "On demand in Jellyfin" in the README.
-# A shared folder: coax writes its .strm files here, one folder per group, and Jellyfin reads them.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Jellyfin reads them.
 # Mount the same folder into your Jellyfin container too (read-only is enough), at the path you type
 # as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed). Examples:
 #   Linux:     JELLYFIN_FOLDER=/opt/coax-jellyfin
@@ -676,7 +676,7 @@ JELLYFIN_FOLDER=
 # ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
 # Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
 # without it. See "On demand in Emby" in the README.
-# A shared folder: coax writes its .strm files here, one folder per group, and Emby reads them.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Emby reads them.
 # Mount the same folder into your Emby container too (read-only is enough), at the path you type
 # as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
 #   Linux:     EMBY_FOLDER=/opt/coax-emby
@@ -1499,7 +1499,8 @@ library stays exactly as it was.
 - **Duplicates.** The same movie is often offered more than once (HD in one group, 4K or Dolby Vision in
   another). You can pick more than one copy, for example a smaller one for a slow connection. The page tags
   them *Duplicate* and the save bar says how many of the titles to add are another copy. Channels DVR lists
-  copies as one title under Movies, and each copy carries its own group's label. Within *Add all* groups
+  copies as one title under Movies, and each copy carries its own group's label; a 4K or Dolby Vision copy
+  has it in its name (*Heat (4K)*, *Heat (4K Dolby Vision)*). Within *Add all* groups
   the same title in two groups is added once and labeled with both.
 - A hand-picked show brings all its episodes and keeps getting new ones; removing it removes them all.
 - Switching *Add all* for Channels DVR on asks first, with the number of movies, shows and episodes and about
@@ -1610,11 +1611,14 @@ the others are movies.
 ## On demand in Plex
 
 coax can be a Plex server of its own. It shows up as **Coax** in every official Plex app (Apple TV, Roku, phones,
-smart TVs, the web), with a library for each group you send to Plex on the **On demand** page (movie groups as
-movie libraries, series groups as TV show libraries, named for the group). This is the way to go for big groups:
+smart TVs, the web), with two libraries: **Movies** (every movie you send to Plex on the **On demand** page, from
+every provider) and **TV Shows** (every show). The groups a title is in are its genres in Plex, next to the
+provider's own, so you can still browse by group from a library's genre list. This is the way to go for big groups:
 nothing is imported anywhere, so a group of tens of thousands of titles is in Plex as soon as its *Add all*
-switch is on, and browsing stays fast. Titles you pick for Plex appear in their group's library at Plex's next
-refresh after *Save*. coax fills in posters, summaries, ratings and cast from Plex's own metadata service as it
+switch is on, and browsing stays fast. Titles you pick for Plex appear at Plex's next refresh after *Save*. When
+a provider has a title in HD, 4K and 4K Dolby Vision, Plex shows it once with each copy as a version (*Play
+Version* in the app picks one; HD plays unless you pick another); copies in another language stay titles of their
+own. coax fills in posters, summaries, ratings and cast from Plex's own metadata service as it
 matches each title, a few at a time in the background, starting with what you open.
 
 **How it works.** A Plex app needs a real Plex server: one claimed with your Plex account, with Plex's own
@@ -1622,8 +1626,8 @@ certificate, that Plex's servers know about. coax gets that from a small compani
 official, unmodified Plex Media Server whose only jobs are that identity, its certificate and checking who may
 see the titles. It never stores, scans or plays your titles. coax reads its certificate and server id (its
 config folder is mounted into coax read-only), answers the Plex apps itself on port 32499 with the catalog,
-artwork and details, and asks `coax-plex` whether each app's Plex account may see the movie libraries, the TV
-show libraries or both. Plex apps play the provider's file as it is (Direct Play): coax relays it byte for byte, like
+artwork and details, and asks `coax-plex` whether each app's Plex account may see Movies, TV Shows or
+both. Plex apps play the provider's file as it is (Direct Play): coax relays it byte for byte, like
 every other on demand play, through the VPN if you use one, and it counts against your provider's lines (live TV
 and recordings come first). Where you stopped and what you watched are kept by coax.
 
@@ -1665,7 +1669,7 @@ Vision video*; while that is off, such a title is not converted and the app says
    > its sign-in request reaches Plex from your VPN's address. Press **Sign In**. The `coax-plex` container
    > itself is not behind the VPN.
 4. **Share it, if you like.** The two control libraries are the keys: an account that can see *Coax Movies* sees
-   every movie library of the Coax server, and one that can see *Coax TV Shows* sees every TV show library. To
+   the Coax server's Movies, and one that can see *Coax TV Shows* sees its TV Shows. To
    share with your household, share these two libraries with them (or grant them to managed users in Plex
    Home), as with any Plex server.
 5. **Pick titles.** On the **On demand** page, check *Plex* next to *Add* and add titles, or switch on a group's
@@ -1687,8 +1691,8 @@ minutes, empty `PLEX_CLAIM` again, then press Connect to Plex for the name and t
 Plex apps reach coax on your home network at Base URL's host and port 32499 (coax tells Plex on Connect). Never forward the `coax-plex` admin port
 (33400) to the internet.
 
-**Taking titles out.** Turning a group's *Plex* *Add all* off, or removing its last hand-pick, drops its library
-from the Coax server at once. Switching off *Serve on demand titles to Plex* in Settings stops coax's Plex server
+**Taking titles out.** Turning a group's *Plex* *Add all* off, or removing a hand-pick, takes those titles out
+of the Coax server at once (a title another group still sends stays, without that group's genre). Switching off *Serve on demand titles to Plex* in Settings stops coax's Plex server
 right away: every Coax library disappears from the Plex apps.
 
 ### Uninstalling (Plex)
@@ -1703,29 +1707,34 @@ right away: every Coax library disappears from the Plex apps.
 
 coax can also put the titles you send to Jellyfin into your own Jellyfin server. Jellyfin plays a `.strm` file
 (a small text file holding a video address) like any other video, so coax writes one for each movie and episode
-into a folder that both containers share, and makes the libraries itself through Jellyfin's API: one Jellyfin
-library per group (movie groups as movie libraries, series groups as TV show libraries), named for the group as
-the On demand page shows it (for example *Action*), with the provider's name in front only when more than one
-provider sends groups to Jellyfin (*Provider · Action*). Jellyfin keeps one library per name, so when a movie group
-and a series group share a name, the second gets its type after it (*Action (TV Shows)*). Jellyfin looks the titles
-up on its own (posters, plots, cast) the way it does for any library.
+into a folder that both containers share, and makes the libraries itself through Jellyfin's API: two libraries,
+*Movies* with every movie you send to Jellyfin and *TV Shows* with every show, from all your providers together.
+You still choose by group on the **On demand** page (*Add all*, or single titles); the group only decides what
+goes, not where it lands. Jellyfin keeps one library per name, so if you already have a library called *Movies*,
+coax's is *Movies (coax)*. Jellyfin looks the titles up on its own (posters, plots, cast) the way it does for any
+library.
 
 **How it works.** Each `.strm` file holds coax's own address (your Base URL, `/vod/...`), never the provider's,
 so your provider login stays out of Jellyfin and every play goes through coax: through the VPN if you use one,
 counted against your provider's lines (live TV and recordings come first), byte for byte with no transcoding.
-The folder holds one folder per group:
+The folder holds a Movies and a TV Shows folder:
 
 ```
-Provider - Action/Heat (1995)/Heat (1995).strm
-Provider - Drama/Lost (2004)/Season 01/Lost (2004) - S01E01.strm
+Movies/Heat (1995)/Heat (1995) - 1080p.strm
+Movies/Heat (1995)/Heat (1995) - 4K.strm
+Movies/Heat (1995)/Heat (1995) - 4K Dolby Vision.strm
+Movies/Heat (1995) - FR/Heat (1995) - FR - 1080p.strm
+TV Shows/Lost (2004)/Season 01/Lost (2004) - S01E01.strm
 ```
 
-A title in two groups is in both libraries. Two copies of one movie in a group (say an HD and a 4K one) are two
-versions of the same title, which Jellyfin offers to choose from. coax makes each library with chapter images and
-trickplay previews off: both read every video from start to end, and for coax that would mean holding a provider
-line for every movie in the library. When you turn a group off for Jellyfin (its *Add all* switch, or its last
-hand-pick), its files and its library go. coax only ever removes files and libraries it made: nothing outside its
-folder, and no library of yours, even one that points at its folder.
+The HD, 4K and 4K Dolby Vision copies of a movie are one title with versions, which Jellyfin offers to choose from
+(*1080p*, *4K*, *4K Dolby Vision*). A copy in another language than most of the provider's titles is a title of its
+own, with the language after its name. A show is one title too, with the episodes of its HD copy (or 4K, or Dolby
+Vision, when that is all there is). A title in two groups is there once. coax makes each library with chapter
+images and trickplay previews off: both read every video from start to end, and for coax that would mean holding a
+provider line for every movie in the library. When you turn a group off for Jellyfin (its *Add all* switch, or its
+last hand-pick), its titles leave the two libraries. coax only ever removes files and libraries it made: nothing
+outside its folder, and no library of yours, even one that points at its folder.
 
 coax writes the files after *Save* and *Add all* on the **On demand** page, after a provider refresh, whenever a
 provider's movie and series lists change, and when you press *Sync now* in Settings. Series need their episode
@@ -1773,8 +1782,8 @@ dashboard, not in coax.
 ## On demand in Emby
 
 Emby works the same way as [Jellyfin](#on-demand-in-jellyfin) (Jellyfin started as a copy of Emby): coax writes a
-`.strm` file for each movie and episode into a folder both containers share, and makes one Emby library per group
-through Emby's API, named and typed exactly as for Jellyfin. Each file holds coax's own address, so every play goes
+`.strm` file for each movie and episode into a folder both containers share, and makes the same two libraries,
+*Movies* and *TV Shows*, through Emby's API, with versions of a movie exactly as for Jellyfin. Each file holds coax's own address, so every play goes
 through coax. Chapter images, video preview thumbnails and intro detection are off in coax's libraries: each reads
 every video through and would hold a provider line for it. Emby, Jellyfin, Plex and Channels DVR are chosen apart
 on the **On demand** page: a title can go to any of them.
@@ -2107,6 +2116,12 @@ it.
   format* to MPEG-TS. See [HLS or MPEG-TS](#hls-or-mpeg-ts).
 - **Viewer head start or recording extension missing.** Both need the *DVR server URL*. The log explains
   lines starting with `viewer buffer: off` or `viewer buffer: waiting`.
+- **Infuse is slow, stuck indexing or crashes on a big Coax library.** Infuse's *Library Mode* copies every title
+  into a local index on the device, which Firecore recommends for small or medium libraries; a provider's on
+  demand catalog easily holds 100,000 titles. In Infuse, edit the Coax share and turn off *Library Mode* on its
+  *Advanced* tab (*Direct Mode*, which Firecore recommends for large libraries, fetches titles as you browse).
+  Or keep Library Mode and leave Coax's libraries you do not need unchecked under *Settings > Library*. See
+  Firecore's [Streaming from Plex, Emby, and Jellyfin](https://support.firecore.com/hc/en-us/articles/360006462093).
 
 ### Check that it's working
 

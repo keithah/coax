@@ -111,7 +111,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(ups, ["Movies/.coax/p2/Up (2009) - 4K/Up (2009) - 4K.strm",
                                "Movies/.coax/p2/Up (2009)/Up (2009).strm"])
         self.assertEqual(pl.files[ups[0]], "http://coax/vod/p2/m/2.mkv\n")
-        self.assertEqual(pl.meta[ups[0]]["title"], "Up")   # Channels DVR still knows it as Up
+        self.assertEqual(pl.meta[ups[0]]["title"], "Up (4K)")   # Channels DVR shows it apart from the HD copy
         self.assertEqual(pl.members[("movies", "4K")], [ups[0]])
         self.assertIn(ups[0], pl.picked)
 

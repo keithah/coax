@@ -203,7 +203,9 @@ class MergeTests(unittest.TestCase):
     def restore(self):
         vodcat.catalog.DATA_DIR, vodcat.EPISODE_PAUSE, vodcat.xtream.get_series_episodes = self.saved
 
-    def sid(self, title):
+    def sid(self, group):
+        """The library of a group's titles: TV Shows for the series group, else Movies."""
+        title = "TV Shows" if group == "Drama" else "Movies"
         return next(d["key"] for d in self.lib.sections()["MediaContainer"]["Directory"] if d["title"] == title)
 
     def listed(self, group, title):

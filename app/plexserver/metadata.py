@@ -170,6 +170,11 @@ class MetadataSync:
         hit = self._items.get(key)
         return hit.get("m") if hit else None
 
+    def stored_at(self, key):
+        """When the fields for a title key were stored (0 when none are): a title's updatedAt moves with it."""
+        hit = self._items.get(key)
+        return (hit.get("at") or 0) if hit and hit.get("m") else 0
+
     def _due(self, key, now):
         hit = self._items.get(key)
         if hit is None:
@@ -287,7 +292,7 @@ class MetadataSync:
                     log.debug("Plex details: %s not read: %s", key, exc.__class__.__name__)
                     fields, err = None, True
                 except Exception as exc:  # noqa: BLE001 - an odd answer for one title never loses the others
-                    log.info("Plex details: %s not read: %s", key, exc.__class__.__name__)
+                    log.debug("Plex details: %s not read: %s", key, exc.__class__.__name__)
                     fields, err = None, True
                 with self._lock:
                     self._items[key] = {"at": int(self.clock()), "m": fields or None, **({"err": True} if err else {})}

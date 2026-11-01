@@ -73,6 +73,7 @@ SIDECAR_HINT = "Start the Plex container: set PLEX=1 in .env and run docker comp
 PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.tv", "artworks.thetvdb.com")
 MAX_BODY = 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
+QUEUE_AHEAD = 50                  # a play queue started on an episode holds it and the next 49
 POSTER_WIDTH = 600                # pictures as Plex Media Server serves them in a grid: a poster this wide...
 BACKDROP_WIDTH = 1280             # ...a backdrop this wide
 SMALL_ENOUGH = 300 * 1024         # a picture at most this big is passed as it is
@@ -160,6 +161,49 @@ def to_xml(doc):
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + body
 
 
+class DetailGate:
+    """How many detail reads (/library/metadata/<key>) run at once: some apps fan out hundreds when a big library
+    opens. One title at a time: 16 overall and 16 per app; lists of titles (1,2,3): 4 at once. A read waits at most
+    WAIT seconds for its turn, then gets 429 instead of piling up."""
+
+    WAIT = 10.0
+    SINGLE, PER_APP, LISTS = 16, 16, 4
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._single = 0
+        self._lists = 0
+        self._apps = {}
+
+    def enter(self, app, many=False):
+        deadline = time.monotonic() + self.WAIT
+        with self._cond:
+            while True:
+                if many and self._lists < self.LISTS:
+                    self._lists += 1
+                    return ("lists", None)
+                if not many and self._single < self.SINGLE and self._apps.get(app, 0) < self.PER_APP:
+                    self._single += 1
+                    self._apps[app] = self._apps.get(app, 0) + 1
+                    return ("single", app)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self._cond.wait(left)
+
+    def leave(self, ticket):
+        with self._cond:
+            kind, app = ticket
+            if kind == "lists":
+                self._lists -= 1
+            else:
+                self._single -= 1
+                self._apps[app] -= 1
+                if not self._apps[app]:
+                    del self._apps[app]
+            self._cond.notify_all()
+
+
 def _blank_png():
     """A 1x1 transparent PNG: the answer for a title's missing picture."""
     import struct
@@ -231,6 +275,16 @@ def _metadata(doc):
     return (doc.get("MediaContainer") or {}).get("Metadata") or []
 
 
+def _chosen_media(item, media_index):
+    """The title with the version an app picked (mediaIndex, Play Version) as its first Media, which the decision
+    and the conversion read; any other index, or none, keeps the first. A copy: the cached answer is not changed."""
+    media = item.get("Media") or []
+    index = _int(media_index, 0)
+    if not 0 < index < len(media):
+        return item
+    return dict(item, Media=[media[index]] + media[:index] + media[index + 1:])
+
+
 def _first_part(item):
     for media in item.get("Media") or []:
         for part in media.get("Part") or []:
@@ -283,10 +337,14 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/library/sections/(\d+)/(unwatched|recentlyAdded|newest|onDeck)", "h_section_view", True),
         (("GET",), r"/library/sections/(\d+)/(genre|year|firstCharacter)", "h_section_index", True),
         (("GET",), r"/library/sections/(\d+)/(genre|year|firstCharacter)/([^/]+)", "h_section_index_items", True),
+        (("GET",), r"/library/sections/(\d+)/(decade|contentRating|collection|location|sorts|filters)",
+         "h_section_directories", True),
+        (("GET",), r"/library/sections/(\d+)/allLeaves", "h_section_leaves", True),
         (("GET",), r"/library/sections/(\d+)/.*", "h_section_other", True),
         (("GET",), r"/library/metadata/([0-9,]+)", "h_metadata", True),
         (("GET",), r"/library/metadata/(\d+)/children", "h_children", True),
-        (("GET",), r"/library/metadata/(\d+)/allLeaves", "h_leaves", True),
+        (("GET",), r"/library/metadata/(\d+)/(?:allLeaves|grandchildren)", "h_leaves", True),
+        (("GET",), r"/library/metadata/(\d+)/related", "h_empty_hubs", True),
         (("GET",), r"/library/metadata/(\d+)/(thumb|art|banner|poster|clearLogo|theme)(?:/\d+)?", "h_item_image", True),
         (("GET",), r"/library/metadata/(\d+)/.*", "h_empty", True),
         (("GET",), r"/library/parts/(\d+)(?:/.*)?", "h_part", True),
@@ -624,6 +682,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                                 {"key": "/hubs/search", "type": "search"},
                                 {"key": "/library/metadata", "type": "metadata"},
                                 {"key": "/hubs/promoted", "type": "promoted"},
+                                {"key": "/hubs/continueWatching", "type": "continuewatching"},
                                 {"flavor": "universal", "key": "/playQueues", "type": "playqueue"},
                                 {"key": "/:/timeline", "type": "timeline", "scrobbleKey": "/:/scrobble",
                                  "unscrobbleKey": "/:/unscrobble"},
@@ -671,9 +730,10 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_section_view(self, sid, view):
         """The section menu's lists: Unwatched, Recently Added, Newest (50 unpaged, as PMS) and Continue Watching."""
         sid = self._need_section(sid)
-        if view == "onDeck":
-            return self._answer(self.library.continue_watching_container(sid))
         start, size = self._paging()
+        if view == "onDeck":
+            return self._answer(self.library.continue_watching_container(
+                sid, start if size is not None or start else None, size))
         if view != "unwatched" and size is None:
             start, size = 0, 50
         sort = {"recentlyAdded": "addedAt:desc", "newest": "originallyAvailableAt:desc"}.get(view)
@@ -694,14 +754,46 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(self.library.section_all(sid, start, size, sort=self.query.get("sort") or None,
                                               filters={index: urllib.parse.unquote(value)}))
 
+    def h_section_directories(self, sid, index):
+        """By Decade, By Content Rating, collections, folders and the sort and filter menus: Directory lists."""
+        self._answer(self.library.directories(self._need_section(sid), index))
+
+    def h_section_leaves(self, sid):
+        """Every episode of a TV library (a sync app's episode pass), paged, with the /all filters."""
+        sid = self._need_section(sid)
+        start, size = self._paging()
+        filters = {k: v for k, v in self.query.items()
+                   if not k.startswith("X-Plex-") and k not in ("sort", "type", "excludeAllLeaves")}
+        movies = self._sections()[str(sid)].get("type") == "movie"
+        self._answer(self.library.section_all(sid, start, size, sort=self.query.get("sort") or None,
+                                              type_=1 if movies else 4, filters=filters or None))
+
     def h_section_other(self, sid):
         sid = self._need_section(sid)
         kind = self._sections()[str(sid)].get("type") or "movie"
         self._answer(container(size=0, librarySectionID=sid, librarySectionTitle=self._section_title(sid),
                                viewGroup=kind, Metadata=[]))
 
+    def _background_sync(self):
+        """A library sync running in the background of an app (Infuse sends skipRefresh and a product ending in
+        -Library, item after item through the whole library): it may read what is known, never start a probe."""
+        product = (self.headers.get("X-Plex-Product") or self.query.get("X-Plex-Product") or "").strip().lower()
+        return "skipRefresh" in self.query and product.endswith("-library")
+
     def h_metadata(self, keys):
+        many = "," in keys
+        admitted = self.service.detail_gate.enter(self._client_key() if hasattr(self, "_client_key")
+                                                  else self.client_address[0], many)
+        if not admitted:
+            raise Refused(429, "Too Many Requests")
+        try:
+            self._metadata(keys)
+        finally:
+            self.service.detail_gate.leave(admitted)
+
+    def _metadata(self, keys):
         found, base = [], None
+        quiet = self._background_sync()
         for key in [k for k in keys.split(",") if k][:100]:
             try:
                 doc = self._item(key)
@@ -712,7 +804,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             items = _metadata(doc)
             base = base or doc
             for item in items:
-                if "," not in keys and item.get("type") in PLAYABLE:
+                if "," not in keys and item.get("type") in PLAYABLE and not quiet:
                     part = _first_part(item)
                     if part is not None:   # read the facts while the viewer looks at the details
                         self.service.facts.ensure(part.get("id"), wait=False)
@@ -725,7 +817,13 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_children(self, key):
         self._item(key)
-        self._answer(self._item(key, children=True))
+        start, size = self._paging()
+        if size is None and not start:
+            return self._answer(self._item(key, children=True))
+        doc = self.library.metadata(str(key), children=True, start=start, size=size)
+        if doc is None:
+            raise Refused(404, "Not Found")
+        self._answer(doc)
 
     def h_leaves(self, key):
         self._item(key)
@@ -736,7 +834,20 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(doc)
 
     def h_hubs(self):
-        self._answer(self._filter(self.library.hubs(None)))
+        """The home hubs; identifier= (comma-separated hubIdentifier values) keeps only those, count= trims each."""
+        doc = self._filter(self.library.hubs(None))
+        wanted = {i for i in (self.query.get("identifier") or "").split(",") if i}
+        count = _int(self.query.get("count"))
+        if wanted or count is not None:
+            doc = copy.deepcopy(doc)
+            box = doc["MediaContainer"]
+            box["Hub"] = [h for h in box.get("Hub") or [] if not wanted or h.get("hubIdentifier") in wanted]
+            for hub in box["Hub"]:
+                if count is not None and isinstance(hub.get("Metadata"), list) and len(hub["Metadata"]) > count:
+                    hub["Metadata"], hub["more"] = hub["Metadata"][:max(count, 0)], True
+                    hub["size"] = len(hub["Metadata"])
+            box["size"] = len(box["Hub"])
+        self._answer(doc)
 
     def h_section_hubs(self, sid):
         self._answer(self.library.hubs(self._need_section(sid)))
@@ -754,9 +865,11 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_continue(self, sid=None):
         """Continue Watching opened by its hub key, and /library/onDeck: titles with a resume point."""
+        start, size = self._paging()
+        start = start if size is not None or start else None
         if sid is not None:
-            return self._answer(self.library.continue_watching_container(self._need_section(sid)))
-        self._answer(self._filter(self.library.continue_watching_container(None)))
+            return self._answer(self.library.continue_watching_container(self._need_section(sid), start, size))
+        self._answer(self._filter(self.library.continue_watching_container(None, start, size)))
 
     def h_library_recent(self):
         """/library/recentlyAdded: every library's newest movies and shows the client may see, merged."""
@@ -830,7 +943,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     # -- playback
     def _playable(self, key):
         doc = self._item(key)
-        item = _metadata(doc)[0]
+        item = _chosen_media(_metadata(doc)[0], self.query.get("mediaIndex"))
         part = _first_part(item) if item.get("type") in PLAYABLE else None
         if part is None:
             raise Refused(404, "Not Found")
@@ -844,7 +957,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         items = _metadata(doc)
         if not items:
             raise Refused(404, "Not Found")
-        item = copy.deepcopy(items[0])
+        item = _chosen_media(copy.deepcopy(items[0]), self.query.get("mediaIndex"))
         fields = transcodemod.client_fields(self.query, self.headers)
         media0 = dict(((item.get("Media") or [{}])[0]))
         media0.setdefault("container", (part.get("container") or ""))
@@ -1107,12 +1220,25 @@ class PlexHandler(BaseHTTPRequestHandler):
         items = _metadata(doc)
         if not items:
             raise Refused(404, "Not Found")
-        item = dict(items[0], playQueueItemID=1)
-        return container(size=1, identifier="com.plexapp.plugins.library", playQueueID=queue_id,
+        queue = [items[0]]
+        show = items[0].get("grandparentRatingKey") if items[0].get("type") == "episode" else None
+        if show:
+            # An episode plays on into the next ones (the app's "next episode"): the show's episodes from it on.
+            try:
+                every = _metadata(self.library.grandchildren(str(show), None, None))
+            except Exception as exc:  # noqa: BLE001 - the queue still holds the episode picked
+                log.warning("Plex: the episodes after %s could not be listed: %s", selected, exc)
+                every = []
+            keys = [str(e.get("ratingKey")) for e in every]
+            if str(selected) in keys:
+                at = keys.index(str(selected))
+                queue = [items[0]] + every[at + 1:at + QUEUE_AHEAD]
+        listed = [dict(entry, playQueueItemID=n + 1) for n, entry in enumerate(queue)]
+        return container(size=len(listed), identifier="com.plexapp.plugins.library", playQueueID=queue_id,
                          playQueueSelectedItemID=1, playQueueSelectedItemOffset=0,
                          playQueueSelectedMetadataItemID=str(selected), playQueueShuffled=False,
                          playQueueSourceURI="library://x/item/" + urllib.parse.quote("/library/metadata/" + context_key, safe=""),
-                         playQueueTotalCount=1, playQueueVersion=1, Metadata=[item])
+                         playQueueTotalCount=len(listed), playQueueVersion=1, Metadata=listed)
 
     def h_queue_create(self):
         uri_key = _key_of(self.query.get("uri"))
@@ -1146,10 +1272,10 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not key.isdigit():
             return None
         try:
-            self._playable(key)
+            item, _part = self._playable(key)
         except Refused:
             return None
-        return key
+        return str(item.get("ratingKey") or key)   # the title's own key, as for a scrobble
 
     def h_timeline(self):
         key = self._state_key()
@@ -1186,8 +1312,8 @@ class PlexHandler(BaseHTTPRequestHandler):
             item = _metadata(self._item(key))[0]
         except Refused:
             return []
-        if item.get("type") in PLAYABLE:
-            return [key] if _first_part(item) is not None else []
+        if item.get("type") in PLAYABLE:   # the title's own key: an app may name another version's old one
+            return [str(item["ratingKey"])] if _first_part(item) is not None else []
         if item.get("type") in ("show", "season"):
             leaves = _metadata(self.library.grandchildren(key, None, None))
             return [str(e["ratingKey"]) for e in leaves if e.get("type") == "episode" and e.get("ratingKey")]
@@ -1325,6 +1451,7 @@ class PlexService:
         self.transcoder = transcodemod.Transcoder(os.path.join(cache, "plex-transcode"))
         self.data_dir = data_dir
         self._shrinking = threading.BoundedSemaphore(3)   # pictures shrunk at once
+        self.detail_gate = DetailGate()
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)

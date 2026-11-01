@@ -85,7 +85,7 @@ def default_config():
                  "convert_heavy": False},   # full conversion of 4K, HDR and Dolby Vision video (heavy): off
         # Jellyfin plays coax's .strm files from a folder both containers mount: `folder` is where coax writes it,
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
-        # Jellyfin's API, which coax uses to make and remove one library per group.
+        # Jellyfin's API, which coax uses to make its Movies and TV Shows libraries.
         "jellyfin": {"enabled": False, "url": "", "api_key": "", "token": "", "user": "", "folder": "/jellyfin",
                      "jellyfin_folder": "/media/coax"},
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.

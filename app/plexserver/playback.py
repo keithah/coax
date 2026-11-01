@@ -304,7 +304,7 @@ class Facts:
                         self.after(info)
                     except Exception:  # noqa: BLE001
                         log.exception("Plex: could not give the probe's line back")
-            log.info("Plex: read the media facts of %s in %.1f s (%s, %s)", info.get("title") or key,
+            log.debug("Plex: read the media facts of %s in %.1f s (%s, %s)", info.get("title") or key,
                      time.monotonic() - started, facts.get("videoCodec") or "no video",
                      facts.get("audioCodec") or "no audio")
             with self._lock:

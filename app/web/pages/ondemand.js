@@ -354,7 +354,7 @@ function drawStatus() {
 function statusHtml(p) {
   const lib = p.library;
   const who = multi() ? `<b>${esc(p.name)}:</b> ` : "";
-  if (!p.enabled) return `<div class="callout small od-callout">${icon("info")}<div>${who}This provider is switched off on the Providers page. Its titles stay in Channels DVR; nothing new is added until it is switched on.</div></div>`;
+  if (!p.enabled) return `<div class="callout small od-callout">${icon("info")}<div>${who}This provider is switched off on the Providers page. Its titles stay where they are; nothing new is added until it is switched on.</div></div>`;
   if (!lib) return "";
   if (!lib.imports_ok) return `<div class="callout small od-callout">${icon("alert")}<div>${who}${esc(lib.imports_message)}</div></div>`;
   const bits = [];
@@ -520,8 +520,9 @@ async function toggleAddAll(input) {
   let changed = false;
   try {
     // Only Channels DVR asks before Add all: it imports every title and slows down with big libraries. Plex and
-    // Jellyfin take any number of titles, so turning them on is instant. Turning Jellyfin off deletes its library
-    // (and Jellyfin's watch history for it), so that one still asks; Plex's watch history stays in coax.
+    // Jellyfin take any number of titles, so turning them on is instant. Turning Jellyfin or Emby off takes the
+    // group's titles out of its Movies and TV Shows (with their watch history), so that still asks; Plex's watch
+    // history stays in coax.
     const asks = dest === "channels" || (!on && dest !== "plex");
     let diff = null;
     if (asks) {
@@ -844,7 +845,7 @@ async function onClick(e) {
       try { localStorage.setItem("coax.ondemand.kind", ""); } catch {}
       filtersChanged(); render(); loadBoth(); break;
     case "groups-sheet": groupsSheet(); break;
-    case "sync": busy(a, async () => { try { await api.syncVod(a.dataset.provider); toast("Sync started", "Channels DVR picks the titles up as coax adds them.", "ok"); } catch (err) { toastError("Could not start the sync", err); } }); break;
+    case "sync": busy(a, async () => { try { await api.syncVod(a.dataset.provider); toast("Sync started", `coax is bringing ${destWords("and")} up to date with your choices.`, "ok"); } catch (err) { toastError("Could not start the sync", err); } }); break;
     case "add": { const to = dests().map((d) => DEST_NAME[d]).join(" and "); const n = applyToSelection("cat", "add"); if (n) toast(`${fmtInt(n)} to add`, `Press Save to send them to ${to}.`, "info"); break; }
     case "remove": { const from = dests().map((d) => DEST_NAME[d]).join(" and "); const n = applyToSelection(which, "remove"); if (n) toast(`${fmtInt(n)} to remove`, `Press Save to take them out of ${from}.`, "info"); break; }
     case "undo": applyToSelection(which, "undo"); break;

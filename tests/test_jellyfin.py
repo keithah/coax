@@ -1,4 +1,5 @@
-"""Jellyfin on demand: the .strm files per group, the libraries made and removed through a fake Jellyfin, the scan."""
+"""Jellyfin on demand: the .strm files in Movies and TV Shows, the libraries made and removed through a fake Jellyfin,
+the scan."""
 
 import json
 import os
@@ -18,10 +19,12 @@ KEY = "secret-key"
 VOD = {
     "movies": [
         {"id": "1", "name": "EN - Up (2009)", "ext": "mkv", "groups": ["Action"]},
-        {"id": "2", "name": "4K: Up (2009)", "ext": "mkv", "groups": ["Action"]},       # another copy, same group
-        {"id": "3", "name": "Heat (1995)", "ext": "mp4", "groups": ["Action", "Crime"]},
-        {"id": "4", "name": "Amélie (2001)", "ext": "mp4", "groups": ["Comedy"]},
-        {"id": "5", "name": "The Thing (1982)", "ext": "mp4", "groups": ["Comedy"]},
+        {"id": "2", "name": "4K: Up (2009)", "ext": "mkv", "groups": ["Action"]},       # another copy: a version
+        {"id": "6", "name": "4KDV: Up (2009)", "ext": "mkv", "groups": ["Action"]},     # and another
+        {"id": "7", "name": "FR - Up (2009)", "ext": "mkv", "groups": ["Action"]},      # another language: a title
+        {"id": "3", "name": "EN - Heat (1995)", "ext": "mp4", "groups": ["Action", "Crime"]},
+        {"id": "4", "name": "EN - Amélie (2001)", "ext": "mp4", "groups": ["Comedy"]},
+        {"id": "5", "name": "EN - The Thing (1982)", "ext": "mp4", "groups": ["Comedy"]},
     ],
     "series": [{"id": "s1", "name": "Breaking Bad (2008)", "groups": ["Drama"], "modified": 10},
                {"id": "s2", "name": "Lost (2004)", "groups": ["Drama"], "modified": 20}],
@@ -29,6 +32,18 @@ VOD = {
 EPISODES = {"s1": {"modified": 10, "episodes": [{"id": "e1", "season": 1, "episode": 1, "ext": "mkv"},
                                                 {"id": "e2", "season": 1, "episode": 2, "ext": "mkv"},
                                                 {"id": "e2b", "season": 1, "episode": 2, "ext": "mkv"}]}}
+FILES = {
+    "Movies/Up (2009)/Up (2009) - 1080p.strm": "http://coax:7780/vod/p1/m/1.mkv\n",
+    "Movies/Up (2009)/Up (2009) - 4K.strm": "http://coax:7780/vod/p1/m/2.mkv\n",
+    "Movies/Up (2009)/Up (2009) - 4K Dolby Vision.strm": "http://coax:7780/vod/p1/m/6.mkv\n",
+    "Movies/Up (2009) - FR/Up (2009) - FR - 1080p.strm": "http://coax:7780/vod/p1/m/7.mkv\n",
+    "Movies/Heat (1995)/Heat (1995) - 1080p.strm": "http://coax:7780/vod/p1/m/3.mp4\n",
+    "Movies/Amélie (2001)/Amélie (2001) - 1080p.strm": "http://coax:7780/vod/p1/m/4.mp4\n",   # its pick
+    "TV Shows/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm": "http://coax:7780/vod/p1/e/e1.mkv\n",
+    "TV Shows/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02.strm": "http://coax:7780/vod/p1/e/e2.mkv\n",
+}
+# The user's own "Movies" library (FakeJellyfin) holds the name: coax's movie library is "Movies (coax)".
+LIBRARIES = [("Movies (coax)", "movies", "/media/coax/Movies"), ("TV Shows", "tvshows", "/media/coax/TV Shows")]
 
 
 class FakeJellyfin:
@@ -159,56 +174,48 @@ class JellyfinTestCase(unittest.TestCase):
     def vod(self):
         return self.cfg["providers"][0]["vod"]
 
+    def add_second_provider(self, vod=None, pid="p2", name="Second"):
+        catalog.atomic_write_json(vodcat.cache_path(pid), VOD)
+        catalog.atomic_write_json(vodcat.cache_path(pid, "-episodes"), EPISODES)
+        self.cfg["providers"].append({"id": pid, "name": name, "type": "xtream", "enabled": True, "lines": [],
+                                      "vod": vod or {"movies": ["Comedy"], "series": [],
+                                                     "jellyfin_all": {"movies": ["Comedy"], "series": []}}})
+
 
 class WriterTests(JellyfinTestCase):
-    def test_files_per_group_libraries_and_one_scan(self):
+    def test_two_libraries_versions_and_one_scan(self):
         self.sync.sync()
         self.assertEqual(self.sync.state["error"], "")
-        self.assertEqual(self.files(), {
-            "Prov - Action/Up (2009)/Up (2009).strm": "http://coax:7780/vod/p1/m/1.mkv\n",
-            "Prov - Action/Up (2009)/Up (2009) - 4K.strm": "http://coax:7780/vod/p1/m/2.mkv\n",   # a version
-            "Prov - Action/Heat (1995)/Heat (1995).strm": "http://coax:7780/vod/p1/m/3.mp4\n",
-            "Prov - Comedy/Amélie (2001)/Amélie (2001).strm": "http://coax:7780/vod/p1/m/4.mp4\n",   # its pick
-            "Prov - Drama/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm":
-                "http://coax:7780/vod/p1/e/e1.mkv\n",
-            "Prov - Drama/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02.strm":
-                "http://coax:7780/vod/p1/e/e2.mkv\n",
-        })   # Crime has nothing chosen for Jellyfin (Heat is there through Action's Add all)
-        self.assertEqual(sorted(self.fake.made()), [
-            ("Action", "movies", "/media/coax/Prov - Action"),   # one provider: the group's own name
-            ("Comedy", "movies", "/media/coax/Prov - Comedy"),
-            ("Drama", "tvshows", "/media/coax/Prov - Drama")])
+        # Crime has nothing chosen for Jellyfin (Heat is there once, through Action's Add all)
+        self.assertEqual(self.files(), FILES)
+        self.assertEqual(sorted(self.fake.made()), LIBRARIES)
         options = next(c[3] for c in self.fake.calls if c[:2] == ("POST", "/Library/VirtualFolders"))["LibraryOptions"]
         self.assertFalse(options["EnableTrickplayImageExtraction"] or options["EnableChapterImageExtraction"]
                          or options["ExtractChapterImagesDuringLibraryScan"])
         self.assertEqual(self.fake.scans(), 1)
         status = self.sync.status()
         self.assertEqual((status["enabled"], status["reachable"], status["server"], status["files"]),
-                         (True, True, {"name": "Den", "version": "10.10.7"}, 6))
+                         (True, True, {"name": "Den", "version": "10.10.7"}, 8))
         self.assertEqual([(l["name"], l["kind"], l["titles"]) for l in status["libraries"]],
-                         [("Action", "movies", 2), ("Comedy", "movies", 1), ("Drama", "series", 1)])
+                         [("Movies (coax)", "movies", 4), ("TV Shows", "series", 1)])
         # nothing changed: nothing made again, no scan
         self.sync.sync()
-        self.assertEqual((len(self.fake.made()), self.fake.scans()), (3, 1))
+        self.assertEqual((len(self.fake.made()), self.fake.scans()), (2, 1))
 
-    def test_a_group_turned_off_loses_its_files_and_library_and_the_scan_waits_its_turn(self):
+    def test_a_group_turned_off_loses_its_files_and_the_scan_waits_its_turn(self):
         self.sync.sync()
-        stray = os.path.join(self.root, "Prov - Action", "Heat (1995)", "poster.jpg")
+        stray = os.path.join(self.root, "Movies", "Heat (1995)", "poster.jpg")
         with open(stray, "w") as handle:
             handle.write("x")   # not coax's: left alone
         with open(os.path.join(self.root, "notes.txt"), "w") as handle:
             handle.write("x")
         self.vod()["jellyfin_all"]["movies"] = []
-        self.vod()["jellyfin_picks"]["movies"] = ["5"]   # Amélie leaves, The Thing joins Comedy
+        self.vod()["jellyfin_picks"]["movies"] = ["5"]   # Amélie leaves, The Thing joins
         self.sync.sync()
-        self.assertEqual(sorted(f for f in self.files() if not f.startswith("Prov - Drama")), [
-            "Prov - Action/Heat (1995)/poster.jpg", "Prov - Comedy/The Thing (1982)/The Thing (1982).strm",
-            "notes.txt"])
-        self.assertFalse(os.path.exists(os.path.join(self.root, "Prov - Action", "Up (2009)")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "Prov - Comedy", "Amélie (2001)")))
-        self.assertEqual(self.fake.removed(), ["Action"])
-        self.assertEqual([l["Name"] for l in self.fake.libraries], ["Movies", "Comedy", "Drama"])
-        self.assertFalse(os.path.exists(os.path.join(self.root, "Prov - Action", "Up (2009)")))
+        self.assertEqual(sorted(f for f in self.files() if not f.startswith("TV Shows")), [
+            "Movies/Heat (1995)/poster.jpg", "Movies/The Thing (1982)/The Thing (1982) - 1080p.strm", "notes.txt"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "Movies", "Up (2009)")))
+        self.assertEqual(self.fake.removed(), [])   # the library stays
         self.assertEqual(self.fake.scans(), 1)            # a scan a moment ago: this one waits...
         self.assertTrue(self.sync.status()["scan_due"])
         self.assertEqual(self.sync._due(), "scan")
@@ -217,53 +224,51 @@ class WriterTests(JellyfinTestCase):
         self.assertEqual((self.fake.scans(), self.sync.state["refresh_due"]), (2, False))
 
     def test_never_touches_the_users_libraries(self):
-        self.fake.libraries.append({"Name": "Action", "Locations": ["/media/elsewhere"],
+        self.fake.libraries.append({"Name": "TV Shows", "Locations": ["/media/elsewhere"], "CollectionType": "tvshows"})
+        self.fake.libraries.append({"Name": "My Movies", "Locations": ["/media/coax/Movies"],
                                     "CollectionType": "movies"})
-        self.fake.libraries.append({"Name": "My Drama", "Locations": ["/media/coax/Prov - Drama"],
-                                    "CollectionType": "tvshows"})
         self.sync.sync()
-        self.assertEqual(sorted(n for n, _k, _p in self.fake.made()), ["Action (Movies)", "Comedy"])
-        # every group off: only coax's own libraries go
+        self.assertEqual(self.fake.made(), [("TV Shows (coax)", "tvshows", "/media/coax/TV Shows")])
+        # nothing chosen any more: only coax's own library goes
         self.vod().update(jellyfin_all={"movies": [], "series": []}, jellyfin_picks={"movies": [], "series": []})
         self.sync.sync()
-        self.assertEqual(sorted(self.fake.removed()), ["Action (Movies)", "Comedy"])
-        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Action", "Movies", "My Drama"])
+        self.assertEqual(self.fake.removed(), ["TV Shows (coax)"])
+        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Movies", "My Movies", "TV Shows"])
         self.assertEqual(self.files(), {})
 
     def test_a_library_pointed_elsewhere_by_the_user_is_theirs(self):
         self.sync.sync()
-        lib = next(l for l in self.fake.libraries if l["Name"] == "Comedy")
+        lib = next(l for l in self.fake.libraries if l["Name"] == "Movies (coax)")
         lib["Locations"].append("/media/movies")
-        self.vod()["jellyfin_picks"]["movies"] = []
+        self.vod().update(jellyfin_all={"movies": [], "series": []}, jellyfin_picks={"movies": [], "series": ["s1"]})
         self.sync.sync()
         self.assertEqual(self.fake.removed(), [])
-        self.assertNotIn("Comedy", self.sync.state["libraries"])
+        self.assertNotIn("Movies (coax)", self.sync.state["libraries"])
 
-    def test_a_paused_provider_keeps_its_folders_a_deleted_one_loses_them(self):
+    def test_a_paused_provider_keeps_its_files_a_deleted_one_loses_them(self):
         self.sync.sync()
         self.cfg["providers"][0]["enabled"] = False
         self.sync.sync()
-        self.assertEqual(len(self.files()), 6)
+        self.assertEqual(len(self.files()), 8)
         self.assertEqual(self.fake.removed(), [])
         self.cfg["providers"] = []
         self.sync.sync()
-        self.assertEqual((self.files(), sorted(self.fake.removed())),
-                         ({}, ["Action", "Comedy", "Drama"]))
+        self.assertEqual((self.files(), sorted(self.fake.removed())), ({}, ["Movies (coax)", "TV Shows"]))
         self.assertEqual(os.listdir(self.root), [])
 
     def test_a_missing_or_empty_catalog_removes_nothing(self):
         self.sync.sync()
         os.remove(vodcat.cache_path("p1"))
         self.sync.sync()
-        self.assertEqual((len(self.files()), self.fake.removed()), (6, []))
+        self.assertEqual((len(self.files()), self.fake.removed()), (8, []))
         catalog.atomic_write_json(vodcat.cache_path("p1"), {"movies": [], "series": []})
         self.sync.sync()
-        self.assertEqual((len(self.files()), self.fake.removed()), (6, []))
+        self.assertEqual((len(self.files()), self.fake.removed()), (8, []))
 
-    def test_a_group_still_on_but_empty_for_now_keeps_its_folder_and_library(self):
+    def test_still_chosen_but_empty_for_now_keeps_its_folder_and_library(self):
         self.sync.sync()
         before = len(self.files())
-        # the series group's episode lists vanish (cache deleted): it has nothing to write for now
+        # the shows' episode lists vanish (cache deleted): TV Shows has nothing to write for now
         os.remove(vodcat.cache_path("p1", "-episodes"))
         self.sync.sync()
         self.assertEqual(self.fake.removed(), [])
@@ -277,7 +282,7 @@ class WriterTests(JellyfinTestCase):
         self.cfg["jellyfin"].update(enabled=True, api_key="wrong")
         self.sync.sync()
         self.assertIn("refused the sign-in or API key", self.sync.state["error"])
-        self.assertEqual(len(self.files()), 6)   # the files are written before Jellyfin is asked anything
+        self.assertEqual(len(self.files()), 8)   # the files are written before Jellyfin is asked anything
         status = self.sync.status()
         self.assertFalse(status["reachable"])
         self.assertIn("refused the sign-in or API key", status["message"])
@@ -289,18 +294,69 @@ class WriterTests(JellyfinTestCase):
         self.sync.sync()
         self.assertIn("Base URL", self.sync.state["error"])
 
-    def test_two_groups_with_one_name_get_their_own_folders(self):
-        self.vod()["series"] = ["Drama", "Action"]
-        catalog.atomic_write_json(vodcat.cache_path("p1"), dict(VOD, series=VOD["series"] + [
-            {"id": "s3", "name": "24 (2001)", "groups": ["Action"], "modified": 5}]))
-        catalog.atomic_write_json(vodcat.cache_path("p1", "-episodes"), dict(EPISODES, s3={
-            "modified": 5, "episodes": [{"id": "e7", "season": 1, "episode": 1}]}))
-        self.vod()["jellyfin_all"]["series"] = ["Action"]
+    def test_a_title_in_two_chosen_groups_is_there_once(self):
+        self.vod()["jellyfin_all"]["movies"] = ["Action", "Crime"]
         self.sync.sync()
-        self.assertIn("Prov - Action (TV Shows)/24 (2001)/Season 01/24 (2001) - S01E01.strm", self.files())
-        # Jellyfin keeps one library per name: the series group of the same name gets its type after it
-        self.assertIn(("Action", "movies", "/media/coax/Prov - Action"), self.fake.made())
-        self.assertIn(("Action (TV Shows)", "tvshows", "/media/coax/Prov - Action (TV Shows)"), self.fake.made())
+        self.assertEqual([f for f in self.files() if "Heat" in f], ["Movies/Heat (1995)/Heat (1995) - 1080p.strm"])
+
+    def test_the_old_group_folders_and_libraries_go_and_only_those(self):
+        # what coax made before: a folder and a library per group, recorded in its state
+        old = os.path.join(self.root, "Prov - Action", "Up (2009)")
+        os.makedirs(old)
+        with open(os.path.join(old, "Up (2009).strm"), "w") as handle:
+            handle.write("http://coax:7780/vod/p1/m/1.mkv\n")
+        with open(os.path.join(old, "poster.jpg"), "w") as handle:
+            handle.write("x")   # not coax's: stays
+        self.sync.state["folders"]["Prov - Action"] = {"provider": "p1", "kind": "movies", "group": "Action"}
+        self.sync.state["libraries"]["Action"] = {"folder": "Prov - Action", "path": "/media/coax/Prov - Action",
+                                                  "kind": "movies", "provider": "p1", "group": "Action"}
+        self.fake.libraries.append({"Name": "Action", "Locations": ["/media/coax/Prov - Action"],
+                                    "CollectionType": "movies"})
+        self.fake.libraries.append({"Name": "Kids", "Locations": ["/media/coax/Prov - Kids"],
+                                    "CollectionType": "movies"})   # never coax's record: the user's
+        self.sync.sync()
+        self.assertEqual(self.fake.removed(), ["Action"])
+        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries),
+                         ["Kids", "Movies", "Movies (coax)", "TV Shows"])
+        self.assertEqual({f: c for f, c in self.files().items() if f.endswith(".strm")}, FILES)
+        self.assertTrue(os.path.exists(os.path.join(old, "poster.jpg")))
+        self.assertEqual(sorted(self.sync.state["folders"]), ["Movies", "TV Shows"])
+
+    def test_an_old_group_folder_of_a_paused_provider_stays_until_it_is_back(self):
+        self.sync.state["folders"]["Prov - Action"] = {"provider": "p1", "kind": "movies", "group": "Action"}
+        os.makedirs(os.path.join(self.root, "Prov - Action", "Up (2009)"))
+        with open(os.path.join(self.root, "Prov - Action", "Up (2009)", "Up (2009).strm"), "w") as handle:
+            handle.write("http://coax:7780/vod/p1/m/1.mkv\n")
+        self.cfg["providers"][0]["enabled"] = False
+        self.sync.sync()
+        self.assertIn("Prov - Action", self.sync.state["folders"])
+        self.cfg["providers"][0]["enabled"] = True
+        self.sync.sync()
+        self.assertNotIn("Prov - Action", self.sync.state["folders"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "Prov - Action")))
+
+    def test_an_old_group_library_named_tv_shows_hands_its_name_over(self):
+        # a group called "TV Shows" had a library of that name; while its provider is off it stays, and coax's new
+        # one waits under another name, renamed once the old one is gone
+        self.add_second_provider()
+        self.sync.state["folders"]["Second - TV Shows"] = {"provider": "p2", "kind": "series", "group": "TV Shows"}
+        self.sync.state["libraries"]["TV Shows"] = {"folder": "Second - TV Shows", "kind": "series",
+                                                    "path": "/media/coax/Second - TV Shows", "provider": "p2",
+                                                    "group": "TV Shows"}
+        self.fake.libraries.append({"Name": "TV Shows", "Locations": ["/media/coax/Second - TV Shows"],
+                                    "CollectionType": "tvshows"})
+        self.cfg["providers"][1]["enabled"] = False
+        self.sync.sync()
+        names = {l["Name"]: l["Locations"] for l in self.fake.libraries}
+        self.assertEqual((names["TV Shows"], names["TV Shows (coax)"]),
+                         (["/media/coax/Second - TV Shows"], ["/media/coax/TV Shows"]))
+        self.cfg["providers"][1]["enabled"] = True
+        self.sync.sync()
+        self.assertEqual(self.fake.removed(), ["TV Shows"])
+        names = {l["Name"]: l["Locations"] for l in self.fake.libraries}
+        self.assertEqual(names.get("TV Shows"), ["/media/coax/TV Shows"])
+        self.assertNotIn("TV Shows (coax)", names)
+        self.assertEqual(sorted(self.sync.state["libraries"]), ["Movies (coax)", "TV Shows"])
 
     def test_remove_all_takes_only_coaxs_libraries_and_files(self):
         self.fake.libraries.append({"Name": "Mixed", "Locations": ["/media/coax/x", "/media/movies"],
@@ -309,7 +365,7 @@ class WriterTests(JellyfinTestCase):
         self.sync.sync()
         self.cfg["jellyfin"]["enabled"] = False
         result = self.sync.remove_all()
-        self.assertEqual(result, {"libraries": ["Action", "Comedy", "Drama"], "folder_cleared": True})
+        self.assertEqual(result, {"libraries": ["Movies (coax)", "TV Shows"], "folder_cleared": True})
         self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Lookalike", "Mixed", "Movies"])
         self.assertEqual((os.listdir(self.root), self.sync.state["libraries"], self.sync.state["folders"]),
                          ([], {}, {}))
@@ -322,9 +378,11 @@ class WriterTests(JellyfinTestCase):
                 fh.write("x")
         self.fake.libraries.append({"Name": "My Movies", "Locations": ["/media/coax/movies"], "CollectionType": "movies"})
         self.sync.sync()
+        # the user's "movies" folder is theirs, whatever the file system's case: coax writes beside it
+        self.assertIn(("Movies (coax)", "movies", "/media/coax/Movies (coax)"), self.fake.made())
         self.cfg["jellyfin"]["enabled"] = False
         result = self.sync.remove_all()
-        self.assertEqual(result, {"libraries": ["Action", "Comedy", "Drama"], "folder_cleared": True})
+        self.assertEqual(result, {"libraries": ["Movies (coax)", "TV Shows"], "folder_cleared": True})
         self.assertIn("My Movies", [l["Name"] for l in self.fake.libraries])
         self.assertEqual(sorted(os.listdir(self.root)), ["movies", "notes.txt"])
         self.assertTrue(os.path.exists(own))
@@ -333,76 +391,110 @@ class WriterTests(JellyfinTestCase):
         self.sync.sync()
         self.sync.state.update(libraries={}, folders={})
         self.cfg["jellyfin"]["enabled"] = False
-        self.assertEqual(self.sync.remove_all()["libraries"], ["Action", "Comedy", "Drama"])
+        self.assertEqual(self.sync.remove_all()["libraries"], ["Movies (coax)", "TV Shows"])
         self.assertEqual(os.listdir(self.root), [])
 
-    def test_library_names_carry_the_provider_only_with_two_providers(self):
+    def test_two_providers_share_the_two_libraries(self):
         self.sync.sync()
-        catalog.atomic_write_json(vodcat.cache_path("p2"), VOD)
-        catalog.atomic_write_json(vodcat.cache_path("p2", "-episodes"), EPISODES)
-        self.cfg["providers"].append({"id": "p2", "name": "Second", "type": "xtream", "enabled": True, "lines": [],
-                                      "vod": {"movies": ["Comedy"], "series": [],
-                                              "jellyfin_all": {"movies": ["Comedy"], "series": []}}})
+        self.add_second_provider()
         self.sync.sync()
-        names = sorted(l["Name"] for l in self.fake.libraries)
-        self.assertEqual(names, ["Movies", "Prov · Action", "Prov · Comedy", "Prov · Drama", "Second · Comedy"])
-        renames = [c[2] for c in self.fake.calls if c[:2] == ("POST", "/Library/VirtualFolders/Name")]
-        self.assertEqual(sorted((r["name"], r["newName"]) for r in renames),
-                         [("Action", "Prov · Action"), ("Comedy", "Prov · Comedy"), ("Drama", "Prov · Drama")])
-        self.cfg["providers"].pop()   # back to one provider: back to the plain names
-        self.sync.sync()
-        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Action", "Comedy", "Drama", "Movies"])
+        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Movies", "Movies (coax)", "TV Shows"])
+        self.assertEqual(len(self.fake.made()), 2)
+        # the second provider's copy of a title already there is one more version of it
+        self.assertEqual(self.files()["Movies/Amélie (2001)/Amélie (2001) - 1080p (p2).strm"],
+                         "http://coax:7780/vod/p2/m/4.mp4\n")
+        self.assertIn("Movies/The Thing (1982)/The Thing (1982) - 1080p.strm", self.files())
+        self.assertEqual(self.sync.status()["libraries"][0]["titles"], 5)
 
-    def test_a_group_keeps_its_folder_when_a_lookalike_group_is_made_available(self):
+    def test_a_paused_providers_files_stay_in_the_shared_folder_a_deleted_ones_go(self):
+        self.add_second_provider()
         self.sync.sync()
-        # "EN | Action" cleans to "Action" too; made available (not chosen for Jellyfin) and listed first
-        self.vod()["movies"] = ["EN | Action", "Action", "Crime", "Comedy"]
-        catalog.atomic_write_json(vodcat.cache_path("p1"), dict(VOD, movies=VOD["movies"] + [
-            {"id": "6", "name": "Ronin (1998)", "ext": "mp4", "groups": ["Action", "EN | Action"]}]))
+        thing = "Movies/The Thing (1982)/The Thing (1982) - 1080p.strm"
+        self.cfg["providers"][1]["enabled"] = False
+        self.vod()["jellyfin_all"]["movies"] = []   # the first provider's change...
         self.sync.sync()
-        self.assertIn("Prov - Action/Ronin (1998)/Ronin (1998).strm", self.files())
-        self.assertEqual(sorted(self.sync.state["folders"]), ["Prov - Action", "Prov - Comedy", "Prov - Drama"])
-        self.assertEqual(sorted(l["Name"] for l in self.fake.libraries), ["Action", "Comedy", "Drama", "Movies"])
-        self.assertEqual((len(self.fake.made()), self.fake.removed()), (3, []))
-        # chosen later, the lookalike gets a folder of its own; the first group keeps its name
-        self.vod()["jellyfin_all"]["movies"] = ["Action", "EN | Action"]
+        self.assertIn(thing, self.files())          # ...never takes the paused provider's files
+        self.assertNotIn("Movies/Heat (1995)/Heat (1995) - 1080p.strm", self.files())
+        self.cfg["providers"].pop()
         self.sync.sync()
-        self.assertEqual(self.sync.state["folders"]["Prov - Action"]["group"], "Action")
-        self.assertEqual(self.sync.state["folders"]["Prov - Action (Movies)"]["group"], "EN | Action")
-
-    def test_a_deleted_providers_folder_is_never_handed_to_another_of_the_same_name(self):
-        catalog.atomic_write_json(vodcat.cache_path("p2"), VOD)
-        catalog.atomic_write_json(vodcat.cache_path("p2", "-episodes"), EPISODES)
-        self.cfg["providers"].append({"id": "p2", "name": "Prov", "type": "xtream", "enabled": True, "lines": [],
-                                      "vod": {"movies": ["Action"], "series": [],
-                                              "jellyfin_all": {"movies": ["Action"], "series": []}}})
-        self.sync.sync()
-        self.assertEqual(self.sync.state["folders"]["Prov - Action (Movies)"]["provider"], "p2")
-        self.cfg["providers"].pop(0)
-        self.sync.sync()
-        # the deleted provider's folder and library go; the other provider's stay where they were (renamed only)
-        self.assertEqual(sorted(self.fake.removed()), ["Prov · Action", "Prov · Comedy", "Prov · Drama"])
-        self.assertEqual([(k, v["provider"]) for k, v in self.sync.state["folders"].items()],
-                         [("Prov - Action (Movies)", "p2")])
-        self.assertEqual([(l["Name"], l["Locations"]) for l in self.fake.libraries if l["Name"] != "Movies"],
-                         [("Action", ["/media/coax/Prov - Action (Movies)"])])
-        self.assertEqual(sorted(self.files()), ["Prov - Action (Movies)/Heat (1995)/Heat (1995).strm",
-                                                "Prov - Action (Movies)/Up (2009)/Up (2009) - 4K.strm",
-                                                "Prov - Action (Movies)/Up (2009)/Up (2009).strm"])
+        self.assertNotIn(thing, self.files())
+        self.assertEqual(self.fake.removed(), [])
 
     def test_libraries_follow_a_changed_folder_and_still_go_when_turned_off(self):
         self.sync.sync()
         self.cfg["jellyfin"]["jellyfin_folder"] = "/data/coax"
         self.sync.sync()
         self.assertEqual(sorted((l["Name"], tuple(l["Locations"])) for l in self.fake.libraries), [
-            ("Action", ("/data/coax/Prov - Action",)), ("Comedy", ("/data/coax/Prov - Comedy",)),
-            ("Drama", ("/data/coax/Prov - Drama",)), ("Movies", ("/media/movies",))])
-        self.assertEqual(len(self.fake.made()), 3)   # moved, never made again
+            ("Movies", ("/media/movies",)), ("Movies (coax)", ("/data/coax/Movies",)),
+            ("TV Shows", ("/data/coax/TV Shows",))])
+        self.assertEqual(len(self.fake.made()), 2)   # moved, never made again
         # moved back and turned off in one save: the library at coax's own path still goes
         self.cfg["jellyfin"]["jellyfin_folder"] = "/media/coax"
-        self.vod()["jellyfin_picks"]["movies"] = []
+        self.vod().update(jellyfin_all={"movies": [], "series": []}, jellyfin_picks={"movies": [], "series": ["s1"]})
         self.sync.sync()
-        self.assertEqual(self.fake.removed(), ["Comedy"])
+        self.assertEqual(self.fake.removed(), ["Movies (coax)"])
+
+
+class PlanTests(unittest.TestCase):
+    PROVIDER = {"id": "p1", "vod": {"movies": ["Movies"], "series": ["Shows"],
+                                    "jellyfin_all": {"movies": ["Movies"], "series": ["Shows"]}}}
+
+    def test_a_show_is_its_best_tier_and_other_languages_are_titles_of_their_own(self):
+        vod = {"movies": [], "series": [
+            {"id": "a", "name": "4K: Dark (2017)", "groups": ["Shows"]},
+            {"id": "b", "name": "EN - Dark (2017)", "groups": ["Shows"]},
+            {"id": "c", "name": "DE - Dark (2017)", "groups": ["Shows"]},
+            {"id": "d", "name": "4KDV: Lupin (2021)", "groups": ["Shows"]},
+            {"id": "e", "name": "EN - Lupin (2021)", "groups": ["Shows"]},
+            {"id": "g", "name": "EN - Ozark (2017)", "groups": ["Shows"]},
+        ]}   # most copies carry EN: it is the main language, and copies with no tag are in it
+        episodes = {sid: [{"id": sid + "1", "season": 1, "episode": 1}] for sid in "abcdg"}   # e not read yet
+        out = jf.plan(self.PROVIDER, vod, episodes, "http://coax")["series"]
+        self.assertEqual(sorted(out["files"]), [
+            "Dark (2017) - DE/Season 01/Dark (2017) - DE - S01E01.strm",
+            "Dark (2017)/Season 01/Dark (2017) - S01E01.strm",
+            "Ozark (2017)/Season 01/Ozark (2017) - S01E01.strm"])
+        self.assertIn("/e/b1.mp4", out["files"]["Dark (2017)/Season 01/Dark (2017) - S01E01.strm"])   # the HD copy
+        self.assertEqual((out["titles"], out["waiting"]), (3, 1))   # Lupin waits for its HD copy's episodes
+
+    def test_untagged_copies_are_the_main_language(self):
+        vod = {"movies": [{"id": "1", "name": "Heat (1995)", "groups": ["Movies"]},
+                          {"id": "2", "name": "4K: Heat (1995)", "groups": ["Movies"]},
+                          {"id": "3", "name": "EN - Heat (1995)", "groups": ["Movies"]}], "series": []}
+        out = jf.plan(self.PROVIDER, vod, {}, "http://coax")["movies"]
+        self.assertEqual(sorted(out["files"]), ["Heat (1995) - EN/Heat (1995) - EN - 1080p.strm",
+                                                "Heat (1995)/Heat (1995) - 1080p.strm",
+                                                "Heat (1995)/Heat (1995) - 4K.strm"])
+
+    def test_a_language_tag_in_front_moves_after_the_name(self):
+        vod = {"movies": [{"id": "1", "name": "Heat (1995)", "groups": ["Movies"]},
+                          {"id": "2", "name": "Up (2009)", "groups": ["Movies"]},
+                          {"id": "3", "name": "FR: Heat (1995)", "groups": ["Movies"]},
+                          {"id": "4", "name": "Up - The Short", "groups": ["Movies"]}], "series": []}
+        out = jf.plan(self.PROVIDER, vod, {}, "http://coax")["movies"]
+        self.assertEqual(sorted(out["files"]), [
+            "Heat (1995) - FR/Heat (1995) - FR - 1080p.strm",
+            "Heat (1995)/Heat (1995) - 1080p.strm",
+            "Up (2009)/Up (2009) - 1080p.strm",
+            "Up - The Short - UP/Up - The Short - UP - 1080p.strm"])   # only an upper-case tag leaves the name
+
+    def test_the_main_language_comes_from_the_whole_list_not_the_picks(self):
+        provider = {"id": "p1", "vod": {"movies": ["Movies", "FR | Movies"], "series": [],
+                                        "jellyfin_picks": {"movies": ["3"], "series": []}}}
+        vod = {"movies": [{"id": "1", "name": "Heat (1995)", "groups": ["Movies"]},
+                          {"id": "2", "name": "Up (2009)", "groups": ["Movies"]},
+                          {"id": "3", "name": "Amelie (2001)", "groups": ["FR | Movies"]}], "series": []}
+        out = jf.plan(provider, vod, {}, "http://coax")["movies"]
+        self.assertEqual(sorted(out["files"]), ["Amelie (2001) - FR/Amelie (2001) - FR - 1080p.strm"])
+
+    def test_merge_keeps_the_first_providers_show_of_a_name(self):
+        one = {"series": {"files": {"Dark/Season 01/Dark - S01E01.strm": "x/vod/p1/e/1.mp4\n"}, "titles": 1,
+                          "waiting": 0}}
+        two = {"series": {"files": {"Dark/Season 01/Dark - S01E01.strm": "x/vod/p2/e/9.mp4\n"}, "titles": 1,
+                          "waiting": 1}}
+        out = jf.merge({"p1": one, "p2": two})["series"]
+        self.assertEqual((out["files"], out["titles"], out["waiting"]),
+                         ({"Dark/Season 01/Dark - S01E01.strm": "x/vod/p1/e/1.mp4\n"}, 1, 1))
 
 
 class EpisodeTests(JellyfinTestCase):
@@ -428,15 +520,16 @@ class EpisodeTests(JellyfinTestCase):
         self.sync.sync()
         self.assertEqual(self.asked, [])   # the Channels DVR sync is reading this provider's: never two readers
         self.assertEqual(self.sync.state["series_left"], 1)
-        self.assertNotIn("Prov - Drama/Lost (2004)/Season 02/Lost (2004) - S02E03.strm", self.files())
-        self.assertIn("Prov - Drama/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm", self.files())
+        self.assertNotIn("TV Shows/Lost (2004)/Season 02/Lost (2004) - S02E03.strm", self.files())
+        self.assertIn("TV Shows/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm", self.files())
         self.assertEqual(self.sync._due(), "")
         self.sync.state["continue_at"] = time.time() - 1
         self.assertEqual(self.sync._due(), "sync")
         busy[0] = False
         self.sync.sync()
         self.assertEqual(self.asked, ["s2"])
-        self.assertIn("Prov - Drama/Lost (2004)/Season 02/Lost (2004) - S02E03.strm", self.files())
+        self.assertIn("TV Shows/Lost (2004)/Season 02/Lost (2004) - S02E03.strm", self.files())
+        self.assertIn("Movies/Heat (1995)/Heat (1995) - 1080p.strm", self.files())   # an episode batch keeps movies
         self.assertNotIn("continue_at", self.sync.state)
         # the shared cache kept Breaking Bad's list (the Channels DVR sync's) beside Lost's
         self.assertEqual(sorted(vodcat._load_json(vodcat.cache_path("p1", "-episodes"))), ["s1", "s2"])
@@ -447,7 +540,7 @@ class EpisodeTests(JellyfinTestCase):
         catalog.atomic_write_json(vodcat.cache_path("p1"), dict(VOD, movies=VOD["movies"][:1]))
         self.assertEqual(self.sync._due(), "sync")
         self.sync.run_once()
-        self.assertFalse(any(f.startswith("Prov - Action/Heat") for f in self.files()))
+        self.assertFalse(any(f.startswith("Movies/Heat") for f in self.files()))
 
 
 class ConfigListenerTests(unittest.TestCase):

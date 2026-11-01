@@ -3,24 +3,29 @@
 Jellyfin plays a ".strm" file (a text file holding one video address) as a regular library item, and it looks every
 title up itself (its own TMDB and TVDB access), so coax only writes the files and manages the libraries:
 
-  <folder>/<Provider - Group>/<Title (Year)>/<Title (Year)>.strm
-  <folder>/<Provider - Group>/<Show (Year)>/Season 01/<Show (Year)> - S01E02.strm
+  <folder>/Movies/<Title (Year)>/<Title (Year)> - 1080p.strm
+  <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K.strm
+  <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K Dolby Vision.strm
+  <folder>/TV Shows/<Show (Year)>/Season 01/<Show (Year)> - S01E02.strm
 
-One folder, and one Jellyfin library, per group that has something chosen for Jellyfin (its Add all switch, or a
-hand-pick in it): a title in several such groups is in each of their folders. A second copy of a movie in one group
-is a second version of the same title ("<Title (Year)> - 4K.strm" beside "<Title (Year)>.strm"), which Jellyfin
-offers as a version choice. A second show with the same name in one group is left out (its episode files would
-collide). Each file holds coax's own address (<Base URL>/vod/<provider>/<m|e>/<id>.<ext>), never the provider's: the
+Two folders, and two Jellyfin libraries (Movies and TV Shows), hold every title chosen for Jellyfin (by a group's Add
+all switch, or a hand-pick) of every provider. The HD, 4K and 4K Dolby Vision copies of a movie share one folder,
+each file named by its quality, which Jellyfin (and Emby) offer as versions of one title. A copy in another language
+than most of the provider's copies carry is a title of its own ("<Title (Year)> - FR"); a copy with no language tag
+is in that main language. A show is one copy: the HD one if there is one, else 4K, else Dolby
+Vision. Another provider's movie of the same name is one more version of it; its show of the same name is left out
+(the episode files would collide). Each file holds coax's own address (<Base URL>/vod/<provider>/<m|e>/<id>.<ext>), never the provider's: the
 login stays out of Jellyfin, and every play goes through coax, which holds a line slot for it (app/vodproxy.py).
 
 `folder` is where coax writes (mounted into coax); `jellyfin_folder` is the same folder as Jellyfin sees it, which is
 what its libraries point at. Libraries are made through Jellyfin's API with the API key from Settings (POST
 /Library/VirtualFolders), with chapter images and trickplay off: both make Jellyfin read every video through, and
-each read would hold a provider line for the length of the movie. A group turned off loses its files and its library.
-coax only ever removes what it made: the group folders and libraries it keeps in <data>/cache/jellyfin-state.json,
-and only libraries whose every path is under jellyfin_folder (or is the path coax gave it). Inside its group folders
-it removes only .strm files. A group keeps the folder name it was given; when jellyfin_folder changes, its library
-moves to the new path and keeps its watch history.
+each read would hold a provider line for the length of the movie. coax only ever removes what it made: the folders and
+libraries it keeps in <data>/cache/jellyfin-state.json (Movies and TV Shows, and the folder and library per group that
+coax made before them, which go once the two are written), and only libraries whose every path is under
+jellyfin_folder (or is the path coax gave it). Inside its folders it removes only .strm files, and never one of a
+provider whose catalog is not read in this sync (switched off, or its list missing). A folder keeps the name it was
+given; when jellyfin_folder changes, its library moves to the new path and keeps its watch history.
 
 A sync runs on Save, Add all, Sync now, a provider refresh and when a provider's movie and series list changes, in
 its own thread. Episode lists are read the way the Channels DVR sync reads them (app/providers/vod.py episodes_for,
@@ -29,6 +34,7 @@ panel never gets two readers at once. After changes, Jellyfin is asked to scan (
 few minutes.
 """
 
+import collections
 import itertools
 import json
 import logging
@@ -66,30 +72,46 @@ class JellyfinError(Exception):
         self.status = status
 
 
-def group_folder(provider, group):
-    """The folder (and library) name of one provider group: "<Provider> - <Group>"."""
-    from app.names import clean_name
-    return vodlib.safe_name("%s - %s" % (provider.get("name") or provider.get("id"), clean_name(group)))
+KIND_NAMES = {"movies": "Movies", "series": "TV Shows"}   # the folder and library of each kind
+VERSION_LABELS = {"hd": "1080p", "4k": "4K", "dv": "4K Dolby Vision"}   # a movie's version name, by its copy tier
+TIER_ORDER = ("hd", "4k", "dv")   # a show is the first tier there is
 
 
-def library_names(cfg, planned):
-    """The Jellyfin library name of each planned folder ({folder: name}): the group's clean name as the On demand
-    page shows it, with the provider's in front only when more than one provider sends groups to Jellyfin (the
-    rule of Plex's sections). Folder names keep the provider."""
-    from app.names import clean_name
-    providers = {p.get("id"): p for p in cfg.get("providers") or []}
-    several = len({entry[0] for entry in planned.values()}) > 1
-    out = {}
-    for folder, (pid, _kind, group, _files) in planned.items():
-        provider = providers.get(pid) or {"id": pid}
-        out[folder] = vodlib.safe_name(vodlib.group_label(provider, group) if several else clean_name(group))
-    return out
+def library_names(planned):
+    """The library name of each planned folder ({folder: name}): Movies or TV Shows."""
+    return {folder: KIND_NAMES[entry[1]] for folder, entry in planned.items()}
 
 
-def _show_name(show):
+def _main_language(items):
+    """The language most of the provider's copies carry ("" for none), from its whole list so that picking titles
+    never renames another: it and "" get no suffix in a title's name."""
     from app.providers import vod as vodcat
-    title, year = vodcat.title_year(show.get("name"), show.get("year") or str(vodlib._year(show.get("release")) or ""))
-    return vodlib.safe_name("%s (%s)" % (title, year) if year else title)
+    counts = collections.Counter(vodcat.copy_language(item) for item in items if isinstance(item, dict))
+    return counts.most_common(1)[0][0] if counts else ""
+
+
+def _title_name(item, main, year=""):
+    """"<Title (Year)>", with " - <LANG>" for a copy in another language than `main` (a title of its own). A
+    language tag in front of the name ("FR: ") goes, as the "4K:" tags do."""
+    from app.providers import vod as vodcat
+    raw = str(item.get("name") or "")
+    language = vodcat.copy_language(item)
+    tag = vodcat._LANG.match(raw)
+    if language and tag and tag.group(1).lower() == language and tag.group(1).isupper():
+        raw = raw[tag.end():]
+    title, year = vodcat.title_year(raw, year)
+    name = "%s (%s)" % (title, year) if year else title
+    return vodlib.safe_name("%s - %s" % (name, language.upper()) if language not in ("", main) else name)
+
+
+def _show_name(show, main):
+    return _title_name(show, main, show.get("year") or str(vodlib._year(show.get("release")) or ""))
+
+
+def owner(content):
+    """The provider id a .strm file plays from: "p1" from "<base>/vod/p1/m/123.mkv"."""
+    parts = content.strip().split("/")
+    return parts[-3] if len(parts) >= 3 else ""
 
 
 def _chosen_groups(provider, vod, dest="jellyfin"):
@@ -109,9 +131,8 @@ def _chosen_groups(provider, vod, dest="jellyfin"):
 
 
 def plan(provider, vod, episodes, base, dest="jellyfin"):
-    """Every file Jellyfin (or Emby, `dest`) should have for one provider: {(kind, group): {"files": {path inside
-    the group folder: content}, "titles": n, "waiting": shows whose episodes are not read yet}}, kind "movies" or
-    "series"."""
+    """Every file Jellyfin (or Emby, `dest`) should have for one provider: {kind: {"files": {path inside the kind's
+    folder: content}, "titles": n, "waiting": shows whose episodes are not read yet}}, kind "movies" or "series"."""
     from app.providers import vod as vodcat
     pid = provider["id"]
     avail_m, avail_s = (set(g) for g in vodlib.selected(provider))
@@ -119,46 +140,45 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
     pick_m, pick_s = vodlib.server_picks(provider, dest)
     out = {}
 
-    def groups_of(item, avail, everything, picked):
-        """An Add all group carries a title; a hand-pick goes into every available group that lists it."""
-        return [g for g in dict.fromkeys(item.get("groups") or []) if g in everything or (picked and g in avail)]
+    def chosen(item, avail, everything, picked):
+        """An Add all group carries a title; a hand-pick needs an available group that lists it."""
+        groups = item.get("groups") or []
+        return bool(everything.intersection(groups) or (picked and avail.intersection(groups)))
 
-    def bucket(kind, group):
-        return out.setdefault((kind, group), {"files": {}, "titles": 0, "waiting": 0, "names": set()})
+    def bucket(kind):
+        return out.setdefault(kind, {"files": {}, "titles": 0, "waiting": 0})
 
-    for movie in vod.get("movies") or []:
-        if movie.get("id") is None:
-            continue
-        groups = groups_of(movie, avail_m, all_m, str(movie["id"]) in pick_m)
-        if not groups:
-            continue
-        title, year = vodcat.title_year(movie.get("name"), movie.get("year"))
-        name = vodlib.safe_name("%s (%s)" % (title, year) if year else title)
-        content = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
-        for group in groups:
-            b = bucket("movies", group)
-            rel = "%s/%s.strm" % (name, name)
-            if rel.lower() in b["names"]:
-                # Another copy of a title already in this group: a version of it, labeled by its quality.
-                label = vodlib.quality(movie.get("name"), movie.get("groups"))
-                for n in range(1, 10000):
-                    rel = "%s/%s - %s.strm" % (name, name, label if n == 1 else "%s %d" % (label, n))
-                    if rel.lower() not in b["names"]:
-                        break
-            else:
-                b["titles"] += 1
-            b["names"].add(rel.lower())
-            b["files"][rel] = content
+    movies = [m for m in vod.get("movies") or []
+              if m.get("id") is not None and chosen(m, avail_m, all_m, str(m["id"]) in pick_m)]
+    main = _main_language(vod.get("movies") or [])
+    titles, paths = set(), set()
+    for movie in movies:
+        b = bucket("movies")
+        name = _title_name(movie, main, movie.get("year"))
+        if name.lower() not in titles:
+            titles.add(name.lower())
+            b["titles"] += 1
+        # Each copy is a version of the title, named by its quality (a second copy of one tier gets a number).
+        label = VERSION_LABELS[vodcat.copy_tier(movie)]
+        for n in range(1, 10000):
+            rel = "%s/%s - %s.strm" % (name, name, label if n == 1 else "%s %d" % (label, n))
+            if rel.lower() not in paths:
+                break
+        paths.add(rel.lower())
+        b["files"][rel] = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
 
-    shows = sorted(vod.get("series") or [], key=lambda s: str(s.get("id")) not in pick_s)   # picks keep their name
-    for show in shows:
-        if show.get("id") is None:
-            continue
-        groups = groups_of(show, avail_s, all_s, str(show["id"]) in pick_s)
-        if not groups:
-            continue
-        name = _show_name(show)
-        eps, seen = [], set()
+    series = [s for s in vod.get("series") or []
+              if s.get("id") is not None and chosen(s, avail_s, all_s, str(s["id"]) in pick_s)]
+    main = _main_language(vod.get("series") or [])
+    shows = {}   # lower-case show name -> (rank, name, show): the first tier there is, a hand-pick ahead of another
+    for show in series:   # copy of that tier
+        rank = (TIER_ORDER.index(vodcat.copy_tier(show)), str(show["id"]) not in pick_s)
+        name = _show_name(show, main)
+        if name.lower() not in shows or rank < shows[name.lower()][0]:
+            shows[name.lower()] = (rank, name, show)
+    for _rank, name, show in shows.values():
+        b = bucket("series")
+        eps, seen = {}, set()
         for ep in sorted(episodes.get(show["id"]) or [], key=lambda e: (e.get("season") or 0, e.get("episode") or 0)):
             try:
                 season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
@@ -167,20 +187,34 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
             if number <= 0 or (season, number) in seen or ep.get("id") is None:
                 continue
             seen.add((season, number))
-            eps.append(("%s/Season %02d/%s - S%02dE%02d.strm" % (name, season, name, season, number),
-                        "%s/vod/%s/e/%s.%s\n" % (base, pid, ep["id"], ep.get("ext") or "mp4")))
-        for group in groups:
-            b = bucket("series", group)
-            if not eps:
-                b["waiting"] += 1
-                continue
-            if name.lower() in b["names"]:
-                continue   # a second show with this name in the group: its episode files would collide
-            b["names"].add(name.lower())
-            b["titles"] += 1
-            b["files"].update(eps)
-    for b in out.values():
-        b.pop("names")
+            eps["%s/Season %02d/%s - S%02dE%02d.strm" % (name, season, name, season, number)] = \
+                "%s/vod/%s/e/%s.%s\n" % (base, pid, ep["id"], ep.get("ext") or "mp4")
+        if not eps:
+            b["waiting"] += 1
+            continue
+        b["titles"] += 1
+        b["files"].update(eps)
+    return out
+
+
+def merge(plans):
+    """Every provider's plan ({provider id: plan()}, in provider order) as one folder per kind: {kind: {"files",
+    "titles", "waiting"}}. Another provider's movie of the same name is one more version of it ("<Title (Year)> -
+    1080p (<provider id>).strm"); its show of the same name is left out (the episode files would collide)."""
+    out = {}
+    for pid, planned in plans.items():
+        for kind, b in planned.items():
+            m = out.setdefault(kind, {"files": {}, "titles": 0, "waiting": 0, "owners": {}})
+            m["waiting"] += b["waiting"]
+            for rel, content in b["files"].items():
+                if m["owners"].setdefault(rel.split("/", 1)[0].lower(), pid) != pid:
+                    if kind == "series":
+                        continue
+                    rel = "%s (%s).strm" % (rel[:-len(".strm")], pid)
+                m["files"][rel] = content
+    for m in out.values():
+        m["titles"] = len({rel.split("/", 1)[0].lower() for rel in m["files"]})
+        m.pop("owners")
     return out
 
 
@@ -203,7 +237,7 @@ def _inside(root, path):
 
 
 class Jellyfin:
-    """Writes the .strm files, keeps one Jellyfin library per group, asks Jellyfin to scan. The same class serves
+    """Writes the .strm files, keeps the Movies and TV Shows libraries, asks Jellyfin to scan. The same class serves
     Emby (app/emby.py), whose API coax uses is Jellyfin's: DEST names the config block, the destination of the
     On demand choices ("<dest>_all", "<dest>_picks") and the state file."""
 
@@ -326,9 +360,8 @@ class Jellyfin:
 
     @staticmethod
     def _candidates(wanted, kind, limit=100):
-        """Library names to try, in order: the group's own name, then with its type, then with "coax"."""
+        """Library names to try, in order: its own name (Movies, TV Shows), then with "coax"."""
         yield wanted
-        yield vodlib.safe_name("%s (%s)" % (wanted, "TV Shows" if kind == "series" else "Movies"))
         for n in range(1, limit - 1):
             yield vodlib.safe_name("%s (coax%s)" % (wanted, "" if n == 1 else " %d" % n))
 
@@ -356,9 +389,9 @@ class Jellyfin:
             except OSError:
                 pass
 
-    def _write_folder(self, folder, files):
-        """Make one group folder hold exactly these .strm files (other files are left alone). Returns (written,
-        deleted)."""
+    def _write_folder(self, folder, files, protect=()):
+        """Make one folder hold exactly these .strm files (other files are left alone, and so are .strm files of a
+        provider in `protect`). Returns (written, deleted)."""
         existing = self._existing(folder) if os.path.isdir(folder) else {}
         written = deleted = 0
         for rel, content in files.items():
@@ -382,6 +415,8 @@ class Jellyfin:
             written += 1
         for rel, full in existing.items():
             if rel not in files:
+                if protect and self._owner_of(full) in protect:
+                    continue
                 try:
                     os.unlink(full)
                     deleted += 1
@@ -391,8 +426,17 @@ class Jellyfin:
             self._prune_dirs(folder)
         return written, deleted
 
+    @staticmethod
+    def _owner_of(full):
+        """The provider id a .strm file plays from, or "" when it cannot be read."""
+        try:
+            with open(full, encoding="utf-8") as handle:
+                return owner(handle.read(4096))
+        except (OSError, UnicodeDecodeError):
+            return ""
+
     def _drop_folder(self, folder):
-        """A group folder that is no longer wanted: its .strm files and the folders they leave empty go."""
+        """A folder that is no longer wanted: its .strm files and the folders they leave empty go."""
         deleted = 0
         if os.path.isdir(folder):
             for full in self._existing(folder).values():
@@ -443,10 +487,12 @@ class Jellyfin:
         self.state.pop("series_left", None)
         providers = cfg.get("providers") or []
         paused = {p["id"] for p in providers if p.get("enabled", True) is False}
-        unread = set()   # providers whose catalog cannot be read now: their folders and libraries stay as they are
-        still_on = set()   # (provider id, kind, group) still chosen for Jellyfin: by Add all or a title picked in it
+        unread = set()   # providers whose catalog cannot be read now: their files stay as they are
+        still_on = set()   # kinds still chosen for Jellyfin: by an Add all or a hand-pick
         names = self._names()
-        planned = {}   # folder name -> (provider id, kind, group, files)
+        planned = {}   # folder name -> (None, kind, None, files)
+        plans = {}     # provider id -> plan(), of the providers read in this sync
+        pids = {p["id"] for p in providers}
         spent, left = 0.0, 0
         for provider in providers:
             pid = provider["id"]
@@ -454,7 +500,7 @@ class Jellyfin:
                 continue
             self._stamps[pid] = self._stamp(pid)
             vod = vodcat.load(pid) or {}
-            still_on.update(_chosen_groups(provider, vod, self.DEST))
+            still_on.update(entry[1] for entry in _chosen_groups(provider, vod, self.DEST))
             if not (vod.get("movies") or vod.get("series")):
                 # A missing or empty catalog never removes anything (Jellyfin would lose the watch history).
                 unread.add(pid)
@@ -463,7 +509,7 @@ class Jellyfin:
             info = {}
             episodes = vodcat.episodes_for(provider, shows, fetch=False, info=info) if shows else {}
             behind = info.get("left") or 0   # shows whose episode list is not read (or is out of date)
-            self._publish(root, base, names, provider, vod, episodes, planned)
+            self._publish(root, base, names, provider, vod, episodes, planned, plans, pids)
             # Then those episode lists, in batches, each written as soon as it is read. Never while the Channels
             # DVR sync is reading this provider's: the panel gets one reader at a time.
             while behind and spent < EPISODE_BUDGET and not self._stop.is_set() and not self.busy(pid) \
@@ -476,20 +522,25 @@ class Jellyfin:
                 spent += time.monotonic() - started
                 behind = info.get("left") or 0
                 if info.get("fetched"):
-                    self._publish(root, base, names, provider, vod, episodes, planned)
+                    self._publish(root, base, names, provider, vod, episodes, planned, plans, pids, ("series",))
                 if info.get("throttled") or not info.get("fetched"):
                     break
             left += behind
-        # Folders of providers switched off stay as they are (a pause), and so does a group whose Add all to Jellyfin
-        # is still on but has nothing to write right now (its episode lists not read, the panel briefly empty):
-        # removing its library would lose Jellyfin's watch history. Every other folder coax made and no longer
-        # plans goes, with its library: a group turned off, a provider removed, picks taken out.
-        # A group with a planned folder keeps only that one.
-        waiting = still_on - {entry[:3] for entry in planned.values()}
-        keep = {name for name, entry in self.state["folders"].items()
-                if entry.get("provider") in paused | unread
-                or (name not in planned and (entry.get("provider"), entry.get("kind"), entry.get("group")) in waiting)}
-        self._finish(settings, root, planned, keep, library_names(cfg, planned))
+        # A Movies or TV Shows folder with nothing to write right now stays while something is still chosen for it
+        # (its episode lists not read, the panel briefly empty) or while it may hold files of a provider not read in
+        # this sync: removing its library would lose Jellyfin's watch history. A group folder coax made before the
+        # two stays only while its provider is switched off or its catalog unread (its titles are not in the two
+        # yet). Every other folder coax made and no longer plans goes, with its library.
+        keep = set()
+        for name, entry in self.state["folders"].items():
+            if name in planned:
+                continue
+            if entry.get("group") is not None:   # a group folder from before Movies and TV Shows
+                if entry.get("provider") in paused | unread:
+                    keep.add(name)
+            elif entry.get("kind") in still_on or paused | unread:
+                keep.add(name)
+        self._finish(settings, root, planned, keep, library_names(planned))
         self.state["files"] = sum(entry.get("files") or 0 for entry in self.state["folders"].values())
         if left:
             self.state.update(continue_at=time.time() + CONTINUE_AFTER, series_left=left)
@@ -497,48 +548,52 @@ class Jellyfin:
         self._refresh_if_due(settings)
 
     def _names(self):
-        """The folder name each (provider id, kind, group) was given, as recorded: a group keeps its folder (and so its
-        library) for good, whatever groups are made available or chosen later."""
+        """The folder name each (provider id, kind, group) was given, as recorded: Movies and TV Shows are (None,
+        kind, None), and keep their folder (and so their library) for good."""
         names = {}
         for name, entry in sorted(self.state["folders"].items()):
             names.setdefault((entry.get("provider"), entry.get("kind"), entry.get("group")), name)
         return names
 
-    def _name(self, names, provider, kind, group):
-        """The folder of one chosen group: its recorded name, else a new one that no folder or library coax keeps has
-        (case aside), so a removed provider's folder is never taken over by another provider of the same name."""
-        key = (provider["id"], kind, group)
+    def _name(self, root, names, kind):
+        """The Movies or TV Shows folder: its recorded name, else a new one that no folder or library coax keeps has
+        (case aside) and that is not a folder of someone else's in coax's folder already."""
+        key = (None, kind, None)
         if key not in names:
             used = {n.lower() for n in names.values()} | {n.lower() for n in self.state["folders"]} | \
                 {str(e.get("folder") or "").lower() for e in self.state["libraries"].values()}
-            extras = itertools.chain(("", " (%s)" % ("TV Shows" if kind == "series" else "Movies"),
-                                      " (%s)" % provider["id"], " (%s %s)" % (provider["id"], kind)),
-                                     (" (%s %s %d)" % (provider["id"], kind, n) for n in itertools.count(2)))
-            base = group_folder(provider, group)
-            names[key] = next(c for c in (vodlib.safe_name(base + extra) for extra in extras) if c.lower() not in used)
+            used |= {n.lower() for n in os.listdir(root)}   # someone else's folder, whatever the file system's case
+            extras = itertools.chain(("", " (coax)"), (" (coax %d)" % n for n in itertools.count(2)))
+            names[key] = next(c for c in (vodlib.safe_name(KIND_NAMES[kind] + extra) for extra in extras)
+                              if c.lower() not in used)
         return names[key]
 
-    def _publish(self, root, base, names, provider, vod, episodes, planned):
-        """Write one provider's group folders as known now."""
+    def _publish(self, root, base, names, provider, vod, episodes, planned, plans, pids, kinds=("movies", "series")):
+        """Write the Movies and TV Shows folders (those in `kinds`) as known now, with this provider's plan. Files of
+        a configured provider not planned yet in this sync (switched off, its catalog unread, or still to come) stay."""
         pid = provider["id"]
         self.running = "writing files for %s (%s)" % (self.LABEL, provider.get("name") or pid)
+        plans[pid] = plan(provider, vod, episodes, base, self.DEST)
+        merged = merge(plans)
+        protect = pids - set(plans)
         written = deleted = 0
-        for (kind, group), b in plan(provider, vod, episodes, base, self.DEST).items():
-            if not b["files"]:
-                continue
-            name = self._name(names, provider, kind, group)
+        for kind in kinds:
+            b = merged.get(kind)
+            if not b or not b["files"]:
+                continue   # nothing to write now: _sync keeps the folder while something is still chosen for it
+            name = self._name(root, names, kind)
             folder = os.path.join(root, name)
             if not _inside(root, folder) or \
                     os.path.normpath(folder) == os.path.normpath(root):
                 continue
             # Recorded before writing: a crash halfway still leaves a folder coax knows is its own.
             entry = self.state["folders"].setdefault(name, {})
-            entry.update(provider=pid, kind=kind, group=group)
+            entry.update(provider=None, kind=kind, group=None)
             self._save()
-            w, d = self._write_folder(folder, b["files"])
+            w, d = self._write_folder(folder, b["files"], protect)
             written, deleted = written + w, deleted + d
             entry.update(files=len(b["files"]), titles=b["titles"], waiting=b["waiting"])
-            planned[name] = (pid, kind, group, b["files"])
+            planned[name] = (None, kind, None, b["files"])
         if written or deleted:
             self.state["refresh_due"] = True
             self.log.info(self.LABEL + " provider %s: %d files written, %d removed", pid, written, deleted)
@@ -602,7 +657,8 @@ class Jellyfin:
                     self.log.info(self.LABEL + ": library %s moved to %s", lib, path)
                     self._save()
                 if lib != wanted and wanted not in libraries and libraries[lib]["paths"] == [path]:
-                    # Its name changed (a second provider now sends groups to Jellyfin, or one left).
+                    # Its plain name is free again: the library that held it is gone (the user's, or a group
+                    # library coax made before Movies and TV Shows, say one named for a group called Movies).
                     self._rename_library(settings, lib, wanted)
                     libraries[wanted] = libraries.pop(lib)
                     mine[wanted] = dict(mine.pop(lib), path=path)
@@ -611,14 +667,14 @@ class Jellyfin:
                     self._save()
                 continue
             for lib in ours:
-                mine.pop(lib)   # deleted in Jellyfin while the group is still on: made again
+                mine.pop(lib)   # deleted in Jellyfin while titles still go there: made again
             covering = [lib for lib, there in libraries.items() if path in there["paths"]]
             if covering and not any(lib in covering and libraries[lib]["paths"] == [path]
                                     for lib in self._candidates(wanted, kind, 3)):
                 continue   # a library of the user's already reads this folder: it is theirs, never touched
             taken = {lib for lib, entry in mine.items() if entry.get("folder") != name}
-            # Jellyfin keeps one library per name (its folder on disk is named after it): a movie and a series
-            # group of one name, or a library of the user's with that name, need a suffix on the second.
+            # Jellyfin keeps one library per name (its folder on disk is named after it): beside a library of the
+            # user's with that name, coax's gets a suffix.
             lib = next(c for c in self._candidates(wanted, kind) if c not in taken and
                        (c not in libraries or libraries[c]["paths"] == [path]))
             if lib not in libraries:
@@ -642,7 +698,7 @@ class Jellyfin:
     def remove_all(self):
         """Take coax out of Jellyfin (Settings, with Jellyfin switched off). Only what coax made goes: the libraries
         coax recorded (while every path is still under jellyfin_folder), or, if that record is lost, a library whose
-        every path is jellyfin_folder/<a folder of coax's holding .strm files>; then the .strm files in coax's group
+        every path is jellyfin_folder/<a folder of coax's holding .strm files>; then the .strm files in coax's
         folders and the folders they leave empty. Any other library or file, in Jellyfin or in the folder, stays.
         Returns {"libraries": [names], "folder_cleared": bool}; raises JellyfinError when Jellyfin cannot be asked
         (the files then stay, so a later try still finds which libraries are coax's)."""
@@ -653,7 +709,7 @@ class Jellyfin:
                 raise JellyfinError("set the %s folder (as %s sees it) first" % (self.LABEL, self.LABEL))
             root = settings.get("folder") or ""
             usable = bool(root) and os.path.isdir(root) and os.path.normpath(root) != "/"
-            # coax's group folders: the recorded ones, plus any direct subfolder holding .strm files (a lost record)
+            # coax's folders: the recorded ones, plus any direct subfolder holding .strm files (a lost record)
             folders = set(self.state["folders"])
             if usable:
                 for entry in os.listdir(root):

@@ -14,7 +14,7 @@ from app import config as configmod
 from app import emby as embymod
 from app import ondemand
 from app.providers import catalog, vod as vodcat
-from tests.test_jellyfin import EPISODES, VOD, Store
+from tests.test_jellyfin import EPISODES, FILES, VOD, Store
 
 KEY = "emby-key"
 
@@ -156,15 +156,11 @@ class EmbyWriterTests(EmbyTestCase):
     def test_files_libraries_scan_and_its_own_state(self):
         self.sync.sync()
         self.assertEqual(self.sync.state["error"], "")
-        self.assertEqual(self.files(), {
-            "Prov - Action/Up (2009)/Up (2009).strm", "Prov - Action/Up (2009)/Up (2009) - 4K.strm",
-            "Prov - Action/Heat (1995)/Heat (1995).strm", "Prov - Comedy/Amélie (2001)/Amélie (2001).strm",
-            "Prov - Drama/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E01.strm",
-            "Prov - Drama/Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02.strm"})   # no Crime: Jellyfin's
-        self.assertEqual(self.fake.names(), ["Action", "Comedy", "Drama", "Movies"])
+        self.assertEqual(self.files(), set(FILES))   # Crime's Add all is Jellyfin's, not Emby's
+        self.assertEqual(self.fake.names(), ["Movies", "Movies (coax)", "TV Shows"])
         made = [c for c in self.fake.calls if c[:2] == ("POST", "/Library/VirtualFolders")]
         self.assertEqual(sorted((c[2]["name"], c[2]["collectionType"]) for c in made),
-                         [("Action", "movies"), ("Comedy", "movies"), ("Drama", "tvshows")])
+                         [("Movies (coax)", "movies"), ("TV Shows", "tvshows")])
         options = made[0][3]["LibraryOptions"]
         for key in ("EnableChapterImageExtraction", "ExtractChapterImagesDuringLibraryScan", "EnableMarkerDetection",
                     "EnableMarkerDetectionDuringLibraryScan", "EnableTrickplayImageExtraction"):
@@ -173,27 +169,36 @@ class EmbyWriterTests(EmbyTestCase):
         self.assertTrue(self.sync.state_path.endswith("emby-state.json"))
         status = self.sync.status()
         self.assertEqual((status["reachable"], status["server"], status["files"], status["signed_in"]),
-                         (True, {"name": "Attic", "version": "4.8.10.0"}, 6, ""))
+                         (True, {"name": "Attic", "version": "4.8.10.0"}, 8, ""))
 
     def test_turned_off_removed_and_the_protections(self):
         self.sync.sync()
         os.remove(vodcat.cache_path("p1"))   # a missing catalog removes nothing
         self.sync.sync()
-        self.assertEqual((len(self.files()), self.fake.names()), (6, ["Action", "Comedy", "Drama", "Movies"]))
+        self.assertEqual((len(self.files()), self.fake.names()), (8, ["Movies", "Movies (coax)", "TV Shows"]))
         catalog.atomic_write_json(vodcat.cache_path("p1"), VOD)
-        os.remove(vodcat.cache_path("p1", "-episodes"))   # Drama still on, nothing to write for now: kept
+        os.remove(vodcat.cache_path("p1", "-episodes"))   # a show still chosen, nothing to write for now: kept
         self.sync.sync()
-        self.assertIn("Drama", self.fake.names())
-        self.vod()["emby_all"]["movies"] = []   # Action turned off: its files and library go
+        self.assertIn("TV Shows", self.fake.names())
+        self.vod().update(emby_all={"movies": [], "series": []}, emby_picks={"movies": [], "series": ["s1"]})
+        self.sync.sync()   # no movie chosen any more: the movie files and library go (by its ItemId)
+        self.assertEqual(self.fake.names(), ["Movies", "TV Shows"])
+        self.assertFalse(any(f.startswith("Movies") for f in self.files()))
+
+    def test_the_old_group_libraries_are_removed_by_their_id(self):
+        self.fake.add({"Name": "Action", "Locations": ["/media/coax/Prov - Action"], "CollectionType": "movies"})
+        self.sync.state["folders"]["Prov - Action"] = {"provider": "p1", "kind": "movies", "group": "Action"}
+        self.sync.state["libraries"]["Action"] = {"folder": "Prov - Action", "path": "/media/coax/Prov - Action",
+                                                  "kind": "movies", "provider": "p1", "group": "Action"}
         self.sync.sync()
-        self.assertEqual(self.fake.names(), ["Comedy", "Drama", "Movies"])
-        self.assertFalse(any(f.startswith("Prov - Action") for f in self.files()))
+        self.assertEqual(self.sync.state["error"], "")
+        self.assertEqual(self.fake.names(), ["Movies", "Movies (coax)", "TV Shows"])
 
     def test_remove_all_takes_only_coaxs_libraries_and_files(self):
         self.fake.libraries.append({"Name": "Mine", "Locations": ["/media/elsewhere"], "CollectionType": "movies"})
         self.sync.sync()
         self.cfg["emby"]["enabled"] = False
-        self.assertEqual(self.sync.remove_all(), {"libraries": ["Action", "Comedy", "Drama"], "folder_cleared": True})
+        self.assertEqual(self.sync.remove_all(), {"libraries": ["Movies (coax)", "TV Shows"], "folder_cleared": True})
         self.assertEqual((self.fake.names(), os.listdir(self.root)), (["Mine", "Movies"], []))
 
     def test_a_wrong_key_and_an_unmounted_folder_are_reported(self):
@@ -211,19 +216,13 @@ class EmbyWriterTests(EmbyTestCase):
         with self.assertRaises(embymod.JellyfinError):
             self.sync.quick_connect(self.fake.url)
 
-    def test_libraries_renamed_by_guid_with_a_second_provider(self):
+    def test_a_library_renamed_by_guid_once_its_name_is_free(self):
         self.sync.sync()
-        catalog.atomic_write_json(vodcat.cache_path("p2"), VOD)
-        catalog.atomic_write_json(vodcat.cache_path("p2", "-episodes"), EPISODES)
-        self.cfg["providers"].append({"id": "p2", "name": "Second", "type": "xtream", "enabled": True, "lines": [],
-                                      "vod": {"movies": ["Comedy"], "series": [],
-                                              "emby_all": {"movies": ["Comedy"], "series": []}}})
+        self.assertIn("Movies (coax)", self.fake.names())   # the user's own Movies library holds the name
+        self.fake.libraries = [l for l in self.fake.libraries if l["Name"] != "Movies"]
         self.sync.sync()
-        self.assertEqual(self.fake.names(), ["Movies", "Prov · Action", "Prov · Comedy", "Prov · Drama",
-                                             "Second · Comedy"])
-        self.cfg["providers"].pop()
-        self.sync.sync()
-        self.assertEqual(self.fake.names(), ["Action", "Comedy", "Drama", "Movies"])
+        self.assertEqual(self.fake.names(), ["Movies", "TV Shows"])
+        self.assertEqual(sorted(self.sync.state["libraries"]), ["Movies", "TV Shows"])
 
     def test_folder_check(self):
         result = self.sync.check_folder()
@@ -247,13 +246,13 @@ class EmbyJsonBodyTests(EmbyTestCase):
     def test_library_made_from_a_json_body_and_removed_by_its_id(self):
         self.sync.sync()
         self.assertEqual(self.sync.state["error"], "")
-        self.assertEqual(self.fake.names(), ["Action", "Comedy", "Drama", "Movies"])
+        self.assertEqual(self.fake.names(), ["Movies", "Movies (coax)", "TV Shows"])
         body = next(c[3] for c in self.fake.calls if c[:2] == ("POST", "/Library/VirtualFolders") and c[3].get("Name"))
-        self.assertEqual((body["Name"], body["Paths"]), ("Action", ["/media/coax/Prov - Action"]))
+        self.assertEqual((body["Name"], body["Paths"]), ("Movies (coax)", ["/media/coax/Movies"]))
         self.assertIs(body["LibraryOptions"]["EnableChapterImageExtraction"], False)
-        self.vod()["emby_all"]["movies"] = []
+        self.vod().update(emby_all={"movies": [], "series": []}, emby_picks={"movies": [], "series": ["s1"]})
         self.sync.sync()
-        self.assertEqual(self.fake.names(), ["Comedy", "Drama", "Movies"])
+        self.assertEqual(self.fake.names(), ["Movies", "TV Shows"])
 
 
 class EmbyConfigTests(unittest.TestCase):

@@ -543,6 +543,21 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(again["Metadata"][0]["ratingKey"], "303")
         self.assertEqual(self.request("/playQueues/1", accept="application/json")[0].status, 404)
 
+    def test_a_play_queue_started_on_an_episode_holds_the_next_ones(self):
+        lib = self.service.library
+        episode = lib.metadata("303")["MediaContainer"]["Metadata"][0]
+        later = dict(episode, ratingKey="304", key="/library/metadata/304", title="Next")
+        saved = lib.grandchildren
+        lib.grandchildren = lambda key, start, size: {"MediaContainer": {"size": 2, "Metadata": [episode, later]}}
+        try:
+            box = json.loads(self.request("/playQueues?type=video&key=%2Flibrary%2Fmetadata%2F303", method="POST",
+                                          accept="application/json")[1])["MediaContainer"]
+        finally:
+            lib.grandchildren = saved
+        self.assertEqual([m["ratingKey"] for m in box["Metadata"]], ["303", "304"])   # the next episode follows
+        self.assertEqual([m["playQueueItemID"] for m in box["Metadata"]], [1, 2])
+        self.assertEqual((box["playQueueTotalCount"], box["playQueueSelectedItemID"]), (2, 1))
+
     def test_timeline_and_scrobble_reach_the_view_state(self):
         self.assertEqual(self.request("/:/timeline?ratingKey=101&key=%2Flibrary%2Fmetadata%2F101&state=paused"
                                       "&time=120000&duration=6000000")[0].status, 200)
@@ -629,8 +644,20 @@ class FacadeTest(unittest.TestCase):
             self.cfg["plex"]["identity_url"] = saved
 
 
+class ChosenMediaTest(unittest.TestCase):
+    def test_media_index_puts_the_chosen_version_first(self):
+        item = {"type": "movie", "Media": [{"id": 1, "Part": [{"id": 11}]}, {"id": 2, "Part": [{"id": 22}]},
+                                           {"id": 3, "Part": [{"id": 33}]}]}
+        chosen = plexserver._chosen_media(item, "2")
+        self.assertEqual([m["id"] for m in chosen["Media"]], [3, 1, 2])
+        self.assertEqual(plexserver._first_part(chosen)["id"], 33)
+        self.assertEqual([m["id"] for m in item["Media"]], [1, 2, 3])   # the cached answer is untouched
+        for index in (None, "0", "7", "-1", "x"):
+            self.assertIs(plexserver._chosen_media(item, index), item)
+
+
 class SectionsFacadeTest(unittest.TestCase):
-    """The facade with the real library: one library per group, the control libraries' grants, home hubs."""
+    """The facade with the real library: Movies and TV Shows, the control libraries' grants, home hubs."""
 
     @classmethod
     def setUpClass(cls):
@@ -677,20 +704,20 @@ class SectionsFacadeTest(unittest.TestCase):
     def sections(self, token="good"):
         return {d["title"]: d for d in self.get("/library/sections", token)[1]["Directory"]}
 
-    def test_each_group_is_a_library_and_grants_go_by_kind(self):
+    def test_two_libraries_and_grants_go_by_kind(self):
         everything = self.sections()
-        self.assertEqual(list(everything), ["Action", "Comedy", "Drama"])
-        self.assertEqual(list(self.sections("movies")), ["Action", "Comedy"])
-        drama = everything["Drama"]["key"]
+        self.assertEqual(list(everything), ["Movies", "TV Shows"])
+        self.assertEqual(list(self.sections("movies")), ["Movies"])
+        drama = everything["TV Shows"]["key"]
         self.assertEqual(self.get("/library/sections/%s/all" % drama, "movies")[0], 404)
         status, box = self.get("/library/sections/%s/all" % drama)
         self.assertEqual((status, [m["title"] for m in box["Metadata"]]), (200, ["Breaking Bad", "Lost"]))
         self.assertEqual(self.get("/library/sections/1/all")[0], 404)   # the control libraries are not ours
-        action = everything["Action"]["key"]
+        action = everything["Movies"]["key"]
         status, box = self.get("/library/sections/%s/search?query=heat" % action)
         self.assertEqual([m["title"] for m in box["Metadata"]], ["Heat"])
         provider = self.get("/media/providers", "movies")[1]["MediaProvider"][0]["Feature"][0]["Directory"]
-        self.assertEqual([d.get("title") for d in provider], ["Home", "Action", "Comedy"])
+        self.assertEqual([d.get("title") for d in provider], ["Home", "Movies"])
 
     def test_home_recently_added_opens_across_libraries(self):
         hubs = self.get("/hubs")[1]["Hub"]
@@ -706,23 +733,23 @@ class SectionsFacadeTest(unittest.TestCase):
 
     def test_section_menu_lists_answer(self):
         everything = self.sections()
-        action, drama = everything["Action"]["key"], everything["Drama"]["key"]
+        action, drama = everything["Movies"]["key"], everything["TV Shows"]["key"]
         base = "/library/sections/%s/" % action
-        self.assertEqual(self.titles(base + "recentlyAdded"), ["Up", "Heat"])
-        self.assertEqual(self.titles(base + "newest"), ["Up", "Heat"])
-        self.assertEqual(self.titles(base + "unwatched"), ["Heat", "Up"])
-        genres = self.get(base + "genre")[1]["Directory"]
-        self.assertEqual([g["title"] for g in genres], ["Animation", "Family"])
-        self.assertEqual(self.titles(base + "genre/" + genres[0]["key"]), ["Up"])
-        self.assertEqual([d["title"] for d in self.get(base + "year")[1]["Directory"]], ["2009", "1995"])
+        self.assertEqual(self.titles(base + "recentlyAdded"), ["Amélie", "Up", "Heat"])
+        self.assertEqual(self.titles(base + "newest"), ["Up", "Amélie", "Heat"])
+        self.assertEqual(self.titles(base + "unwatched"), ["Amélie", "Heat", "Up"])
+        genres = self.get(base + "genre")[1]["Directory"]   # the provider's genres and the groups
+        self.assertEqual([g["title"] for g in genres], ["Action", "Animation", "Comedy", "Family"])
+        self.assertEqual(self.titles(base + "genre/" + genres[0]["key"]), ["Heat", "Up"])
+        self.assertEqual([d["title"] for d in self.get(base + "year")[1]["Directory"]], ["2009", "2001", "1995"])
         self.assertEqual(self.titles(base + "year/1995"), ["Heat"])
         self.assertEqual([(d["key"], d["size"]) for d in self.get(base + "firstCharacter")[1]["Directory"]],
-                         [("H", 1), ("U", 1)])
+                         [("A", 1), ("H", 1), ("U", 1)])
         self.assertEqual(self.titles(base + "firstCharacter/U"), ["Up"])
         self.assertEqual(self.get("/library/sections/%s/recentlyAdded" % drama, "movies")[0], 404)
 
     def test_include_meta_reaches_the_library(self):
-        action = self.sections()["Action"]["key"]
+        action = self.sections()["Movies"]["key"]
         box = self.get("/library/sections/%s/all?includeMeta=1&includeAdvanced=1&X-Plex-Container-Start=0"
                        "&X-Plex-Container-Size=0" % action)[1]
         self.assertEqual(box["Meta"]["Type"][0]["Filter"][0]["filter"], "genre")
@@ -735,7 +762,7 @@ class SectionsFacadeTest(unittest.TestCase):
         self.assertIn("Hub", self.get("/hubs/search?query=heat")[1])
 
     def test_continue_watching_and_on_deck_open_their_items(self):
-        action, drama = self.sections()["Action"]["key"], self.sections()["Drama"]["key"]
+        action, drama = self.sections()["Movies"]["key"], self.sections()["TV Shows"]["key"]
         heat = next(m for m in self.get("/library/sections/%s/all" % action)[1]["Metadata"] if m["title"] == "Heat")
         from tests.test_plex_library import FakeViewState
         library = self.service.library
@@ -757,12 +784,51 @@ class SectionsFacadeTest(unittest.TestCase):
         self.assertEqual(self.titles("/library/all?type=2", "movies"), [])
         self.assertEqual(self.titles("/library/all?type=2&X-Plex-Container-Size=1"), ["Breaking Bad"])
 
+    def test_versions_play_their_own_part_and_keep_one_view_state(self):
+        from app.plexserver import library as lib
+        from tests.test_plex_library import VOD
+        self.vodcat.save("p2", dict(VOD, movies=VOD["movies"] + [
+            {"id": "41", "name": "4K: Heat (1995)", "ext": "mkv", "groups": ["Action"], "added": 100}]))
+        library = self.service.library
+        library.refresh()
+        try:
+            heat, old = (str(lib.stable_id(lib.NS_MOVIE, "p2", "m", i)) for i in ("3", "41"))
+            parts = [lib.stable_id(lib.NS_PART, "p2", "m", i) for i in ("3", "41")]
+            status, box = self.get("/library/metadata/%s" % old)   # an app's cached key of the 4K copy
+            self.assertEqual((status, box["Metadata"][0]["ratingKey"]), (200, heat))
+            self.assertEqual([m["Part"][0]["id"] for m in box["Metadata"][0]["Media"]], parts)
+            path = urllib.parse.quote("/library/metadata/%s" % heat, safe="")
+            for index, part in enumerate(parts):   # Play Version: the decision answers with the chosen file
+                media = self.get("/video/:/transcode/universal/decision?path=%s&mediaIndex=%d"
+                                 % (path, index))[1]["Metadata"][0]["Media"]
+                self.assertEqual([m["Part"][0]["id"] for m in media], [part])
+                self.assertEqual(self.service.library.part(part)["item_id"], ("3", "41")[index])
+            self.get("/:/timeline?ratingKey=%s&key=%%2Flibrary%%2Fmetadata%%2F%s&state=paused&time=60000"
+                     "&duration=6000000" % (old, old))
+            self.assertEqual(self.service.views.get(heat)["viewOffset"], 60000)   # kept under the title's key
+            self.assertFalse(self.service.views.get(old))
+            self.get("/:/scrobble?key=%s&identifier=com.plexapp.plugins.library" % old)
+            self.assertEqual(self.service.views.get(heat)["viewCount"], 1)
+            self.assertFalse(self.service.views.get(old))
+        finally:
+            self.service.views.unscrobble(heat)
+            self.vodcat.save("p2", VOD)
+            library.refresh()
+
+    def test_tv_rows_list_only_shows(self):
+        base = "/library/sections/%s/" % self.sections()["TV Shows"]["key"]
+        for view in ("recentlyAdded", "newest", "unwatched"):
+            box = self.get(base + view)[1]
+            self.assertEqual({m["type"] for m in box["Metadata"]}, {"show"}, view)
+        hubs = self.get("/hubs/sections/%s" % self.sections()["TV Shows"]["key"])[1]["Hub"]
+        self.assertTrue(all(m["type"] in ("show", "episode") for h in hubs for m in h.get("Metadata") or []))
+
     def test_decision_names_the_titles_library(self):
-        action = self.sections()["Action"]["key"]
+        action = self.sections()["Movies"]["key"]
         heat = next(m for m in self.get("/library/sections/%s/all" % action)[1]["Metadata"] if m["title"] == "Heat")
         path = urllib.parse.quote("/library/metadata/%s" % heat["ratingKey"], safe="")
         box = self.get("/video/:/transcode/universal/decision?path=%s" % path)[1]
-        self.assertEqual((box["librarySectionID"], box["librarySectionTitle"]), (int(action), "Action"))
+        self.assertEqual((box["librarySectionID"], box["librarySectionTitle"]), (int(action), "Movies"))
 
     def test_plex_pictures_pass_the_photo_transcoder_and_nothing_else(self):
         fetched = []
@@ -783,7 +849,7 @@ class SectionsFacadeTest(unittest.TestCase):
         status = self.service.status()
         self.assertTrue(status["connected"])
         self.assertEqual([(s["title"], s["type"], s["count"]) for s in status["sections"]],
-                         [("Action", "movie", 2), ("Comedy", "movie", 1), ("Drama", "show", 2)])
+                         [("Movies", "movie", 3), ("TV Shows", "show", 2)])
         self.assertEqual(status["metadata"]["total"], 5)
         self.assertEqual(status["metadata"]["running"], False)
         self.assertTrue(status["sections_ok"])
