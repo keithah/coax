@@ -17,7 +17,7 @@ services:
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
@@ -43,6 +43,6 @@ services:
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
     volumes:
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+      - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped

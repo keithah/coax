@@ -586,7 +586,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   anything outside its own network, Docker NAT included, so Connect to Plex could not reach it) is off by default
   (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
-  `${PLEX_IDENTITY_DIR:-./coax-plex}/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
+  `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
   published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499`).
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f

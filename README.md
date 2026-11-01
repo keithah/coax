@@ -162,7 +162,7 @@ services:
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
@@ -188,8 +188,8 @@ services:
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
     volumes:
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+      - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped
 ```
 
@@ -243,6 +243,7 @@ HOST_PORT=7780
 #   Linux:     HOST_DIR=/opt/coax                  ->  files in /opt/coax/data
 #   Unraid:    HOST_DIR=/mnt/user/appdata/coax     ->  files in /mnt/user/appdata/coax/data
 #   Synology:  HOST_DIR=/volume1/docker/coax       ->  files in /volume1/docker/coax/data
+# With PLEX=1 the coax-plex container keeps its files in a coax-plex folder here too.
 # Leave it empty to keep coax's files in a data folder next to this file.
 # The folder is created on first start, and coax fixes its ownership by itself.
 # Back this folder up; it is everything coax knows.
@@ -329,15 +330,6 @@ PLEX_IDENTITY_PORT=33400
 ADVERTISE_IP=
 
 
-# ----- PLEX_IDENTITY_DIR (on demand in Plex) ---------------------------------------------------------
-# The folder on this machine for the coax-plex container: its config (claim and certificate) and the
-# two tiny control videos. coax reads its config folder read-only. Examples:
-#   Linux:     PLEX_IDENTITY_DIR=/opt/coax-plex
-#   Unraid:    PLEX_IDENTITY_DIR=/mnt/user/appdata/coax-plex
-# Default: a coax-plex folder next to this file
-PLEX_IDENTITY_DIR=
-
-
 # ----- PLEX_CLAIM (on demand in Plex) ----------------------------------------------------------------
 # Only if Connect to Plex in coax Settings cannot claim the server: a claim token from
 # https://www.plex.tv/claim (valid 4 minutes). Start coax-plex once with it, then empty it again.
@@ -371,7 +363,6 @@ JELLYFIN_FOLDER=
 | `CHANNELS_DVR_IMPORTS` | `/dev/null` (off) | Channels DVR's Imports folder, for your providers' movies and series. See [Video on demand](#video-on-demand). |
 | `PLEX` | `0` (off) | `1` also starts the `coax-plex` container. See [On demand in Plex](#on-demand-in-plex). |
 | `ADVERTISE_IP` | empty | Optional. Overrides the address Plex apps are given for coax (coax sets it itself on Connect). |
-| `PLEX_IDENTITY_DIR` | `./coax-plex` | The folder for the `coax-plex` container's config and control videos. |
 | `PLEX_PORT`, `PLEX_IDENTITY_PORT` | `32499`, `33400` | The port Plex apps use for coax, and the `coax-plex` admin page. |
 | `PLEX_CLAIM` | empty | A claim token from [plex.tv/claim](https://www.plex.tv/claim), only if Connect to Plex in coax Settings cannot claim the server. |
 | `JELLYFIN_FOLDER` | `/dev/null` (off) | The folder for coax's `.strm` files, mounted into Jellyfin too. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
@@ -462,7 +453,7 @@ services:
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
 
@@ -490,8 +481,8 @@ services:
       - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
       - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
     volumes:
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/config:/config # Its Plex settings, claim and certificate. Created on first start
-      - ${PLEX_IDENTITY_DIR:-./coax-plex}/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
+      - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries (see the README)
     restart: unless-stopped
 ```
 
@@ -556,6 +547,7 @@ HOST_PORT=7780
 #   Linux:     HOST_DIR=/opt/coax                  ->  files in /opt/coax/data
 #   Unraid:    HOST_DIR=/mnt/user/appdata/coax     ->  files in /mnt/user/appdata/coax/data
 #   Synology:  HOST_DIR=/volume1/docker/coax       ->  files in /volume1/docker/coax/data
+# With PLEX=1 the coax-plex container keeps its files in a coax-plex folder here too.
 # Leave it empty to keep coax's files in a data folder next to this file.
 # The folder is created on first start, and coax fixes its ownership by itself. Back it up.
 # Default: the folder this file is in (so ./data)
@@ -641,15 +633,6 @@ PLEX_IDENTITY_PORT=33400
 # port). Only to override that, the full address, for example http://192.168.1.50:32499
 # Default: empty
 ADVERTISE_IP=
-
-
-# ----- PLEX_IDENTITY_DIR (on demand in Plex) ---------------------------------------------------------
-# The folder on this machine for the coax-plex container: its config (claim and certificate) and the
-# two tiny control videos. coax reads its config folder read-only. Examples:
-#   Linux:     PLEX_IDENTITY_DIR=/opt/coax-plex
-#   Unraid:    PLEX_IDENTITY_DIR=/mnt/user/appdata/coax-plex
-# Default: a coax-plex folder next to this file
-PLEX_IDENTITY_DIR=
 
 
 # ----- PLEX_CLAIM (on demand in Plex) ----------------------------------------------------------------
@@ -1611,15 +1594,15 @@ and recordings come first). Where you stopped and what you watched are kept by c
 
 **Setting it up**
 
-1. **Start `coax-plex`.** In the `.env`, set `PLEX=1`, and `PLEX_IDENTITY_DIR` if you want its files somewhere other than a
-   `coax-plex` folder next to the compose file. Make its folders first, as yourself, so you can copy into them
-   later (Docker would make missing ones owned by root):
+1. **Start `coax-plex`.** In the `.env`, set `PLEX=1`. Its files go in a `coax-plex` folder inside `HOST_DIR`,
+   next to coax's `data` folder. Make its folders first, as yourself, so you can copy into them later (Docker
+   would make missing ones owned by root). In `HOST_DIR` (the compose file's folder if `HOST_DIR` is empty):
    `mkdir -p coax-plex/config "coax-plex/control-media/movies" "coax-plex/control-media/tv/Coax Control/Season 01"`.
    Then run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN compose). This also publishes
    port 32499 (`PLEX_PORT`) for coax.
 2. **Make the two control videos.** Each control library needs one tiny video so Plex keeps it. coax's image
-   has ffmpeg, so make a 5-second black clip with it and copy it into place (paths below assume the default
-   `PLEX_IDENTITY_DIR`; on the VPN compose the coax container has the same name):
+   has ffmpeg, so make a 5-second black clip with it and copy it into place (run these in `HOST_DIR`; on the VPN compose the
+   coax container has the same name):
 
    ```sh
    docker exec coax ffmpeg -v error -f lavfi -i color=c=black:s=640x360:r=30 -f lavfi -i anullsrc=r=48000:cl=stereo \
@@ -1669,8 +1652,7 @@ right away: every Coax library disappears from the Plex apps.
    apps no longer show it. Nothing in your own Plex server changes.
 2. Switch off *Serve on demand titles to Plex* and save.
 3. Stop and remove the `coax-plex` container (turn it off in the `.env` and run `docker compose up -d`, or
-   `docker rm -f coax-plex`), then delete its folder (`PLEX_IDENTITY_DIR`, by default `coax-plex` next to the
-   compose file).
+   `docker rm -f coax-plex`), then delete its folder, `coax-plex` inside `HOST_DIR`.
 
 ## On demand in Jellyfin
 
