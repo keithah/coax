@@ -62,11 +62,21 @@ function onOver(e) {
   timer = setTimeout(() => show(t), 280);
 }
 
+// After a click, no popover until the pointer really moves: the page often redraws under it (a switch, a row),
+// and that redraw must not pop the card over what was just clicked.
+let quiet = false, at = null;
 export function initPopovers() {
-  document.addEventListener("mouseover", onOver);
-  document.addEventListener("focusin", (e) => { const t = e.target.closest("[data-pop]"); if (t) show(t); });
+  document.addEventListener("mouseover", (e) => { if (!quiet) onOver(e); });
+  document.addEventListener("mousemove", (e) => {
+    if (quiet && at && Math.abs(e.clientX - at[0]) + Math.abs(e.clientY - at[1]) > 6) { quiet = false; onOver(e); }
+  });
+  // keyboard focus only: a click focuses too, and the card would cover the switch just clicked
+  document.addEventListener("focusin", (e) => {
+    const t = e.target.closest("[data-pop]");
+    if (t && !quiet && e.target.matches(":focus-visible")) show(t);
+  });
   document.addEventListener("focusout", hide);
   document.addEventListener("scroll", hide, true);
-  document.addEventListener("mousedown", hide);
+  document.addEventListener("mousedown", (e) => { hide(); quiet = true; at = [e.clientX, e.clientY]; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
 }

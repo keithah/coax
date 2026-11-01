@@ -243,10 +243,14 @@ function viaOf(r, dest) {
 }
 const draftOf = (r, dest) => (dest === "channels" ? r.draft : r[`${dest}_draft`]) || "";
 // A group's Add all and hand-pick count for one destination.
-const allOf = (g, dest) => !!(dest === "channels" ? g.add_all : g[`${dest}_all`]);
+const quickKey = (dest, g) => `${dest}|${g.provider}|${g.kind}|${g.name}`;
+const allOf = (g, dest) => {
+  const asked = S.quick?.get(quickKey(dest, g));   // an instant switch on its way to coax
+  return asked !== undefined ? asked : !!(dest === "channels" ? g.add_all : g[`${dest}_all`]);
+};
 const pickedOf = (g, dest) => (dest === "channels" ? g.picked : g[`${dest}_picked`]) || 0;
 // Changes wait while the unsaved changes are unknown or a Save or Add all request runs.
-const canEdit = () => draft.loaded && !S.busy;
+const canEdit = () => draft.loaded && !S.busy && !S.inflight;
 const anyChosen = () => providers().some((p) => Object.values(p.groups).flat().some((g) => DESTS.some((d) => allOf(g, d) || pickedOf(g, d))));
 // "Channels DVR, Plex or Jellyfin": the destinations shown, for page copy.
 const destWords = (join = "or") => listWords(shown(), join);
@@ -283,7 +287,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame && bigDests().some((d) => !enabled(d)) ? ` ${listWords(bigDests().filter((d) => !enabled(d)), "and")} ${bigDests().filter((d) => !enabled(d)).length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
+      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -433,7 +437,7 @@ function groupRowHtml(g) {
   const sub = [`${fmtInt(g.count)} titles`, ...shown().map(state), multi() ? pname(g.provider) : ""].filter(Boolean).join(" · ");
   const sw = (dest) => {
     const on = allOf(g, dest);
-    const attrs = `data-addall data-dest="${dest}" data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${pickedOf(g, dest)}" aria-label="Add all of ${esc(g.name)} to ${DEST_NAME[dest]}" ${S.busy || !draft.loaded ? "disabled" : ""}`;
+    const attrs = `data-addall data-dest="${dest}" data-provider="${esc(g.provider)}" data-kind="${kind}" data-name="${esc(g.name)}" data-count="${g.count}" data-picked="${pickedOf(g, dest)}" aria-label="Add all of ${esc(g.name)} to ${DEST_NAME[dest]}" ${S.busy || !draft.loaded || S.quick?.has(quickKey(dest, g)) ? "disabled" : ""}`;
     const pop = `data-pop="Add all to ${DEST_NAME[dest]}${on ? ": on" : ""}" data-pop-sub="Every title in this group, now and later. ${esc(DEST_HELP[dest])}" data-pop-always`;
     if (compact()) return `<label class="od-addall od-pill" ${pop}><input type="checkbox" ${on ? "checked" : ""} ${attrs}><span aria-hidden="true">${DEST_LETTER[dest]}</span></label>`;
     return `<span class="od-addall" ${pop}>${switchHtml("", on, "", attrs)}</span>`;
@@ -459,10 +463,49 @@ function drawGroups() {
   if (list2) list2.scrollTop = top;
   if (focus) $(focus, el)?.focus({ preventScroll: true });
 }
+// Plex on and off, Jellyfin and Emby on: nothing to count or confirm, so the switch flips at once and the rest of
+// the page stays usable; several switches can be on their way together. The page catches up when they are all in.
+async function quickAddAll(input, dest, on) {
+  const { provider, kind, name } = input.dataset;
+  const st = S;
+  const key = `${dest}|${provider}|${kind}|${name}`;
+  S.quick = S.quick || new Map();
+  S.quick.set(key, on);
+  S.inflight = (S.inflight || 0) + 1;
+  drawGroups();
+  let ok = false;
+  try {
+    if (!(await flushDraft())) throw new Error("the unsaved changes were still on their way to coax; try again");
+    const r = await api.ondemandAddAll({ provider, kind, group: name, on, dest });
+    if (S !== st) return;
+    ok = true;
+    if (r.dropped) await loadDraft();
+  } catch (e) {
+    if (S === st) toastError(`Could not change Add all to ${DEST_NAME[dest]}`, e);
+  } finally {
+    if (S === st) {
+      S.inflight -= 1;
+      if (!ok) { S.quick.delete(key); drawGroups(); }
+      if (!S.inflight) {
+        // all in: one refresh for the lot, then the switches show what coax has
+        await loadFrame();
+        if (S === st && !S.inflight) {
+          S.quick.clear();
+          clearSelections(); drawStatus(); drawGroups(); drawDraft(); loadBoth();
+        }
+      }
+    }
+  }
+}
+
 async function toggleAddAll(input) {
   const { provider, kind, name } = input.dataset;
   const dest = DESTS.includes(input.dataset.dest) ? input.dataset.dest : "channels";
   const on = input.checked;
+  if (dest !== "channels" && (on || dest === "plex")) {
+    if (!draft.loaded || S.busy) { input.checked = !on; return; }
+    return quickAddAll(input, dest, on);
+  }
   if (!canEdit()) { input.checked = !on; return; }
   const where = multi() ? `${name} (${pname(provider)})` : name;
   const st = S;
