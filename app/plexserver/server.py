@@ -721,7 +721,13 @@ class PlexHandler(BaseHTTPRequestHandler):
         fields = transcodemod.client_fields(self.query, self.headers)
         media0 = dict(((item.get("Media") or [{}])[0]))
         media0.setdefault("container", (part.get("container") or ""))
-        if not transcodemod.can_direct_play(self.query, fields, media0):
+        direct = transcodemod.can_direct_play(self.query, fields, media0)
+        log.info("Plex: %s (%s on %s) asks to play %s (%s, %s video, %s audio%s): %s",
+                 self._client_name(fields), fields.get("X-Plex-Product") or "?", fields.get("X-Plex-Platform") or "?",
+                 item.get("title") or key, media0.get("container") or "?", media0.get("videoCodec") or "?",
+                 media0.get("audioCodec") or "?", ", directPlay=0" if str(self.query.get("directPlay", "1")) == "0"
+                 else "", "direct play" if direct else "convert")
+        if not direct:
             facts = self.service.facts.get(part.get("id")) or {}
             the_plan = transcodemod.plan(facts, self.query, fields)
             if self._heavy_refused(the_plan):

@@ -36,7 +36,9 @@ FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first o
 SEGMENT = 4                 # seconds per segment
 HW_CACHE = "/tmp/hlsloop-hw.txt"   # the live engines' GPU detection, shared
 RENDER_NODE = "/dev/dri/renderD128"
-BROWSERS = ("chrome", "firefox", "safari", "edge", "opera", "microsoft edge", "chromium")
+BROWSERS = ("chrome", "firefox", "safari", "edge", "opera", "microsoft edge", "chromium", "vivaldi", "brave", "arc")
+# Plex's own desktop players (mpv inside) play any file; only Plex in a web browser is limited.
+NATIVE_DESKTOP = ("htpc", "for mac", "for windows", "for linux", "plexamp")
 BROWSER_PLAY = {"containers": {"mp4", "m4v", "mov", "webm"}, "video": {"h264", "vp8", "vp9", "av1"},
                 "audio": {"aac", "mp3", "opus", "vorbis", "flac"}}
 HDR_TRC = ("smpte2084", "arib-std-b67")
@@ -60,16 +62,23 @@ def profile_codecs(extra, kind):
 
 
 def is_browser(fields):
+    """Plex in a web browser (any browser: Chrome, Safari, Firefox, Vivaldi, ...). The product says "Plex Web", the
+    platform names the browser, or the request comes with a browser's User-Agent (the apps send their own)."""
     product = (fields.get("X-Plex-Product") or "").lower()
     platform = (fields.get("X-Plex-Platform") or "").lower()
-    return product == "plex web" or platform in BROWSERS
+    agent = fields.get("User-Agent") or ""
+    if any(word in product for word in NATIVE_DESKTOP):
+        return False
+    if "web" in product or platform in BROWSERS or any(b in platform for b in BROWSERS):
+        return True
+    return agent.startswith("Mozilla/") and "Electron" not in agent and "PlexMediaServer" not in agent
 
 
 def client_fields(query, headers):
     """The X-Plex-* fields an app sends, from the query or the headers (apps use either)."""
     out = {}
     for name in ("X-Plex-Product", "X-Plex-Platform", "X-Plex-Client-Profile-Extra", "X-Plex-Device-Name",
-                 "X-Plex-Client-Identifier"):
+                 "X-Plex-Client-Identifier", "User-Agent"):
         value = query.get(name) or (headers.get(name) if headers is not None else None)
         if value:
             out[name] = value

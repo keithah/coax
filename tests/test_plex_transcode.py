@@ -60,6 +60,23 @@ def h264_facts():
     return playback.facts_from_probe(data, {"provider_id": "p1", "kind": "e", "item_id": "77", "ext": "mkv"})
 
 
+class BrowserTest(unittest.TestCase):
+    MKV = {"container": "mkv", "videoCodec": "h264", "audioCodec": "flac"}
+
+    def test_every_browser_converts_mkv_and_apps_play_it(self):
+        mac_vivaldi = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+        for fields in ({"X-Plex-Product": "Plex Web", "X-Plex-Platform": "Vivaldi"},
+                       {"X-Plex-Platform": "Vivaldi"}, {"X-Plex-Product": "Plex Web"},
+                       {"User-Agent": mac_vivaldi}, {"X-Plex-Platform": "Google Chrome"}):
+            self.assertFalse(transcode.can_direct_play({}, fields, self.MKV), fields)
+        for fields in ({"X-Plex-Product": "Plex for Apple TV", "X-Plex-Platform": "tvOS", "User-Agent": "Plex/8.4 tvOS"},
+                       {"X-Plex-Product": "Plex HTPC", "User-Agent": mac_vivaldi},
+                       {"X-Plex-Product": "Plex for Mac", "User-Agent": mac_vivaldi + " Electron/30"}):
+            self.assertTrue(transcode.can_direct_play({}, fields, self.MKV), fields)
+        self.assertTrue(transcode.can_direct_play({}, {"X-Plex-Product": "Plex Web"},
+                                                  {"container": "mp4", "videoCodec": "h264", "audioCodec": "aac"}))
+
+
 class PlanTest(unittest.TestCase):
     def test_copy_h264_and_convert_dts_to_aac(self):
         the_plan = transcode.plan(h264_facts(), {"audioStreamID": str(h264_facts()["streams"][1]["id"])}, {})
