@@ -394,6 +394,8 @@ class FacadeTest(unittest.TestCase):
     def test_sections_follow_the_grant(self):
         self.assertEqual([d.get("key") for d in self.xml("/library/sections").iter("Directory")], ["1", "2"])
         self.assertEqual([d["key"] for d in self.json("/library/sections", token="movies")["Directory"]], ["1"])
+        # Infuse lists the libraries at /library/sections/all, as Plex Media Server answers it
+        self.assertEqual([d["key"] for d in self.json("/library/sections/all", token="movies")["Directory"]], ["1"])
         self.assertEqual(self.request("/library/sections/2/all", token="movies")[0].status, 404)
         self.assertEqual(self.request("/library/metadata/303", token="movies")[0].status, 404)
         providers = self.json("/media/providers", token="movies")

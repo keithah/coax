@@ -234,6 +234,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         (("GET",), r"/", "h_root", True),
         (("GET",), r"/media/providers", "h_providers", True),
         (("GET",), r"/library/sections", "h_sections", True),
+        (("GET",), r"/library/sections/all", "h_sections", True),   # Infuse lists the libraries here
         (("GET",), r"/library/sections/(\d+)", "h_section", True),
         (("GET",), r"/library/sections/(\d+)/all", "h_section_all", True),
         (("GET",), r"/library/sections/(\d+)/prefs", "h_section_prefs", True),
