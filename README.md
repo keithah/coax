@@ -1181,12 +1181,21 @@ provider's name, year, artwork, plot and TMDB id, instead of waiting for Channel
 looks every title up one after another, about two seconds a movie). Hand-picked titles go first, then movies,
 newest first, then the shows and their episodes. Each title is visible and playable as soon as it is added, with its labels.
 
-How fast depends on your Channels DVR server, which saves one title at a time. Measured on a real server:
-movies went in at about 125 a minute into an empty library, slowing steadily as the movie library grew (about
-60 a minute at 92,000 movies, about 86 a minute on average), and episodes at a steady 145 a minute. A provider
-with about 92,000 movies and 39,000 episodes took about a day to add in full, and Channels DVR then works
-through its own processing of the new titles for hours more. Hand-picking titles, or Add all for a few groups,
-keeps this short.
+**Channels DVR stays usable meanwhile.** Channels DVR saves titles largely one at a time, and each new movie
+costs it more as its movie library grows. Sending it more at once does not make it faster: the extra requests
+only queue inside Channels DVR, every app waits behind them (long enough to disconnect), and it starts
+answering *busy*. So coax lets at most 4 changes (new titles, labels, removals, TMDB matches) into Channels
+DVR at once, starting with 2. A slow answer (over 12 seconds) or a *busy* answer halves that and pauses for 15
+seconds; a run of quick answers lets it climb back. A title that gets no answer is never added twice: on the
+next sync coax first looks for the item Channels DVR made anyway and takes it in.
+
+How fast that is depends on your Channels DVR server. Measured on a real server: movies go in at about 95 a
+minute into an empty library, slowing steadily as the movie library grows (about 45 a minute at 92,000
+movies), and episodes at about 110 a minute. A provider with about 92,000 movies and 39,000 episodes takes
+about a day and a half to add in full, and Channels DVR then works through its own processing of the new titles
+for hours more. Hand-picking titles, or Add all for a few groups, keeps this short. Large libraries also make
+Channels DVR's own Movies screen slower to open: it reads its whole movie list for each view, so tens of
+thousands of movies mean a few seconds per screen.
 
 Series need one request to the provider per show for its episode list, so they come in batches, newest shows
 first: about every 300 shows (or every 10 minutes) the batch goes to Channels DVR. A sync reads episode lists
@@ -1210,8 +1219,10 @@ coax fills the gaps in two steps:
 **How it looks in Channels DVR.** Every title carries a Channels DVR label named after the provider and the
 group it came from (for example *My Provider · New Releases*; an episode, its show's), so you can filter by group
 or build your own Smart Rule on it. coax makes no collections or sections: a collection of tens of thousands of
-titles is slow to open. Collections and the section an earlier version made are deleted on the first sync, and
-the titles get their labels instead. Labels you add yourself are kept. The titles are listed in Movies and TV
+titles is slow to open. Collections and the section an earlier version made are deleted on the first sync (only
+those coax made), and the titles already in Channels DVR get their labels in the background after that, at the
+same gentle pace as new titles; the On demand page shows *labeling titles in Channels DVR (N of M)* meanwhile.
+Labels you add yourself are kept. The titles are listed in Movies and TV
 Shows next to your own media:
 Channels DVR's search only finds titles listed there, and a provider with tens of thousands of titles is
 unusable without search.
