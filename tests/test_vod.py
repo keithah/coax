@@ -45,7 +45,8 @@ class FakePanel(ThreadingHTTPServer):
         self.header_delay = 0       # seconds before answering (a slow panel)
         self.ignore_range = False   # answer 200 with the whole file, whatever the Range
         self.close_header = False   # answer with Connection: close
-        self.stall_for = 0          # stop sending this long after the first bytes
+        self.stall_for = 0          # stop sending this long after the first bytes...
+        self.stall_count = None     # ...only for this many requests (None: all of them)
         self.empty_after = None     # after this many requests, answer 206 with an empty body
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -111,7 +112,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
             self.end_headers()
             pos = start
-            if srv.stall_for:   # enough for the first chunk to reach the player, then nothing for a while
+            if srv.stall_for and srv.stall_count != 0:   # enough for the first chunk to reach the player, then nothing
+                if srv.stall_count:
+                    srv.stall_count -= 1
                 pos = min(start + 300 * 1024, end + 1)
                 self.wfile.write(data[start:pos])
                 self.wfile.flush()
@@ -201,6 +204,7 @@ class ProxyTests(unittest.TestCase):
         vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 1.0, 4.0
         vodproxy.PIECE_HOLD = 48 * 1024 * 1024
         vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 128 * 1024 * 1024, 5.0
+        vodproxy.STALL_READ = 5.0
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
         self.cfg["providers"][0]["server"] = self.panel.url
@@ -503,6 +507,19 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
+
+    def test_a_provider_connection_that_stops_sending_is_opened_again_at_once(self):
+        # The owner's 22:16 open: bytes stopped coming in the middle of the file's first reads, and the player waited
+        # 30 s, three times. The connection is cut after STALL_READ and the read comes whole.
+        vodproxy.STALL_READ = 0.5
+        self.panel.strict = False
+        self.panel.stall_for, self.panel.stall_count = 10.0, 1
+        began = time.monotonic()
+        status, body = self._viewer_read("42", "bytes=0-999999")
+        self.assertEqual((status, body == DATA[:1000000]), (206, True))
+        self.assertLess(time.monotonic() - began, 4.0)
+        self.plays.stop_viewer("192.168.1.9")
+        self.panel.stall_for = 0
 
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they

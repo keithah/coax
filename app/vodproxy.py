@@ -86,6 +86,9 @@ STRAY_WAIT = 2.0             # a read that looks stray, of a title with no play,
                              # open before it may take a line (Native Player: about a second ahead of the open)
 STRAY_STATUS = 410           # what a stray read is answered (gone: the player left this title, nothing to retry)
 RESUME = 300.0               # a viewer back on a title this soon after its play ended carries on its time and bytes
+STALL_READ = 5.0             # a provider connection that sends nothing this long while a request waits on it is cut
+                             # and opened again at the same byte: a reconnect takes a fraction of a second, and the
+                             # read timeout alone keeps the player waiting 30 s (a chunk in this long is 400 kbit/s)
 TIMEOUT = (5, 30)
 CHUNK = 256 * 1024
 BUSY = {429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524}
@@ -231,6 +234,7 @@ class Play:
         self.wants = []                # the requests waiting for bytes (see Want)
         self.fetcher = None            # the thread holding the provider connection (see Plays._fetch)
         self.fed = 0.0                 # when the provider last sent bytes (monotonic)
+        self.reading = None            # since when the fetcher has been waiting for the provider's next bytes
         self.big_since = None          # since when playback has had the connection's turn (see BIG_SLICE)...
         self.small_since = None        # ...or the small reads (see SMALL_SLICE)
         self.stopped = False
@@ -272,6 +276,15 @@ class Play:
         with self.cond:
             self.resting = True
             self.cond.notify_all()   # the fetcher closes it
+
+    def cut_if_stalled(self, now):
+        """Close a connection that has sent nothing for STALL_READ. The fetcher sees it drop, and opens again at the
+        byte it had reached (the one connection is closed first, as for any move)."""
+        with self.cond:
+            if self.reading is not None and now - self.reading >= STALL_READ and self.upstream is not None:
+                log.info("VOD: %s: provider sent nothing for %.0f s, reconnecting", self.name, now - self.reading)
+                self.reading = None
+                _hard_close(self.upstream)
 
     def stop(self):
         """End the play: close its provider connection, wait for it to be gone, then give the line back. A
@@ -498,7 +511,10 @@ class Plays:
             time.sleep(1.0)
             now = time.monotonic()
             with self._lock:
-                idle = [p for p in self._plays.values() if p.active == 0 and now - p.last_end > p.linger]
+                every = list(self._plays.values())
+                idle = [p for p in every if p.active == 0 and now - p.last_end > p.linger]
+            for play in every:
+                play.cut_if_stalled(now)
             for play in idle:
                 try:
                     play.stop()
@@ -1070,12 +1086,14 @@ class Plays:
                             if w.end is None and play.size is not None:
                                 w.end = play.size - 1
                         play.cond.notify_all()
+                play.reading = time.monotonic()
                 try:
                     chunk = next(chunks)
                 except StopIteration:
                     chunk = b""
                 except Exception:  # noqa: BLE001 - closed for a stop, or the provider dropped it
                     chunk = None
+                play.reading = None
                 if not chunk:
                     self._close_upstream(play, resp)
                     resp = chunks = None
