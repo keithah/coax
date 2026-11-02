@@ -272,8 +272,9 @@ def _copy_programmes(path, channel_ids, writer):
 def _keep_old_programmes(config, lineup_id, writer, needs, bad, members):
     """CHANNELS_DVR=0, a guide source failed: the lineup still gets its channel list and the programs of the sources
     that worked (apps need the list to match channels, and a source can stay broken for good), and the channels of the
-    failed sources keep the programs they had. Event channels keep none: their old programs may be coax's own event
-    airings, and _add_events writes the current ones. A file that cannot be read only costs those old programs."""
+    failed sources keep the programs they had. Event channels that _add_events writes keep none: their old programs may
+    be coax's own event airings, and it writes the current ones. A file that cannot be read only costs those old
+    programs."""
     path = guide_path(lineup_id)
     fed = {coax_id for pid in bad for ids in (needs.get(pid) or {}).values() for coax_id in ids}
     fed = (fed & set(members)) - writer.covered   # a source that failed partway has already written these
@@ -281,7 +282,9 @@ def _keep_old_programmes(config, lineup_id, writer, needs, bad, members):
         return
     try:
         from app.guide import events
-        fed -= {int(ch["id"]) for ch, _p in events.lineup_events(config, lineup_id)}
+        # Only the event channels _add_events writes: a time with no day ("undated") needs Channels DVR's guide to
+        # be placed, so events.entries skips it in this mode, and it keeps its previous programs instead.
+        fed -= {int(ch["id"]) for ch, p in events.lineup_events(config, lineup_id) if p["kind"] != "undated"}
     except Exception:  # noqa: BLE001 - the previous programs are still kept, as before
         log.exception("could not read the event channels of lineup %s", lineup_id)
     if not fed:

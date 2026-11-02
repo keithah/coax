@@ -424,6 +424,29 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(titles.count("No event scheduled"), 1)   # only the filler after the game
         self.assertTrue(any((t or "").startswith("Up next: Rangers") for t in titles), titles)
 
+    def test_a_failed_source_keeps_the_programs_of_an_undated_event_channel(self):
+        # CNN's stream name is a game with a time and no day: without Channels DVR's guide coax cannot place it and
+        # writes no event entries for it, so its feed's programs stand, and stay while the feed is down.
+        cfg = make_config()
+        streams = {"1": {"tvg_id": "cnn.us", "name": "NHL 09: Rangers vs Bruins 7:00 PM ET"}, "2": {"tvg_id": "espn.us"},
+                   "3": {}}
+
+        def refresh(download):
+            with mock.patch.dict(os.environ, OFF), mock.patch.object(xmltv, "download", download), \
+                    mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+                xmltv.refresh(cfg)
+            root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+            return [p.findtext("title") for p in root.findall("programme") if p.get("channel") == "coax-1"]
+
+        def good(url, dest, ua=""):
+            shutil.copyfile(os.path.join(FIXTURES, "provider1.xml"), dest)
+
+        def fails(url, dest, ua=""):
+            raise OSError("404")
+        before = refresh(good)
+        self.assertTrue(before)
+        self.assertEqual(refresh(fails), before)
+
     def test_station_channel_takes_the_tvg_id_of_a_stream_that_can_play(self):
         channel = {"streams": [{"provider": "off", "stream_id": "1"}, {"provider": "p1", "stream_id": "2", "disabled": True},
                                {"provider": "p1", "stream_id": "3"}, {"provider": "p1", "stream_id": "4"}]}
