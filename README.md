@@ -1650,7 +1650,7 @@ is*), for a server without a GPU or anyone who never wants it: such an app then 
 the picture of a 4K, HDR or Dolby Vision title is heavy work, so it also needs *Also convert 4K, HDR and Dolby
 Vision video*; while that is off, such a title is not converted and the app says so.
 
-**Always convert old formats** (off by default): anything that is not H.264 or HEVC video, or that sits in an old container like AVI, goes to every Plex app converted, because many players cannot read those files and just show an error. It costs GPU or CPU time while it plays. It only applies to coax's Plex server: Jellyfin and Emby decide this for themselves.
+**Always convert old formats** (off by default): anything that is not H.264, HEVC, AV1 or VP9 video, or that sits in an old container like AVI, goes to every Plex app converted, because many players cannot read those files and just show an error. It costs GPU or CPU time while it plays. It only applies to coax's Plex server: Jellyfin and Emby decide this for themselves.
 
 **Setting it up**
 

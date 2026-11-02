@@ -527,6 +527,8 @@ class TranscodeFacadeTest(unittest.TestCase):
         for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),
                            ({"container": "mkv", "videoCodec": "h264"}, False), ({"container": "mp4", "videoCodec": "hevc"}, False),
+                           ({"container": "mkv", "videoCodec": "av1"}, False), ({"container": "webm", "videoCodec": "vp9"}, False),
+                           ({"container": "mkv", "videoCodec": "vp8"}, True),
                            ({"container": "avi"}, True), ({"container": "mkv"}, False), ({}, False)):
             self.assertEqual(transcode.old_format(media), old, media)
 

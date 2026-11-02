@@ -83,8 +83,8 @@ def default_config():
         "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": "",
                  "convert": True,          # convert for apps that cannot play a file as is (off: never)
                  "convert_heavy": False,    # full conversion of 4K, HDR and Dolby Vision video (heavy): off
-                 "convert_old_formats": False},   # opt in: every app gets anything but H.264 or HEVC, or in an old
-                                                  # container like AVI, converted, whatever it says it can play
+                 "convert_old_formats": False},   # opt in: every app gets anything but H.264, HEVC, AV1 or VP9, or in
+                                                  # an old container like AVI, converted, whatever it says it can play
         # Jellyfin plays coax's .strm files from a folder both containers mount: `folder` is where coax writes it,
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
         # Jellyfin's API, which coax uses to make its Movies and TV Shows libraries.
