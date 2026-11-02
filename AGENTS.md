@@ -593,7 +593,14 @@ Auto-match).
   stable per install and lineup and passes libhdhomerun's checksum; TunerCount sums the connections of the
   providers the lineup uses (capped by each provider's total). Verified with Plex 1.43 (in its web page: device added by address with
   the path, channels matched by number; tune, channel changes and stop through its API), Jellyfin 12.4 (HDHomeRun and M3U tuners, XMLTV guide,
-  playback, close frees the line in about a second). Emby 4.10 needs Emby Premiere for any Live TV.
+  playback, close frees the line in about a second). Emby 4.10 needs Emby Premiere for any Live TV (channel refresh,
+  guide and playback check `IsRegistered`; never work around it). Emby 4.10.2 was checked with its shipped assemblies
+  in a .NET harness (no licensing code run): `HdHomerunHost` on the live discover.json, lineup.json and tuners.html,
+  `XmlTvReader`/`XmlTvProvider` on the XMLTV and `EmbyTV`'s matcher; a live Emby fetches discover.json when the tuner
+  is added and nothing in 4.10.2 calls its tuners.html reader yet. Emby's matcher: stored mapping, id, TunerChannelId,
+  name (spaces and `:_-*` dropped), then number; two channels with one name both get the last guide channel of that
+  name (harness), hence the README's M3U tuner advice (its TunerChannelId is the tvg-id). Jellyfin's matcher tries the
+  number before the name.
 - **Engines:** `UNIV` from the environment. hlsloop `JOIN` 0 (three segments, the RFC 8216 and player default)
   instead of 60 s; no 3% refill in either engine; `watch()` returns before any Channels DVR call. `holdoff()` is the wait
   before a no-video switch: `cushlim()`, at least `HOLD` 12 s, because the reserve is always "nearly empty" on short

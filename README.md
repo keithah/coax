@@ -1471,7 +1471,12 @@ the XMLTV address and a title. Plex matches the channels by number.
 **Jellyfin:** Dashboard, *Live TV*. Add a tuner device of type *HDHomeRun* with the HDHR address (or type *M3U
 Tuner* with the M3U address), then add a TV guide data provider of type *XMLTV* with the XMLTV address.
 
-**Emby:** the same steps as Jellyfin. Emby only offers Live TV with an Emby Premiere subscription.
+**Emby:** the same steps as Jellyfin: a tuner device of type *HDHomeRun* with the HDHR address (or *M3U Tuner* with
+the M3U address), then a guide provider of type *XMLTV* with the XMLTV address. Emby needs an Emby Premiere
+subscription for any Live TV. coax was checked against Emby's own code (its HDHomeRun tuner and tuner status
+reader, its XMLTV guide reader and its channel matching), but not played end to end in Emby. Emby matches the
+HDHomeRun tuner's channels to the guide by name before number, so if a lineup has two channels with the same name,
+use Emby's M3U tuner instead, which matches them by guide ID.
 
 What is different from the Channels DVR setup:
 
