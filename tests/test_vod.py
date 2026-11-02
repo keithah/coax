@@ -181,6 +181,7 @@ class ProxyTests(unittest.TestCase):
         vodproxy.PROBE_PIECE = 512 * 1024
         vodproxy.LINGER_PIECES = 2.0
         vodproxy.RETRY_FOR = 4.0
+        vodproxy.STRAY_WAIT = 0.2
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
         self.cfg["providers"][0]["server"] = self.panel.url
@@ -407,7 +408,7 @@ class ProxyTests(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
         self.assertEqual(self.plays.status(), [])
-        self.assertEqual(self._viewer_read("42", "bytes=5000000-5999999")[0], 503)   # a background read after
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5999999")[0], vodproxy.STRAY_STATUS)   # a background read after
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
         self.assertEqual(self._viewer_read("42", "bytes=0-0"), (206, DATA[:1]))      # opened again on purpose
         self.plays.stop_viewer("192.168.1.9")
@@ -470,7 +471,7 @@ class ProxyTests(unittest.TestCase):
         # are refused instead of taking the line back from B.
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
         self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # B opened: A gave way
-        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 503)   # A's stray read
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 410)   # A's stray read
         self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
         status, body = self._viewer_read("43", "bytes=1000000-1999999")
         self.assertEqual((status, len(body), body == OTHER[1000000:2000000]), (206, 1000000, True))
@@ -532,7 +533,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
         self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # 42's play long gone
         self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # now playing 43
-        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 503)
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 410)
         self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
         self.assertEqual(self._viewer_read("42", "bytes=0-0"), (206, DATA[:1]))   # opening it again works
         self.plays.stop_viewer("192.168.1.9")
@@ -549,7 +550,108 @@ class ProxyTests(unittest.TestCase):
         while len(self.plays.status()) > 1 and time.monotonic() < end:
             time.sleep(0.05)
         self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
-        self.assertEqual(self._viewer_read("42", "bytes=6000000-6299999")[0], 503)
+        self.assertEqual(self._viewer_read("42", "bytes=6000000-6299999")[0], 410)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def _stray_reads(self, title="42"):
+        """Native Player's background reads of the title it played before, in flight: [(status, body)] as they end."""
+        out = []
+
+        def read(rng):
+            out.append(self._viewer_read(title, rng))
+        threads = [threading.Thread(target=read, args=(rng,), daemon=True)
+                   for rng in ("bytes=5000000-5299999", "bytes=7000000-7299999")]
+        for t in threads:
+            t.start()
+        return threads, out
+
+    def test_opening_a_new_title_the_old_titles_reads_a_second_ahead_of_it_take_no_line_and_no_connection(self):
+        # Every new episode in the owner's logs: the player's reads of the old episode, about a second before it opens
+        # the new one. They wait, are refused when the open comes, and the provider never hears of the old episode.
+        vodproxy.STRAY_WAIT = 3.0
+        threads, out = self._stray_reads()
+        time.sleep(0.5)
+        self.assertEqual(self.plays.status(), [])                 # waiting: no play
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)    # no line
+        self.assertEqual(self.panel.requests, [])                 # no connection
+        self.assertEqual(self._viewer_read("43", "bytes=0-0"), (206, OTHER[:1]))
+        for t in threads:
+            t.join(2)
+        self.assertEqual([r[0] for r in out], [vodproxy.STRAY_STATUS] * 2)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_reopening_the_same_title_its_reads_ahead_of_the_open_join_its_play(self):
+        vodproxy.STRAY_WAIT = 3.0
+        threads, out = self._stray_reads()
+        time.sleep(0.3)
+        self.assertEqual(self._viewer_read("42", "bytes=0-0"), (206, DATA[:1]))
+        for t in threads:
+            t.join(5)
+        self.assertEqual(sorted(r[0] for r in out), [206, 206])
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_read_elsewhere_with_nothing_else_going_on_plays_after_the_short_wait(self):
+        # A player reading on after a long pause (its play ended) is only held up this once.
+        vodproxy.STRAY_WAIT = 0.4
+        began = time.monotonic()
+        status, body = self._viewer_read("42", "bytes=5000000-5299999")
+        self.assertEqual((status, body == DATA[5000000:5300000]), (206, True))
+        self.assertGreaterEqual(time.monotonic() - began, 0.4)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_on_a_one_line_provider_a_stray_play_with_reads_open_gives_the_new_title_the_line_at_once(self):
+        # Most users have one line. Stray reads that outlived the short wait hold a play and the line, with reads
+        # open. The real open of another title takes the line at once, and their connection is gone first.
+        vodproxy.STRAY_WAIT = 0.0
+        self.panel.header_delay = 0.6
+        threads, out = self._stray_reads()
+        end = time.monotonic() + 3
+        while not self.plays.status() and time.monotonic() < end:
+            time.sleep(0.02)
+        began = time.monotonic()
+        self.assertEqual(self._viewer_read("43", "bytes=0-0"), (206, OTHER[:1]))
+        self.assertLess(time.monotonic() - began, 2.5)
+        for t in threads:
+            t.join(2)
+        self.assertEqual([r[0] for r in out], [vodproxy.STRAY_STATUS] * 2)
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_with_a_free_line_a_new_title_never_opens_beside_a_stray_plays_connection(self):
+        # The hub would allow two plays here. The stray's connection is closed before the new title opens one.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        vodproxy.STRAY_WAIT = 0.0
+        self.panel.header_delay = 0.3
+        threads, _out = self._stray_reads()
+        time.sleep(0.8)                                            # the stray's connection is open
+        self.assertEqual(self._viewer_read("43", "bytes=0-0"), (206, OTHER[:1]))
+        for t in threads:
+            t.join(2)
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_with_a_free_line_an_opened_title_left_idle_holds_no_connection_beside_the_new_one(self):
+        # The player opened another title with no stop report: the old play may still be someone else's at this
+        # address, so it stays, but while nothing is read from it no provider connection is held for it.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        time.sleep(0.1)
+        self.assertEqual(self.panel.open, 1)
+        self.assertEqual(self._viewer_read("43", "bytes=0-0"), (206, OTHER[:1]))
+        self.assertEqual(self.panel.max_open, 1)
+        self.assertEqual(sorted(p["item_id"] for p in self.plays.status()), ["42", "43"])
+        self.assertEqual(self._viewer_read("42", "bytes=1000000-1099999"), (206, DATA[1000000:1100000]))
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
