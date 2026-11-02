@@ -37,21 +37,23 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
-    def test_the_4k_switch_follows_convert(self):
+    def test_the_second_switches_follow_convert(self):
         block = re.search(r"\} else if \(t\.dataset\.plx\) \{\n(.*?)\n    \} else if", source("settings.js"), re.S).group(1)
         script = """
 const heavy = { hidden: true };
-const card = { querySelector: (sel) => sel === '[data-plx="convert_heavy"]'
-  ? { closest: (c) => (c === ".switch" ? heavy : null) } : null };
+const old = { hidden: true };
+const card = { querySelector: (sel) => ({
+  '[data-plx="convert_heavy"]': { closest: (c) => (c === ".switch" ? heavy : null) },
+  '[data-plx="convert_old_formats"]': { closest: (c) => (c === ".switch" ? old : null) } }[sel]) };
 const draft = { plex: {} };
 const seen = [];
 for (const checked of [true, false]) {
   const t = { dataset: { plx: "convert" }, checked, closest: (c) => (c === ".card" ? card : null) };
   %s
-  seen.push(heavy.hidden);
+  seen.push(heavy.hidden, old.hidden);
 }
 console.log(JSON.stringify(seen));""" % block
-        self.assertEqual(run(script), [False, True])
+        self.assertEqual(run(script), [False, False, True, True])
 
     def test_bulk_add_warning_counts_channels_when_it_is_the_only_destination_shown(self):
         line = re.search(r"^\s*const toChannels = .*;$", source("ondemand.js"), re.M).group(0)
