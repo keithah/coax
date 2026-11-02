@@ -351,9 +351,9 @@ function amSummary() {
 function pendingBar() {
   const n = pendingCheckedCount();
   const a = amSummary();
-  return `<div class="selection-bar pending-bar">${icon("wand")}<span>Auto-match found <b>${a.sure}</b> sure guide match${a.sure === 1 ? "" : "es"} (checked), <b>${a.review}</b> to review, and <b>${a.backups}</b> backup stream${a.backups === 1 ? "" : "s"}. Kept until you Save or Discard; nothing is applied until you press Save.</span>
+  return `<div class="selection-bar pending-bar">${icon("wand")}<span>Auto-match found ${cdvrOn() ? `<b>${a.sure}</b> sure guide match${a.sure === 1 ? "" : "es"} (checked), <b>${a.review}</b> to review, and ` : ""}<b>${a.backups}</b> backup stream${a.backups === 1 ? "" : "s"}. Kept until you Save or Discard; nothing is applied until you press Save.</span>
     <span class="spacer"></span>
-    <button class="btn btn-sm btn-ghost" data-act="check-high">Check high confidence</button>
+    ${cdvrOn() ? `<button class="btn btn-sm btn-ghost" data-act="check-high">Check high confidence</button>` : ""}
     <button class="btn btn-sm btn-ghost" data-act="download-unsaved" title="Save a copy of the checked suggestions to a file">${icon("download")}Download unsaved</button>
     <button class="btn btn-sm btn-ghost" data-act="discard">Discard</button>
     <button class="btn btn-sm btn-primary" data-act="accept" ${n && !accepting ? "" : "disabled"}>${icon("check")}Save ${n} checked</button></div>`;
@@ -825,7 +825,7 @@ function applyAutoMatch(ids, res) {
   if (!S.pending.size) { if (!guideErr && !backErr) toast("Auto-match finished", "No new suggestions. Everything already looks matched.", "info"); }
   else {
     const a = amSummary();
-    toast("Auto-match done", `${a.sure} sure, ${a.review} to review, ${a.backups} backups. They are under To review; press Save to keep the checked ones.`, "ok");
+    toast("Auto-match done", `${cdvrOn() ? `${a.sure} sure, ${a.review} to review, ` : ""}${a.backups} backups. They are under To review; press Save to keep the checked ones.`, "ok");
     S.filter = "review";
   }
   renderFrame();
