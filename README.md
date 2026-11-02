@@ -1463,9 +1463,10 @@ Every lineup on the **Lineups** page then shows three addresses:
 | **XMLTV** `http://<coax>:7780/output/xmltv/<lineup>.xml` | The guide, for apps that ask for it separately and for Plex, Jellyfin and Emby. It lists every channel of the lineup under the same number and name the playlist and the tuner use, so the apps match them by themselves. |
 | **HDHR** `http://<coax>:7780/hdhr/<lineup>` | Plex, Jellyfin and Emby: one HDHomeRun tuner per lineup, with as many tuners as the lineup's provider lines allow. |
 
-**Plex:** Settings, *Live TV & DVR*, *Set up Plex DVR*. When no tuner is found, choose *Don't see your HDHomeRun
-device? Enter its network address manually* and type the HDHR address. For the guide, choose *Have an XMLTV
-guide on your server? Click here to use it* and give it the XMLTV address. Plex matches the channels by number.
+**Plex:** Settings, *Live TV & DVR*, *Set Up Plex Tuner*. Choose *Don't see your HDHomeRun device? Enter its
+network address manually*, type the HDHR address without `http://` and press *Connect*, then *Setup Device* on the
+tuner that appears. For the guide, choose *Have an XMLTV guide on your server? Click here to use it* and give it
+the XMLTV address and a title. Plex matches the channels by number.
 
 **Jellyfin:** Dashboard, *Live TV*. Add a tuner device of type *HDHomeRun* with the HDHR address (or type *M3U
 Tuner* with the M3U address), then add a TV guide data provider of type *XMLTV* with the XMLTV address.
@@ -1480,13 +1481,15 @@ What is different from the Channels DVR setup:
 | Delay behind live (HLS) | About a minute: the [reserve](#the-reserve) | Three of the provider's segments (30 seconds with 10-second segments): where every IPTV app plays HLS. The app keeps its own buffer on top. |
 | Slow-play refill | Yes, while transcoding ([why 3%](#refilling-the-reserve-3-slower)) | No: apps keep their own place behind live |
 | Tuner sharing | Channels DVR shares one stream, coax gives each new viewer a head start | Plex, Jellyfin and Emby share their own tuners. Two IPTV apps playing the same channel use two provider connections. |
+| Changing channels | Channels DVR handles it | A tune waits up to 5 seconds for a line to come free, so changing channels works on a provider with one connection. |
 | [Recordings](#recordings) | Extended to cover the delay | Set end padding in your DVR |
 | [On demand](#video-on-demand) | Channels DVR, Plex, Jellyfin, Emby | Plex, Jellyfin, Emby |
 | HDHomeRun tuner | Off: Channels DVR would take it for an antenna tuner | On |
 
 Nothing is rewritten when you switch. Your Channels DVR address, Gracenote stations, lineup guide settings and
 on demand picks for Channels DVR stay in the config, and setting `CHANNELS_DVR=1` (or removing it) brings them
-all back.
+all back. Channels DVR keeps reading its sources while it is 0 and gets the plain playlist, so do not leave it
+running against the same coax; when you switch back, coax reloads every added lineup in Channels DVR once.
 
 ## Video on demand
 
