@@ -554,12 +554,17 @@ def _fetch_and_parse(url, provider, wanted, route, folder, channels=True):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the provider is marked failed, so those lineups are discarded.
+    harmless: the provider is marked failed, so those lineups are discarded. With CHANNELS_DVR=0
+    (channels False) those lineups are still written, so the whole file is read through once first:
+    a feed that breaks partway writes nothing, and its channels keep their previous programs.
     """
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT)
+        if not channels:
+            with open_source(tmp) as stream:
+                parse_source(stream, {}, {}, channels=False)
         with open_source(tmp) as stream:
             return parse_source(stream, wanted, route, channels=channels)
     finally:

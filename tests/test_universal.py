@@ -335,6 +335,25 @@ class GuideTest(unittest.TestCase):
         # CNN (station only) gets its stream's tvg-id; ESPN its XMLTV id; Local has none
         self.assertEqual(programmes, ["coax-1", "coax-2"])
 
+    def test_a_feed_that_breaks_partway_keeps_the_previous_programs(self):
+        cfg = make_config()
+        text = Path(FIXTURES, "provider1.xml").read_text(encoding="utf-8")
+        extra = "".join('<programme start="202610271%d0000 +0000" stop="202610271%d3000 +0000" channel="cnn.us">'
+                        "<title>More</title></programme>" % (n, n) for n in (3, 4))
+        full = text.replace("</tv>", extra + "</tv>")
+        cut = text[:text.index("</programme>") + len("</programme>")]   # one program of CNN, then the file ends
+        streams = {"1": {"tvg_id": "cnn.us"}, "2": {"tvg_id": "espn.us"}, "3": {}}
+
+        def refresh(body):
+            with mock.patch.dict(os.environ, OFF), \
+                    mock.patch.object(xmltv, "download", lambda url, dest, ua="": Path(dest).write_text(body, encoding="utf-8")), \
+                    mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+                xmltv.refresh(cfg)
+            root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+            return sum(p.get("channel") == "coax-1" for p in root.findall("programme"))
+        self.assertEqual(refresh(full), 3)
+        self.assertEqual(refresh(cut), 3)
+
     def test_station_channel_takes_the_tvg_id_of_a_stream_that_can_play(self):
         channel = {"streams": [{"provider": "off", "stream_id": "1"}, {"provider": "p1", "stream_id": "2", "disabled": True},
                                {"provider": "p1", "stream_id": "3"}, {"provider": "p1", "stream_id": "4"}]}
