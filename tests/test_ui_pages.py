@@ -33,6 +33,9 @@ class UiPageTests(unittest.TestCase):
         got = run(stubs + fn + "console.log(JSON.stringify([vodCardInner(%s, 'k'), vodCardInner(%s, 'k')]))"
                   % (json.dumps(dict(play, converting=True)), json.dumps(play)))
         self.assertIn("Converting", got[0])
+        vaapi = run(stubs + fn + "console.log(JSON.stringify(vodCardInner(%s, 'k')))"
+                    % json.dumps(dict(play, converting=True, encoder="VAAPI")))
+        self.assertIn("Converting · VAAPI", vaapi)
         self.assertNotIn("Original format", got[0])
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])

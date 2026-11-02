@@ -2987,6 +2987,11 @@ class Handler(BaseHTTPRequestHandler):
                 now = time.time()
                 plays = [dict(p, seconds=round(max(0.0, now - p.pop("started")), 1))
                          for p in self.app.vod_plays.status()]
+                transcoder = getattr(self.app.plex, "transcoder", None)
+                for p in plays:
+                    if p.get("converting") and transcoder is not None:
+                        p["encoder"] = transcoder.encoder_of(p["client_ip"], "/vod/%s/%s/%s." % (
+                            p["provider_id"], "e" if p["kind"] == "episode" else "m", p["item_id"]))
             except Exception as exc:  # noqa: BLE001
                 log.warning("video on demand status failed: %s", exc)
         return {

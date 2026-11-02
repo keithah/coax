@@ -515,6 +515,11 @@ class TranscodeFacadeTest(unittest.TestCase):
         self.assertIn("h264_vaapi", cmd)                           # encoded on the GPU
         self.assertIn("hwupload", cmd[cmd.index("-vf") + 1])
 
+    def test_a_conversion_is_paced_once_it_is_ahead_so_it_does_not_run_flat_out(self):
+        the_plan = {"video": "transcode", "tonemap": False, "source_video": "mpeg4", "height": 432, "bitrate": 1500, "audio": "aac"}
+        cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 300.0, "vaapi_upload", False)
+        self.assertLess(cmd.index("-readrate"), cmd.index("-i"))   # an input option
+
     def test_old_format_rule(self):
         for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),

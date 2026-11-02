@@ -35,6 +35,8 @@ IDLE = 20.0                 # a session nobody asked a segment (or a ping) of th
 READY_WAIT = 30.0           # a playlist or segment request waits this long for ffmpeg to write it
 FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first output, is retried the next way
 SEGMENT = 4                 # seconds per segment
+READ_RATE = "2"             # a conversion reads at this many times real time once it is ahead: no faster than a player
+READ_BURST = "30"           # needs, so it does not run the GPU flat out or read the whole title; these seconds at full speed
 SHORT_END = 30.0            # an HLS run that ended cleanly this far short of the title's end lost its read: it goes on
 DRY_RESTARTS = 3            # ...but not after this many runs in a row that added nothing (the length was wrong)
 HW_CACHE = "/tmp/hlsloop-hw.txt"   # the live engines' GPU detection, shared
@@ -301,6 +303,7 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
         cmd += ["-drc_scale:a", "0"]   # Dolby at its own levels, as the live engines decode it
     cmd += ["-headers", "X-Coax-Viewer: %s\r\n" % viewer, "-reconnect", "1", "-reconnect_on_network_error", "1",
             "-reconnect_delay_max", "5"]
+    cmd += ["-readrate", READ_RATE, "-readrate_initial_burst", READ_BURST]
     if offset and offset > 0:
         cmd += ["-ss", "%.3f" % offset]
     cmd += ["-i", url]
@@ -817,6 +820,14 @@ class Transcoder:
             self._end(s)
             log.info("Plex: %s stopped watching %s", s.client, s.title)
         return len(gone)
+
+    def encoder_of(self, viewer, fragment):
+        """For the Status page: VAAPI, NVENC, CPU or copy, for this viewer's running conversion of a title."""
+        with self._lock:
+            sessions = [s for s in self._sessions.values() if s.viewer == viewer and fragment in (s.url or "")]
+        way = (sessions[0].way or "") if sessions else ""
+        return {"vaapi": "VAAPI", "vaapi_upload": "VAAPI", "nvenc": "NVENC", "nvenc_upload": "NVENC", "cpu": "CPU",
+                "copy": "copy"}.get(way, "")
 
     def stop_titles(self, viewer, client, fragments):
         """The app stopped these titles (their /vod/ addresses), by its timeline: their conversions end now. Another
