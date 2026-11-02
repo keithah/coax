@@ -1,6 +1,7 @@
 // Logs: live, verbose view of everything coax is doing (engine, hub, providers, guide, DVR sync).
 import { api } from "../api.js";
 import { $, esc, icon } from "../ui.js";
+import { loadConfig } from "../state.js";
 
 let root, timer, seq = null, lines = [], follow = true, paused = false;
 const view = { level: "all", source: "all", q: "" };
@@ -11,7 +12,7 @@ export async function mount(el) {
   root = el;
   seq = null; lines = []; follow = true; paused = false;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Diagnostics</div><h1>Logs</h1>
-    <p class="sub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
+    <p class="sub" id="lSub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
     <div class="page-actions">
       <button class="btn" data-pause>${icon("pause")}<span>Pause</span></button>
       <button class="btn" data-clear>${icon("trash")}Clear view</button>
@@ -32,6 +33,12 @@ export async function mount(el) {
   $("#lLevel", root).addEventListener("change", (e) => { view.level = e.target.value; draw(); });
   $("#lSource", root).addEventListener("change", (e) => { view.source = e.target.value; draw(); });
   $("[data-clear]", root).onclick = () => { lines = []; draw(); };
+  // CHANNELS_DVR=0 (any app): there is no Channels DVR sync to show.
+  loadConfig().then((c) => {
+    if (c?.channels_dvr_available !== false || !root) return;
+    const sub = $("#lSub", root); if (sub) sub.textContent = "Everything coax is doing, live: tunes, engine output, provider and guide refreshes. Passwords are masked.";
+    $('#lSource option[value="coax.dvr"]', root)?.remove();
+  }).catch(() => {});
   $("[data-pause]", root).onclick = (e) => {
     paused = !paused;
     e.currentTarget.innerHTML = `${icon(paused ? "play" : "pause")}<span>${paused ? "Resume" : "Pause"}</span>`;

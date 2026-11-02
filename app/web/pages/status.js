@@ -2,6 +2,10 @@
 import { api } from "../api.js";
 import { $, $$, esc, flag, icon, logo, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
 import { refreshNetwork, placeName } from "../app.js";
+import { loadConfig } from "../state.js";
+
+let cdvr = true;   // false when coax runs with CHANNELS_DVR=0 (any app): the wording names no Channels DVR
+loadConfig().then((c) => { cdvr = c?.channels_dvr_available !== false; }).catch(() => {});
 
 const POLL_MS = 3000;
 const SPARK_N = 40;
@@ -231,7 +235,7 @@ function tcBadge(x) {
 function fmtHtml(x) {
   const f = x.input || {};
   if (!f.video && !f.audio) return "";
-  return `<div class="src-fmt" title="The format the provider sends, before coax touches it. With transcoding on, Channels DVR gets coax's re-encoded stream instead."><span class="badge">From provider</span>
+  return `<div class="src-fmt" title="The format the provider sends, before coax touches it. With transcoding on, ${cdvr ? "Channels DVR gets" : "the app gets"} coax's re-encoded stream instead."><span class="badge">From provider</span>
     <div class="src-fmt-lines small num">${f.video ? `<div>${esc(f.video)}</div>` : ""}${f.audio ? `<div>${esc(f.audio)}</div>` : ""}</div></div>`;
 }
 function feedsHtml(x) {
@@ -319,7 +323,7 @@ async function onStop(b) {
   const ok = await confirmDialog({
     title: `Stop ${b.dataset.n}?`,
     message: live
-      ? "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too."
+      ? `This ends the stream now and frees its provider line. Whoever is watching it in ${cdvr ? "Channels DVR" : "the app"} sees it stop; a recording of it stops too.`
       : "This ends the play now and frees its provider line. The viewer's player stops; for the next few seconds it cannot reopen this title on its own.",
     confirm: "Stop stream",
     danger: true,

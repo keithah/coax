@@ -134,7 +134,11 @@ const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p
 const leftAsIs = (c) => !!(c.guide || {}).reviewed;
 // Which guide a channel needs, from its lineups: a Gracenote-only lineup needs a station ID,
 // an XMLTV-only lineup needs an XMLTV ID, anything else is happy with either.
+// CHANNELS_DVR=0 (coax for any app): no Gracenote, so every channel's guide is an XMLTV id; a channel matched to a
+// station earlier takes its stream's tvg-id instead (the server does that), so it counts as having one.
+const cdvrOn = () => S.config?.channels_dvr_available !== false;
 function guideNeed(c) {
+  if (!cdvrOn()) return "xmltv";
   const ls = lineupsOf(c).map((id) => S.lineups.find((l) => l.id === id)).filter(Boolean);
   if (ls.length && ls.every((l) => l.guide === "gracenote")) return "gracenote";
   if (ls.length && ls.every((l) => l.guide === "xmltv")) return "xmltv";
@@ -145,7 +149,7 @@ const hasGuide = (c) => {
   const g = c.guide || {};
   const need = guideNeed(c);
   if (need === "gracenote") return !!g.station_id;
-  if (need === "xmltv") return !!g.xmltv_id;
+  if (need === "xmltv") return !!g.xmltv_id || (!cdvrOn() && !!g.station_id);
   // Otherwise the channel's own mode decides: a provider tvg-id beside an unmatched Gracenote channel is only
   // a hint for Auto-match, not a guide.
   return g.mode === "gracenote" ? !!g.station_id : g.mode === "xmltv" ? !!g.xmltv_id : false;
@@ -273,10 +277,10 @@ function renderFrameInner() {
     <div class="page-actions">
       <button class="btn" data-act="toggle-catalog" aria-pressed="${S.cat.open}">${icon("layers")}${S.cat.open ? "Hide catalog" : "Show catalog"}</button>
       <button class="btn" data-act="autonumber">${icon("hash")}Auto-number</button>
-      <button class="btn btn-primary" data-act="automatch" title="Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all visible">${icon("wand")}Auto-match</button>
+      <button class="btn btn-primary" data-act="automatch" title="${cdvrOn() ? "Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all visible" : "Suggests backup streams (similar channels from your providers) for the selected rows, or all visible"}">${icon("wand")}Auto-match</button>
     </div>
   </div>
-  ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings">Open Settings</a></div></div>` : ""}
+  ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> ${cdvrOn() ? "Channels DVR needs it" : "Your apps need it"} to reach coax. <a href="#/settings">Open Settings</a></div></div>` : ""}
   ${countersHtml(k)}
   <div class="setup ${S.cat.open ? "with-catalog" : ""}">
     ${S.cat.open ? `<section class="card catalog" aria-label="Catalog">${catalogHtml()}</section>` : ""}
@@ -450,9 +454,11 @@ function currentGuide(c) {
   const g = c.guide || {};
   const mode = g.mode || "none";
   let inner;
-  if (mode === "gracenote" && g.station_id) {
+  if (!cdvrOn() && g.station_id && !g.xmltv_id) {
+    inner = `<span class="badge badge-info">XMLTV</span><span class="faint small ellip" data-pop="Its stream's tvg-id" data-pop-sub="Matched to a Gracenote station for Channels DVR. Without Channels DVR, the guide comes from the XMLTV id its stream carries. Pick an XMLTV channel to choose another.">stream's tvg-id</span>`;
+  } else if (mode === "gracenote" && g.station_id) {
     inner = `<span class="badge badge-accent">GN</span>${stationLabel(g)}${g.confidence != null ? confidenceHtml(g.confidence) : ""}`;
-  } else if (mode === "xmltv" && g.xmltv_id) {
+  } else if ((mode === "xmltv" || !cdvrOn()) && g.xmltv_id) {
     inner = `<span class="badge badge-info">XMLTV</span><span class="mono small ellip" data-pop="${esc(g.xmltv_id)}" data-pop-sub="XMLTV id">${esc(g.xmltv_id)}</span>`;
   } else {
     inner = `<span class="faint">${mode === "none" ? "No guide" : "Not matched"}</span>`;
@@ -775,7 +781,7 @@ function drawAmProgress(j) {
   if (!j) { el?.remove(); const b = $('[data-act="automatch"]', root); if (b) b.disabled = false; return; }
   const pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0;
   const n = (j.ids || []).length;
-  const label = j.phase === "backups" ? "Finding backup streams" : "Matching Gracenote stations";
+  const label = j.phase === "backups" || !cdvrOn() ? "Finding backup streams" : "Matching Gracenote stations";
   if (!el) {
     const host = $(".counters", root);
     if (!host) return;
@@ -980,8 +986,8 @@ function guideModal(c) {
     body: `
       <div class="row row-wrap" style="margin-bottom:16px">${logo(c.logo, c.name, "logo-lg")}<div><div style="font-weight:620;font-size:16px">${esc(c.name)}</div><div class="faint small">${esc(c.group || "")}${xmltvOnly(c) ? " · in XMLTV-only lineups" : ""}</div></div><span class="spacer"></span>
       </div>
-      <div class="grid grid-2">
-        <div class="stack" data-pane="gn">
+      <div class="grid ${cdvrOn() ? "grid-2" : ""}">
+        <div class="stack" data-pane="gn" ${cdvrOn() ? "" : 'hidden style="display:none"'}>
           <div class="label">Gracenote station <button type="button" class="btn btn-ghost btn-sm" data-gclear style="padding:0 6px">Clear</button> <span class="faint" id="gnCur">${g.station_id ? `· current <span class="num">${esc(g.station_id)}</span>` : ""}</span></div>
           <label class="search"><span class="sr-only">Search stations</span>${icon("search")}<input class="input" id="gnQ" placeholder="Call sign, name or station id" value="${esc(c.name)}"></label>
           <label class="row small" style="gap:6px;margin-top:6px" title="Tries many spellings of the name (NYC for New York, run-together names, fewer words). Slower; use it when a channel cannot be found."><input type="checkbox" id="gnDeep"> Deep search</label>
@@ -989,7 +995,7 @@ function guideModal(c) {
           <div class="result-list" id="gnList">${p?.guide?.cands?.length ? candList(p.guide.cands, g.station_id) : `<div class="faint small">Search to see stations.</div>`}</div>
         </div>
         <div class="stack" data-pane="xm">
-          <div class="label">XMLTV channel <button type="button" class="btn btn-ghost btn-sm" data-xclear style="padding:0 6px">Clear</button> <span class="faint" id="xmCur">${g.mode === "xmltv" && g.xmltv_id ? `· current <span class="mono">${esc(g.xmltv_id)}</span>` : ""}</span></div>
+          <div class="label">XMLTV channel <button type="button" class="btn btn-ghost btn-sm" data-xclear style="padding:0 6px">Clear</button> <span class="faint" id="xmCur">${(g.mode === "xmltv" || !cdvrOn()) && g.xmltv_id ? `· current <span class="mono">${esc(g.xmltv_id)}</span>` : ""}</span></div>
           <div class="row"><select class="input" id="xmSrc" style="flex:0 0 42%">${sources.map((s) => `<option value="${esc(s.id)}" ${s.id === g.xmltv_provider ? "selected" : ""}>${esc(s.name)}${s.kind === "source" ? " (XMLTV)" : ""}</option>`).join("") || `<option value="">No sources</option>`}</select>
           <label class="search" style="flex:1"><span class="sr-only">Search XMLTV ids</span>${icon("search")}<input class="input" id="xmQ" placeholder="Search id or name"></label></div>
           <div class="result-list" id="xmList"><div class="faint small">Loading ids…</div></div>
@@ -1067,7 +1073,7 @@ function guideModal(c) {
   }, 200);
   $("#gnQ", el).addEventListener("input", searchGn);
   $("#gnDeep", el).addEventListener("change", searchGn);
-  if (!p?.guide?.cands?.length) searchGn();
+  if (!p?.guide?.cands?.length && cdvrOn()) searchGn();   // no Gracenote without Channels DVR
   let xmSeq = 0;
   const searchXm = debounce(async () => {
     const src = $("#xmSrc", el).value;
@@ -1120,7 +1126,7 @@ function guideModal(c) {
     if (e.key !== "Enter" || e.isComposing) return;
     if (e.target.matches("button, select, a")) return;
     e.preventDefault();
-    if (e.target.id === "gnQ") { searchGn(); return; }
+    if (e.target.id === "gnQ") { if (cdvrOn()) searchGn(); return; }
     if (e.target.id === "xmQ") return;
     if (e.target.id === "gnManual" && e.target.value.trim()) {
       $("[data-manual]", el).click();
@@ -1279,7 +1285,7 @@ function lineupModal(ids) {
   }));
   const m = openModal({
     title: chans.length === 1 ? `Lineups · ${chans[0].name}` : `Lineups for ${chans.length} channels`,
-    body: `<p class="muted small" style="margin-bottom:12px">A channel can be in any number of lineups. Each lineup is its own source in the DVR.</p>
+    body: `<p class="muted small" style="margin-bottom:12px">A channel can be in any number of lineups. ${cdvrOn() ? "Each lineup is its own source in the DVR." : "Each lineup is its own playlist, guide and tuner."}</p>
       <div class="group-list">${S.lineups.map((l) => `<label class="group-item">${checkHtml(state.get(l.id) === true, `data-l="${esc(l.id)}"`)}<span class="gname">${esc(l.name)}</span><span class="badge ${guideBadge(l.guide)}">${esc(l.guide || "per-channel")}</span></label>`).join("")}</div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
   });

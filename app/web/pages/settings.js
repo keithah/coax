@@ -51,13 +51,16 @@ export function unmount() {
   jfc = null;
 }
 
+// coax runs with CHANNELS_DVR=0 (any IPTV app): no Channels DVR address, no Gracenote region; their saved values stay.
+const cdvrOn = () => cfg?.channels_dvr_available !== false;
+
 function render() {
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
   <div class="stack" id="sForm">
     <section class="card"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
-      <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
-      <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
+      <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">${cdvrOn() ? "How your DVR reaches coax. Used in the playlist stream URLs." : "How your apps and media servers reach coax. Used in the playlist, guide and tuner addresses."}</span></div>
+      ${cdvrOn() ? `<div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>` : ""}
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
       <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
@@ -66,7 +69,7 @@ function render() {
       <div><div class="preset-grid">${PRESETS.map(([v, n, desc]) => `<label class="preset"><input type="radio" name="tc" value="${v}" ${d.transcode === v ? "checked" : ""}><span class="p-name">${n}</span><span class="p-desc">${desc}</span></label>`).join("")}</div>
         <div class="stack" style="gap:12px;margin-top:18px">
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
-            <p class="faint small" style="margin-top:6px">For providers that send Dolby audio. Every channel goes to Channels DVR as Dolby Digital 5.1 at 640 kbps, all the time, so your receiver never switches formats. Stereo channels and stereo ads are upmixed to 5.1 (dialog to the center), as your receiver's own upmixer would do. Off: AAC stereo at 192 kbps.</p></div>
+            <p class="faint small" style="margin-top:6px">For providers that send Dolby audio. Every channel goes ${cdvrOn() ? "to Channels DVR" : "out"} as Dolby Digital 5.1 at 640 kbps, all the time, so your receiver never switches formats. Stereo channels and stereo ads are upmixed to 5.1 (dialog to the center), as your receiver's own upmixer would do. Off: AAC stereo at 192 kbps.</p></div>
           <div class="field"><label for="sLang">Audio language</label><select class="input" id="sLang" data-alang>${langOptions(d.audio_language)}</select>
             <span class="hint">When a channel or an on demand title carries this language, coax plays it (on demand: the track it offers apps first); otherwise the provider's main track.</span></div>
           <p class="faint small">On live channels both apply only while transcoding, to channels tuned after you save. Passthrough sends the provider's audio untouched. Keeping the sound seamless through format changes costs a little CPU: about 1.5 to 2% of one core per transcoded channel on a modern CPU (about 0.5% before), more on very low-power hardware.</p>
@@ -81,7 +84,7 @@ function render() {
       </div></div></section>
 
 
-    ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size${cdvrOn() ? "; Channels DVR slows down badly with tens of thousands of titles" : ""}.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
@@ -128,8 +131,8 @@ function render() {
         <div class="small" id="emStatus"><span class="faint">Checking Emby…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
-      <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>
+    ${cdvrOn() ? `<section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
+      <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>` : ""}
 
     <section class="card"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
       <div class="card-body stack" style="gap:12px">
@@ -477,7 +480,7 @@ const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return toast("Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780", "warn");
+  if (!d.base_url) return toast("Base URL is required", `How ${cdvrOn() ? "Channels DVR reaches" : "your apps reach"} coax, e.g. http://192.168.1.50:7780`, "warn");
   if (!urlOk(d.base_url)) return toast("Base URL looks wrong", "Use http://IP:PORT", "warn");
   if (!urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
   if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");

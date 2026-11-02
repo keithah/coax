@@ -3,12 +3,13 @@ import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
 import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [], plexAvailable = false;
+let root, providers = [], plexAvailable = false, cdvr = true;   // cdvr: false with CHANNELS_DVR=0
 
 // Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
 const plexPlace = () => (plexAvailable ? "Plex, " : "");
+const dvrPlace = () => (cdvr ? "Channels DVR, " : "");
 function vodIntro() {
-  return `Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for Channels DVR, ${plexPlace()}Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. ${plexAvailable
+  return `Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for ${dvrPlace()}${plexPlace()}Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. ${plexAvailable
     ? "Titles play as the provider sends them; coax converts one only for a Plex app that cannot play it, and only with that switched on in Settings, Plex."
     : "Titles play as the provider sends them; coax never transcodes them."}`;
 }
@@ -30,7 +31,9 @@ export function unmount() {}
 
 async function load() {
   try {
-    plexAvailable = (await loadConfig()).plex_available === true;
+    const cfg = await loadConfig();
+    plexAvailable = cfg.plex_available === true;
+    cdvr = cfg.channels_dvr_available !== false;
     providers = await api.listProviders();
   } catch (e) {
     toastError("Could not load providers", e);
@@ -124,7 +127,7 @@ async function onClick(e) {
       });
       break;
     case "delete": {
-      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (Channels DVR, " + plexPlace() + "Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
+      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (" + dvrPlace() + plexPlace() + "Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
       if (!ok) return;
       let r;
       try {
@@ -403,7 +406,7 @@ async function vodModal(p) {
         let l;
         try { l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving; }
         catch { l = null; }   // no count (the server is busy): still ask, without numbers
-        if (!l) {
+        if (!l || !cdvr) {   // the counts are Channels DVR's
           const ok = await confirmDialog({ title: "Remove these titles?", message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes the titles chosen from ${leaving.length === 1 ? "it" : "them"} from every place they were sent to, along with their watch history.`, confirm: "Make unavailable", danger: true });
           if (!ok) return;
         } else if (l.titles) {

@@ -97,8 +97,10 @@ async function loadFrame() {
   S.loading = false;
   if (!S.dests && S.frame) S.dests = loadDests();
 }
-// Destinations offered on this page: Channels DVR always, Plex, Jellyfin and Emby once switched on in Settings.
-const enabled = (d) => d === "channels" || S.frame?.[d]?.enabled === true;
+// Destinations offered on this page: Channels DVR (unless coax runs with CHANNELS_DVR=0), Plex, Jellyfin and Emby
+// once switched on in Settings.
+const enabled = (d) => (d === "channels" ? S.frame?.channels?.enabled !== false : S.frame?.[d]?.enabled === true);
+const channelsOn = () => enabled("channels");
 const shown = () => DESTS.filter(enabled);
 // The last choice of destinations (of the ones shown), else Plex when coax's Plex server is on, else Channels DVR.
 function loadDests() {
@@ -106,7 +108,9 @@ function loadDests() {
     const d = JSON.parse(localStorage.getItem("coax.ondemand.dests") || "null");
     if (d && shown().some((x) => d[x])) return Object.fromEntries(DESTS.map((x) => [x, !!d[x]]));
   } catch {}
-  return { channels: !enabled("plex"), plex: enabled("plex"), jellyfin: false, emby: false };
+  const first = shown().find((d) => d !== "channels");
+  return { channels: channelsOn() && !enabled("plex"), plex: enabled("plex") || (!channelsOn() && first === "plex"),
+           jellyfin: !channelsOn() && !enabled("plex") && first === "jellyfin", emby: !channelsOn() && first === "emby" };
 }
 function setDest(dest, on) {
   S.dests = { ...S.dests, [dest]: on };
@@ -287,7 +291,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
+      <p class="sub">${S.frame && !channelsOn() ? `Pick single movies and shows for ${shown().length ? destWords() : bigHome()}, or add whole groups with Add all. ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : `Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}`}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -304,6 +308,7 @@ function render() {
 function body() {
   if (S.loading) return `<div class="card" style="padding:40px"><span class="skel" style="width:40%"></span></div>`;
   if (S.error) return `<div class="card">${emptyState({ art: "signal", title: "Could not load the On demand page", text: esc(S.error), actions: `<button class="btn" data-act="retry">Try again</button>` })}</div>`;
+  if (!shown().length) return `<div class="card">${emptyState({ art: "tv", title: "No on demand destination yet", text: `On demand titles play from ${esc(bigHome())}. Switch one on in Settings to pick titles here.`, actions: `<a class="btn btn-primary" href="#/settings">${icon("settings")}Open Settings</a>` })}</div>`;
   if (!S.frame?.running) return `<div class="card">${emptyState({ art: "tv", title: "Video on demand is not running", text: "coax could not start its video on demand library. The log on the Logs page says why." })}</div>`;
   if (!providers().length) {
     return `<div class="card">${emptyState({ art: "tv", title: "No groups are available yet", text: "Choose which of a provider's movie and series groups to make available on the Providers page (the On demand button on its card). Their titles show here, to pick one by one or add whole.", actions: `<a class="btn btn-primary" href="#/providers">${icon("providers")}Open Providers</a>` })}</div>`;
@@ -333,7 +338,7 @@ function body() {
     </section>
     <section class="card od-pane" aria-label="Content">
       <div class="od-head"><h2>Content</h2><span class="faint small od-sub" style="margin-left:6px">in ${esc(destWords("and"))}</span><span class="spacer"></span><span class="faint small num" id="conTotal"></span></div>
-      <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["picked", "Hand-picked"], ["add_all", "Add all"], ["pending", "Pending"], ["duplicates", "Duplicates"], ["draft", "Unsaved"]].map(([k, l]) => `<button type="button" data-cfilter="${k}" aria-pressed="${S.con.filter === k}">${l}</button>`).join("")}</div></div>
+      <div class="od-filters"><div class="seg" role="group" aria-label="Show">${[["all", "All"], ["picked", "Hand-picked"], ["add_all", "Add all"], ...(channelsOn() ? [["pending", "Pending"], ["duplicates", "Duplicates"]] : []), ["draft", "Unsaved"]].map(([k, l]) => `<button type="button" data-cfilter="${k}" aria-pressed="${S.con.filter === k}">${l}</button>`).join("")}</div></div>
       <div class="od-list" id="conList"></div>
       <div class="od-foot" id="conFoot"></div>
     </section>
@@ -355,7 +360,7 @@ function statusHtml(p) {
   const lib = p.library;
   const who = multi() ? `<b>${esc(p.name)}:</b> ` : "";
   if (!p.enabled) return `<div class="callout small od-callout">${icon("info")}<div>${who}This provider is switched off on the Providers page. Its titles stay where they are; nothing new is added until it is switched on.</div></div>`;
-  if (!lib) return "";
+  if (!lib || !channelsOn()) return "";   // the line below is Channels DVR's library
   // Sync now also serves the other destinations, so it stays when Channels DVR's Imports folder is missing.
   const sync = `<button class="btn btn-sm" data-act="sync" data-provider="${esc(p.id)}">${icon("refresh")}Sync now</button>`;
   if (!lib.imports_ok) return `<div class="callout small od-callout">${icon("alert")}<div style="flex:1;min-width:0">${who}${esc(lib.imports_message)}</div>${sync}</div>`;
@@ -639,13 +644,15 @@ function setGroup(el) {
 // Where a title goes: Channels DVR's tags first (as before), then Plex's, Jellyfin's and Emby's.
 function tags(r) {
   const out = [];
-  if (r.via === "all") out.push(`<span class="badge" data-pop="Add all" data-pop-sub="This group's Add all to Channels DVR is on: every title in it is in Channels DVR. Turn it off in Groups to remove them." data-pop-always>Add all</span>`);
-  else if (r.via === "pick") out.push(`<span class="badge badge-copper" data-pop="Hand-picked" data-pop-sub="Picked for Channels DVR." data-pop-always>Hand-picked</span>`);
-  if (r.in_channels && r.draft !== "remove") out.push(`<span class="badge badge-ok">${icon("check", 'style="width:11px;height:11px"')}In Channels</span>`);
-  if (r.pending && r.draft !== "remove") out.push(`<span class="badge badge-info" data-pop="Pending" data-pop-sub="Saved. coax is adding it to Channels DVR (hand-picked titles go first)." data-pop-always>Pending</span>`);
-  if (r.draft === "add") out.push(`<span class="badge badge-accent">Add to Channels</span>`);
-  if (r.draft === "remove") out.push(`<span class="badge badge-bad">Remove from Channels</span>`);
-  if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy keeps its own group's label." data-pop-always>Duplicate</span>`);
+  if (channelsOn()) {
+    if (r.via === "all") out.push(`<span class="badge" data-pop="Add all" data-pop-sub="This group's Add all to Channels DVR is on: every title in it is in Channels DVR. Turn it off in Groups to remove them." data-pop-always>Add all</span>`);
+    else if (r.via === "pick") out.push(`<span class="badge badge-copper" data-pop="Hand-picked" data-pop-sub="Picked for Channels DVR." data-pop-always>Hand-picked</span>`);
+    if (r.in_channels && r.draft !== "remove") out.push(`<span class="badge badge-ok">${icon("check", 'style="width:11px;height:11px"')}In Channels</span>`);
+    if (r.pending && r.draft !== "remove") out.push(`<span class="badge badge-info" data-pop="Pending" data-pop-sub="Saved. coax is adding it to Channels DVR (hand-picked titles go first)." data-pop-always>Pending</span>`);
+    if (r.draft === "add") out.push(`<span class="badge badge-accent">Add to Channels</span>`);
+    if (r.draft === "remove") out.push(`<span class="badge badge-bad">Remove from Channels</span>`);
+    if (r.duplicate) out.push(`<span class="badge badge-warn" data-pop="Duplicate" data-pop-sub="Another copy of this title is also chosen. Channels DVR lists them as one title; each copy keeps its own group's label." data-pop-always>Duplicate</span>`);
+  }
   const where = { plex: "coax's Plex server", jellyfin: "Jellyfin", emby: "Emby" };
   for (const d of ["plex", "jellyfin", "emby"]) {
     if (!enabled(d)) continue;   // switched off (Plex: PLEX not set): no badges for it
@@ -686,7 +693,7 @@ function drawPane(which) {
     list.classList.toggle("busy", p.loading);
     const can = p.items.filter(selectable);
     const all = can.length > 0 && can.every((r) => p.selected.has(rowKey(r)));
-    list.innerHTML = `<div class="od-row od-all">${can.length ? `<label class="row" style="gap:8px">${checkHtml(all, `data-page-all="${which}" aria-label="Select this page"`)}<span class="faint small">Select this page</span></label>` : `<span class="faint small">Titles of a group with Add all to ${shown().length > 1 ? `every destination (${esc(destWords("and"))})` : "Channels DVR"} cannot be picked one by one.</span>`}
+    list.innerHTML = `<div class="od-row od-all">${can.length ? `<label class="row" style="gap:8px">${checkHtml(all, `data-page-all="${which}" aria-label="Select this page"`)}<span class="faint small">Select this page</span></label>` : `<span class="faint small">Titles of a group with Add all to ${shown().length > 1 ? `every destination (${esc(destWords("and"))})` : esc(destWords())} cannot be picked one by one.</span>`}
       <span class="spacer"></span>${p.total > can.length || p.total > PER_PAGE ? `<button class="btn btn-sm btn-ghost" data-act="select-matching" data-pane="${which}">${SELECT_ALL_LABEL}</button>` : ""}</div>` +
       p.items.map((r, i) => rowHtml(which, r, i)).join("");
     setPageBox(list.querySelector("[data-page-all]"), can.filter((r) => p.selected.has(rowKey(r))).length, can.length);
@@ -771,7 +778,7 @@ async function selectMatching(which) {
   try {
     const r = await api.ondemandTitles({ ...params(which), keys: 1, offset: 0, dest: shown().join(",") });
     if (S !== st || filterKey(which) !== stamp) return;   // the filters changed meanwhile
-    if (!r.keys.length) { toast("Nothing to select", `These titles come from groups with Add all on for ${shown().length > 1 ? `every destination (${destWords("and")})` : "Channels DVR"}; turn one off to pick them one by one.`, "info"); return; }
+    if (!r.keys.length) { toast("Nothing to select", `These titles come from groups with Add all on for ${shown().length > 1 ? `every destination (${destWords("and")})` : destWords()}; turn one off to pick them one by one.`, "info"); return; }
     // Rows of other pages are known by key only (with each destination's via and draft); enough to add or remove them.
     const known = new Map(p.items.map((x) => [rowKey(x), x]));
     for (const k of r.keys) {
