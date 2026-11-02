@@ -199,7 +199,6 @@ class ProxyTests(unittest.TestCase):
         vodproxy.BEHIND = 64 * 1024
         vodproxy.KEEP = 4 * 1024 * 1024
         vodproxy.PROBE_PIECE = 512 * 1024
-        vodproxy.LINGER_PIECES = 2.0
         vodproxy.RETRY_FOR = 4.0
         vodproxy.STRAY_WAIT = 0.2
         vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 1.0, 4.0
@@ -645,14 +644,61 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         return resp.status, body
 
-    def test_a_player_reading_ahead_keeps_its_line_while_it_plays_from_its_buffer(self):
-        # Native Player reads a piece, then plays from its own buffer: the play and its line stay through that gap
-        # (LINGER_PIECES), not just the short LINGER.
+    def test_one_rule_for_every_player_the_line_goes_soon_after_the_last_read(self):
+        # Native Player reads a piece, then plays from its own buffer or sits paused, and says neither.
         self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999"), (206, DATA[1000000:2000000]))
-        time.sleep(1.0)   # longer than LINGER, shorter than LINGER_PIECES
-        self.assertEqual([p["streaming"] for p in self.plays.status()], [False])
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
-        time.sleep(vodproxy.LINGER_PIECES + 0.5)
+        time.sleep(vodproxy.LINGER + 1.5)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(self.plays.status(), [])
+        self.assertEqual(self._viewer_read("42", "bytes=2000000-2999999"), (206, DATA[2000000:3000000]))   # back
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_one_rule_for_every_player_a_paused_read_to_the_end_gives_the_line_back_with_its_socket_open(self):
+        # Infuse or a Plex app pausing: its read stays open, unread, and no report is needed. Nothing is cut: when it
+        # plays on, the read carries on from the very byte, on a line taken again.
+        self.panel.strict = False
+        conn = self._reader("bytes=0-")
+        resp = conn.getresponse()
+        got = [resp.read(100000)]
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        end = time.monotonic() + 8
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)      # paused: the line is free...
+        self.assertEqual(self.panel.open, 0)                        # ...the provider's connection closed...
+        while True:                                                 # ...and it plays on, whole and right
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            got.append(chunk)
+        self.assertEqual(b"".join(got), DATA)
+        conn.close()
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_read_that_finds_its_line_taken_fails_cleanly_and_the_player_can_ask_again(self):
+        # One line: the viewer paused, it was given back, and another viewer took it meanwhile.
+        conn = self._reader("bytes=0-")
+        resp = conn.getresponse()
+        resp.read(1000)
+        end = time.monotonic() + 8
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        status, _b, other, _r = get(self.port, "/vod/p1/m/43.mkv", "bytes=0-", read=1000)
+        self.assertEqual(status, 206)                               # the other viewer has the line
+        try:
+            while resp.read(256 * 1024):                            # the first plays on: its bytes end short, no hang
+                pass
+        except (http.client.HTTPException, OSError):
+            pass
+        conn.close()
+        other.close()
+        self.plays.stop_viewer("127.0.0.1")
+        self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
 

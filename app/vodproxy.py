@@ -29,6 +29,10 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
   yet) is retried for a few seconds;
 - a tune or recording that finds every line busy stops the play to take its line (Hub.open).
 
+One rule for every player: a play holds its line only while the provider is needed, and gives it back LINGER seconds
+after nothing wants bytes from it, even with a request still open, so a pause frees the line with no report from the
+player (which no player is obliged to send). The next read takes a line again. Nothing here depends on which player it is.
+
 A play is one viewer (client address) playing one title. Viewers that share an address (behind NAT, or a relay)
 each get their own play and line for different titles; one title from one address is one play. A viewer who starts
 another title takes the line of their own idle play (no request open and none for a second) when the provider has no
@@ -68,11 +72,10 @@ SMALL_SLICE = 1.0            # small reads go on this long (the one under way fi
 BIG_SLICE = 4.0              # ...then playback this long, enough for a 34 MB piece at the provider's usual speed
 OPEN_TRIES = 3               # a read the provider fails this many times running is answered with the error
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
-LINGER = 8.0                 # a play keeps its line this long after its last request ends...
-LINGER_PIECES = 10.0         # ...or this long when its player reads ahead in pieces with an end (Native Player). It
-                             # plays from its own buffer for minutes between reads, and never says it paused or
-                             # stopped (the Plex app that handed it the title reports the stop, which ends the play at
-                             # once), so the line goes soon after its last read and comes back with its next read
+LINGER = 8.0                 # the one rule for every player: a line is held only while the provider is needed. Once
+                             # nothing has wanted bytes from it for this long, the connection closes and the line goes
+                             # back, and the next read takes a line again. A pause needs no report (no player is obliged
+                             # to send one): a player that stops reading has a full buffer here, or nothing open.
 BURST = 1.0                  # a viewer's own play idle this long gives its line to their next title
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
@@ -264,6 +267,7 @@ class Play:
         self.agent = ""                # the player's User-Agent: one player's titles, apart from another's at the address
         self.stray = stray             # made only by reads that look stray (see Plays.serve), not yet any other read
         self.resting = False           # its player opened another title: it holds no provider connection while idle
+        self.unneeded = None           # since when no request has wanted bytes from the provider (monotonic)
         self.started = time.time()
 
     def downloading(self, now):
@@ -284,6 +288,17 @@ class Play:
         with self.cond:
             self.resting = True
             self.cond.notify_all()   # the fetcher closes it
+
+    def park(self):
+        """Nothing wants the provider: give the line back, with a request possibly still open (a player that stopped
+        reading a read to the end of the file, paused). Its socket stays open; the next bytes it wants take a line again.
+        The caller, the fetcher, has closed the connection."""
+        with self.cond:
+            hold = None if self.stopped or self.upstream is not None or self.opening else self.hold
+            self.hold = None if hold is not None else self.hold
+        if hold is not None:
+            self.plays.hub.vod_release(hold)
+            log.debug("VOD: %s: nothing read for %.0f s, line given back", self.name, LINGER)
 
     def cut_if_stalled(self, now):
         """Close a connection that has sent nothing for STALL_READ. The fetcher sees it drop, and opens again at the
@@ -339,7 +354,7 @@ class Plays:
     def status(self):
         """The plays holding a line now, for the Status page: each one uses a provider connection like a tune."""
         with self._lock:
-            plays = [p for p in self._plays.values() if not p.stopped]
+            plays = [p for p in self._plays.values() if not p.stopped and p.hold is not None]
         out = []
         for p in plays:
             hold = p.hold
@@ -595,7 +610,7 @@ class Plays:
                 # (from its first byte), its other title gives way at once, even with a piece it gave up on still
                 # open, but never one it is still reading playback from.
                 # A read that is not an open (a background read of another title) never takes the line from such a
-                # player's play, which sits idle for half a minute between its refills.
+                # player's play.
                 idle = [p for p in mine
                         if (p.active == 0 and now - p.last_end >= (BURST if p.client_ip == client_ip else PROBE_IDLE)
                             and not (p.pieces and p.client_ip == client_ip and not fresh))
@@ -792,7 +807,7 @@ class Plays:
                 play.active -= 1
                 play.last_end = time.monotonic()
                 if play.active == 0:   # a title its viewer left gives its line back at once
-                    play.linger = 0.0 if play.left else LINGER_PIECES if play.pieces else LINGER
+                    play.linger = 0.0 if play.left else LINGER
                 play.cond.notify_all()
 
     def _from_tail(self, play, wanted):
@@ -1038,16 +1053,29 @@ class Plays:
             while True:
                 with play.cond:
                     target = None
+                    park = False
                     while not play.stopped:
                         target = self._pick(play, pos)
-                        if target is not None or (play.resting and resp is not None):
+                        if target is not None:
+                            play.unneeded = None
                             break
-                        play.cond.wait(1.0)
+                        now = time.monotonic()
+                        if play.unneeded is None:
+                            play.unneeded = now
+                        park = now - play.unneeded >= LINGER and (resp is not None or play.hold is not None)
+                        if park or (play.resting and resp is not None):
+                            break
+                        play.cond.wait(0.5)
                     if play.stopped:
                         return
-                if target is None:   # its player went on to another title: nothing read, no connection held
-                    self._close_upstream(play, resp)
+                if target is None:   # nothing is read: no connection held, and after LINGER no line
+                    if resp is not None:
+                        self._close_upstream(play, resp)
                     resp = chunks = pos = None
+                    if park:
+                        play.park()
+                    continue
+                if play.hold is None and not self._take_line(play, provider, target):
                     continue
                 with play.cond:
                     need = target.next
@@ -1162,6 +1190,23 @@ class Plays:
                     if w.needs() and w.failed is None:
                         w.failed = 503   # the play ended: its requests end too
                 play.cond.notify_all()
+
+    def _take_line(self, play, provider, target):
+        """A play that gave its line back wants the provider again. No free line: this read fails (the player asks
+        again), as when it first opened."""
+        hold = self.hub.vod_hold(provider["id"], "VOD: " + play.name, play.stop) if self.hub else None
+        with play.cond:
+            if play.stopped or hold is None:
+                if hold is None:
+                    target.failed = 503
+                    play.cond.notify_all()
+            else:
+                play.hold, play.released = hold, False
+                hold = None
+                return True
+        if hold is not None:
+            self.hub.vod_release(hold)
+        return False
 
     def _close_upstream(self, play, resp):
         _hard_close(resp)
