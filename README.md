@@ -1076,7 +1076,7 @@ The *Settings* page. Everything is saved in `data/config.json`.
 | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
 | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
+| Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 
@@ -1596,7 +1596,9 @@ never more than one, however the player reads the file:
   one, and the index (read once and kept in memory) is answered by coax itself.
 - If the provider answers "too many connections" right after a seek (it has not yet noticed the old connection
   close), coax retries for a few seconds.
-- The line is kept for a few seconds after the last read, so a seek never loses it to someone else.
+- A line is held only while it's needed, for every player: it goes back at once when the app reports a stop, 8 seconds
+  after the reads end when the app reports a pause, and 45 seconds after the reads end when the app says nothing. The next
+  read takes a line again. A player with a lot buffered can keep playing with no line in use and no card on the Status page.
 - **Live TV and recordings come first.** If every line is busy and a channel is tuned or a recording starts,
   coax stops the movie to free its line.
 - When no line is free, the movie does not start. On the Status page every movie or episode playing has its
@@ -1641,14 +1643,16 @@ app can take it (H.264, or HEVC when the app says so) and only turns the sound i
 converted to H.264 only when it has to be (a codec the app cannot play, or a lower quality picked in the app), on
 the graphics card when coax has one (the same Intel/AMD or NVIDIA detection as live TV transcoding), else on the
 CPU. HDR and Dolby Vision become SDR when the picture is converted. A conversion still reads the title once,
-through coax, on one provider line like any other play; a seek restarts it at the new point, and one that nobody
-watches for a minute is stopped. Apps that play the file directly (Apple TV and most TV apps) are not affected.
+through coax, on one provider line like any other play; a seek restarts it at the new point, it reads at about twice real time after a quick start, and one that nobody
+watches is stopped within a minute. Apps that play the file directly (Apple TV and most TV apps) are not affected.
 
 Direct play always comes first; coax converts only for an app that cannot play the title as it is. Converting is
 on by default and can be switched off on the Plex card in Settings (*Convert for apps that cannot play a title as it
 is*), for a server without a GPU or anyone who never wants it: such an app then says it cannot play the title. Re-encoding
 the picture of a 4K, HDR or Dolby Vision title is heavy work, so it also needs *Also convert 4K, HDR and Dolby
 Vision video*; while that is off, such a title is not converted and the app says so.
+
+A title's file is read once, the first time it's played, so that play can take a second or two longer. Browsing never reads a file or opens a line.
 
 **Always convert old formats** (off by default) is for files many players cannot read at all, an old AVI for example, where they just show an error. It applies to every Plex app and costs GPU or CPU time while a title converts. It only applies to coax's Plex server: Jellyfin and Emby decide this for themselves.
 
