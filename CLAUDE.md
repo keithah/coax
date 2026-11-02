@@ -552,6 +552,20 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   shows a card per on demand play. Channels page: Shift-click ranges, row clicks and "Select all that match" in the catalog
   (one shared `selection.js` for every list).
 
+- **1.1.1** (Nov 2) on demand, for every player, with no player named in the code. Native Player (via Strimr: a deep link,
+  so no pause reports, only Strimr's stop) reads closed ranges in parallel, about 34 MB every 30 s and about 1 MB a second across
+  the file for the first 70 s, and resumes reads of the title before when it comes back to the screen. Small reads and playback
+  take turns (`_pick`). A closed read away from byte 0 of a title with no play waits `STRAY_WAIT`, takes no line, and is refused 410
+  once the same player is on another title (a large piece of a title really played is a refill). Line: stop report at once, reported
+  pause or a converter or a probe 8 s after the reads end (`LINGER`), else 45 s (`LINGER_READING`, under 45 s it blinked and a
+  one-line provider could lose the line in the gap), with a read left open giving its line back and taking it again. 5 s stall
+  reconnect, per-play memory limit, TLS close detection. The title's file is read at POST /playQueues: since browsing reads no file,
+  Plex for Apple TV otherwise asks directPlay=0 and every first play converts. Switch `plex.convert_old_formats` (off): the page and
+  README list what is left alone, everything else converts. Apps handed only an address get a finished HLS video (`whole_playlist`:
+  no LIVE badge, seeks by segment). Conversions read at 2x after a 30 s burst, decode on the CPU and encode on the GPU for what it
+  cannot decode, and the converted audio is AAC stereo. Tested on the Apple TV (Native Player, Plex app); not Infuse, Plezy, Plozz,
+  NVENC or interlaced MPEG-2. Measured, not assumed: reconnects do not slow the provider; it does go silent for 5 to 30 s.
+
 ---
 
 ## 8. Open items
