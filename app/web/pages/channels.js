@@ -977,6 +977,7 @@ function xmltvSources() {
 }
 function guideModal(c) {
   const g = { mode: "none", station_id: "", xmltv_id: "", xmltv_provider: "", ...(c.guide || {}) };
+  const hadStation = g.station_id;   // CHANNELS_DVR=0: picking an XMLTV channel replaces it, so say so before Save
   const p = S.pending.get(c.id);
   const sources = xmltvSources();
   if (!g.xmltv_provider && sources[0]) g.xmltv_provider = sources[0].id;
@@ -1006,7 +1007,8 @@ function guideModal(c) {
   const el = m.el;
   const summary = () => {
     $("#gSummary", el).innerHTML = !cdvrOn()
-      ? (g.xmltv_id ? `XMLTV <span class="mono">${esc(g.xmltv_id)}</span>` : g.station_id ? "XMLTV from its stream's tvg-id" : "No guide")
+      ? (g.xmltv_id ? `XMLTV <span class="mono">${esc(g.xmltv_id)}</span>` : g.station_id ? "XMLTV from its stream's tvg-id" : "No guide") +
+        (hadStation && !g.station_id ? ` <span style="color:var(--warn)">· Saving replaces its Gracenote station ${esc(hadStation)}, which Channels DVR would use if coax runs with it again.</span>` : "")
       : `Mode <b>${esc(g.mode)}</b>${g.station_id ? ` · station <span class="num">${esc(g.station_id)}</span>` : ""}${g.mode === "xmltv" && g.xmltv_id ? ` · xmltv <span class="mono">${esc(g.xmltv_id)}</span>` : ""}`;
     $$("[data-pane]", el).forEach((pane) => {
       pane.style.opacity = "1";

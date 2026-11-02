@@ -482,10 +482,10 @@ async function save() {
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
   if (!d.base_url) return toast("Base URL is required", `How ${cdvrOn() ? "Channels DVR reaches" : "your apps reach"} coax, e.g. http://192.168.1.50:7780`, "warn");
   if (!urlOk(d.base_url)) return toast("Base URL looks wrong", "Use http://IP:PORT", "warn");
-  if (!urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
+  if (cdvrOn() && !urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
   if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
-  if (d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
+  if (cdvrOn() && d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
     if (!urlOk(d.plex.identity_url)) return toast("Plex identity server URL looks wrong", "Use http://IP:33400", "warn");

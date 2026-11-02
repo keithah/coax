@@ -167,9 +167,10 @@ def main(argv=None):
     app.dvr = start_dvr_sync(store, app.lineup_m3u)
     try:
         vod = importlib.import_module("app.vod")
-        app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path)))
+        library = vod.Library(store, os.path.dirname(os.path.abspath(path)))
         if configmod.channels_dvr_available():
-            app.vod.start()   # on demand in Channels DVR; with CHANNELS_DVR=0 it only names titles for Plex and the rest
+            library.start()   # on demand in Channels DVR; with CHANNELS_DVR=0 it only names titles for Plex and the rest
+        app.vod = library
         app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
     except Exception:  # noqa: BLE001 - live TV works without video on demand
         log.exception("video on demand failed to start")

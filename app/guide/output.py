@@ -132,14 +132,15 @@ def numbered(config, lineup_id):
                 top = max(top, int(float(number)))
             except ValueError:
                 pass
-    out = []
+    out, taken = [], set()
     for ch, number in rows:
-        if not number or number in {n for _c, n in out}:
+        if not number or number in taken:
             top += 1
             while str(top) in used:
                 top += 1
             number = str(top)
             used.add(number)
+        taken.add(number)
         out.append((ch, number))
     return out
 

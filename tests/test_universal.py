@@ -125,6 +125,9 @@ class HdhrTest(unittest.TestCase):
 
     def test_documents(self):
         cfg = make_config()
+        patcher = mock.patch.object(universal, "install_salt", lambda: "salt")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         d = universal.discover(cfg, "main")
         self.assertEqual(d["BaseURL"], "http://192.168.1.50:7780/hdhr/main")
         self.assertEqual(d["LineupURL"], "http://192.168.1.50:7780/hdhr/main/lineup.json")
@@ -142,6 +145,22 @@ class HdhrTest(unittest.TestCase):
         cfg = make_config()
         cfg["providers"][0]["max_streams"] = 2
         self.assertEqual(universal.tuner_count(cfg, "main"), 2)
+
+    def test_tuner_count_for_unlimited_lines(self):
+        cfg = make_config()
+        cfg["providers"][0]["lines"] = [{"id": "l1", "max_streams": 0}]   # 0 = no limit (M3U providers' default)
+        self.assertEqual(universal.tuner_count(cfg, "main"), universal.UNLIMITED_TUNERS)
+        cfg["providers"][0]["max_streams"] = 3
+        self.assertEqual(universal.tuner_count(cfg, "main"), 3)
+
+    def test_device_id_survives_a_base_url_change(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(configmod, "DATA_DIR", d):
+            cfg = make_config()
+            first = universal.discover(cfg, "main")["DeviceID"]
+            cfg["server"]["base_url"] = "http://10.0.0.9:7780"
+            self.assertEqual(universal.discover(cfg, "main")["DeviceID"], first)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(configmod, "DATA_DIR", d):
+            self.assertNotEqual(universal.discover(cfg, "main")["DeviceID"], first)   # another install
 
 
 class ServerTest(unittest.TestCase):
@@ -196,6 +215,7 @@ class ServerTest(unittest.TestCase):
             # Plex posts the scan as a form: no JSON body rule for the tuner
             self.assertEqual(self.call("POST", "/hdhr/main/lineup.post?scan=start", body=b"x=1",
                                        headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 200)
+            self.assertEqual(self.call("POST", "/hdhr/main/lineup.post?scan=start")[0], 200)
             self.assertEqual(self.call("GET", "/hdhr/nope/discover.json")[0], 404)
 
     def test_channels_dvr_routes_and_settings_when_off(self):
@@ -263,7 +283,7 @@ class GuideTest(unittest.TestCase):
         # CNN (station only) gets its stream's tvg-id; ESPN its XMLTV id; Local has none
         self.assertEqual(programmes, ["coax-1", "coax-2"])
 
-    def test_guide_syncer_rebuilds_only_on_change(self):
+    def test_guide_syncer_downloads_only_when_sources_change(self):
         cfg = make_config()
 
         class Store:
@@ -271,15 +291,39 @@ class GuideTest(unittest.TestCase):
 
             def get(self):
                 return cfg
-        calls = []
+        refreshes, relists = [], []
         with mock.patch.dict(os.environ, OFF), \
                 mock.patch("app.providers.catalog.find_stream", lambda pid, sid: {}):
-            sync = universal.GuideSyncer(Store(), refresh=calls.append, start=False)
-            self.assertFalse(sync.sync())
-            cfg["channels"][2]["name"] = "Local 2"
-            self.assertTrue(sync.sync())
-            self.assertFalse(sync.sync())
-        self.assertEqual(len(calls), 1)
+            sync = universal.GuideSyncer(Store(), refresh=refreshes.append, relist=relists.append, start=False)
+            self.assertIsNone(sync.sync())
+            cfg["channels"][2]["name"] = "Local 2"            # a rename: channel list only, no download
+            cfg["channels"][1]["number"] = "70"               # renumbering too
+            self.assertEqual(sync.sync(), "relist")
+            self.assertIsNone(sync.sync())
+            cfg["channels"][2]["guide"]["xmltv_id"] = "local.us"   # a new guide id: the feeds are read again
+            self.assertEqual(sync.sync(), "refresh")
+            cfg["lineups"][0]["channels"] = [1, 2]            # a channel leaves the lineup
+            self.assertEqual(sync.sync(), "refresh")
+        self.assertEqual((len(refreshes), len(relists)), (2, 1))
+
+    def test_relist_rewrites_channels_and_keeps_programs_without_download(self):
+        cfg = make_config()
+        self.refresh(OFF, cfg)
+        cfg["channels"][0]["name"] = "CNN International"
+        cfg["lineups"][0]["start_number"] = 100
+        cfg["lineups"][0]["channels"] = [1, 3]   # ESPN leaves: its programs go too
+
+        def no_download(*a, **k):
+            raise AssertionError("relist must not download")
+        with mock.patch.dict(os.environ, OFF), mock.patch.object(xmltv, "download", no_download), \
+                mock.patch("app.providers.catalog.find_stream", lambda pid, sid: {}):
+            self.assertEqual(xmltv.relist(cfg), ["main"])
+        root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+        channels = {c.get("id"): c for c in root.findall("channel")}
+        self.assertEqual(sorted(channels), ["coax-1", "coax-3"])
+        self.assertEqual([n.text for n in channels["coax-1"].findall("display-name")],
+                         ["CNN International", "100", "100 CNN International"])
+        self.assertEqual(sorted({p.get("channel") for p in root.findall("programme")}), ["coax-1"])
 
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"

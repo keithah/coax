@@ -28,6 +28,8 @@ log = logging.getLogger("coax.guide.sync")   # the Logs page files it under Guid
 MODEL = "HDTC-2US"
 FIRMWARE_NAME = "hdhomeruntc_atsc"
 FIRMWARE_VERSION = "20200101"
+# Tuners offered for a provider with a line that has no stream limit (and no total limit): apps need a number.
+UNLIMITED_TUNERS = 6
 
 # libhdhomerun's device id check (hdhomerun_discover_validate_device_id): a valid id XORs to zero through this table.
 _LOOKUP = (0xA, 0x5, 0xF, 0x6, 0x7, 0xC, 0x1, 0xB, 0x9, 0x2, 0x8, 0xD, 0x4, 0x3, 0xE, 0x0)
@@ -48,13 +50,37 @@ def device_id_valid(device_id):
 
 def device_id(lineup_id, salt=""):
     """A stable 8-hex-digit HDHomeRun device id for a lineup, with libhdhomerun's checksum (the last digit makes it
-    valid). salt is the coax install (its base URL), so two coax servers never share an id."""
+    valid). salt is the coax install (install_salt), so two coax servers never share an id."""
     seed = int(hashlib.sha1(("%s|%s" % (salt, lineup_id)).encode()).hexdigest()[:8], 16)
     base = seed & 0xFFFFFFF0
     for last in range(16):
         if device_id_valid(base | last):
             return "%08X" % (base | last)
     raise AssertionError("no valid HDHomeRun device id")   # unreachable: the last digit XORs straight in
+
+
+def install_salt():
+    """A random id made once per install (data/cache/hdhr-id), so device ids stay the same when the Base URL changes
+    and two coax servers never share one. Falls back to "" when the data folder cannot be written."""
+    import os
+    import secrets
+    path = os.path.join(configmod.DATA_DIR, "cache", "hdhr-id")
+    try:
+        with open(path) as f:
+            salt = f.read().strip()
+        if salt:
+            return salt
+    except OSError:
+        pass
+    salt = secrets.token_hex(8)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(salt)
+    except OSError:
+        log.warning("could not keep the HDHomeRun device id salt in %s; ids follow the lineup id only", path)
+        return ""
+    return salt
 
 
 def base_url(cfg):
@@ -109,10 +135,13 @@ def tuner_count(cfg, lineup_id):
     for provider in cfg.get("providers") or []:
         if str(provider.get("id")) not in used or provider.get("enabled", True) is False:
             continue
-        lines = sum(max(int(line.get("max_streams") or 1), 1) for line in provider.get("lines") or []
-                    if line.get("enabled", True) is not False)
+        lines = [line for line in provider.get("lines") or [] if line.get("enabled", True) is not False]
         cap = int(provider.get("max_streams") or 0)
-        total += min(lines, cap) if cap > 0 else lines
+        if any(int(line.get("max_streams") or 0) <= 0 for line in lines):   # 0 = no limit on that line
+            total += cap if cap > 0 else UNLIMITED_TUNERS
+            continue
+        count = sum(int(line["max_streams"]) for line in lines)
+        total += min(count, cap) if cap > 0 else count
     return max(total, 1)
 
 
@@ -138,7 +167,7 @@ def discover(cfg, lineup_id):
         "ModelNumber": MODEL,
         "FirmwareName": FIRMWARE_NAME,
         "FirmwareVersion": FIRMWARE_VERSION,
-        "DeviceID": device_id(lineup_id, base_url(cfg)),
+        "DeviceID": device_id(lineup_id, install_salt()),
         "DeviceAuth": "coax",
         "BaseURL": root,
         "LineupURL": root + "/lineup.json",
@@ -181,37 +210,44 @@ def device_xml(cfg, lineup_id):
 # ---------------------------------------------------------------- guide rebuilds
 
 def _guide_snapshot(cfg):
-    """What the lineups' XMLTV files depend on, besides the guide sources themselves: each lineup's channels, their
-    numbers, names, logos and XMLTV ids, and the event channels' current events."""
+    """(sources, listing) of the lineups' XMLTV files. sources is what needs the guide feeds downloaded again: each
+    lineup's channels with their XMLTV ids (the stream's tvg-id for a station-matched channel) and the event channels'
+    current events. listing is what only coax's own channel list shows: numbers, names, logos and order."""
     from app.guide import events
-    snap = []
+    sources, listing = [], []
     for lineup in cfg.get("lineups") or []:
         lid = lineup.get("id")
         try:
-            rows = [(ch.get("id"), number, ch.get("name"), ch.get("logo"), (ch.get("guide") or {}).get("xmltv_id"),
-                     (ch.get("guide") or {}).get("xmltv_provider"), stream_tvg_id(ch))
-                    for ch, number in lineup_numbers(cfg, lid)]
+            rows = lineup_numbers(cfg, lid)
+            ids = sorted((ch.get("id"), (ch.get("guide") or {}).get("xmltv_id"),
+                          (ch.get("guide") or {}).get("xmltv_provider"), stream_tvg_id(ch)) for ch, _n in rows)
+            shown = [(ch.get("id"), number, ch.get("name"), ch.get("logo")) for ch, number in rows]
         except Exception:  # noqa: BLE001 - one lineup never stops the others
             log.exception("could not read lineup %s for the guide", lid)
-            rows = None
+            ids = shown = None
         try:
             fingerprint = events.fingerprint(cfg, lid)
         except Exception:  # noqa: BLE001
+            log.exception("could not read the event channels of lineup %s", lid)
             fingerprint = None
-        snap.append((lid, rows, fingerprint))
-    return snap
+        sources.append((lid, ids, fingerprint))
+        listing.append((lid, shown))
+    return sources, listing
 
 
 class GuideSyncer:
     """With CHANNELS_DVR=0 nobody downloads coax's guide on a change (Channels DVR's source sync is off), and apps read
-    the XMLTV whenever they like: rebuild it a few seconds after a change that alters what it lists (a channel added
-    to a lineup, renumbered or given another XMLTV id, a slot with a new event). Same register()/on_change() shape as
-    channels_dvr.Syncer, so App.on_refresh pokes it the same way."""
+    the XMLTV whenever they like: bring it up to date a few seconds after a change. A channel added or removed, given
+    another XMLTV id, or a slot with a new event rebuilds it from the guide feeds (xmltv.refresh downloads them all);
+    a rename, renumbering, new logo or new order only rewrites coax's channel list in the files already built
+    (xmltv.relist, no download), so editing channels never pulls every provider's feed again. Same
+    register()/on_change() shape as channels_dvr.Syncer, so App.on_refresh pokes it the same way."""
 
-    def __init__(self, store, debounce=3.0, refresh=None, start=True):
+    def __init__(self, store, debounce=3.0, refresh=None, relist=None, start=True):
         self.store = store
         self.debounce = debounce
         self.refresh = refresh
+        self.relist = relist
         self._wake = threading.Event()
         self._due = None
         self._lock = threading.Lock()
@@ -257,20 +293,23 @@ class GuideSyncer:
             self.sync()
 
     def sync(self):
-        """Rebuild every lineup's XMLTV when what it lists changed. Never raises. Returns True when it rebuilt."""
+        """Bring every lineup's XMLTV up to date. Never raises. Returns "refresh", "relist" or None (nothing changed)."""
         try:
             cfg = self.store.get()
             snap = _guide_snapshot(cfg)
             if snap == self.baseline:
-                return False
-            refresh = self.refresh
-            if refresh is None:
-                from app.guide import xmltv
-                refresh = xmltv.refresh
-            refresh(cfg)
+                return None
+            from app.guide import xmltv
+            if self.baseline is None or snap[0] != self.baseline[0]:
+                (self.refresh or xmltv.refresh)(cfg)
+                done = "refresh"
+                log.info("guide rebuilt for the lineups' new channels, guide ids or events")
+            else:
+                (self.relist or xmltv.relist)(cfg)
+                done = "relist"
+                log.info("guide channel list updated (names, numbers, logos or order)")
             self.baseline = snap
-            log.info("guide rebuilt for the lineups' new channels, numbers or guide ids")
-            return True
+            return done
         except Exception:  # noqa: BLE001 - the syncer must never raise
-            log.exception("guide rebuild after a change failed")
-            return False
+            log.exception("guide update after a change failed")
+            return None

@@ -185,6 +185,64 @@ def _universal():
     return not configmod.channels_dvr_available()
 
 
+def _listed_channel_ids(config):
+    """{lineup_id: set of coax channel ids its playlist lists} (CHANNELS_DVR=0: programs only for listed channels, the
+    ones coax's channel list declares)."""
+    from app.guide import output
+    out = {}
+    for lu in config.get("lineups") or []:
+        try:
+            out[str(lu.get("id"))] = {int(ch["id"]) for ch, _n in output.entries(config, lu.get("id"))}
+        except (KeyError, TypeError, ValueError):
+            out[str(lu.get("id"))] = set()
+    return out
+
+
+def relist(config):
+    """CHANNELS_DVR=0: rewrite coax's channel list (names, numbers, logos, order) in every lineup XMLTV file already
+    built, keeping its programs, without downloading any guide feed. Programs of channels the lineup no longer lists
+    are dropped. A lineup without a file yet is left to the next refresh. Never raises; returns the lineups rewritten."""
+    with _refresh_lock:
+        folder = guide.cache_dir()
+        members = _listed_channel_ids(config)
+        done = []
+        for lineup in config.get("lineups") or []:
+            lineup_id = str(lineup.get("id"))
+            try:
+                guide.check_id(lineup_id, "lineup id")
+                path = guide_path(lineup_id)
+                if not os.path.isfile(path):
+                    continue
+                keep = {"coax-%d" % cid for cid in members.get(lineup_id, ())}
+                writer = _LineupWriter(folder, lineup_id)
+                try:
+                    _add_channels(config, lineup_id, writer)
+                    depth = 0
+                    with open(path, "rb") as stream:
+                        root = None
+                        for event, elem in ET.iterparse(stream, events=("start", "end")):
+                            if event == "start":
+                                root = root if root is not None else elem
+                                depth += 1
+                                continue
+                            depth -= 1
+                            if depth == 1 and elem.tag == "programme" and elem.get("channel") in keep:
+                                elem.tail = "\n"
+                                writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
+                                writer.programme_count += 1
+                            if depth == 1:
+                                elem.clear()
+                                root.clear()
+                    writer.finish(path)
+                    done.append(lineup_id)
+                except BaseException:
+                    writer.discard()
+                    raise
+            except Exception:  # noqa: BLE001 - one lineup never stops the others
+                log.exception("could not update the channel list of lineup %s's guide", lineup_id)
+        return done
+
+
 def _lineup_channel_ids(config):
     """{lineup_id: set of coax channel ids in it}."""
     return {str(lu.get("id")): {int(c) for c in lu.get("channels") or [] if str(c).isdigit()}
@@ -325,7 +383,7 @@ def _refresh(config):
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     needs, lineup_providers = build_plan(config)
-    lineup_members = _lineup_channel_ids(config)
+    lineup_members = _listed_channel_ids(config) if _universal() else _lineup_channel_ids(config)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
