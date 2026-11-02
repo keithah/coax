@@ -6,6 +6,7 @@ import random
 import re
 import shutil
 import socket
+import ssl
 import tempfile
 import threading
 import time
@@ -553,6 +554,16 @@ class ProxyTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 1.0)
         self.assertTrue(want.done)
         ours.close()
+
+    def test_a_read_over_tls_is_never_taken_for_one_its_player_closed(self):
+        # An SSLSocket refuses recv(MSG_PEEK) with ValueError: taken for a closed player, it would end the read.
+        class Tls(ssl.SSLSocket):
+            def __init__(self):   # no real connection: only its kind matters
+                pass
+
+        class Handler:
+            connection = Tls()
+        self.assertFalse(vodproxy._player_gone(Handler()))
 
     def test_turns_when_small_reads_and_playback_both_wait(self):
         # Two small reads always waiting and a piece waiting: the piece gets its turn after SMALL_SLICE, and small reads

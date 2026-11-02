@@ -42,6 +42,7 @@ import logging
 import re
 import select
 import socket
+import ssl
 import threading
 import time
 
@@ -143,8 +144,8 @@ def _player_gone(handler):
     """True when the player has closed this request (it gave the read up). Never blocks; a handler with no socket of
     its own (in a test) never counts as gone."""
     sock = getattr(handler, "connection", None)
-    if sock is None:
-        return False
+    if sock is None or isinstance(sock, ssl.SSLSocket):   # coax's Plex server over TLS: it cannot be peeked at (ValueError),
+        return False                                      # so it is found at the next write, or by the read's deadline
     try:
         if not select.select([sock], [], [], 0)[0]:
             return False
