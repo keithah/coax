@@ -451,8 +451,12 @@ class Plays:
         return handler.send_error(status, why)
 
     def _was_left(self, client_ip, provider_id, item, wanted):
-        """A read of a title its viewer left for another a moment ago, other than opening it again from its start."""
+        """A read of a title its viewer left for another a moment ago, other than opening it again from its start, or
+        reading on to the end of the file (Native Player reads in pieces with an end; another viewer behind the same
+        address, resuming, may not)."""
         key = (client_ip, provider_id, item[0], item[1])
+        if wanted is not None and wanted[0] is not None and wanted[1] is None:
+            return False
         with self._lock:
             until = self._left.get(key)
             if until is None:
@@ -500,7 +504,7 @@ class Plays:
                 except Exception:  # noqa: BLE001 - this thread ends every linger: it must go on
                     log.exception("VOD: stopping %s", play.name)
 
-    def _play_for(self, client_ip, provider, item, title=None, fresh=False, agent="", stray=False):
+    def _play_for(self, client_ip, provider, item, title=None, fresh=False, agent="", stray=False, reads_on=False):
         kind, item_id, _ext = item
         key = (client_ip, provider["id"], item)
         with self._lock:
@@ -516,7 +520,7 @@ class Plays:
             reopened.stop()
         if fresh and client_ip != OWN_READS:
             self._leave_others(client_ip, item, agent)
-        if left_until is not None and not fresh and time.monotonic() < left_until:
+        if left_until is not None and not fresh and not reads_on and time.monotonic() < left_until:
             return None   # a stray read of a title its viewer left that raced past serve's check (_was_left)
         name = title or self.title(kind, item_id, provider["id"]) or ("%s %s" % (kind, item_id))
         play = Play(self, client_ip, provider["id"], item, name, stray=stray)
@@ -583,7 +587,7 @@ class Plays:
                 return other
             now = time.monotonic()
             gone = (client_ip, provider["id"], kind, item_id)
-            if not fresh and (self._left.get(gone, 0) > now or self._refused.get(gone, 0) > now):
+            if not fresh and ((self._left.get(gone, 0) > now and not reads_on) or self._refused.get(gone, 0) > now):
                 self.hub.vod_release(hold)   # left or stopped by hand while this read waited for a line
                 return None
             with play.cond:
@@ -724,7 +728,8 @@ class Plays:
             return self._refuse(handler, STRAY_STATUS, "the player is on another title", item)
         if stray and viewer != OWN_READS and self._stray_waits(viewer, provider_id, item, agent):
             return self._refuse(handler, STRAY_STATUS, "the player opened another title", item)
-        play = self._play_for(viewer, provider, item, title, fresh=fresh, agent=agent, stray=stray)
+        play = self._play_for(viewer, provider, item, title, fresh=fresh, agent=agent, stray=stray,
+                              reads_on=opening is not None and opening[0] is not None and opening[1] is None)
         if play is None:
             if stray and self._left.get((viewer, provider_id, item[0], item[1]), 0) > time.monotonic():
                 return self._refuse(handler, STRAY_STATUS, "the viewer left this title", item)

@@ -491,6 +491,18 @@ class ProxyTests(unittest.TestCase):
         play.wants = [reading, waiting]
         self.assertIsNotNone(self.plays._pick(play, 0))  # room again
 
+    def test_a_title_left_by_a_player_never_refuses_a_read_to_the_end_of_the_file(self):
+        # Another viewer behind the same address, with another kind of player, resuming that title: not a stray.
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.plays.stopped_title("192.168.1.9", [("p1", "m", "42")])
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], vodproxy.STRAY_STATUS)
+        conn = self._reader("bytes=5000000-")
+        resp = conn.getresponse()
+        self.assertEqual((resp.status, resp.read(1000)), (206, DATA[5000000:5001000]))
+        conn.close()
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.
