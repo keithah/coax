@@ -15,6 +15,10 @@
 #   transcode         see the TRANSCODE help below
 #   server.port       coax's port; backup streams and the channel uuid come
 #                     from its internal API on 127.0.0.1
+# The CHANNELS_DVR environment variable set to 0 (coax for any IPTV app)
+# turns off everything Channels DVR specific here: the viewer head start,
+# the recording extension and the slow-play refill. HLS then joins the
+# usual three segments behind live instead of about a minute.
 #
 # TRANSCODE: re-encode every stream to one format, or pass it through.
 #
@@ -78,6 +82,11 @@ def load_settings(path=None):
     return (dvr if isinstance(dvr, str) else ""), (tc if isinstance(tc, str) else "off"), port, c.get("transcode_dolby") is True, \
         (c.get("audio_language") if isinstance(c.get("audio_language"), str) else "")
 CHANNELS_DVR, TRANSCODE, COAX_PORT, DOLBY51, ALANG = load_settings()
+# CHANNELS_DVR=0 (coax for any IPTV app): no Channels DVR head start, recording extension or slow-play refill, and HLS
+# joins at the usual three segments behind live instead of about a minute (see app/universal.py).
+UNIV = (os.environ.get("CHANNELS_DVR") or "1").strip().lower() in ("0", "false", "no", "off")
+if UNIV:
+    CHANNELS_DVR = ""
 TCP = {"1080p60": (1080, 59.94, "6M"), "1080p30": (1080, 29.97, "4.5M"), "720p60": (720, 59.94, "4.5M"), "720p30": (720, 29.97, "3M"), "1080p50": (1080, 50, "6M"), "1080p25": (1080, 25, "4.5M"), "720p50": (720, 50, "4.5M"), "720p25": (720, 25, "3M")}
 TC_HEIGHT, TC_FPS, TC_VBITRATE = TCP.get(str(TRANSCODE).lower().strip(), (0, 0, ""))
 TRANSCODE = TC_HEIGHT > 0
@@ -971,9 +980,11 @@ ql = threading.Lock()
 moff = off
 qend = oend
 
+JOIN = 0 if UNIV else 60   # seconds behind live a tune starts at (at least three segments either way)
+
 def join(segs):
     global dep
-    n = max(1, min(max(3, int(-(-60 // max(tgt, 1)))), len(segs)))
+    n = max(1, min(max(3, int(-(-JOIN // max(tgt, 1)))), len(segs)))
     dep = n * tgt
     return segs[-n:]
 
@@ -992,6 +1003,9 @@ def watch():
     e = os.environ.get
     w = requests.Session()
     base = cdvr
+    if UNIV:
+        log("viewer buffer: off (CHANNELS_DVR=0: apps keep their own buffer; recordings are not extended)")
+        return
     if not base:
         log("viewer buffer: off (no Channels DVR address in coax Settings)")
         return
@@ -1308,7 +1322,7 @@ def writer():
             if lead >= cl and (qs <= dp - cl + tgt or (TRANSCODE and lead >= cl)) and (not (TRANSCODE and qs > 2 and (mono() - OWT[0] > 0.7) and (lead < clcap()))):
                 time.sleep(0.02)
                 continue
-            if TRANSCODE and mono() - fst > 90:
+            if TRANSCODE and not UNIV and mono() - fst > 90:
                 dp_ = dep or 3 * tgt
                 rstep(now, qs, dp_ * 0.5, dp_ * 0.75, 1.5 * tgt)
             d = it[1]
