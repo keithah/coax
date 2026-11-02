@@ -58,6 +58,7 @@ STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent vi
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 TUNE_POLL = 0.1            # how often a tune waiting for a line tries again
+TUNE_BEFORE_EVICT = 1.0    # of that wait, how long before a movie is stopped for the line (a closing engine: under 1 s)
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 
@@ -828,6 +829,14 @@ class Hub:
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
+        started = time.monotonic()
+
+        def waiting(seconds):
+            return time.monotonic() - started < seconds and not (gone is not None and gone())
+        # A line about to come free (a channel just changed) must not cost a movie its line: wait that long first.
+        while session is None and waiting(min(wait, TUNE_BEFORE_EVICT)):
+            time.sleep(TUNE_POLL)
+            session = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None and self._evict_vod(pids, channel_cfg.get("name")):
             try:
                 session = self._open(channel_cfg, cands, client_ip, user_agent)
@@ -835,8 +844,7 @@ class Hub:
                 with self._lock:
                     for pid in pids:
                         self._evicting.pop(pid, None)
-        deadline = time.monotonic() + wait
-        while session is None and time.monotonic() < deadline and not (gone is not None and gone()):
+        while session is None and waiting(wait):
             time.sleep(TUNE_POLL)
             session = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None:

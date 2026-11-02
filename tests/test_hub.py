@@ -68,6 +68,28 @@ class HubTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1)
         new.close()
 
+    def test_a_waiting_tune_does_not_stop_a_movie_for_a_line_about_to_come_free(self):
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]))
+        stopped = []
+        hold = h.vod_hold("p1", "VOD: movie", lambda: stopped.append(True))
+        old = h.open("uuid-1", "ip", "ua")
+        threading.Timer(0.3, old.close).start()
+        new = h.open("uuid-2", "ip", "ua", wait=5.0)
+        self.assertIsNotNone(new)
+        self.assertEqual(stopped, [])
+        # A line that does not come free: the tune still wins over the movie, after that first moment.
+        def stop():
+            stopped.append(True)
+            h.vod_release(hold)
+        hold.stop = stop
+        started = time.monotonic()
+        third = h.open("uuid-1", "ip", "ua", wait=5.0)
+        self.assertIsNotNone(third)
+        self.assertEqual(stopped, [True])
+        self.assertLess(time.monotonic() - started, 3)
+        new.close()
+        third.close()
+
     def test_busy_line_gives_none_then_second_line_then_other_provider(self):
         cfg = config([provider("p1", 1, 1), provider("p2", 1)],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p1", "c"), ("p2", "d")]),
