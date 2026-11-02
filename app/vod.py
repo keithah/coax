@@ -1889,6 +1889,8 @@ class Library:
                 log.warning("VOD lists of provider %s not refreshed: %s", pid, redact(exc, secrets_of(provider)))
             finally:
                 self.running.pop(pid, None)
+                if not any(p.get("id") == pid for p in self.store.get().get("providers") or []):
+                    vodcat.forget(pid)   # deleted while its lists were read: the save wrote them back
 
     def start_catalogs(self):
         """CHANNELS_DVR=0: only the loop that keeps the providers' movie and series lists fresh."""

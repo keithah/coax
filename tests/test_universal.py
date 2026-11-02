@@ -584,11 +584,11 @@ class OnDemandListsTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.provider = {"id": "p1", "type": "xtream", "refresh_hours": 24, "lines": [], "vod": {"movies": ["G"]}}
-        provider = self.provider
+        providers = self.providers = [self.provider]
 
         class Store:
             def get(self):
-                return {"providers": [provider]}
+                return {"providers": list(providers)}
         self.lib = vodlib.Library(Store(), self.dir, imports_dir=self.dir, dvr_call=lambda *a: {})
 
     def read(self, summary):
@@ -620,6 +620,20 @@ class OnDemandListsTest(unittest.TestCase):
         self.provider["enabled"] = True
         self.provider["vod"] = {}
         self.assertEqual(self.read(None), [])
+
+    def test_a_provider_deleted_while_its_lists_are_read_leaves_no_files(self):
+        forgotten = []
+
+        def deleted_meanwhile(provider):
+            self.providers.clear()   # the server deletes it and forgets its files; then the read saves them
+        for read in (deleted_meanwhile, lambda provider: None):
+            self.lib._catalog_tried.clear()
+            self.providers[:] = [self.provider]
+            with mock.patch("app.providers.vod.summary", lambda pid: None), \
+                    mock.patch("app.providers.vod.refresh", read), \
+                    mock.patch("app.providers.vod.forget", forgotten.append):
+                self.lib.refresh_catalogs()
+        self.assertEqual(forgotten, ["p1"])   # only the deleted one
 
     def test_a_failure_never_escapes(self):
         def fails(provider):
