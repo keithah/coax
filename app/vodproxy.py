@@ -86,6 +86,8 @@ STRAY_WAIT = 2.0             # a read that looks stray, of a title with no play,
                              # open before it may take a line (Native Player: about a second ahead of the open)
 STRAY_STATUS = 410           # what a stray read is answered (gone: the player left this title, nothing to retry)
 RESUME = 300.0               # a viewer back on a title this soon after its play ended carries on its time and bytes
+REFILL_FOR = 1800.0          # a title really played in pieces, its play ended by the linger with no stop report: its
+                             # next piece this soon after is a refill, not a stray (it buffers minutes between refills)
 STALL_READ = 5.0             # a provider connection that sends nothing this long while a request waits on it is cut
                              # and opened again at the same byte: a reconnect takes a fraction of a second, and the
                              # read timeout alone keeps the player waiting 30 s (a chunk in this long is 400 kbit/s)
@@ -328,7 +330,7 @@ class Plays:
         self._left = {}                # (client ip, provider id, kind, item id) -> until (monotonic): left by its viewer
         self._quiet = {}               # client ip -> until (monotonic): its viewer backed out (a Plex app's stop report)
         self._ended = {}               # (client ip, provider id, item) -> (started, bytes, ended (monotonic),
-                                       # read ahead in pieces)
+                                       # read ahead in pieces, left by its viewer)
         self._janitor = None
 
     # -- bookkeeping ------------------------------------------------------------------------------------------------
@@ -411,6 +413,9 @@ class Plays:
             # Only for an external player reading in pieces (playing now, or until a moment ago): a Plex app that
             # plays the title itself closes its connections, and stop_idle ends its play as before.
             ended = {(pid, it[0], it[1]) for (ip, pid, it), v in self._ended.items() if ip == client_ip and v[3]}
+            for key, value in list(self._ended.items()):   # no refill of a title its viewer has left (see _refill)
+                if key[0] == client_ip and (key[1], key[2][0], key[2][1]) in names:
+                    self._ended[key] = value[:4] + (True,)
             for name in names:
                 if name in ended or any((p.provider_id, p.item[0], p.item[1]) == name for p in mine):
                     self._left[(client_ip,) + name] = until
@@ -445,6 +450,13 @@ class Plays:
                 return False
             return any(ip == client_ip and it != item and (p.pieces or not p.stray) and p.agent == agent
                        and not p.stopped for (ip, _pid, it), p in self._plays.items())
+
+    def _refill(self, client_ip, provider_id, item):
+        """This player really played the title in pieces and nothing says its viewer left: a large piece now is the
+        next refill after minutes playing from its buffer, even while another device at this address plays."""
+        with self._lock:
+            ended = self._ended.get((client_ip, provider_id, item))
+            return ended is not None and ended[3] and not ended[4] and time.monotonic() - ended[2] <= REFILL_FOR
 
     def _stray_waits(self, client_ip, provider_id, item, agent):
         """A read that looks stray, of a title with no play and with nothing else going on. When Native Player comes
@@ -499,9 +511,9 @@ class Plays:
         key = (play.client_ip, play.provider_id, play.item)
         now = time.monotonic()
         with self._lock:
-            for old in [k for k, v in self._ended.items() if now - v[2] > RESUME]:
+            for old in [k for k, v in self._ended.items() if now - v[2] > REFILL_FOR]:
                 del self._ended[old]
-            self._ended[key] = (play.started, play.earlier + play.sent, now, play.pieces)
+            self._ended[key] = (play.started, play.earlier + play.sent, now, play.pieces, play.left)
 
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
@@ -736,7 +748,8 @@ class Plays:
         # before in goes on where it stopped when it comes back to the screen, scrub pictures and playback pieces alike
         # (a 4 MB piece of the title before took a second line at 22:25:59). A read on to the end of the file (Infuse,
         # the Plex apps resuming partway) is never taken for one.
-        stray = not fresh and opening[0] is not None and opening[1] is not None
+        stray = not fresh and opening[0] is not None and opening[1] is not None \
+            and not (opening[1] - opening[0] + 1 > PROBE_PIECE and self._refill(viewer, provider_id, item))
         agent = handler.headers.get("User-Agent") or ""
         if fresh:
             with self._lock:

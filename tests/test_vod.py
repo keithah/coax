@@ -808,13 +808,36 @@ class ProxyTests(unittest.TestCase):
         # like a real read but for one thing: a title it really opens starts with its first byte.
         self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
         self.panel.strict = False
-        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)  # barely started: no piece read yet
         self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # its play ended, with no report
         self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)  # playing 43
         self.assertEqual(self._viewer_read("42", "bytes=4194304-8388607")[0], vodproxy.STRAY_STATUS)
         self.assertEqual(self._viewer_read("42", "bytes=4194304-7999999")[0], vodproxy.STRAY_STATUS)
         self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_two_devices_at_one_address_each_refill_their_own_title(self):
+        # One buffers minutes ahead, so its play ends by the linger between refills, with the other device playing.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)  # a piece: this one reads in pieces
+        self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # the linger ran out
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)  # the other device plays
+        status, body = self._viewer_read("42", "bytes=4194304-8388607")     # the next refill
+        self.assertEqual((status, body == DATA[4194304:8388608]), (206, True))
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_after_a_stop_report_a_piece_is_no_refill(self):
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # the linger ran out, and then...
+        self.plays.stopped_title("192.168.1.9", [("p1", "m", "42")])        # ...the viewer backs out
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)
+        self.assertEqual(self._viewer_read("42", "bytes=4194304-8388607")[0], vodproxy.STRAY_STATUS)
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
