@@ -551,6 +551,15 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.panel.stall_for = 0
 
+    def test_a_title_taken_over_by_the_same_players_next_is_never_a_refill(self):
+        vodproxy.PROBE, vodproxy.LINGER_READING = 100000, 30.0
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # really played, in pieces
+        time.sleep(1.1)
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # took its line
+        self.assertFalse(self.plays._refill("192.168.1.9", "p1", ("movie", "42", "mkv")))
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

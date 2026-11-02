@@ -656,6 +656,8 @@ class Plays:
                     if (old.pieces or old.stray) and old.client_ip == client_ip and old.item != item \
                             and old.agent == agent:
                         taken.append(old)
+                        with old.cond:
+                            old.left = True   # before stop() remembers it: no refill of a title taken over
                     old.stop()
                     hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop)
                     if hold is not None:
