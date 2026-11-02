@@ -752,7 +752,7 @@ class Plays:
                 headers["Range"] = range_header
             try:
                 resp = self.http.get(url, headers=headers, stream=True, timeout=TIMEOUT)
-            except requests.RequestException:
+            except (requests.RequestException, ValueError):   # (a provider's malformed redirect is a ValueError)
                 status = 502
             else:
                 if resp.status_code < 400 or resp.status_code == 416:
@@ -1216,10 +1216,14 @@ class Plays:
             with play.cond:
                 if play.fetcher is threading.current_thread():
                     play.fetcher = None
+                play.opening = False   # (whatever ended this thread: a line must never stay held by a dead open)
+                hold = play.give_back()
                 for w in play.wants:
                     if w.needs() and w.failed is None:
                         w.failed = 503   # the play ended: its requests end too
                 play.cond.notify_all()
+            if hold is not None:
+                self.hub.vod_release(hold)
 
     def _take_line(self, play, provider, target):
         """A play that gave its line back wants the provider again. No free line: this read fails (the player asks

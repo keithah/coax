@@ -530,6 +530,17 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_a_provider_answer_that_breaks_the_open_never_keeps_the_line(self):
+        class Broken:
+            def get(self, *a, **k):
+                raise ValueError("malformed redirect")
+        self.plays.http = Broken()
+        vodproxy.RETRY_FOR = 0.2
+        self.assertEqual(self._viewer_read("42", "bytes=0-999")[0], 502)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.
