@@ -897,7 +897,6 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def _metadata(self, keys):
         found, base = [], None
-        quiet = self._background_sync()
         for key in [k for k in keys.split(",") if k][:100]:
             try:
                 doc = self._item(key)
@@ -907,11 +906,9 @@ class PlexHandler(BaseHTTPRequestHandler):
                 raise
             items = _metadata(doc)
             base = base or doc
-            for item in items:
-                if "," not in keys and item.get("type") in PLAYABLE and not quiet:
-                    part = _first_part(item)
-                    if part is not None:   # read the facts while the viewer looks at the details
-                        self.service.facts.ensure(part.get("id"), wait=False)
+            # Browsing never reads a file: an app scrolling through episodes asks for each one's details, and a
+            # probe of each would open a provider connection per title looked at. The facts are read when a title
+            # is played (the playback decision), and kept.
             found.extend(items)
         if base is None:
             raise Refused(404, "Not Found")

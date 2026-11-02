@@ -538,6 +538,21 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_opening_a_title_ends_the_same_players_stray_play_of_one_it_never_opened(self):
+        # Native Player resumes background reads of the title it played before just as the viewer opens another:
+        # those reads made a play (and took a line) of their own. The open ends it, and refuses its next reads.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5299999")[0], 206)   # a stray read: no open
+        self.assertEqual(self._viewer_read("43", "bytes=0-0")[0], 206)              # the viewer opens 43
+        end = time.monotonic() + 3
+        while len(self.plays.status()) > 1 and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        self.assertEqual(self._viewer_read("42", "bytes=6000000-6299999")[0], 503)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_read_by_the_plex_converter_shows_as_converting(self):
         _s, _b, direct, _ = get(self.port, "/vod/p1/m/42.mkv", "bytes=0-", read=1000)
         self.assertEqual([p["converting"] for p in self.plays.status()], [False])   # sent as the provider has it

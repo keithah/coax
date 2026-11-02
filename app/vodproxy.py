@@ -223,6 +223,8 @@ class Play:
         self.linger = LINGER           # how long the play keeps its line once nothing is open
         self.left = False              # its viewer stopped it or started another title: no linger once nothing is open
         self.agent = ""                # the player's User-Agent: one player's titles, apart from another's at the address
+        self.opened = False            # a request of it started at the first byte: the player really opened it (a play
+                                       # made only by reads elsewhere in the file is a stray background read)
         self.started = time.time()
 
     def downloading(self, now):
@@ -274,6 +276,7 @@ class Plays:
         self._plays = {}               # (client ip, provider id, item) -> Play
         self._refused = {}             # (client ip, provider id, kind, item id) -> until (monotonic): stopped by hand
         self._left = {}                # (client ip, provider id, kind, item id) -> until (monotonic): left by its viewer
+        self._quiet = {}               # client ip -> until (monotonic): its viewer backed out (a Plex app's stop report)
         self._ended = {}               # (client ip, provider id, item) -> (started, bytes, ended (monotonic),
                                        # read ahead in pieces)
         self._janitor = None
@@ -357,20 +360,34 @@ class Plays:
             for name in names:
                 if name in ended or any((p.provider_id, p.item[0], p.item[1]) == name for p in mine):
                     self._left[(client_ip,) + name] = until
-        for play in mine:   # even with a read open: Native Player can leave a piece it gave up on open, unread
+            # Backed out: until the viewer opens something again, this player's reads of titles it has no play of
+            # are its background reads of earlier titles (Native Player goes on with them), and take no line.
+            self._quiet[client_ip] = until
+            strays = [p for (ip, _pid, _it), p in self._plays.items()
+                      if ip == client_ip and not p.stopped and not p.opened and p not in mine]
+        for play in mine + strays:   # even with a read open: Native Player can leave a piece open, unread
             with play.cond:
                 play.left = True
             # stop() may wait for a connection still opening: not in the Plex app's request
             threading.Thread(target=play.stop, name="vod-stop", daemon=True).start()
 
+    def _backed_out(self, client_ip, provider_id, item):
+        """A read, not an open, of a title with no play, from an address whose viewer backed out a moment ago."""
+        with self._lock:
+            until = self._quiet.get(client_ip)
+            if until is None or time.monotonic() >= until:
+                self._quiet.pop(client_ip, None)
+                return False
+            return self._plays.get((client_ip, provider_id, item)) is None
+
     def _elsewhere(self, client_ip, provider_id, item, agent):
         """This title has no play from this address, and the same player (address and User-Agent) is playing
-        another title in pieces: a read of this one now is a stray background read of a title it left."""
+        another title it opened: a read of this one now is a stray background read of a title it left."""
         with self._lock:
             if self._plays.get((client_ip, provider_id, item)) is not None:
                 return False
-            return any(ip == client_ip and it != item and p.pieces and p.agent == agent and not p.stopped
-                       for (ip, _pid, it), p in self._plays.items())
+            return any(ip == client_ip and it != item and (p.pieces or p.opened) and p.agent == agent
+                       and not p.stopped for (ip, _pid, it), p in self._plays.items())
 
     def _was_left(self, client_ip, provider_id, item, wanted):
         """A read of a title its viewer left for another a moment ago, other than opening it again from its start."""
@@ -512,17 +529,28 @@ class Plays:
             return None
         log.log(logging.DEBUG if client_ip == OWN_READS else logging.INFO,
                 "VOD: %s playing %s on %s / %s", client_ip, name, hold.provider_name, hold.line_name)
-        if taken:
-            # This player's other title gave its line up to this open: it has left that title, so its stray
-            # background reads of it are refused rather than taking the line back. (With a free line nothing is
-            # ended here: the app's stopped report and LINGER_PIECES end the old title, and an address shared by
-            # several viewers keeps each one's play.)
+        if fresh and client_ip != OWN_READS:
             with self._lock:
-                for old in taken:
+                # The same player's plays of other titles that it never opened (made only by its background reads,
+                # as Native Player resumes them for the title it played before) end now: they would hold a line
+                # and keep the player waiting on them. A play another viewer at the address opened stays.
+                strays = [p for (ip, _pid, it), p in self._plays.items()
+                          if ip == client_ip and it != item and not p.stopped and not p.opened and p.agent == agent]
+        else:
+            strays = []
+        left = taken + [p for p in strays if p not in taken]
+        if left:
+            # This player has left those titles: their stray background reads are refused rather than taking a
+            # line back. (A title the player opened itself is ended by the app's stopped report or its linger, so
+            # an address shared by several viewers keeps each one's play.)
+            with self._lock:
+                for old in left:
                     self._left[(client_ip, old.provider_id, old.item[0], old.item[1])] = time.monotonic() + LEFT_FOR
-            for old in taken:
+            for old in left:
                 with old.cond:
                     old.left = True
+            for old in strays:
+                threading.Thread(target=old.stop, name="vod-stop", daemon=True).start()
         return play
 
     # -- the provider -----------------------------------------------------------------------------------------------
@@ -603,14 +631,26 @@ class Plays:
             return handler.send_error(503, "the viewer left this title")
         opening = parse_range(handler.headers.get("Range"))
         fresh = opening is None or opening[0] == 0
+        # What a stray background read looks like (Native Player's, of a title it played before): a small piece
+        # with an end, away from the start. A player resuming a title elsewhere reads on to the end or a large
+        # piece, and is never taken for one.
+        stray = not fresh and opening[0] is not None and opening[1] is not None \
+            and opening[1] - opening[0] + 1 < SMALL_PIECE
         agent = handler.headers.get("User-Agent") or ""
-        if not fresh and self._elsewhere(viewer, provider_id, item, agent):
+        if fresh:
+            with self._lock:
+                self._quiet.pop(viewer, None)   # the viewer opens something: the player is in use again
+        elif stray and self._backed_out(viewer, provider_id, item):
+            return handler.send_error(503, "the viewer backed out")
+        if stray and self._elsewhere(viewer, provider_id, item, agent):
             # Native Player picks its old title's background reads up again later, even minutes after the viewer
             # moved on; while that player plays another title, those reads take no line.
             return handler.send_error(503, "the player is on another title")
         play = self._play_for(viewer, provider, item, title, fresh=fresh, agent=agent)
         if play is None:
             return handler.send_error(503, "no free provider line")
+        if fresh:
+            play.opened = True
         if viewer != handler.client_address[0]:
             play.converting = True   # coax's converter reads it for this viewer: the viewer gets it converted
         head = handler.command == "HEAD"
