@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from decimal import Decimal, InvalidOperation
 
 from app.guide import xmltv
 
@@ -119,28 +120,39 @@ def entries(config, lineup_id):
     return out
 
 
+def _same_number(number):
+    """What makes two channel numbers the same for an app: their value (2, 02 and 2.0 are one number); text that is
+    not a number compares as itself."""
+    try:
+        value = Decimal(number.strip())
+    except (InvalidOperation, ValueError):
+        return number
+    return value if value.is_finite() else number
+
+
 def numbered(config, lineup_id):
     """entries() with a number for every channel (apps and media servers need one): a channel without a number gets
-    the next one after the highest number in the lineup, in lineup order. Numbers are unique."""
+    the next one after the highest number in the lineup, in lineup order. Numbers are unique by value (a second 2,
+    02 or 2.0 gets a new one); each keeps the text it was typed with."""
     rows = entries(config, lineup_id)
     used = set()
     top = 0
     for _ch, number in rows:
         if number:
-            used.add(number)
-            try:
-                top = max(top, int(float(number)))
-            except ValueError:
-                pass
+            key = _same_number(number)
+            used.add(key)
+            # No app takes a number longer than 15 digits; one that long does not move the next number.
+            if isinstance(key, Decimal) and key.adjusted() < 15:
+                top = max(top, int(key))
     out, taken = [], set()
     for ch, number in rows:
-        if not number or number in taken:
+        if not number or _same_number(number) in taken:
             top += 1
-            while str(top) in used:
+            while Decimal(top) in used:
                 top += 1
             number = str(top)
-            used.add(number)
-        taken.add(number)
+            used.add(Decimal(top))
+        taken.add(_same_number(number))
         out.append((ch, number))
     return out
 

@@ -101,6 +101,18 @@ class PlaylistTest(unittest.TestCase):
         cfg["lineups"][0]["enabled"] = False
         self.assertEqual(output.numbered(cfg, "main"), [])
 
+    def test_numbers_unique_by_value(self):
+        cfg = make_config()
+        cfg["channels"].append(dict(cfg["channels"][2], id=4, uuid="uuid-4"))
+        cfg["lineups"][0]["channels"].append(4)
+        for i, number in enumerate(("2", "02", "2.0", "")):
+            cfg["channels"][i]["number"] = number
+        # 02 and 2.0 are channel 2 again: they get new numbers; the first keeps the text it was typed with
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["2", "3", "4", "5"])
+        cfg["channels"][0]["number"] = "1" * 400   # a number too long for a float does not break the playlist
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["1" * 400, "02", "3", "4"])
+        self.assertIn('tvg-chno="02"', output.m3u_universal(cfg, "main"))
+
     def test_server_serves_universal_m3u_only_when_off(self):
         app = servermod.App.__new__(servermod.App)
         cfg = make_config()
