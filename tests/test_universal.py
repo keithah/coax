@@ -377,6 +377,37 @@ class GuideTest(unittest.TestCase):
         cnn = self.refresh(OFF, cfg).find("channel[@id='coax-1']")
         self.assertEqual([n.text for n in cnn.findall("display-name")], ["8", "8"])
 
+    def test_event_entries_lose_control_characters_in_both_modes(self):
+        # Event channel names come from the provider's stream names; _add_events runs with Channels DVR on and off.
+        from app.guide import events
+
+        def made():
+            bad = ET.Element("channel", id="coax-3")
+            ET.SubElement(bad, "display-name").text = "NHL 06\x0b: Rangers\x00"
+            good = ET.Element("channel", id="coax-4")
+            ET.SubElement(good, "display-name").text = "NHL 07: Bruins & Kings <4K> \u00e9"
+            program = ET.Element("programme", start="20261030190000 +0000", stop="20261030220000 +0000",
+                                 channel="coax-3")
+            ET.SubElement(program, "title").text = "Rangers\x01 vs Bruins"
+            return [bad, good], [program]
+        good = made()[0][1]
+        good.tail = "\n"
+        good = "  " + ET.tostring(good, encoding="unicode")
+        for env in (ON, OFF):
+            writer = xmltv._LineupWriter(self.tmp.name, "main")
+            self.addCleanup(writer.discard)
+            with mock.patch.dict(os.environ, env), mock.patch.object(events, "entries", lambda *a, **k: made()):
+                xmltv._add_events(make_config(), "main", writer, None)
+            writer.channels.flush()
+            writer.programmes.flush()
+            channels = Path(writer.channels_path).read_text(encoding="utf-8")
+            programmes = Path(writer.programmes_path).read_text(encoding="utf-8")
+            root = ET.fromstring("<tv>" + channels + programmes + "</tv>")   # parses
+            self.assertEqual(root.findtext("channel[@id='coax-3']/display-name"), "NHL 06: Rangers", env)
+            self.assertEqual(root.findtext("programme/title"), "Rangers vs Bruins", env)
+            self.assertIn(good, channels, env)   # a valid name is written byte for byte as before
+            self.assertEqual((writer.channel_count, writer.programme_count), (2, 1))
+
     def test_a_feed_that_breaks_partway_keeps_the_previous_programs(self):
         cfg = make_config()
         text = Path(FIXTURES, "provider1.xml").read_text(encoding="utf-8")
