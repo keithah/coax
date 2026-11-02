@@ -428,7 +428,7 @@ class Plays:
     def app_paused(self, client_ip, files, paused=True):
         """A Plex app reports this title paused (or, with paused=False, playing on): its line goes back soon after the
         reads stop, LINGER rather than LINGER_READING. Any app that reports gets this; none has to."""
-        only = {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id)) for pid, kind, item_id in files}
+        only = {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id)) for pid, kind, item_id in files or []}
         with self._lock:
             mine = [p for (ip, pid, item), p in self._plays.items()
                     if ip == client_ip and (pid, item[0], item[1]) in only and not p.stopped]

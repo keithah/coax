@@ -684,6 +684,12 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("127.0.0.1")
         self.wait_idle()
 
+    def test_a_pause_report_naming_no_title_that_can_be_found_changes_nothing(self):
+        self.assertEqual(self._viewer_read("42", "bytes=0-999")[0], 206)
+        self.plays.app_paused("192.168.1.9", None)      # the title left the catalog during the play: no 500
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stop_report_ends_the_title_at_once_for_every_player_even_with_a_read_open(self):
         conn = self._reader("bytes=0-")                     # a read to the end, as Infuse or a Plex app, still open
         resp = conn.getresponse()
