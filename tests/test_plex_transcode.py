@@ -489,6 +489,12 @@ class TranscodeFacadeTest(unittest.TestCase):
         session.hls_time, session.dry_restarts = 0.0, transcode.DRY_RESTARTS   # the length was wrong: it stops trying
         self.assertFalse(transcode.Transcoder._failed(session))
 
+    def test_a_title_whose_file_could_not_be_read_yet_converts_with_its_sound(self):
+        the_plan = transcode.plan({}, {}, {})
+        self.assertEqual(the_plan["audio"], "aac")
+        cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 0, "cpu", False)
+        self.assertIn("0:a:0?", cmd)                                       # and no failure for a title with no audio
+
     def test_decision_direct_play_or_conversion(self):
         resp, body = self.request("/video/:/transcode/universal/decision?path=%s&session=d1" % PATH)
         self.assertEqual(json.loads(body)["MediaContainer"]["generalDecisionCode"], 1000)

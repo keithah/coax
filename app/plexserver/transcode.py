@@ -165,7 +165,9 @@ def plan(facts, query, fields):
         next((h for h in (2160, 1080, 720, 576, 480) if height >= h), 480), 1500)
     audio_codec = (audio or {}).get("codec") or ""
     if audio is None:
-        audio_mode = None
+        # Facts known and no audio: none. Nothing known (the file could not be read yet, with its line busy): the
+        # decision has already told the app AAC, and a title must not play silent: its first track, if it has one.
+        audio_mode = "aac" if not streams else None
     elif str(query.get("directStreamAudio", "1")) != "0" and audio_codec in takes_audio:
         audio_mode = "copy"
     else:
@@ -281,7 +283,7 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
     vmap = "0:%d" % the_plan["video_index"] if the_plan.get("video_index") is not None else "0:v:0"
     cmd += ["-map", vmap]
     if the_plan["audio"] is not None:
-        amap = "0:%d" % the_plan["audio_index"] if the_plan.get("audio_index") is not None else "0:a:0"
+        amap = "0:%d" % the_plan["audio_index"] if the_plan.get("audio_index") is not None else "0:a:0?"
         cmd += ["-map", amap]
     cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"] + vout
     if the_plan["audio"] == "copy":
