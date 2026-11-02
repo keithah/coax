@@ -213,26 +213,10 @@ def relist(config):
                 path = guide_path(lineup_id)
                 if not os.path.isfile(path):
                     continue
-                keep = {"coax-%d" % cid for cid in members.get(lineup_id, ())}
                 writer = _LineupWriter(folder, lineup_id)
                 try:
                     _add_channels(config, lineup_id, writer)
-                    depth = 0
-                    with open(path, "rb") as stream:
-                        root = None
-                        for event, elem in ET.iterparse(stream, events=("start", "end")):
-                            if event == "start":
-                                root = root if root is not None else elem
-                                depth += 1
-                                continue
-                            depth -= 1
-                            if depth == 1 and elem.tag == "programme" and elem.get("channel") in keep:
-                                elem.tail = "\n"
-                                writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
-                                writer.programme_count += 1
-                            if depth == 1:
-                                elem.clear()
-                                root.clear()
+                    _copy_programmes(path, members.get(lineup_id, ()), writer)
                     writer.finish(path)
                     done.append(lineup_id)
                 except BaseException:
@@ -241,6 +225,43 @@ def relist(config):
             except Exception:  # noqa: BLE001 - one lineup never stops the others
                 log.exception("could not update the channel list of lineup %s's guide", lineup_id)
         return done
+
+
+def _copy_programmes(path, channel_ids, writer):
+    """Copy the programs of these coax channels from a lineup's XMLTV file into a writer."""
+    keep = {"coax-%d" % cid: cid for cid in channel_ids}
+    depth = 0
+    root = None
+    with open(path, "rb") as stream:
+        for event, elem in ET.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                root = root if root is not None else elem
+                depth += 1
+                continue
+            depth -= 1
+            if depth == 1:
+                if elem.tag == "programme" and elem.get("channel") in keep:
+                    elem.tail = "\n"
+                    writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
+                    writer.programme_count += 1
+                    writer.covered.add(keep[elem.get("channel")])
+                elem.clear()
+                root.clear()
+
+
+def _keep_old_programmes(lineup_id, writer, needs, bad, members):
+    """CHANNELS_DVR=0, a guide source failed: the lineup still gets its channel list and the programs of the sources
+    that worked (apps need the list to match channels, and a source can stay broken for good), and the channels of the
+    failed sources keep the programs they had. A file that cannot be read only costs those old programs."""
+    path = guide_path(lineup_id)
+    fed = {coax_id for pid in bad for ids in (needs.get(pid) or {}).values() for coax_id in ids}
+    fed = (fed & set(members)) - writer.covered   # a source that failed partway has already written these
+    if not fed or not os.path.isfile(path):
+        return
+    try:
+        _copy_programmes(path, fed, writer)
+    except Exception:  # noqa: BLE001 - the new channel list and programs are still written
+        log.exception("could not keep the previous programs of lineup %s", lineup_id)
 
 
 def _lineup_channel_ids(config):
@@ -456,7 +477,11 @@ def _refresh(config):
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
         for lineup_id, writer in writers.items():
             bad = sorted(lineup_providers[lineup_id] & failed)
-            if bad:
+            if bad and universal:
+                log.warning("XMLTV guide for lineup %s rebuilt; its channels on a failed source keep their previous "
+                            "programs (failed: %s)", lineup_id, ", ".join(bad))
+                _keep_old_programmes(lineup_id, writer, needs, bad, lineup_members.get(lineup_id, ()))
+            elif bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
                             lineup_id, ", ".join(bad))
                 writer.discard()
@@ -469,8 +494,8 @@ def _refresh(config):
             try:
                 writer.finish(guide_path(lineup_id))
                 summary["lineups"][lineup_id] = {
-                    "ok": True, "error": "", "channels": writer.channel_count,
-                    "programmes": writer.programme_count}
+                    "ok": not bad, "error": "kept the previous programs; failed: " + ", ".join(bad) if bad else "",
+                    "channels": writer.channel_count, "programmes": writer.programme_count}
             except Exception as e:
                 log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
                 summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}

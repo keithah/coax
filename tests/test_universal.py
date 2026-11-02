@@ -336,6 +336,50 @@ class GuideTest(unittest.TestCase):
                          ["CNN International", "100", "100 CNN International"])
         self.assertEqual(sorted({p.get("channel") for p in root.findall("programme")}), ["coax-1"])
 
+    def test_a_failed_source_never_empties_or_freezes_the_lineups_guide(self):
+        cfg = make_config()
+        cfg["xmltv_sources"] = [{"id": "src", "name": "Feed", "url": "http://feed.test/x.xml"}]
+
+        def fails_on_p1(url, dest, ua=""):
+            if "p1.test" in url:
+                raise OSError("404")
+            shutil.copyfile(os.path.join(FIXTURES, "provider1.xml"), dest)
+        streams = {"1": {"tvg_id": "cnn.us"}, "2": {"tvg_id": "espn.us"}, "3": {}}
+
+        def refresh(config, download):
+            with mock.patch.dict(os.environ, OFF), mock.patch.object(xmltv, "download", download), \
+                    mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+                return xmltv.refresh(config)
+
+        def good(url, dest, ua=""):
+            shutil.copyfile(os.path.join(FIXTURES, "provider1.xml"), dest)
+        path = os.path.join(self.tmp.name, "xmltv-main.xml")
+        # A fresh install whose provider answers 404: every channel is still listed, for apps to match by number.
+        result = refresh(cfg, fails_on_p1)
+        root = ET.parse(path).getroot()
+        self.assertEqual(sorted(c.get("id") for c in root.findall("channel")), ["coax-1", "coax-2", "coax-3"])
+        self.assertEqual(root.findall("programme"), [])
+        self.assertFalse(result["lineups"]["main"]["ok"])
+        # With a guide built earlier: the channels of the failed source keep their programs...
+        refresh(cfg, good)
+        kept = sum(p.get("channel") == "coax-1" for p in ET.parse(path).getroot().findall("programme"))
+        self.assertGreater(kept, 0)
+        # ...while a rename shows and a channel on a source that works gets its new programs, not frozen by the other.
+        cfg["channels"][0]["name"] = "CNN International"
+        cfg["channels"][1]["guide"]["xmltv_provider"] = "src"
+        refresh(cfg, fails_on_p1)
+        root = ET.parse(path).getroot()
+        self.assertEqual(root.find("channel[@id='coax-1']").findtext("display-name"), "CNN International")
+        self.assertEqual(sum(p.get("channel") == "coax-1" for p in root.findall("programme")), kept)
+        self.assertGreater(sum(p.get("channel") == "coax-2" for p in root.findall("programme")), 0)
+        # Channels DVR is unchanged: a failed source keeps the whole previous file.
+        cfg["channels"][1]["guide"]["xmltv_provider"] = "p1"
+        before = Path(path).read_text(encoding="utf-8")
+        with mock.patch.dict(os.environ, ON), mock.patch.object(xmltv, "download", fails_on_p1), \
+                mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+            xmltv.refresh(cfg)
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), before)
+
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 
