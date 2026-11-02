@@ -866,6 +866,24 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_a_play_going_on_after_its_line_went_takes_no_wait_and_no_connection_for_its_size(self):
+        # Native Player plays from its buffer for minutes, so its play ends between reads. A seek or a refill then
+        # goes straight to the bytes it wants, with no wait and no extra open at byte 0, and its playing time carries on.
+        vodproxy.STRAY_WAIT = 3.0
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)  # a piece: it reads in pieces
+        started = self.plays.status()[0]["started"]
+        self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # the linger ran out
+        self.wait_idle()
+        asked = len(self.panel.requests)
+        began = time.monotonic()
+        status, body = self._viewer_read("42", "bytes=5000000-5099999")     # a seek's small read
+        self.assertEqual((status, body), (206, DATA[5000000:5100000]))
+        self.assertLess(time.monotonic() - began, 1.5)
+        self.assertEqual(self.panel.requests[asked:], ["bytes=5000000-"])
+        self.assertEqual(self.plays.status()[0]["started"], started)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def _stray_reads(self, title="42"):
         """Native Player's background reads of the title it played before, in flight: [(status, body)] as they end."""
         out = []

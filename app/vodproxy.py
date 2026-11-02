@@ -69,9 +69,10 @@ BIG_SLICE = 4.0              # ...then playback this long, enough for a 34 MB pi
 OPEN_TRIES = 3               # a read the provider fails this many times running is answered with the error
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
 LINGER = 8.0                 # a play keeps its line this long after its last request ends...
-LINGER_PIECES = 60.0         # ...or this long when its player reads ahead in pieces with an end (Native Player):
-                             # it plays from its own buffer for half a minute between reads. It never says it
-                             # stopped; the Plex app that handed it the title does, and that ends the play at once
+LINGER_PIECES = 10.0         # ...or this long when its player reads ahead in pieces with an end (Native Player). It
+                             # plays from its own buffer for minutes between reads, and never says it paused or
+                             # stopped (the Plex app that handed it the title reports the stop, which ends the play at
+                             # once), so the line goes soon after its last read and comes back with its next read
 BURST = 1.0                  # a viewer's own play idle this long gives its line to their next title
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
@@ -331,7 +332,7 @@ class Plays:
         self._left = {}                # (client ip, provider id, kind, item id) -> until (monotonic): left by its viewer
         self._quiet = {}               # client ip -> until (monotonic): its viewer backed out (a Plex app's stop report)
         self._ended = {}               # (client ip, provider id, item) -> (started, bytes, ended (monotonic),
-                                       # read ahead in pieces, left by its viewer)
+                                       # read ahead in pieces, left by its viewer, size, content type)
         self._janitor = None
 
     # -- bookkeeping ------------------------------------------------------------------------------------------------
@@ -416,7 +417,7 @@ class Plays:
             ended = {(pid, it[0], it[1]) for (ip, pid, it), v in self._ended.items() if ip == client_ip and v[3]}
             for key, value in list(self._ended.items()):   # no refill of a title its viewer has left (see _refill)
                 if key[0] == client_ip and (key[1], key[2][0], key[2][1]) in names:
-                    self._ended[key] = value[:4] + (True,)
+                    self._ended[key] = value[:4] + (True,) + value[5:]
             for name in names:
                 if name in ended or any((p.provider_id, p.item[0], p.item[1]) == name for p in mine):
                     self._left[(client_ip,) + name] = until
@@ -453,8 +454,9 @@ class Plays:
                        and not p.stopped for (ip, _pid, it), p in self._plays.items())
 
     def _refill(self, client_ip, provider_id, item):
-        """This player really played the title in pieces and nothing says its viewer left: a large piece now is the
-        next refill after minutes playing from its buffer, even while another device at this address plays."""
+        """This player really played the title in pieces and nothing says its viewer left: its next read is the same
+        play going on after minutes from its buffer, so it waits for nothing (a seek must not be held up), and a large
+        piece is a refill even while another device at this address plays."""
         with self._lock:
             ended = self._ended.get((client_ip, provider_id, item))
             return ended is not None and ended[3] and not ended[4] and time.monotonic() - ended[2] <= REFILL_FOR
@@ -514,7 +516,8 @@ class Plays:
         with self._lock:
             for old in [k for k, v in self._ended.items() if now - v[2] > REFILL_FOR]:
                 del self._ended[old]
-            self._ended[key] = (play.started, play.earlier + play.sent, now, play.pieces, play.left)
+            self._ended[key] = (play.started, play.earlier + play.sent, now, play.pieces, play.left, play.size,
+                                play.content_type)
 
     def forget(self, play):
         key = (play.client_ip, play.provider_id, play.item)
@@ -561,10 +564,12 @@ class Plays:
         taken = []                     # this player's plays of other titles the takeover below ended
         with self._lock:
             ended = self._ended.get(key)
-        if ended is not None and time.monotonic() - ended[2] <= RESUME and not fresh:
-            # The same play going on (a long pause ended it): its time and bytes carry on. Opening the title again
-            # (from its first byte) is a new play and starts from nothing.
+        if ended is not None and time.monotonic() - ended[2] <= (REFILL_FOR if ended[3] else RESUME) and not fresh:
+            # The same play going on (a long pause ended it): its time and bytes carry on, and its size is known, so no
+            # extra connection at byte 0 to learn it. Opening the title again (from its first byte) is a new play and
+            # starts from nothing.
             play.started, play.earlier, play.pieces = ended[0], ended[1], ended[3]
+            play.size, play.content_type = ended[5], ended[6]
         hold = self.hub.vod_hold(provider["id"], "VOD: " + name, play.stop) if self.hub else None
         if hold is None:
             # No free line: this viewer's own play of another title gives its line up once it is idle (nothing
@@ -761,7 +766,8 @@ class Plays:
             # Native Player picks its old title's background reads up again later, even minutes after the viewer
             # moved on; while that player plays another title, those reads take no line.
             return self._refuse(handler, STRAY_STATUS, "the player is on another title", item)
-        if stray and viewer != OWN_READS and self._stray_waits(viewer, provider_id, item, agent):
+        if stray and viewer != OWN_READS and not self._refill(viewer, provider_id, item) \
+                and self._stray_waits(viewer, provider_id, item, agent):
             return self._refuse(handler, STRAY_STATUS, "the player opened another title", item)
         play = self._play_for(viewer, provider, item, title, fresh=fresh, agent=agent, stray=stray,
                               reads_on=opening is not None and opening[0] is not None and opening[1] is None)
