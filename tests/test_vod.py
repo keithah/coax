@@ -6,6 +6,7 @@ import random
 import re
 import shutil
 import socket
+import subprocess
 import ssl
 import tempfile
 import threading
@@ -572,15 +573,41 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(want.done)
         ours.close()
 
-    def test_a_read_over_tls_is_never_taken_for_one_its_player_closed(self):
-        # An SSLSocket refuses recv(MSG_PEEK) with ValueError: taken for a closed player, it would end the read.
-        class Tls(ssl.SSLSocket):
-            def __init__(self):   # no real connection: only its kind matters
-                pass
+    def test_a_read_over_tls_ends_when_its_player_closes_and_not_before(self):
+        # coax's Plex server over TLS: the check must work on a real TLS socket, with no bytes for the read yet.
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        key, cert = os.path.join(directory, "k.pem"), os.path.join(directory, "c.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+                        "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True)
+        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_context.load_cert_chain(cert, key)
+        client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client_context.check_hostname, client_context.verify_mode = False, ssl.CERT_NONE
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        accepted = {}
+
+        def accept():
+            request, _ = listener.accept()
+            accepted["sock"] = server_context.wrap_socket(request, server_side=True)
+        thread = threading.Thread(target=accept)
+        thread.start()
+        client = client_context.wrap_socket(socket.create_connection(listener.getsockname()))
+        client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        thread.join(5)
+        self.assertEqual(accepted["sock"].recv(100)[:3], b"GET")   # the request is read; the player now waits
 
         class Handler:
-            connection = Tls()
+            connection = accepted["sock"]
+        time.sleep(0.2)
         self.assertFalse(vodproxy._player_gone(Handler()))
+        client.close()
+        end = time.monotonic() + 2
+        while not vodproxy._player_gone(Handler()) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(vodproxy._player_gone(Handler()))
+        accepted["sock"].close()
 
     def test_turns_when_small_reads_and_playback_both_wait(self):
         # Two small reads always waiting and a piece waiting: the piece gets its turn after SMALL_SLICE, and small reads

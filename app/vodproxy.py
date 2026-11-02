@@ -147,11 +147,15 @@ def _player_gone(handler):
     """True when the player has closed this request (it gave the read up). Never blocks; a handler with no socket of
     its own (in a test) never counts as gone."""
     sock = getattr(handler, "connection", None)
-    if sock is None or isinstance(sock, ssl.SSLSocket):   # coax's Plex server over TLS: it cannot be peeked at (ValueError),
-        return False                                      # so it is found at the next write, or by the read's deadline
+    if sock is None:
+        return False
     try:
         if not select.select([sock], [], [], 0)[0]:
             return False
+        if isinstance(sock, ssl.SSLSocket):
+            # coax's Plex server over TLS (an SSLSocket refuses MSG_PEEK). A player sends nothing more once it has
+            # asked; what arrives is its close (a TLS alert, or the connection's end).
+            return True
         return sock.recv(1, socket.MSG_PEEK) == b""
     except (OSError, ValueError):
         return True
