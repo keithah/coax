@@ -120,16 +120,19 @@ def lineup_numbers(cfg, lineup_id):
     return output.numbered(cfg, lineup_id)
 
 
-def stream_tvg_id(channel):
-    """The provider's tvg-id of a channel's first stream ("" when unknown): the XMLTV id of a channel matched to a
-    Gracenote station, which has no XMLTV id of its own."""
+def stream_tvg_id(channel, off=()):
+    """(tvg-id, provider) of the first stream that can play and has one: the XMLTV id of a channel matched to a Gracenote
+    station, which has no XMLTV id of its own. Disabled streams and providers in `off` (switched off) are skipped: a guide
+    from them would never arrive. ("", "") when unknown."""
     from app.providers import catalog
-    refs = [r for r in channel.get("streams") or [] if isinstance(r, dict)]
-    if not refs:
-        return "", ""
-    ref = refs[0]
-    stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id")) or {}
-    return (stream.get("tvg_id") or "").strip(), str(ref.get("provider") or "")
+    for ref in channel.get("streams") or []:
+        if not isinstance(ref, dict) or ref.get("disabled") or ref.get("provider") in off:
+            continue
+        stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id")) or {}
+        tvg_id = (stream.get("tvg_id") or "").strip()
+        if tvg_id:
+            return tvg_id, str(ref.get("provider") or "")
+    return "", ""
 
 
 def tuner_count(cfg, lineup_id):
@@ -223,14 +226,15 @@ def _guide_snapshot(cfg):
     """(sources, listing) of the lineups' XMLTV files. sources is what needs the guide feeds downloaded again: each
     lineup's channels with their XMLTV ids (the stream's tvg-id for a station-matched channel) and the event channels'
     current events. listing is what only coax's own channel list shows: numbers, names, logos and order."""
-    from app.guide import events
+    from app.guide import events, output
     sources, listing = [], []
+    off = output.off_providers(cfg)
     for lineup in cfg.get("lineups") or []:
         lid = lineup.get("id")
         try:
             rows = lineup_numbers(cfg, lid)
             ids = sorted((ch.get("id"), (ch.get("guide") or {}).get("xmltv_id"),
-                          (ch.get("guide") or {}).get("xmltv_provider"), stream_tvg_id(ch)) for ch, _n in rows)
+                          (ch.get("guide") or {}).get("xmltv_provider"), stream_tvg_id(ch, off)) for ch, _n in rows)
             shown = [(ch.get("id"), number, ch.get("name"), ch.get("logo")) for ch, number in rows]
         except Exception:  # noqa: BLE001 - one lineup never stops the others
             log.exception("could not read lineup %s for the guide", lid)

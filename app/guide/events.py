@@ -767,7 +767,7 @@ def lineup_events(config, lineup_id, now=None, covered=None):
         source = guide_source(lineup_guide, g)
         if not source and lineup_guide == "xmltv" and g.get("station_id") and not configmod.channels_dvr_available():
             from app import universal
-            source = "xmltv" if universal.stream_tvg_id(ch)[0] else ""   # its stream's tvg-id is its XMLTV id
+            source = "xmltv" if universal.stream_tvg_id(ch, off)[0] else ""   # its stream's tvg-id is its XMLTV id
         if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
             continue
         ref = next((r for r in ch.get("streams") or []

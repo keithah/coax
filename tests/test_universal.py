@@ -294,6 +294,14 @@ class GuideTest(unittest.TestCase):
         # CNN (station only) gets its stream's tvg-id; ESPN its XMLTV id; Local has none
         self.assertEqual(programmes, ["coax-1", "coax-2"])
 
+    def test_station_channel_takes_the_tvg_id_of_a_stream_that_can_play(self):
+        channel = {"streams": [{"provider": "off", "stream_id": "1"}, {"provider": "p1", "stream_id": "2", "disabled": True},
+                               {"provider": "p1", "stream_id": "3"}, {"provider": "p1", "stream_id": "4"}]}
+        streams = {"1": {"tvg_id": "off.us"}, "2": {"tvg_id": "disabled.us"}, "3": {}, "4": {"tvg_id": "good.us"}}
+        with mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+            self.assertEqual(universal.stream_tvg_id(channel, {"off"}), ("good.us", "p1"))
+            self.assertEqual(universal.stream_tvg_id({"streams": []}), ("", ""))
+
     def test_guide_syncer_downloads_only_when_sources_change(self):
         cfg = make_config()
 

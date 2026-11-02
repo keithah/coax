@@ -168,7 +168,8 @@ def build_plan(config):
             if universal and not xmltv_id and g.get("station_id"):
                 # Matched to a Gracenote station (its XMLTV id was dropped then): its stream's tvg-id stands in.
                 from app import universal as universalmod
-                xmltv_id, pid = universalmod.stream_tvg_id(ch)
+                from app.guide import output
+                xmltv_id, pid = universalmod.stream_tvg_id(ch, output.off_providers(config))
             if not (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) or not xmltv_id:
                 continue
             if not pid:
