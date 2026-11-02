@@ -549,7 +549,9 @@ def _add_channels(config, lineup_id, writer):
         return
     for ch, number in rows:
         elem = ET.Element("channel", id="coax-%s" % ch["id"])
-        name = (ch.get("name") or "").strip()
+        # Cleaned before the blank test: a name of control characters alone is no name
+        name = clean_text(ch.get("name")).strip()
+        number = clean_text(number)
         for text in (name, number, ("%s %s" % (number, name)).strip()):
             if text:
                 ET.SubElement(elem, "display-name").text = text

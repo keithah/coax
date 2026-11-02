@@ -372,6 +372,10 @@ class GuideTest(unittest.TestCase):
             device = ET.fromstring(universal.device_xml(cfg, "main"))
         self.assertEqual(device.findtext("{urn:schemas-upnp-org:device-1-0}device/"
                                          "{urn:schemas-upnp-org:device-1-0}friendlyName"), "coax Main")
+        # A name of control characters alone is no name: no empty display-name, no "8 " with a trailing space
+        cfg["channels"][0]["name"] = "\x0b\x01"
+        cnn = self.refresh(OFF, cfg).find("channel[@id='coax-1']")
+        self.assertEqual([n.text for n in cnn.findall("display-name")], ["8", "8"])
 
     def test_a_feed_that_breaks_partway_keeps_the_previous_programs(self):
         cfg = make_config()
