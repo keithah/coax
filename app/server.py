@@ -1329,6 +1329,8 @@ class Handler(BaseHTTPRequestHandler):
         log.info("provider %s deleted", provider_id)
         if self.app.vod is not None:
             self.app.vod.request()   # takes its movies and series out of Channels DVR
+        if not configmod.channels_dvr_available():   # that sync, which also drops the lists, does not run: drop them here
+            lazy("app.providers.vod").forget(provider_id)
         return {"deleted": provider_id, "channels_detached": detached, "only_disabled_streams": stuck}
 
     def h_providers_test_unsaved(self):

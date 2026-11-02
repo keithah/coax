@@ -275,6 +275,15 @@ class ServerTest(unittest.TestCase):
                 {"provider": "p1", "kind": "movies", "group": "G", "on": True, "dest": "channels"}).encode(),
                 headers=json_type)[0], 400)
 
+    def test_deleting_a_provider_drops_its_on_demand_lists_when_off(self):
+        lists = os.path.join(self.dir, "cache", "vod-p1.json")
+        os.makedirs(os.path.dirname(lists), exist_ok=True)
+        Path(lists).write_text("{}")
+        with mock.patch.dict(os.environ, OFF), mock.patch("app.providers.vod.cache_path", lambda pid, suffix="":
+                                                          os.path.join(self.dir, "cache", "vod-%s%s.json" % (pid, suffix))):
+            self.assertEqual(self.call("DELETE", "/api/providers/p1?force=1")[0], 200)
+        self.assertFalse(os.path.exists(lists))
+
 
 class GuideTest(unittest.TestCase):
     def setUp(self):
