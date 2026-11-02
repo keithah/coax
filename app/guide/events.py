@@ -403,7 +403,8 @@ class Guide:
     list come from ESPN's public team lists (Espn)."""
 
     def __init__(self, config, get_json=None, now=None, espn=None):
-        self.base = ((config.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
+        from app import config as configmod
+        self.base = configmod.dvr_url(config)   # "" with CHANNELS_DVR=0: names and ESPN only
         self.get_json = get_json
         self.now = now or clock()
         self.espn = espn or Espn()
@@ -746,7 +747,11 @@ def lineup_events(config, lineup_id, now=None, covered=None):
     switched off, or one that takes Gracenote only (no XMLTV reaches Channels DVR), has none."""
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id)
-    if lineup is None or lineup.get("enabled", True) is False or lineup.get("guide") == "gracenote":
+    from app import config as configmod
+    lineup_guide = (lineup or {}).get("guide") or "per-channel"
+    if not configmod.channels_dvr_available():
+        lineup_guide = "xmltv"   # CHANNELS_DVR=0: no Gracenote, every lineup's guide is its XMLTV
+    if lineup is None or lineup.get("enabled", True) is False or lineup_guide == "gracenote":
         return []
     now = now or clock()
     zone = _zone(config)
@@ -758,7 +763,11 @@ def lineup_events(config, lineup_id, now=None, covered=None):
         if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
-        source = guide_source(lineup.get("guide") or "per-channel", ch.get("guide") or {})
+        g = ch.get("guide") or {}
+        source = guide_source(lineup_guide, g)
+        if not source and lineup_guide == "xmltv" and g.get("station_id") and not configmod.channels_dvr_available():
+            from app import universal
+            source = "xmltv" if universal.stream_tvg_id(ch)[0] else ""   # its stream's tvg-id is its XMLTV id
         if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
             continue
         ref = next((r for r in ch.get("streams") or []

@@ -78,6 +78,10 @@ class ApiError(Exception):
         self.message = message
 
 
+class _NoGracenote(Exception):
+    """CHANNELS_DVR=0: Auto-match skips Gracenote without reporting an error."""
+
+
 def bad_request(message):
     return ApiError(400, message)
 
@@ -378,7 +382,10 @@ class App:
         The DVR sync compares this text, so a provider renumbering is pushed like any other change."""
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
-        return lazy("app.guide.output").m3u(cfg, lineup_id)
+        output = lazy("app.guide.output")
+        if not configmod.channels_dvr_available():
+            return output.m3u_universal(cfg, lineup_id)   # any IPTV app: XMLTV address, numbers, no station IDs
+        return output.m3u(cfg, lineup_id)
 
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
@@ -648,6 +655,11 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/discover\.json", "h_hdhr_discover"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/lineup\.json", "h_hdhr_lineup"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/lineup_status\.json", "h_hdhr_status"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/device\.xml", "h_hdhr_device"),
+        ("POST", r"/hdhr/([A-Za-z0-9_-]+)/lineup\.post", "h_hdhr_scan"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
@@ -773,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith("/api/")
         try:
-            if method in ("POST", "PUT", "DELETE"):
+            if method in ("POST", "PUT", "DELETE") and not path.startswith("/hdhr/"):   # the HDHomeRun scan changes nothing
                 self._refuse_cross_site()
             lookup = "GET" if method == "HEAD" else method
             path_matched = False
@@ -967,6 +979,40 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    # ------------------------------------------------------------ HDHomeRun tuner per lineup (CHANNELS_DVR=0 only)
+    def _hdhr(self, lineup_id):
+        """The universal module and config for an HDHomeRun request; 404 while Channels DVR is on (it would take coax
+        for an antenna tuner) or for an unknown lineup."""
+        if configmod.channels_dvr_available():
+            raise not_found("the HDHomeRun tuner is only offered with CHANNELS_DVR=0")
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        return lazy("app.universal"), cfg
+
+    def h_hdhr_discover(self, lineup_id):
+        universal, cfg = self._hdhr(lineup_id)
+        return universal.discover(cfg, lineup_id)
+
+    def h_hdhr_lineup(self, lineup_id):
+        universal, cfg = self._hdhr(lineup_id)
+        return universal.lineup_json(cfg, lineup_id)
+
+    def h_hdhr_status(self, lineup_id):
+        universal, cfg = self._hdhr(lineup_id)
+        return universal.lineup_status(cfg, lineup_id)
+
+    def h_hdhr_device(self, lineup_id):
+        universal, cfg = self._hdhr(lineup_id)
+        self._send_bytes(200, universal.device_xml(cfg, lineup_id).encode("utf-8"), "application/xml; charset=utf-8",
+                         {"Cache-Control": "no-cache"}, head_only=self.command == "HEAD")
+
+    def h_hdhr_scan(self, lineup_id):
+        """Plex asks the tuner to scan for channels; the lineup is always ready."""
+        self._hdhr(lineup_id)
+        return {}
+
     def h_stream(self, uuid):
         hub = self.app.hub
         if hub is None:
@@ -1052,6 +1098,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_config_get(self):
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
+        cfg["channels_dvr_available"] = configmod.channels_dvr_available()
         try:
             name, source = lazy("app.tz").effective(self.app.store.get())
             cfg["timezone_effective"] = {"name": name, "source": source, "now": time.strftime("%Y-%m-%d %H:%M %Z")}
@@ -1115,6 +1162,7 @@ class Handler(BaseHTTPRequestHandler):
             wake_scheduler(guide=True)
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
+        cfg["channels_dvr_available"] = configmod.channels_dvr_available()
         return cfg
 
     @staticmethod
@@ -1448,6 +1496,7 @@ class Handler(BaseHTTPRequestHandler):
                 movies_now += sum(1 for k in self.app.vod.present(p["id"]) if k.startswith("m:"))
         return {"providers": providers, "running": self.app.vod is not None, "pace": ONDEMAND_PACE,
                 "movies_in_channels": movies_now,
+                "channels": {"enabled": configmod.channels_dvr_available()},
                 "plex": {"enabled": configmod.plex_available() and bool((cfg.get("plex") or {}).get("enabled")),
                          "available": configmod.plex_available()},
                 "jellyfin": {"enabled": bool((cfg.get("jellyfin") or {}).get("enabled"))},
@@ -1480,6 +1529,7 @@ class Handler(BaseHTTPRequestHandler):
             providers = [p for p in providers if p["id"] == q["provider"]]
         out = []
         counts = self._all_counts(cfg, draft_pending)   # copies across every provider: Channels DVR merges them all
+        chan = configmod.channels_dvr_available()   # CHANNELS_DVR=0: Channels DVR's choices are kept but not listed
         for p in providers:
             pid = p["id"]
             titles, by_key = self.app.ondemand_titles.get(pid)
@@ -1495,9 +1545,9 @@ class Handler(BaseHTTPRequestHandler):
             for t in titles:
                 if not choices.offered(t) or not ondemand.matches(t, kind, group, words):
                     continue
-                vias = (choices.via(t), plex.via(t), jellyfin.via(t), emby.via(t))
-                drafts = (changes.get(t.key, ""), plex_changes.get(t.key, ""), jellyfin_changes.get(t.key, ""),
-                          emby_changes.get(t.key, ""))
+                vias = (choices.via(t) if chan else "", plex.via(t), jellyfin.via(t), emby.via(t))
+                drafts = (changes.get(t.key, "") if chan else "", plex_changes.get(t.key, ""),
+                          jellyfin_changes.get(t.key, ""), emby_changes.get(t.key, ""))
                 if view == "content" and not any(vias) and "add" not in drafts:
                     continue
                 if flt:
@@ -2236,7 +2286,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ guide
     def _cdvr_url(self):
-        url = (self.app.store.get()["channels_dvr"].get("url") or "").strip().rstrip("/")
+        if not configmod.channels_dvr_available():
+            raise ApiError(404, "Gracenote comes from Channels DVR, which is switched off (CHANNELS_DVR=0)")
+        url = configmod.dvr_url(self.app.store.get())
         if not url:
             raise bad_request("set the Channels DVR URL in Settings first")
         return url
@@ -2500,10 +2552,13 @@ class Handler(BaseHTTPRequestHandler):
         channels = [find_channel(cfg, cid) for cid in ids]
         out = {str(c["id"]): {"guide": [], "backups": []} for c in channels}
 
-        # Gracenote suggestions (one batch; Channels DVR URL optional so backups still work without it).
-        cdvr = (cfg["channels_dvr"].get("url") or "").strip().rstrip("/")
+        # Gracenote suggestions (one batch; Channels DVR URL optional so backups still work without it). With
+        # CHANNELS_DVR=0 there is no Gracenote: Auto-match suggests backup streams only.
+        cdvr = configmod.dvr_url(cfg)
         countries = self._countries(body.get("countries"))
         try:
+            if not configmod.channels_dvr_available():
+                raise _NoGracenote()
             gracenote = lazy("app.guide.gracenote")
             inputs = [dict(id=c["id"], name=c["name"], tvg_id=c["guide"].get("xmltv_id", "")) for c in channels]
             tick = (lambda n: job.__setitem__("done", n)) if job else None
@@ -2518,6 +2573,8 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 out[cid].update(guide=result.get("candidates") or [], guide_status=result.get("status"),
                                 guide_reason=result.get("reason", ""), guide_best=result.get("best"))
+        except _NoGracenote:
+            pass
         except Exception as exc:  # noqa: BLE001 - guide problems never block backup matching
             message = exc.message if isinstance(exc, ApiError) else str(exc)
             log.warning("automatch: gracenote suggestions failed: %s", message)
@@ -2619,7 +2676,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ lineups
     def h_lineups_list(self):
-        return {"lineups": copy.deepcopy(self.app.store.get()["lineups"])}
+        lineups = copy.deepcopy(self.app.store.get()["lineups"])
+        if not configmod.channels_dvr_available():
+            for lineup in lineups:
+                lineup["guide"] = "xmltv"   # no Gracenote without Channels DVR: every lineup's guide is its XMLTV
+        return {"lineups": lineups}
 
     def h_lineups_create(self):
         body = self._body_object()
@@ -2662,7 +2723,7 @@ class Handler(BaseHTTPRequestHandler):
                 lineup["name"] = body["name"].strip()
             if "channels" in body:
                 lineup["channels"] = body["channels"]
-            if "guide" in body:
+            if "guide" in body and configmod.channels_dvr_available():   # kept for Channels DVR while it is off
                 lineup["guide"] = body["guide"]
             if "enabled" in body:
                 if not isinstance(body["enabled"], bool):
@@ -2694,6 +2755,8 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ Channels DVR source per lineup
     def _dvr(self):
         """(module, syncer). The syncer is made on first use when main did not create one (tests)."""
+        if not configmod.channels_dvr_available():
+            raise ApiError(404, "Channels DVR is switched off (CHANNELS_DVR=0)")
         module = lazy("app.channels_dvr")
         if self.app.dvr is None:
             self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u)

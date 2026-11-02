@@ -92,10 +92,62 @@ def find_lineup(config, lineup_id):
     return None
 
 
+def entries(config, lineup_id):
+    """[(channel, number)] for one lineup: every channel its playlist lists (see listed; none when the lineup is
+    switched off), in lineup order, with the number it is listed under ("" when it has none: Channels DVR then numbers
+    it itself). Raises KeyError if the lineup does not exist."""
+    lineup = find_lineup(config, lineup_id)
+    if lineup is None:
+        raise KeyError(f"unknown lineup: {lineup_id}")
+    if lineup.get("enabled", True) is False:
+        return []
+    channels = {}
+    for ch in config.get("channels") or []:
+        channels.setdefault(str(ch.get("id")), ch)
+    off = off_providers(config)
+    seen = set()
+    start = lineup.get("start_number")
+    start = start if isinstance(start, int) and not isinstance(start, bool) else None
+    out = []
+    for cid in ordered_ids(lineup, channels):
+        ch = channels.get(str(cid))
+        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
+            continue
+        seen.add(str(cid))
+        # A lineup with a start number numbers its channels in its own order from there.
+        out.append((ch, str(start + len(out)) if start is not None else str(ch.get("number") or "")))
+    return out
+
+
+def numbered(config, lineup_id):
+    """entries() with a number for every channel (apps and media servers need one): a channel without a number gets
+    the next one after the highest number in the lineup, in lineup order. Numbers are unique."""
+    rows = entries(config, lineup_id)
+    used = set()
+    top = 0
+    for _ch, number in rows:
+        if number:
+            used.add(number)
+            try:
+                top = max(top, int(float(number)))
+            except ValueError:
+                pass
+    out = []
+    for ch, number in rows:
+        if not number or number in {n for _c, n in out}:
+            top += 1
+            while str(top) in used:
+                top += 1
+            number = str(top)
+            used.add(number)
+        out.append((ch, number))
+    return out
+
+
 def m3u(config, lineup_id):
     """M3U text for one lineup. Raises KeyError if the lineup does not exist.
 
-    One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
+    One entry per enabled channel (see entries), in lineup order:
       #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
         group-title=".." channel-number=".." tvc-guide-stationid="..",<name>
       {base_url}/stream/{uuid}.ts
@@ -106,26 +158,9 @@ def m3u(config, lineup_id):
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
-    channels = {}
-    for ch in config.get("channels") or []:
-        channels.setdefault(str(ch.get("id")), ch)
-
     lineup_guide = lineup.get("guide") or "per-channel"
     lines = ["#EXTM3U"]
-    if lineup.get("enabled", True) is False:
-        # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-        return "\n".join(lines) + "\n"
-    off = off_providers(config)
-    seen = set()
-    start = lineup.get("start_number")
-    start = start if isinstance(start, int) and not isinstance(start, bool) else None
-    position = 0
-    for cid in ordered_ids(lineup, channels):
-        ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
-            continue
-        seen.add(str(cid))
-        position += 1
+    for ch, number in entries(config, lineup_id):
         coax_id = f"coax-{ch['id']}"
         name = ch.get("name") or ""
         attrs = [
@@ -134,8 +169,7 @@ def m3u(config, lineup_id):
             ("tvg-name", name),
             ("tvg-logo", ch.get("logo") or ""),
             ("group-title", ch.get("group") or ""),
-            # A lineup with a start number numbers its channels in its own order from there.
-            ("channel-number", str(start + position - 1) if start is not None else (ch.get("number") or "")),
+            ("channel-number", number),
         ]
         g = ch.get("guide") or {}
         station_id = _attr(g.get("station_id"))
@@ -147,6 +181,32 @@ def m3u(config, lineup_id):
             wants_station = g.get("mode") in STATION_ID_MODES
         if wants_station and station_id:
             attrs.append(("tvc-guide-stationid", station_id))
+        attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
+        lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
+        lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
+    return "\n".join(lines) + "\n"
+
+
+def m3u_universal(config, lineup_id):
+    """M3U for any IPTV app (CHANNELS_DVR=0): the lineup's XMLTV address in the header (url-tvg, x-tvg-url) so apps
+    load the guide by themselves, a number for every channel (tvg-chno, channel-number), and no Gracenote station
+    IDs. Same channels, order and stream addresses as m3u(). Raises KeyError if the lineup does not exist."""
+    if find_lineup(config, lineup_id) is None:
+        raise KeyError(f"unknown lineup: {lineup_id}")
+    base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    guide_url = f"{base_url}/output/xmltv/{lineup_id}.xml"
+    lines = [f'#EXTM3U url-tvg="{_attr(guide_url)}" x-tvg-url="{_attr(guide_url)}"']
+    for ch, number in numbered(config, lineup_id):
+        coax_id = f"coax-{ch['id']}"
+        name = ch.get("name") or ""
+        attrs = [
+            ("tvg-id", coax_id),
+            ("tvg-name", name),
+            ("tvg-chno", number),
+            ("channel-number", number),
+            ("tvg-logo", ch.get("logo") or ""),
+            ("group-title", ch.get("group") or ""),
+        ]
         attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
         lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
         lines.append(f"{base_url}/stream/{ch['uuid']}.ts")

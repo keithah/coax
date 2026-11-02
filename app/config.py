@@ -523,6 +523,21 @@ def plex_available():
     return (os.environ.get("PLEX") or "").strip() == "1"   # compose reads it as a container count: 0 or 1
 
 
+def channels_dvr_available():
+    """False when the CHANNELS_DVR environment variable is 0: coax then serves any IPTV app and media server (plain
+    M3U, XMLTV, HDHomeRun) and every Channels DVR path is off: the source sync, Gracenote, the viewer head start, the
+    recording extension, on demand in Channels DVR. Unset or 1 is the Channels DVR appliance as always. Nothing is
+    rewritten: the saved Channels DVR settings stay for when it is switched back on."""
+    return (os.environ.get("CHANNELS_DVR") or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def dvr_url(cfg):
+    """The saved Channels DVR address, or "" while CHANNELS_DVR=0 (every caller then treats it as not set)."""
+    if not channels_dvr_available():
+        return ""
+    return ((cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
+
+
 def mask(cfg):
     """Deep copy with every line password and the Jellyfin and Emby API keys replaced by MASK (empty ones stay
     empty)."""

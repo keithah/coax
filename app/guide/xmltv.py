@@ -149,10 +149,12 @@ def build_plan(config):
             continue
     needs = {}
     lineup_providers = {}
+    universal = _universal()
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
-        # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides.
-        lineup_wants_xmltv = lineup.get("guide") in GUIDE_MODES
+        # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides. With
+        # CHANNELS_DVR=0 there is no Gracenote, so every lineup is an XMLTV lineup.
+        lineup_wants_xmltv = universal or lineup.get("guide") in GUIDE_MODES
         for cid in lineup.get("channels") or []:
             try:
                 ch = channels.get(int(cid))
@@ -162,9 +164,13 @@ def build_plan(config):
                 continue
             g = ch.get("guide") or {}
             xmltv_id = (g.get("xmltv_id") or "").strip()
+            pid = _channel_provider(ch)
+            if universal and not xmltv_id and g.get("station_id"):
+                # Matched to a Gracenote station (its XMLTV id was dropped then): its stream's tvg-id stands in.
+                from app import universal as universalmod
+                xmltv_id, pid = universalmod.stream_tvg_id(ch)
             if not (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) or not xmltv_id:
                 continue
-            pid = _channel_provider(ch)
             if not pid:
                 continue
             deps.add(pid)
@@ -172,6 +178,11 @@ def build_plan(config):
             if int(ch["id"]) not in coax_ids:
                 coax_ids.append(int(ch["id"]))
     return needs, lineup_providers
+
+
+def _universal():
+    from app import config as configmod
+    return not configmod.channels_dvr_available()
 
 
 def _lineup_channel_ids(config):
@@ -234,11 +245,12 @@ def _serialize(elem, coax_id, attribute):
     return "  " + ET.tostring(elem, encoding="unicode")
 
 
-def parse_source(stream, wanted, route):
+def parse_source(stream, wanted, route, channels=True):
     """Stream one XMLTV document.
 
     wanted: {xmltv_id: [coax channel id, ...]}
     route:  {coax channel id: [_LineupWriter, ...]}
+    channels: False leaves out the source's <channel> elements (CHANNELS_DVR=0: coax writes its own channel list).
     Returns (available, found) where available is the picker list
     [{"id", "names", "icon"}] and found is the set of wanted xmltv ids seen.
     """
@@ -269,7 +281,7 @@ def parse_source(stream, wanted, route):
                     have.extend(n for n in names if n not in have)
             if xid in wanted:
                 found.add(xid)
-                for coax_id in wanted[xid]:
+                for coax_id in wanted[xid] if channels else ():   # universal: coax writes its own channel list
                     text = _serialize(elem, coax_id, "id")
                     for writer in route.get(coax_id, ()):
                         writer.channels.write(text)
@@ -326,6 +338,7 @@ def _refresh(config):
         writers[lineup_id] = _LineupWriter(folder, lineup_id)
 
     failed = set()
+    universal = _universal()
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -358,7 +371,9 @@ def _refresh(config):
                         for coax_id in xid_coax:
                             if coax_id in lineup_members.get(lineup_id, ()):
                                 route.setdefault(coax_id, []).append(writer)
-                available, found = _fetch_and_parse(url, provider, wanted, route, folder)
+                # CHANNELS_DVR=0: coax writes the channel list itself, so the source's <channel> elements stay out
+                extra = {"channels": False} if universal else {}
+                available, found = _fetch_and_parse(url, provider, wanted, route, folder, **extra)
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
@@ -390,6 +405,8 @@ def _refresh(config):
                 summary["lineups"][lineup_id] = {
                     "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
                 continue
+            if universal:
+                _add_channels(config, lineup_id, writer)
             _add_events(config, lineup_id, writer, event_guide)
             try:
                 writer.finish(guide_path(lineup_id))
@@ -404,6 +421,32 @@ def _refresh(config):
             writer.discard()
     summary["finished_at"] = _now()
     return summary
+
+
+def _add_channels(config, lineup_id, writer):
+    """CHANNELS_DVR=0: one <channel> per channel of the lineup, under the number the M3U and the HDHomeRun tuner give
+    it (display names: name, number, "number name"; lcn; the channel's logo), so an app or media server matches the
+    guide to its channels by id, number or name. Programs still come from the guide sources."""
+    from app import universal
+    try:
+        rows = universal.lineup_numbers(config, lineup_id)
+    except Exception:  # noqa: BLE001 - the guide's programs are still written
+        log.exception("could not list the channels of lineup %s for its guide", lineup_id)
+        return
+    for ch, number in rows:
+        elem = ET.Element("channel", id="coax-%s" % ch["id"])
+        name = (ch.get("name") or "").strip()
+        for text in (name, number, ("%s %s" % (number, name)).strip()):
+            if text:
+                ET.SubElement(elem, "display-name").text = text
+        if number:
+            ET.SubElement(elem, "lcn").text = number
+        if ch.get("logo"):
+            ET.SubElement(elem, "icon", src=ch["logo"])
+        elem.tail = "\n"
+        writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
+        writer.channel_count += 1
+        writer.listed.add(int(ch["id"]))
 
 
 def _add_events(config, lineup_id, writer, event_guide=None):
@@ -423,7 +466,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     writer.programme_count += len(programs)
 
 
-def _fetch_and_parse(url, provider, wanted, route, folder):
+def _fetch_and_parse(url, provider, wanted, route, folder, channels=True):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
@@ -434,7 +477,7 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
     try:
         download(url, tmp, __import__("app").USER_AGENT)
         with open_source(tmp) as stream:
-            return parse_source(stream, wanted, route)
+            return parse_source(stream, wanted, route, channels=channels)
     finally:
         _unlink(tmp)
 

@@ -1,0 +1,316 @@
+"""CHANNELS_DVR=0: coax for any IPTV app and media server (plain M3U, XMLTV with coax's own channel list, an HDHomeRun
+tuner per lineup), with every Channels DVR path off and the saved Channels DVR settings untouched."""
+
+import ast
+import http.client
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
+
+from app import config as configmod  # noqa: E402
+from app import guide, universal  # noqa: E402
+from app import server as servermod  # noqa: E402
+from app.guide import output, xmltv  # noqa: E402
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "guide")
+OFF = {"CHANNELS_DVR": "0"}
+ON = {"CHANNELS_DVR": "1"}
+
+
+def make_config():
+    return {
+        "server": {"port": 7780, "base_url": "http://192.168.1.50:7780"},
+        "providers": [{"id": "p1", "name": "One", "type": "xtream", "xmltv_url": "http://p1.test/xmltv",
+                       "max_streams": 0, "lines": [{"id": "l1", "max_streams": 1}, {"id": "l2", "max_streams": 2}]},
+                      {"id": "p2", "name": "Two", "type": "m3u", "max_streams": 1, "enabled": False,
+                       "lines": [{"id": "l1", "max_streams": 4}]}],
+        "channels": [
+            {"id": 1, "uuid": "uuid-1", "number": "", "name": "CNN", "group": "News", "logo": "http://logo/cnn.png",
+             "enabled": True, "streams": [{"provider": "p1", "stream_id": "1"}],
+             # matched to a Gracenote station: its XMLTV id was dropped, its stream's tvg-id stands in
+             "guide": {"mode": "gracenote", "station_id": "58646", "xmltv_id": "", "xmltv_provider": ""}},
+            {"id": 2, "uuid": "uuid-2", "number": "7", "name": "ESPN", "group": "Sports", "logo": "",
+             "enabled": True, "streams": [{"provider": "p1", "stream_id": "2"}],
+             "guide": {"mode": "xmltv", "station_id": "", "xmltv_id": "espn.us", "xmltv_provider": "p1"}},
+            {"id": 3, "uuid": "uuid-3", "number": "", "name": "Local", "group": "", "logo": "",
+             "enabled": True, "streams": [{"provider": "p1", "stream_id": "3"}],
+             "guide": {"mode": "none", "station_id": "", "xmltv_id": "", "xmltv_provider": ""}},
+        ],
+        "lineups": [{"id": "main", "name": "Main", "guide": "gracenote", "channels": [1, 2, 3]}],
+    }
+
+
+class SwitchTest(unittest.TestCase):
+    def test_default_is_channels_dvr(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CHANNELS_DVR", None)
+            self.assertTrue(configmod.channels_dvr_available())
+        for value in ("1", "yes", ""):
+            with mock.patch.dict(os.environ, {"CHANNELS_DVR": value}):
+                self.assertTrue(configmod.channels_dvr_available(), value)
+        for value in ("0", "false", "off", " 0 "):
+            with mock.patch.dict(os.environ, {"CHANNELS_DVR": value}):
+                self.assertFalse(configmod.channels_dvr_available(), value)
+
+    def test_dvr_url_hidden_when_off(self):
+        cfg = {"channels_dvr": {"url": "http://dvr:8089/"}}
+        with mock.patch.dict(os.environ, ON):
+            self.assertEqual(configmod.dvr_url(cfg), "http://dvr:8089")
+        with mock.patch.dict(os.environ, OFF):
+            self.assertEqual(configmod.dvr_url(cfg), "")
+            from app import channels_dvr
+            with self.assertRaises(channels_dvr.DvrError) as err:
+                channels_dvr.dvr_url(cfg)
+            self.assertEqual(err.exception.status, 404)
+
+
+class PlaylistTest(unittest.TestCase):
+    def test_channels_dvr_m3u_unchanged_shape(self):
+        text = output.m3u(make_config(), "main")
+        self.assertIn('tvc-guide-stationid="58646"', text)
+        self.assertNotIn("tvg-chno", text)
+        self.assertTrue(text.startswith("#EXTM3U\n"))
+        self.assertIn('channel-number=""', text)   # Channels DVR numbers it itself
+
+    def test_universal_m3u(self):
+        text = output.m3u_universal(make_config(), "main")
+        lines = text.splitlines()
+        self.assertEqual(lines[0], '#EXTM3U url-tvg="http://192.168.1.50:7780/output/xmltv/main.xml" '
+                                   'x-tvg-url="http://192.168.1.50:7780/output/xmltv/main.xml"')
+        self.assertNotIn("tvc-guide-stationid", text)
+        # 7 is taken by ESPN; channels without a number follow the highest one, in lineup order
+        self.assertIn('tvg-id="coax-1" tvg-name="CNN" tvg-chno="8" channel-number="8"', text)
+        self.assertIn('tvg-chno="7"', text)
+        self.assertIn('tvg-id="coax-3" tvg-name="Local" tvg-chno="9"', text)
+        self.assertEqual(lines[2], "http://192.168.1.50:7780/stream/uuid-1.ts")
+
+    def test_numbers_unique_and_start_number(self):
+        cfg = make_config()
+        cfg["channels"][0]["number"] = "7"   # two channels claim 7: the second gets a new one
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["7", "8", "9"])
+        cfg["lineups"][0]["start_number"] = 500
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["500", "501", "502"])
+        cfg["lineups"][0]["enabled"] = False
+        self.assertEqual(output.numbered(cfg, "main"), [])
+
+    def test_server_serves_universal_m3u_only_when_off(self):
+        app = servermod.App.__new__(servermod.App)
+        cfg = make_config()
+        with mock.patch.dict(os.environ, ON):
+            self.assertIn("tvc-guide-stationid", servermod.App.lineup_m3u(app, cfg, "main"))
+        with mock.patch.dict(os.environ, OFF):
+            self.assertIn("tvg-chno", servermod.App.lineup_m3u(app, cfg, "main"))
+
+
+class HdhrTest(unittest.TestCase):
+    def test_device_id_checksum(self):
+        ids = {universal.device_id(lid, "http://a:7780") for lid in ("main", "nfl", "x", "y", "z")}
+        self.assertEqual(len(ids), 5)
+        for did in ids:
+            self.assertRegex(did, r"^[0-9A-F]{8}$")
+            self.assertTrue(universal.device_id_valid(int(did, 16)))
+        self.assertEqual(universal.device_id("main", "http://a:7780"), universal.device_id("main", "http://a:7780"))
+        self.assertNotEqual(universal.device_id("main", "http://a:7780"), universal.device_id("main", "http://b:7780"))
+        did = int(universal.device_id("main", "http://a:7780"), 16)
+        self.assertFalse(universal.device_id_valid(did ^ 1))   # the last digit is the check digit
+
+    def test_documents(self):
+        cfg = make_config()
+        d = universal.discover(cfg, "main")
+        self.assertEqual(d["BaseURL"], "http://192.168.1.50:7780/hdhr/main")
+        self.assertEqual(d["LineupURL"], "http://192.168.1.50:7780/hdhr/main/lineup.json")
+        self.assertEqual(d["TunerCount"], 3)   # p1's two lines (1 + 2); p2 is switched off and unused
+        lineup = universal.lineup_json(cfg, "main")
+        self.assertEqual([(x["GuideNumber"], x["GuideName"]) for x in lineup], [("8", "CNN"), ("7", "ESPN"),
+                                                                                ("9", "Local")])
+        self.assertEqual(lineup[0]["URL"], "http://192.168.1.50:7780/stream/uuid-1.ts")
+        xml = universal.device_xml(cfg, "main")
+        root = ET.fromstring(xml)
+        self.assertIn(d["DeviceID"], xml)
+        self.assertEqual(root.findtext("{urn:schemas-upnp-org:device-1-0}URLBase"), d["BaseURL"])
+
+    def test_tuner_count_respects_provider_cap(self):
+        cfg = make_config()
+        cfg["providers"][0]["max_streams"] = 2
+        self.assertEqual(universal.tuner_count(cfg, "main"), 2)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved = configmod.DATA_DIR
+        configmod.DATA_DIR = self.dir
+        cfg = configmod.default_config()
+        base = make_config()
+        cfg["server"]["base_url"] = base["server"]["base_url"]
+        cfg["channels_dvr"]["url"] = "http://192.168.1.50:8089"
+        cfg["providers"] = [dict(configmod.default_provider(), id="p1", name="One", type="xtream",
+                                 server="http://p1.test", lines=[dict(configmod.default_line(), id="l1",
+                                                                      username="u", password="p")])]
+        cfg["channels"] = [dict(configmod.default_channel(), **c) for c in base["channels"]]
+        cfg["lineups"] = base["lineups"]
+        with open(os.path.join(self.dir, "config.json"), "w") as f:
+            json.dump(cfg, f)
+        self.store = configmod.ConfigStore(os.path.join(self.dir, "config.json"))
+        self.store.load()
+        self.app = servermod.App(self.store, None, servermod.RingLogHandler(50))
+        self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        configmod.DATA_DIR = self.saved
+        shutil.rmtree(self.dir)
+
+    def call(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        conn.request(method, path, body=body, headers=headers or {})
+        r = conn.getresponse()
+        raw = r.read()
+        conn.close()
+        return r.status, (json.loads(raw) if r.getheader("Content-Type", "").startswith("application/json") else raw)
+
+    def test_hdhr_only_when_off(self):
+        with mock.patch.dict(os.environ, ON):
+            self.assertEqual(self.call("GET", "/hdhr/main/discover.json")[0], 404)
+        with mock.patch.dict(os.environ, OFF):
+            status, body = self.call("GET", "/hdhr/main/discover.json")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["LineupURL"], "http://192.168.1.50:7780/hdhr/main/lineup.json")
+            status, body = self.call("GET", "/hdhr/main/lineup.json")
+            self.assertEqual((status, len(body)), (200, 3))
+            self.assertEqual(self.call("GET", "/hdhr/main/lineup_status.json")[1]["ScanInProgress"], 0)
+            status, body = self.call("GET", "/hdhr/main/device.xml")
+            self.assertEqual(status, 200)
+            self.assertIn(b"<URLBase>http://192.168.1.50:7780/hdhr/main</URLBase>", body)
+            # Plex posts the scan as a form: no JSON body rule for the tuner
+            self.assertEqual(self.call("POST", "/hdhr/main/lineup.post?scan=start", body=b"x=1",
+                                       headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 200)
+            self.assertEqual(self.call("GET", "/hdhr/nope/discover.json")[0], 404)
+
+    def test_channels_dvr_routes_and_settings_when_off(self):
+        with mock.patch.dict(os.environ, OFF):
+            status, cfg = self.call("GET", "/api/config")
+            self.assertFalse(cfg["channels_dvr_available"])
+            self.assertEqual(cfg["channels_dvr"]["url"], "http://192.168.1.50:8089")   # kept for switching back
+            self.assertEqual(self.call("GET", "/api/lineups/main/dvr")[0], 404)
+            self.assertEqual(self.call("POST", "/api/lineups/main/dvr", body=b"{}",
+                                       headers={"Content-Type": "application/json"})[0], 404)
+            self.assertEqual(self.call("GET", "/api/gracenote/search?q=cnn")[0], 404)
+            # every lineup's guide is its XMLTV; the saved setting stays for Channels DVR
+            self.assertEqual(self.call("GET", "/api/lineups")[1]["lineups"][0]["guide"], "xmltv")
+            self.call("PUT", "/api/lineups/main", body=json.dumps({"guide": "xmltv", "name": "Main 2"}).encode(),
+                      headers={"Content-Type": "application/json"})
+            saved = self.store.get()["lineups"][0]
+            self.assertEqual((saved["guide"], saved["name"]), ("gracenote", "Main 2"))
+            # Auto-match: backups only, and no guide error
+            status, res = self.call("POST", "/api/automatch", body=json.dumps({"ids": [1]}).encode(),
+                                    headers={"Content-Type": "application/json"})
+            self.assertEqual(status, 200)
+            self.assertNotIn("guide_error", res["1"])
+        with mock.patch.dict(os.environ, ON):
+            self.assertTrue(self.call("GET", "/api/config")[1]["channels_dvr_available"])
+            self.assertEqual(self.call("GET", "/api/lineups")[1]["lineups"][0]["guide"], "gracenote")
+
+
+class GuideTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for target, attr, value in ((guide, "CACHE_DIR", self.tmp.name),
+                                    (xmltv, "provider_xmltv_url", lambda p: p.get("xmltv_url", ""))):
+            patcher = mock.patch.object(target, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def refresh(self, env, cfg):
+        def download(url, dest, ua=""):
+            shutil.copyfile(os.path.join(FIXTURES, "provider1.xml"), dest)
+        streams = {"1": {"tvg_id": "cnn.us"}, "2": {"tvg_id": "espn.us"}, "3": {}}
+        with mock.patch.dict(os.environ, env), mock.patch.object(xmltv, "download", download), \
+                mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+            xmltv.refresh(cfg)
+        return ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+
+    def test_channels_dvr_guide_unchanged(self):
+        root = self.refresh(ON, make_config())
+        # a Gracenote lineup: the station channel's guide comes from Channels DVR; only the XMLTV channel is listed,
+        # with the provider's own channel element (no coax numbers)
+        self.assertEqual([c.get("id") for c in root.findall("channel")], ["coax-2"])
+        self.assertEqual([n.text for n in root.find("channel").findall("display-name")], ["ESPN & More"])
+        self.assertIsNone(root.find("channel/lcn"))
+        self.assertEqual(sorted(p.get("channel") for p in root.findall("programme")), ["coax-2"])
+
+    def test_universal_guide(self):
+        root = self.refresh(OFF, make_config())
+        channels = {c.get("id"): c for c in root.findall("channel")}
+        self.assertEqual(sorted(channels), ["coax-1", "coax-2", "coax-3"])   # every channel, guide or not
+        cnn = channels["coax-1"]
+        self.assertEqual([n.text for n in cnn.findall("display-name")], ["CNN", "8", "8 CNN"])
+        self.assertEqual(cnn.findtext("lcn"), "8")
+        self.assertEqual(cnn.find("icon").get("src"), "http://logo/cnn.png")
+        programmes = sorted(p.get("channel") for p in root.findall("programme"))
+        # CNN (station only) gets its stream's tvg-id; ESPN its XMLTV id; Local has none
+        self.assertEqual(programmes, ["coax-1", "coax-2"])
+
+    def test_guide_syncer_rebuilds_only_on_change(self):
+        cfg = make_config()
+
+        class Store:
+            listeners = []
+
+            def get(self):
+                return cfg
+        calls = []
+        with mock.patch.dict(os.environ, OFF), \
+                mock.patch("app.providers.catalog.find_stream", lambda pid, sid: {}):
+            sync = universal.GuideSyncer(Store(), refresh=calls.append, start=False)
+            self.assertFalse(sync.sync())
+            cfg["channels"][2]["name"] = "Local 2"
+            self.assertTrue(sync.sync())
+            self.assertFalse(sync.sync())
+        self.assertEqual(len(calls), 1)
+
+
+ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
+
+
+def engine_parts(name, wanted, env):
+    tree = ast.parse((ENGINE_DIR / (name + ".py")).read_text())
+    nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in wanted) or
+             (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))]
+    ns = {"os": os}
+    with mock.patch.dict(os.environ, env):
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), name, "exec"), ns)
+    return ns
+
+
+class EngineTest(unittest.TestCase):
+    def test_hls_join_depth(self):
+        segs = list(range(12))
+        for env, n in ((ON, 6), (OFF, 3)):
+            ns = engine_parts("hlsloop", {"UNIV", "JOIN", "join"}, env)
+            ns.update(tgt=10.0, dep=0.0)
+            self.assertEqual(ns["join"](segs), segs[-n:], env)
+            self.assertEqual(ns["dep"], n * 10.0)
+
+    def test_switch_parsed_in_both_engines(self):
+        for name in ("hlsloop", "tsloop"):
+            self.assertTrue(engine_parts(name, {"UNIV"}, OFF)["UNIV"])
+            self.assertFalse(engine_parts(name, {"UNIV"}, ON)["UNIV"])
+            source = (ENGINE_DIR / (name + ".py")).read_text()
+            self.assertIn("TRANSCODE and not UNIV", source)   # no slow-play refill without Channels DVR
+            self.assertIn("    if UNIV:\n        log(\"viewer buffer: off (CHANNELS_DVR=0", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -68,7 +68,10 @@ def _find_lineup(cfg, lineup_id):
 
 
 def dvr_url(cfg):
-    url = ((cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
+    from app import config as configmod
+    if not configmod.channels_dvr_available():
+        raise DvrError("Channels DVR is switched off (CHANNELS_DVR=0)", 404)
+    url = configmod.dvr_url(cfg)
     if not url:
         raise DvrError("set the Channels DVR URL in Settings first", 400)
     return url

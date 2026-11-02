@@ -66,7 +66,14 @@ def start_hub(store):
 
 
 def start_dvr_sync(store, m3u_func=None):
-    """Keep Channels DVR sources of added lineups in step with config changes and provider refreshes."""
+    """Keep Channels DVR sources of added lineups in step with config changes and provider refreshes. With
+    CHANNELS_DVR=0 there are no sources: keep the lineups' XMLTV in step instead (apps read it whenever they like)."""
+    if not configmod.channels_dvr_available():
+        try:
+            return importlib.import_module("app.universal").GuideSyncer(store).register()
+        except Exception:  # noqa: BLE001 - coax works without it; the scheduled guide refresh still runs
+            log.exception("guide sync failed to start")
+            return None
     try:
         dvr = importlib.import_module("app.channels_dvr")
         return dvr.Syncer(store, m3u_func=m3u_func).register()
@@ -160,7 +167,9 @@ def main(argv=None):
     app.dvr = start_dvr_sync(store, app.lineup_m3u)
     try:
         vod = importlib.import_module("app.vod")
-        app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
+        app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path)))
+        if configmod.channels_dvr_available():
+            app.vod.start()   # on demand in Channels DVR; with CHANNELS_DVR=0 it only names titles for Plex and the rest
         app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
     except Exception:  # noqa: BLE001 - live TV works without video on demand
         log.exception("video on demand failed to start")
@@ -206,6 +215,9 @@ def main(argv=None):
 
     start_scheduler(store, app.on_refresh)
     log.info("coax %s listening on port %d (config %s)", app_version(), port, path)
+    if not configmod.channels_dvr_available():
+        log.info("CHANNELS_DVR=0: serving any IPTV app and media server (M3U, XMLTV and an HDHomeRun tuner per lineup "
+                 "at /hdhr/<lineup>/); every Channels DVR feature is off")
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
