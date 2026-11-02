@@ -1612,9 +1612,10 @@ class Handler(BaseHTTPRequestHandler):
             plex_pending = dict(d.changes("plex"))
             jellyfin_pending = dict(d.changes("jellyfin"))
             emby_pending = dict(d.changes("emby"))
-        plex_pending, jellyfin_pending, emby_pending = (
+        pending, plex_pending, jellyfin_pending, emby_pending = (
             changes if ondemand.dest_on(cfg, dest) else {}   # off: its waiting changes are not shown
-            for dest, changes in (("plex", plex_pending), ("jellyfin", jellyfin_pending), ("emby", emby_pending)))
+            for dest, changes in (("channels", pending), ("plex", plex_pending), ("jellyfin", jellyfin_pending),
+                                  ("emby", emby_pending)))
         rows = self._ondemand_rows(cfg, pending, plex_pending, jellyfin_pending, emby_pending)
         if self.query.get("keys") in ("1", "true"):
             dests = [x for x in (self.query.get("dest") or "channels").split(",") if x]
@@ -1654,7 +1655,7 @@ class Handler(BaseHTTPRequestHandler):
                     d.write(kept["channels"], now_iso(), kept["plex"], kept["jellyfin"], kept["emby"])
                 except OSError as exc:
                     log.warning("could not save the On demand page's unsaved changes: %s", exc)
-            pending = d.changes("channels")
+            pending = d.changes("channels") if ondemand.dest_on(cfg, "channels") else {}
             return {"rev": d.data.get("rev", 0), "pending": pending,
                     "plex": d.changes("plex") if ondemand.dest_on(cfg, "plex") else {},
                     "jellyfin": d.changes("jellyfin") if ondemand.dest_on(cfg, "jellyfin") else {},
@@ -1709,13 +1710,14 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(rev, int) or isinstance(rev, bool):
             raise bad_request("rev is required")
         pending = {pid: changes for pid, changes in pending.items() if changes}
+        channels_on = ondemand.dest_on(cfg, "channels")   # off: its stored changes stay as they are
         d = self.app.ondemand_draft
         with d.lock:
             if rev != d.data.get("rev", 0):
                 raise ApiError(409, "the unsaved changes changed in another window")
-            data = d.write(pending, now_iso(), others["plex"], others["jellyfin"], others["emby"])
+            data = d.write(pending if channels_on else None, now_iso(), others["plex"], others["jellyfin"], others["emby"])
         return {"rev": data["rev"], "saved_at": data["saved_at"],
-                "duplicates": self._draft_duplicates(self.app.store.get(), pending)}
+                "duplicates": self._draft_duplicates(self.app.store.get(), pending if channels_on else {})}
 
     def h_ondemand_save(self):
         """Apply the unsaved changes: adds become hand-picks (they go to Channels DVR ahead of any Add all import,
@@ -1741,7 +1743,8 @@ class Handler(BaseHTTPRequestHandler):
                     results[dest].update(ondemand.apply(c, kept[dest], dest))
             if any(kept[dest] for dest in saving):
                 self.app.store.update(mutate)
-            data = d.write({}, now_iso(), *({} if dest in saving else None for dest in ("plex", "jellyfin", "emby")))
+            data = d.write({} if "channels" in saving else None, now_iso(),
+                           *({} if dest in saving else None for dest in ("plex", "jellyfin", "emby")))
         totals = {dest: (sum(a for a, _r in results[dest].values()), sum(r for _a, r in results[dest].values()))
                   for dest in ondemand.DESTS}
         log.info("On demand: saved %s", ", ".join("%d to add and %d to remove in %s" % (a, r, ondemand.LABELS[dest])

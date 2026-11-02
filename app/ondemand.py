@@ -131,13 +131,13 @@ LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin", "e
 
 
 def dest_on(cfg, dest):
-    """Whether a destination takes titles now: Channels DVR always, Plex when PLEX=1, Jellyfin and Emby when
-    switched on in Settings."""
+    """Whether a destination takes titles now: Channels DVR unless CHANNELS_DVR=0, Plex when PLEX=1, Jellyfin and Emby
+    when switched on in Settings."""
     if dest == "plex":
         return configmod.plex_available()
     if dest in ("jellyfin", "emby"):
         return bool((cfg.get(dest) or {}).get("enabled"))
-    return True
+    return configmod.channels_dvr_available()
 
 
 class Choices:
@@ -273,9 +273,10 @@ class Draft:
         return self.data.get(DRAFT_KEYS[dest]) or {}
 
     def write(self, pending, saved_at, plex=None, jellyfin=None, emby=None):
-        """Store a new version (the caller holds the lock). `plex`, `jellyfin` or `emby` None keeps that
+        """Store a new version (the caller holds the lock). `pending`, `plex`, `jellyfin` or `emby` None keeps that
         destination's stored changes."""
-        data = {"rev": self.data.get("rev", 0) + 1, "pending": pending,
+        data = {"rev": self.data.get("rev", 0) + 1,
+                "pending": (self.data.get("pending") or {}) if pending is None else pending,
                 "plex": (self.data.get("plex") or {}) if plex is None else plex,
                 "jellyfin": (self.data.get("jellyfin") or {}) if jellyfin is None else jellyfin,
                 "emby": (self.data.get("emby") or {}) if emby is None else emby,

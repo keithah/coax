@@ -253,6 +253,28 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(self.call("GET", "/api/config")[1]["channels_dvr_available"])
             self.assertEqual(self.call("GET", "/api/lineups")[1]["lineups"][0]["guide"], "gracenote")
 
+    def test_channels_dvr_on_demand_choices_stay_as_they_are_when_off(self):
+        json_type = {"Content-Type": "application/json"}
+        draft = self.app.ondemand_draft
+        with draft.lock:
+            draft.write({"p1": {"m:1": "add"}}, "then")
+        before = self.store.get()["providers"][0]["vod"]
+        with mock.patch.dict(os.environ, OFF):
+            status, body = self.call("GET", "/api/ondemand/draft")
+            self.assertEqual((status, body["pending"]), (200, {}))    # not shown...
+            status, body = self.call("PUT", "/api/ondemand/draft", body=json.dumps(
+                {"rev": body["rev"], "pending": {}}).encode(), headers=json_type)
+            self.assertEqual(status, 200)
+            self.assertEqual(draft.changes("channels"), {"p1": {"m:1": "add"}})   # ...not overwritten...
+            status, body = self.call("POST", "/api/ondemand/save", body=json.dumps({"rev": body["rev"]}).encode(),
+                                     headers=json_type)
+            self.assertEqual((status, body["added"]), (200, 0))
+            self.assertEqual(draft.changes("channels"), {"p1": {"m:1": "add"}})   # ...not applied or cleared
+            self.assertEqual(self.store.get()["providers"][0]["vod"], before)
+            self.assertEqual(self.call("POST", "/api/ondemand/add-all", body=json.dumps(
+                {"provider": "p1", "kind": "movies", "group": "G", "on": True, "dest": "channels"}).encode(),
+                headers=json_type)[0], 400)
+
 
 class GuideTest(unittest.TestCase):
     def setUp(self):
