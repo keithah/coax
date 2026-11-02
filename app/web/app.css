@@ -898,6 +898,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
   .od-pane { position: static; max-height: 640px; }
 }
 @media (max-width: 600px) {
+  .kpi .kpi-icon { display: none; }   /* two tiles a row leave no room: it covered the label (LIVE CHANNELS, THROUGHPUT) */
   .od-row { flex-wrap: wrap; row-gap: 4px; }
   .od-main { flex: 1 1 calc(100% - 40px); }
   .od-tags { max-width: none; justify-content: flex-start; padding-left: 28px; flex-basis: 100%; }
