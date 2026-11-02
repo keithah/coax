@@ -553,11 +553,12 @@ Auto-match).
   a lineup save keeps the stored guide. `ondemand.dest_on` is false for Channels DVR: its picks, Add all and unsaved
   changes are kept and cannot change.
 - **Switching back:** `channels_dvr.note_universal` leaves `cache/ran-without-channels-dvr`; the next start with
-  Channels DVR on reloads every added lineup once (`push_after_universal`), since Channels DVR read the plain playlist
-  meanwhile. The mark goes only when every source took it.
+  Channels DVR on writes and reloads every added lineup's source once (`push_after_universal`), since Channels DVR read
+  the plain playlist meanwhile and the Base URL may have changed. A source deleted in Channels DVR stays deleted. The
+  mark stays only while Channels DVR does not answer or a source fails.
 - **Tunes wait:** `server.ZAP_WAIT` (5 s) passed to `Hub.open(wait=, gone=)`, only in this mode: a player changing channels
-  opens the new one as the old one closes, and on one line an instant 503 is a failed channel change. A Channels DVR tune
-  answers at once.
+  opens the new one as the old one closes, and on one line an instant 503 is a failed channel change. A movie is stopped
+  for the line only after 1 s of that (`TUNE_BEFORE_EVICT`). A Channels DVR tune answers at once.
 - **Playlist:** `guide.output.m3u_universal`: `#EXTM3U url-tvg=... x-tvg-url=...` with the lineup's XMLTV address,
   `tvg-chno` from `output.numbered` (a channel's number or the lineup's numbering, blanks and duplicates get the
   next number after the highest), no `tvc-guide-stationid`. `output.entries` is the one listing both M3Us use;
@@ -566,7 +567,8 @@ Auto-match).
 - **Guide:** `xmltv.build_plan` treats every lineup as XMLTV; a channel with a station and no XMLTV id uses the catalog
   `tvg_id` of its first stream that can play and has one (`universal.stream_tvg_id`), and `events.lineup_events` counts
   that as its guide. A failed source never holds a lineup back (`_keep_old_programmes`): the file is always written, with
-  the channel list, the working sources' programs, and the previous programs for the failed source's channels.
+  the channel list, the working sources' programs, and the previous programs for the failed source's channels. Each feed
+  is read through once before anything is taken from it, so one that breaks partway counts as failed whole.
   `_add_channels` writes coax's own `<channel>` list (name, number, "number name", `lcn`, logo) and the sources'
   channel elements are left out (`parse_source(channels=False)`), so apps match by id, number or name.
 - **HDHomeRun:** `/hdhr/<lineup>/discover.json`, `lineup.json`, `lineup_status.json`, `device.xml`, POST

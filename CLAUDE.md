@@ -239,7 +239,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Universal mode (`CHANNELS_DVR=0`)** (owner, Nov 2): no fan-out (tuner sharing is Channels DVR's; Plex,
   Jellyfin and Emby share their own tuners), no guide time shift and no deep reserve: HLS joins three segments behind
   live like every IPTV app, no refill, no recording extension. The HDHomeRun tuner exists only in this mode. Settings
-  for Channels DVR are kept, never rewritten, so switching back changes nothing.
+  for Channels DVR are kept, never rewritten, so switching back changes nothing. A tune waits up to 5 s for a line,
+  because a player changing channels opens the new one as the old one closes: on one line an instant 503 fails it.
 - **On demand rules name no player** (it has to work for everybody; Nov 2). They go by how a player reads and what the
   app reports. One provider connection per play, and a player's new title never opens beside its old one, not even to measure.
 - **On demand lines:** stop report at once, reported pause or converter or probe 8 s after the reads end, else 45 s. 8 s for
