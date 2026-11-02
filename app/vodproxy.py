@@ -289,10 +289,15 @@ class Play:
         return self.hold
 
     def rest(self):
-        """Hold no provider connection while nothing is being read: closed now if idle, else once it goes idle."""
+        """Hold no provider connection while nothing is being read: closed now if idle (the caller opens another title
+        only then, so the two never overlap), else once it goes idle."""
+        deadline = time.monotonic() + STOP_WAIT
         with self.cond:
             self.resting = True
             self.cond.notify_all()   # the fetcher closes it
+            while self.upstream is not None and self.fetcher is not None and not self.stopped \
+                    and time.monotonic() < deadline and not any(w.needs() for w in self.wants):
+                self.cond.wait(0.02)
 
     def keeps_line_for(self):
         """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
