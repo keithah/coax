@@ -633,7 +633,7 @@ class Plays:
                     if same is not None and not same.stopped:   # another request of this title got the line
                         return same
                     mine = [p for (ip, pid, _i), p in self._plays.items()
-                            if (ip == client_ip or (client_ip != OWN_READS and (ip == OWN_READS or p.sent <= PROBE)))
+                            if (ip == client_ip or (client_ip != OWN_READS and (ip == OWN_READS or p.earlier + p.sent <= PROBE)))
                             and pid == provider["id"] and not p.stopped]
                 # A viewer's own plays give way only once idle: nothing open and no request for BURST. A new play
                 # whose first request has not started yet, or a player between two reads, is not idle; neither is
