@@ -17,6 +17,7 @@ DVR endpoints used (all JSON, values are strings):
 
 import copy
 import logging
+import os
 import re
 import threading
 import time
@@ -310,6 +311,47 @@ def _default_m3u(cfg, lineup_id):
 def _default_xmltv_refresh(cfg):
     from app.guide import xmltv
     return xmltv.refresh(cfg)
+
+
+def _universal_mark():
+    from app import config as configmod
+    return os.path.join(configmod.DATA_DIR, "cache", "ran-without-channels-dvr")
+
+
+def note_universal():
+    """CHANNELS_DVR=0: remember that this install ran so. Channels DVR reads its sources by itself, so meanwhile it
+    took in the plain playlist, with no Gracenote station IDs."""
+    try:
+        os.makedirs(os.path.dirname(_universal_mark()), exist_ok=True)
+        with open(_universal_mark(), "w", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        log.warning("could not note that coax runs with CHANNELS_DVR=0: %s", exc)
+
+
+def push_after_universal(syncer, delay=5.0):
+    """Back on Channels DVR after CHANNELS_DVR=0: reload every added lineup's source and guide once, so nobody has to
+    press Refresh in Channels DVR to get the station IDs back. Nothing happens on any other start. The mark stays until
+    every source took it, so a DVR that is down is tried again at the next start."""
+    if not os.path.exists(_universal_mark()):
+        return None
+
+    def push():
+        time.sleep(delay)   # the server is up by now: Channels DVR reads the playlist back from it
+        ok = True
+        for lineup in syncer.store.get().get("lineups") or []:
+            if lineup.get("dvr"):
+                result = syncer.sync_now(lineup["id"]) or {}
+                ok = ok and bool(result.get("ok"))
+        if ok:
+            try:
+                os.unlink(_universal_mark())
+            except OSError:
+                pass
+            log.info("Channels DVR sources reloaded after running with CHANNELS_DVR=0")
+    thread = threading.Thread(target=push, name="dvr-after-universal", daemon=True)
+    thread.start()
+    return thread
 
 
 class Syncer:

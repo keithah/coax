@@ -70,13 +70,16 @@ def start_dvr_sync(store, m3u_func=None):
     CHANNELS_DVR=0 there are no sources: keep the lineups' XMLTV in step instead (apps read it whenever they like)."""
     if not configmod.channels_dvr_available():
         try:
+            importlib.import_module("app.channels_dvr").note_universal()
             return importlib.import_module("app.universal").GuideSyncer(store).register()
         except Exception:  # noqa: BLE001 - coax works without it; the scheduled guide refresh still runs
             log.exception("guide sync failed to start")
             return None
     try:
         dvr = importlib.import_module("app.channels_dvr")
-        return dvr.Syncer(store, m3u_func=m3u_func).register()
+        syncer = dvr.Syncer(store, m3u_func=m3u_func).register()
+        dvr.push_after_universal(syncer)
+        return syncer
     except Exception:  # noqa: BLE001 - coax works without the DVR sync
         log.exception("Channels DVR sync failed to start")
         return None

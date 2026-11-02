@@ -411,6 +411,51 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(Path(path).read_text(encoding="utf-8"), before)
 
 
+class SwitchingBackTest(unittest.TestCase):
+    """Channels DVR read the plain playlist while coax ran with CHANNELS_DVR=0: it gets the station IDs back by itself."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        patcher = mock.patch.object(configmod, "DATA_DIR", self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def syncer(self, results):
+        calls = []
+
+        class Syncer:
+            class store:
+                @staticmethod
+                def get():
+                    return {"lineups": [{"id": "b"}, {"id": "c", "dvr": {"key": "x"}}]}
+
+            @staticmethod
+            def sync_now(lineup_id):
+                calls.append(lineup_id)
+                return {"ok": results.pop(0)}
+        return Syncer, calls
+
+    def test_sources_reload_once_after_running_without_channels_dvr(self):
+        from app import channels_dvr
+        s, calls = self.syncer([True, True])
+        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))   # an ordinary start does nothing
+        self.assertEqual(calls, [])
+        channels_dvr.note_universal()
+        channels_dvr.push_after_universal(s, delay=0).join(5)
+        self.assertEqual(calls, ["c"])
+        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))   # once
+
+    def test_a_dvr_that_is_down_is_tried_at_the_next_start(self):
+        from app import channels_dvr
+        s, calls = self.syncer([False, True])
+        channels_dvr.note_universal()
+        channels_dvr.push_after_universal(s, delay=0).join(5)
+        channels_dvr.push_after_universal(s, delay=0).join(5)
+        self.assertEqual(calls, ["c", "c"])
+        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))
+
+
 class OnDemandListsTest(unittest.TestCase):
     """With CHANNELS_DVR=0 the Channels DVR sync is off, but Plex, Jellyfin and Emby still need fresh movie and series
     lists: new titles of an Add all group must keep arriving."""
