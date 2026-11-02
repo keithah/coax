@@ -1138,7 +1138,8 @@ class Handler(BaseHTTPRequestHandler):
         if server is not None and "base_url" in server:
             server["base_url"] = fix_url(server["base_url"])
             if not server["base_url"]:
-                raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
+                raise bad_request("Base URL is required: how %s coax, e.g. http://192.168.1.50:7780"
+                                  % ("Channels DVR reaches" if configmod.channels_dvr_available() else "your apps reach"))
             check_base_url(server["base_url"])
         if "timezone" in body:
             tzname = str(body.get("timezone") or "").strip()
