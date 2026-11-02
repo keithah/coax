@@ -154,6 +154,10 @@ def _player_gone(handler):
 def _hard_close(resp):
     """Close a provider response at once, even while another thread is blocked reading it."""
     try:
+        resp.raw.shutdown()   # urllib3 keeps the socket for this: with Connection: close the connection has none...
+    except (AttributeError, RuntimeError, ValueError, OSError):
+        pass
+    try:   # ...and otherwise it is here (close would wait for the blocked read, up to the 30 s read timeout)
         sock = resp.raw._connection.sock   # noqa: SLF001 - urllib3 keeps the socket here
     except AttributeError:
         sock = None
@@ -488,7 +492,10 @@ class Plays:
             with self._lock:
                 idle = [p for p in self._plays.values() if p.active == 0 and now - p.last_end > p.linger]
             for play in idle:
-                play.stop()
+                try:
+                    play.stop()
+                except Exception:  # noqa: BLE001 - this thread ends every linger: it must go on
+                    log.exception("VOD: stopping %s", play.name)
 
     def _play_for(self, client_ip, provider, item, title=None, fresh=False, agent="", stray=False):
         kind, item_id, _ext = item

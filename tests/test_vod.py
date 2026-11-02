@@ -43,6 +43,9 @@ class FakePanel(ThreadingHTTPServer):
         self.busy_next = 0          # answer this many requests with 509 first
         self.header_delay = 0       # seconds before answering (a slow panel)
         self.ignore_range = False   # answer 200 with the whole file, whatever the Range
+        self.close_header = False   # answer with Connection: close
+        self.stall_for = 0          # stop sending this long after the first bytes
+        self.empty_after = None     # after this many requests, answer 206 with an empty body
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -98,9 +101,20 @@ class PanelHandler(BaseHTTPRequestHandler):
                 start, end = 0, size - 1
                 self.send_response(200)
             self.send_header("Content-Type", "video/x-matroska")
+            if srv.empty_after is not None and len(srv.requests) > srv.empty_after:
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_header("Content-Length", str(end - start + 1))
+            if srv.close_header:
+                self.send_header("Connection", "close")
             self.end_headers()
             pos = start
+            if srv.stall_for:   # enough for the first chunk to reach the player, then nothing for a while
+                pos = min(start + 300 * 1024, end + 1)
+                self.wfile.write(data[start:pos])
+                self.wfile.flush()
+                time.sleep(srv.stall_for)
             while pos <= end:
                 n = min(64 * 1024, end - pos + 1)
                 self.wfile.write(data[pos:pos + n])
@@ -410,6 +424,25 @@ class ProxyTests(unittest.TestCase):
         status, body = self._viewer_read("43", "bytes=5000000-5099999")
         self.assertEqual((status, body), (206, OTHER[5000000:5100000]))
         self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_stopping_a_play_is_immediate_while_a_stalled_provider_closes_with_each_answer(self):
+        # Connection: close leaves urllib3's connection without its socket, and closing waited for the blocked read.
+        self.panel.close_header = True
+        self.panel.stall_for = 3.0
+        conn = self._reader("bytes=0-999999")
+        resp = conn.getresponse()
+        resp.read(1000)
+        end = time.monotonic() + 2
+        while not self.plays._plays and time.monotonic() < end:
+            time.sleep(0.01)
+        play = next(iter(self.plays._plays.values()))
+        time.sleep(0.2)                                     # the fetcher is blocked reading the stalled provider
+        began = time.monotonic()
+        play.stop()
+        self.assertLess(time.monotonic() - began, 1.0)
+        conn.close()
+        self.panel.stall_for = 0
         self.wait_idle()
 
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
