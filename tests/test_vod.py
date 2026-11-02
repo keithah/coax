@@ -197,6 +197,9 @@ class ProxyTests(unittest.TestCase):
         vodproxy.LINGER_PIECES = 2.0
         vodproxy.RETRY_FOR = 4.0
         vodproxy.STRAY_WAIT = 0.2
+        vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 1.0, 4.0
+        vodproxy.PIECE_HOLD = 48 * 1024 * 1024
+        vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 128 * 1024 * 1024, 5.0
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
         self.cfg["providers"][0]["server"] = self.panel.url
@@ -457,6 +460,36 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(len(self.panel.requests) - asked, vodproxy.OPEN_TRIES)
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
+
+    def test_a_read_its_player_left_unread_never_grows_past_its_room(self):
+        # Two requests at one position, one of them not read: it stops at its room, the other goes on to its end.
+        vodproxy.PIECE_HOLD = 512 * 1024
+        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)
+        play = next(iter(self.plays._plays.values()))
+        unread = self.plays._want(play, self.cfg["providers"][0], 2000000, 5999999)
+        status, body = self._viewer_read("42", "bytes=2000000-5999999")
+        self.assertEqual((status, body == DATA[2000000:6000000]), (206, True))
+        self.assertLessEqual(len(unread.buf), 512 * 1024 + vodproxy.CHUNK)
+        self.plays._drop(play, unread)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_past_the_plays_memory_limit_the_read_its_player_stopped_taking_is_given_up(self):
+        vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 1000, 0.1
+        play = vodproxy.Play(self.plays, "10.0.0.5", "p1", ("movie", "7", "mkv"), "x")
+        stale, reading, waiting = [vodproxy.Want(a, a + 9999999, False) for a in (0, 20_000_000, 40_000_000)]
+        stale.buf += b"x" * 900
+        reading.buf += b"x" * 900
+        play.wants = [stale, reading, waiting]
+        time.sleep(0.15)
+        reading.taken = time.monotonic()
+        self.assertIsNone(self.plays._pick(play, 0))     # nothing more comes in while over the limit
+        self.assertTrue(stale.done)
+        self.assertEqual(len(stale.buf), 0)
+        self.assertFalse(reading.done)
+        stale.done = True
+        play.wants = [reading, waiting]
+        self.assertIsNotNone(self.plays._pick(play, 0))  # room again
 
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they

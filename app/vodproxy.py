@@ -19,7 +19,7 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
   position, so neighbouring pieces share one read;
 - a piece is brought in whole (up to PIECE_HOLD) even while its player takes it slowly, and a read to the end of
   the file up to AHEAD ahead, so the connection is free again within seconds (the provider is far faster than
-  playback). Memory is bounded per request, and nothing is kept on disk;
+  playback). Memory is bounded per request and per play (PLAY_HOLD), and nothing is kept on disk;
 - a newer read to the end of the file ends an older one (Infuse and Plex give up a read when they ask for another);
 - the end of the file is read once, at the player's first index read, and kept in memory: its later index
   reads (one per seek) are answered by coax without touching the provider. The beginning (HEAD) is kept likewise;
@@ -56,6 +56,8 @@ HEAD = 8 * 1024 * 1024       # beginning of the file kept in memory (headers rea
 AHEAD = 32 * 1024 * 1024     # a read to the end of the file is brought in this far ahead of its player
 PIECE_HOLD = 48 * 1024 * 1024   # a piece with an end is brought in whole (up to this): its player takes it slowly,
                                 # as it plays, while the connection moves on to other reads
+PLAY_HOLD = 128 * 1024 * 1024   # the most one play keeps in memory for its players: past this the read its player has
+STALE_READ = 5.0                # stopped taking longest (this long at least) is given up, and it asks again if it cares
 JOIN = 24 * 1024 * 1024      # the connection reads on (rather than moving) to a read starting this far ahead of it
 READ_THROUGH = 64 * 1024 * 1024   # a provider that ignores byte ranges is read from its start up to this far, no more
 SMALL_PIECE = 2 * 1024 * 1024   # a piece with an end smaller than this, past the start: a seek's or a scrub
@@ -186,6 +188,7 @@ class Want:
         self.done = False              # the request ended (sent whole, or its player went away)
         self.failed = None             # an HTTP status: the provider would not give these bytes
         self.made = time.monotonic()
+        self.taken = self.made         # when its player last took bytes
         self.handler = None            # the request's handler: ending the want early shuts its socket
 
     def give_up(self):
@@ -206,7 +209,7 @@ class Want:
     def room(self):
         """Room to bring more in: a large piece is held whole (its player takes it slowly, as it plays, while the
         connection moves on), anything reading to the end of the file up to AHEAD."""
-        return len(self.buf) < (PIECE_HOLD if self.end is not None else AHEAD)
+        return len(self.buf) < (AHEAD if self.open_ended else PIECE_HOLD)
 
 
 class Play:
@@ -870,6 +873,7 @@ class Plays:
                         break   # stopped, failed, or ended for a newer read
                     data = bytes(want.buf[:CHUNK])
                     del want.buf[:len(data)]
+                    want.taken = time.monotonic()
                     play.cond.notify_all()   # room for the fetcher
                 handler.wfile.write(data)
                 play.sent += len(data)
@@ -931,6 +935,16 @@ class Plays:
         has the connection. Among playback pieces, the one that carries on from where the connection is, else the
         oldest."""
         waiting = [w for w in play.wants if w.needs() and w.room()]
+        held = sum(len(w.buf) for w in play.wants)
+        if held >= PLAY_HOLD:
+            # Native Player can leave pieces open and unread. Their memory goes before any more is brought in.
+            now = time.monotonic()
+            stale = [w for w in play.wants if w.buf and now - w.taken >= STALE_READ]
+            if stale:
+                stalest = min(stale, key=lambda w: w.taken)
+                stalest.give_up()
+                stalest.buf.clear()
+            waiting = []
         if not waiting:
             play.big_since = play.small_since = None
             return None
@@ -1080,7 +1094,7 @@ class Plays:
                     if have < HEAD and at <= have < pos:
                         play.head += chunk[have - at:HEAD - at]
                     for w in play.wants:   # every request waiting at this position takes its share
-                        if w.needs() and at <= w.next < pos:
+                        if w.needs() and w.room() and at <= w.next < pos:   # (a read past its room asks again later)
                             last = pos - 1 if w.end is None else min(pos - 1, w.end)
                             w.buf += chunk[w.next - at:last - at + 1]
                             w.next = last + 1
