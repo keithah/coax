@@ -87,8 +87,9 @@ VIEWER_HEADER = "X-Coax-Viewer"   # coax's own converter names the Plex app it r
 STOP_WAIT = 2.5              # a tune taking the line waits at most this long for the movie's connection to go
 CLOSE_WAIT = 20.0            # longest wait for an older connection of the play to open or close (slow panels: 5 s)
 LEFT_FOR = 120.0             # a title its viewer left (stopped, or another title) refuses their stray reads this long
-STRAY_WAIT = 2.0             # a read that looks stray, of a title with no play, waits this long for the player's real
-                             # open before it may take a line (Native Player: about a second ahead of the open)
+STRAY_WAIT = 4.0             # a read that looks stray, of a title with no play, waits this long for the player's real
+                             # open before it may take a line (Native Player: about a second ahead of the open, up to
+                             # about 3 s when the Plex app first reads a title it has not played)
 STRAY_STATUS = 410           # what a stray read is answered (gone: the player left this title, nothing to retry)
 RESUME = 300.0               # a viewer back on a title this soon after its play ended carries on its time and bytes
 REFILL_FOR = 1800.0          # a title really played in pieces, its play ended by the linger with no stop report: its

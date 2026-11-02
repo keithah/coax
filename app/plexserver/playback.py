@@ -28,6 +28,7 @@ log = logging.getLogger("coax.plex")
 
 PROBE_TIMEOUT = 60
 RETRY_AFTER = 600.0
+PLAY_WAIT = 8.0              # a play queue waits this long for a title's facts
 WATCHED_AT = 0.9          # Plex counts a title watched past 90%
 QUEUE_LIMIT = 500
 
@@ -276,6 +277,25 @@ class Facts:
             threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
             return None
         return self._run(info)
+
+    def read_before_play(self, part, timeout=PLAY_WAIT):
+        """A title is about to play: wait for its facts, up to `timeout` (a provider that takes longer must not hold up
+        the app, whose own decision then waits as it always did). Plex apps choose between playing the file and asking
+        for a conversion from what the play queue says about it, so it has to say."""
+        self.ensure(part, wait=False)
+        deadline = time.monotonic() + timeout
+        info = self._info(part)
+        if info is None:
+            return None
+        key = part_key(info)
+        while time.monotonic() < deadline:
+            with self._lock:
+                if key in self._data:
+                    return self._data[key]
+                if key in self._failed or not self._background:
+                    return None
+            time.sleep(0.05)
+        return None
 
     def _run_background(self, info):
         try:

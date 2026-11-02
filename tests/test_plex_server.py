@@ -127,6 +127,9 @@ class Sidecar(ThreadingHTTPServer):
         return "http://127.0.0.1:%d" % self.server_address[1]
 
 
+PROBE_VIDEO = "hevc"
+
+
 class FakePlays:
     """vodproxy.Plays as far as the facade sees it: serve() answers the range from DATA."""
 
@@ -544,6 +547,39 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.plays.served[-1], ("p1", "m", "42", "mkv", "bytes=10-19"))
         self.assertEqual(self.request("/library/parts/401/file.mp4", token="movies")[0].status, 404)
         self.assertEqual(self.request("/library/parts/201", method="PUT")[0].status, 200)
+
+    def test_a_title_played_for_the_first_time_is_read_at_its_play_queue_and_never_by_browsing(self):
+        # Plex for Apple TV asks for a conversion of a file the queue says nothing about: every first play converted.
+        facts = self.service.facts
+        with facts._lock:
+            facts._data.clear()
+            facts._failed.clear()
+        count = len(self.probes)
+        self.assertEqual(self.request("/library/metadata/303", accept="application/json")[0].status, 200)
+        self.assertEqual(len(self.probes), count)                  # browsing reads nothing
+        resp, body = self.request("/playQueues?type=video&key=%2Flibrary%2Fmetadata%2F303", method="POST",
+                                  accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(len(self.probes), count + 1)              # playing it does
+        media = json.loads(body)["MediaContainer"]["Metadata"][0]["Media"][0]
+        self.assertEqual(media.get("videoCodec"), PROBE_VIDEO)     # and the app is told what it is
+        self.request("/playQueues?type=video&key=%2Flibrary%2Fmetadata%2F303", method="POST", accept="application/json")
+        self.assertEqual(len(self.probes), count + 1)              # once
+
+    def test_a_slow_read_never_holds_a_play_queue_past_its_limit(self):
+        release, facts = threading.Event(), None
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def slow(url, timeout):
+            release.wait(5)
+            raise playback.ProbeError("nope")
+        facts = playback.Facts(os.path.join(root, "f.json"), prober=slow, url_for=lambda i: "u",
+                               resolve=lambda pid: {"provider_id": "p", "kind": "m", "item_id": str(pid)})
+        began = time.monotonic()
+        self.assertIsNone(facts.read_before_play(5, timeout=0.3))
+        self.assertLess(time.monotonic() - began, 1.5)
+        release.set()
 
     def test_play_queue_from_a_show_starts_its_first_episode(self):
         uri = urllib.parse.quote("library://x/item/%2Flibrary%2Fmetadata%2F301", safe="")

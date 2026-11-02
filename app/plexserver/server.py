@@ -908,7 +908,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             base = base or doc
             # Browsing never reads a file: an app scrolling through episodes asks for each one's details, and a
             # probe of each would open a provider connection per title looked at. The facts are read when a title
-            # is played (the playback decision), and kept.
+            # is played (its play queue, or the playback decision), and kept.
             found.extend(items)
         if base is None:
             raise Refused(404, "Not Found")
@@ -1410,7 +1410,11 @@ class PlexHandler(BaseHTTPRequestHandler):
             chosen = str(first[0]["ratingKey"]) if first else ""
         if not chosen:
             raise Refused(404, "Not Found")
-        self._playable(chosen)
+        _played, part = self._playable(chosen)
+        # A title played for the first time: the app reads the queue's answer to choose between playing the file and
+        # asking for a conversion, and asks for a conversion of a file it knows nothing about. Browsing reads no file,
+        # so this is where it is read: the one moment the viewer has said to play it. Kept afterward, as ever.
+        self.service.facts.read_before_play(part.get("id"))
         context_key = uri_key or chosen
         queue_id = self.service.queues.create(chosen, context_key)
         self._answer(self._queue_doc(queue_id, chosen, context_key))
