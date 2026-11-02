@@ -75,7 +75,7 @@ OPEN_TRIES = 3               # a read the provider fails this many times running
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
 # The one rule for every player, with no player named: a play holds its line while the provider may be needed. How long
 # after nothing has wanted bytes from it depends only on what is known, never on which player it is:
-LINGER = 8.0                 # the app says it paused, or the play has read no more than a probe's worth (PROBE)
+LINGER = 8.0                 # the app says it paused, coax's converter reads it, or it has read no more than a probe's worth
 LINGER_READING = 45.0        # no word from the app and it is really playing: players buffer ahead and read every 30 s
                              # or so. On a one-line provider someone else must not get the line in such a gap: the
                              # viewer's picture would stop when its buffer runs out. A pause then frees it this long
@@ -305,8 +305,8 @@ class Play:
         """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
         if self.left:
             return 0.0
-        if self.said_paused or self.earlier + self.sent <= PROBE:
-            return LINGER
+        if self.said_paused or self.converting or self.earlier + self.sent <= PROBE:
+            return LINGER   # (coax's converter reads without gaps: when it stops reading, it has stopped)
         return LINGER_READING
 
     def park(self):
