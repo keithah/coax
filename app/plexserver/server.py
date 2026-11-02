@@ -1145,7 +1145,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                 who = hashlib.sha1((self._client_key() or self.client_address[0]).encode()).hexdigest()[:10]
                 part["key"] = "/video/:/transcode/universal/start.m3u8?" + urllib.parse.urlencode({
                     "path": "/library/metadata/%s" % item.get("ratingKey"), "protocol": "hls", "directPlay": "0",
-                    "session": "old-%s-%s" % (part.get("id"), who)})
+                    "directStream": "0", "wholeTitle": "1", "session": "old-%s-%s" % (part.get("id"), who)})
             out.append(item)
         return out
 
@@ -1300,7 +1300,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         self.service.own_conversion(sid, authmod.token_of(self.headers, self.query))
         session = self.service.transcoder.start(
             sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
-            self._client_name(fields), item.get("type"), facts.get("duration"), client_id=self._client_key())
+            self._client_name(fields), item.get("type"), facts.get("duration"), client_id=self._client_key(),
+            whole=self.query.get("wholeTitle") == "1")
         if protocol == "hls":
             # the app reads index.m3u8 next; it waits there for ffmpeg's first segment
             return self._send(200, transcodemod.master_playlist(session), "application/vnd.apple.mpegurl",

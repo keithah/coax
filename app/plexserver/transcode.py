@@ -400,6 +400,7 @@ class Session:
         self.hls_time = 0.0
         self.hls_next = 0
         self.dry_restarts = 0       # runs started in a row, after a short end, that made no segment
+        self.whole = False          # the app is given the whole title up front and seeks in it (see whole_playlist)
         self.cond = threading.Condition()
 
     def mine(self, viewer, client):
@@ -564,7 +565,7 @@ class Transcoder:
         return self.start(sid, resume=resume, **args)
 
     def start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration=None,
-              client_id=None, resume=None):
+              client_id=None, resume=None, whole=False):
         """Start (or restart, for a seek) a session's ffmpeg. The old one is gone before the new one opens. One start
         per session id at a time: a second one waits, then finds this one's session."""
         sid = session_id(sid) or "session"
@@ -573,7 +574,7 @@ class Transcoder:
             gate[1] += 1
         try:
             with gate[0]:
-                return self._start(sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration,
+                return self._start(sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration, whole,
                                    client_id, resume)
         finally:
             with self._lock:
@@ -581,7 +582,8 @@ class Transcoder:
                 if not gate[1]:
                     self._starting.pop(sid, None)
 
-    def _start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration, client_id, resume):
+    def _start(self, sid, url, viewer, the_plan, protocol, offset, title, client, kind, duration, whole, client_id,
+               resume):
         safe = sid
         old = None
         with self._lock:
@@ -616,8 +618,11 @@ class Transcoder:
         if resume:   # an HLS revive: on after the segments the player already has
             session.hls_time, session.hls_next, session.made = resume
         session.url = url
+        session.whole = bool(whole and protocol != "dash" and duration and the_plan["video"] == "transcode")
+        if session.whole:   # (a revive's place is the next segment asked for)
+            session.hls_time, session.hls_next, session.made = 0.0, 0, []
         session.args = dict(url=url, viewer=viewer, the_plan=the_plan, protocol=protocol, offset=offset,
-                            title=title, client=client, kind=kind, duration=duration, client_id=client_id)
+                            title=title, client=client, kind=kind, duration=duration, client_id=client_id, whole=whole)
         with self._lock:
             self._idle_ended.pop(sid, None)
             self._sessions[sid] = session
@@ -713,8 +718,40 @@ class Transcoder:
                 session.hls_next = _number(name) + 1
         _remove(path)
 
+    def _whole_move(self, session, number):
+        """The run of a whole-title session goes to segment `number` (the caller holds session.moving)."""
+        with session.cond:
+            if session.ended:
+                return
+            proc, session.proc = session.proc, None
+        _kill(proc)
+        session.paused = False
+        session.hls_next, session.hls_time = number, number * float(SEGMENT)
+        self._launch(session, session.url, session.hls_time, session.ways)
+
+    def _whole_segment(self, session, name):
+        """A whole-title segment: made already, or coming soon from the run. Anything else, a seek: the run moves."""
+        number = _number(name)
+        path = os.path.join(session.dir, name)
+        with session.moving:
+            if not os.path.isfile(path):
+                proc = session.proc
+                running = proc is not None and proc.poll() is None and not session.paused
+                made = session.hls_next
+                try:
+                    made = max([_number(n) for n in os.listdir(session.dir) if n.endswith(".ts")
+                                and _number(n) >= session.hls_next] + [session.hls_next])
+                except OSError:
+                    pass
+                if not running or number < session.hls_next or number > made + self.AHEAD:
+                    self._whole_move(session, number)
+        return self.wait_for(session, name, lambda p: os.path.getsize(p) > 0)
+
     def _hls_restart(self, session):
         """Start the HLS conversion again after its last segment made (the caller holds session.moving)."""
+        if session.whole:   # (the next segment asked for moves it there)
+            session.paused = False
+            return
         with session.cond:
             if session.ended:
                 return
@@ -860,6 +897,8 @@ class Transcoder:
     def hls_index(self, session):
         """The session's playlist (bytes): the earlier runs' segments, then the current run's. A run that died
         mid-title is started again after its last segment first. None if it never comes."""
+        if session.whole:
+            return whole_playlist(session)
         with session.moving:
             if self._failed(session):
                 self._hls_restart(session)
@@ -874,6 +913,8 @@ class Transcoder:
     def hls_segment(self, session, name):
         """The file of an HLS segment. Asked while paused (or after the run died) and not made: the conversion
         starts again after the last segment made. None if it never comes."""
+        if session.whole:
+            return self._whole_segment(session, name)
         with session.moving:
             if not os.path.isfile(os.path.join(session.dir, name)) and (session.paused or self._failed(session)):
                 self._hls_restart(session)
@@ -935,6 +976,21 @@ def master_playlist(session):
         codecs += ",mp4a.40.2" if the_plan["audio"] == "aac" or the_plan["source_audio"] == "aac" else ",ac-3"
     return ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"%s\"\nsession/%s/base/index.m3u8\n"
             % (bandwidth, codecs, session.id)).encode("utf-8")
+
+
+def whole_playlist(session):
+    """For an app that plays the address it is given without asking for a decision, so has no way to ask for a new start
+    when it seeks: the whole title up front, as a finished video (no LIVE badge, and a player can seek anywhere). coax
+    makes each segment when it is asked for. Every segment starts on a forced keyframe, SEGMENT seconds apart."""
+    seconds = session.duration / 1000.0
+    count = max(int(-(-seconds // SEGMENT)), 1)
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % SEGMENT, "#EXT-X-MEDIA-SEQUENCE:0",
+             "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    for number in range(count):
+        length = min(float(SEGMENT), seconds - number * SEGMENT)
+        lines += ["#EXTINF:%.6f," % length, "%05d.ts" % number]
+    lines.append("#EXT-X-ENDLIST")
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def hls_playlist(session, text):

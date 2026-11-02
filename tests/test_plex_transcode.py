@@ -495,6 +495,15 @@ class TranscodeFacadeTest(unittest.TestCase):
         cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 0, "cpu", False)
         self.assertIn("0:a:0?", cmd)                                       # and no failure for a title with no audio
 
+    def test_a_whole_title_playlist_is_a_finished_video_that_can_be_seeked(self):
+        session = transcode.Session("s", tempfile.mkdtemp(), "hls", "T", "tv", "1.2.3.4", "movie", {}, 10000, "c")
+        self.addCleanup(shutil.rmtree, session.root, True)
+        body = transcode.whole_playlist(session).decode()
+        self.assertIn("#EXT-X-PLAYLIST-TYPE:VOD", body)
+        self.assertIn("#EXT-X-ENDLIST", body)
+        self.assertEqual(body.count("#EXTINF"), 3)                 # 4 s, 4 s, 2 s
+        self.assertIn("#EXTINF:2.000000,\n00002.ts", body)
+
     def test_old_format_rule(self):
         for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),
