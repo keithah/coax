@@ -586,7 +586,10 @@ Auto-match).
   (`universal.tuners_html`; Jellyfin 12.4 no longer reads it): one `<tr><td>Tuner N Channel</td><td>...</td></tr>` line
   per tuner (Emby strips the tags per line and splits at the first "Channel", so no other line may contain it and the
   cells have no space between them), "none" when idle, else "<number> <name>" of the lineup's channels holding a line
-  (`Hub.line_status`). 404 while Channels DVR is on (it would take coax for an antenna tuner). DeviceID is
+  (`Hub.line_status`). The model is `HDHR5-4US` (`universal.MODEL`), not an HDTC: Emby and Jellyfin give a ModelNumber
+  containing "hdtc" seven versions per channel asking `?transcode=<profile>`, which coax ignores (checked in their code
+  and live in Jellyfin; Plex works with either, its device shows `canTranscode` 0 instead of 1). 404 while Channels DVR
+  is on (it would take coax for an antenna tuner). DeviceID is
   stable per install and lineup and passes libhdhomerun's checksum; TunerCount sums the connections of the
   providers the lineup uses (capped by each provider's total). Verified with Plex 1.43 (in its web page: device added by address with
   the path, channels matched by number; tune, channel changes and stop through its API), Jellyfin 12.4 (HDHomeRun and M3U tuners, XMLTV guide,

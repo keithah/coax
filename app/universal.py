@@ -26,9 +26,11 @@ from app import config as configmod
 
 log = logging.getLogger("coax.guide.sync")   # the Logs page files it under Guide
 
-# The HDHomeRun model coax answers as. HDTC-2US is a network tuner that sends MPEG-TS over HTTP, as coax does.
-MODEL = "HDTC-2US"
-FIRMWARE_NAME = "hdhomeruntc_atsc"
+# The HDHomeRun model coax answers as: a network tuner that sends MPEG-TS over HTTP, as coax does. Not an HDTC model:
+# Emby and Jellyfin take any ModelNumber containing "hdtc" for a transcoding tuner and offer each channel seven times
+# (heavy, internet540 to internet240, mobile, native), asking for ?transcode=<profile>, which coax ignores.
+MODEL = "HDHR5-4US"
+FIRMWARE_NAME = "hdhomerun5_atsc"
 FIRMWARE_VERSION = "20200101"
 # Tuners offered for a provider with a line that has no stream limit (and no total limit): apps need a number.
 UNLIMITED_TUNERS = 6

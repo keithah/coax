@@ -154,6 +154,9 @@ class HdhrTest(unittest.TestCase):
         self.assertEqual(d["BaseURL"], "http://192.168.1.50:7780/hdhr/main")
         self.assertEqual(d["LineupURL"], "http://192.168.1.50:7780/hdhr/main/lineup.json")
         self.assertEqual(d["TunerCount"], 3)   # p1's two lines (1 + 2); p2 is switched off and unused
+        # not an HDTC model: Emby and Jellyfin would offer every channel in seven transcode versions
+        self.assertEqual((d["ModelNumber"], d["FirmwareName"]), ("HDHR5-4US", "hdhomerun5_atsc"))
+        self.assertNotIn("hdtc", d["ModelNumber"].lower())
         lineup = universal.lineup_json(cfg, "main")
         self.assertEqual([(x["GuideNumber"], x["GuideName"]) for x in lineup], [("8", "CNN"), ("7", "ESPN"),
                                                                                 ("9", "Local")])
