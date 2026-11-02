@@ -296,8 +296,8 @@ DOCKER_RUNTIME=
 #        head start for shared tuners and longer recordings for the reserve.
 #   0  = any app: every lineup is a plain M3U playlist (with its guide address in it), an XMLTV guide and
 #        an HDHomeRun tuner for Plex, Jellyfin and Emby. Every Channels DVR option is hidden. Guides come
-#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three segments behind live (about
-#        30 seconds on most providers) like any IPTV app, not about a minute. Your Channels DVR settings
+#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three of the provider's segments
+#        behind live (30 seconds with 10-second segments) like any IPTV app, not about a minute. Your Channels DVR settings
 #        are kept for switching back.
 # See "Using coax without Channels DVR" in the README. After changing it, run the up -d command again.
 # Default: 1
@@ -630,8 +630,8 @@ DOCKER_RUNTIME=
 #        head start for shared tuners and longer recordings for the reserve.
 #   0  = any app: every lineup is a plain M3U playlist (with its guide address in it), an XMLTV guide and
 #        an HDHomeRun tuner for Plex, Jellyfin and Emby. Every Channels DVR option is hidden. Guides come
-#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three segments behind live (about
-#        30 seconds on most providers) like any IPTV app, not about a minute. Your Channels DVR settings
+#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three of the provider's segments
+#        behind live (30 seconds with 10-second segments) like any IPTV app, not about a minute. Your Channels DVR settings
 #        are kept for switching back.
 # See "Using coax without Channels DVR" in the README. After changing it, run the up -d command again.
 # Default: 1
@@ -1477,7 +1477,7 @@ What is different from the Channels DVR setup:
 | | With Channels DVR | `CHANNELS_DVR=0` |
 | --- | --- | --- |
 | Guide | Gracenote station IDs or XMLTV | XMLTV only (Gracenote comes through Channels DVR). A channel you matched to a Gracenote station uses the guide ID its stream carries. Auto-match suggests backup streams only. |
-| Delay behind live (HLS) | About a minute: the [reserve](#the-reserve) | Three segments, about 30 seconds on most providers: where every IPTV app plays HLS. The app keeps its own buffer on top. |
+| Delay behind live (HLS) | About a minute: the [reserve](#the-reserve) | Three of the provider's segments (30 seconds with 10-second segments): where every IPTV app plays HLS. The app keeps its own buffer on top. |
 | Slow-play refill | Yes, while transcoding ([why 3%](#refilling-the-reserve-3-slower)) | No: apps keep their own place behind live |
 | Tuner sharing | Channels DVR shares one stream, coax gives each new viewer a head start | Plex, Jellyfin and Emby share their own tuners. Two IPTV apps playing the same channel use two provider connections. |
 | [Recordings](#recordings) | Extended to cover the delay | Set end padding in your DVR |
