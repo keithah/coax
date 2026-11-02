@@ -871,6 +871,11 @@ class Plays:
         want = Want(start, end, small, open_ended)
         want.handler = handler
         with play.cond:
+            have = len(play.head)
+            if start < have:   # the beginning is in memory: only the rest needs the connection (which is just past it)
+                last = have - 1 if end is None else min(end, have - 1)
+                want.buf += play.head[start:last + 1]
+                want.next = last + 1
             # A read to the end of the file (Infuse, Plex) is given up by its player when it asks for anything else
             # the connection has to fetch: it ends now, as it did when each request had its own connection.
             for other in play.wants:

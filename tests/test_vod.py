@@ -5,6 +5,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -385,6 +386,17 @@ class ProxyTests(unittest.TestCase):
         conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.9"})
         return conn
 
+    def test_opening_a_title_reads_on_from_its_first_answer_without_moving_the_connection(self):
+        # Native Player: bytes=0-0 twice, then the first MB. The connection opened for 0-0 is already past the first
+        # bytes, which are in memory: it reads on rather than closing and opening again at byte 0.
+        vodproxy.HEAD = 1024 * 1024
+        for rng, body in (("bytes=0-0", DATA[:1]), ("bytes=0-0", DATA[:1]), ("bytes=0-999999", DATA[:1000000]),
+                          ("bytes=1000000-1999999", DATA[1000000:2000000])):
+            self.assertEqual(self._viewer_read("42", rng), (206, body))
+        self.assertEqual(len(self.panel.requests), 1, self.panel.requests)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.
@@ -420,19 +432,41 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
-    def test_a_read_its_player_gave_up_never_moves_the_connection(self):
-        vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 0.2, 30.0
-        vodproxy.AHEAD = 64 * 1024                          # the connection sits at 1 MB, the piece below keeps it busy
-        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)
-        self.panel.header_delay = 0.2
-        conn = self._reader("bytes=11000000-11099999")      # a scrub read that will not get the connection first...
-        time.sleep(0.05)
-        conn.close()                                        # ...given up at once
-        time.sleep(0.5)
-        self.assertEqual(self.plays.status()[0]["streaming"], False)
-        self.assertNotIn("bytes=11000000-", self.panel.requests)
-        self.plays.stop_viewer("192.168.1.9")
-        self.wait_idle()
+    def test_a_read_its_player_closed_ends_at_once_with_no_bytes_for_it(self):
+        ours, theirs = socket.socketpair()
+
+        class Handler:
+            connection = ours
+        play = vodproxy.Play(self.plays, "10.0.0.5", "p1", ("movie", "7", "mkv"), "x")
+        want = vodproxy.Want(5000, 5999, True)
+        want.handler = Handler()
+        play.wants.append(want)
+        theirs.close()
+        began = time.monotonic()
+        self.assertFalse(self.plays._await(play, want, lambda: False))
+        self.assertLess(time.monotonic() - began, 1.0)
+        self.assertTrue(want.done)
+        ours.close()
+
+    def test_turns_when_small_reads_and_playback_both_wait(self):
+        # Two small reads always waiting and a piece waiting: the piece gets its turn after SMALL_SLICE, and small reads
+        # theirs after BIG_SLICE. With only one kind waiting, that kind has the connection.
+        vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 0.1, 0.2
+        play = vodproxy.Play(self.plays, "10.0.0.5", "p1", ("movie", "7", "mkv"), "x")
+        small = [vodproxy.Want(1000, 1999, True), vodproxy.Want(9000, 9999, True)]
+        big = vodproxy.Want(5000, 5000 + 30_000_000, False)
+        play.wants = small + [big]
+        self.assertIn(self.plays._pick(play, 0), small)
+        self.assertIn(self.plays._pick(play, 0), small)
+        time.sleep(0.12)
+        self.assertIs(self.plays._pick(play, 0), big)
+        self.assertIs(self.plays._pick(play, 0), big)
+        time.sleep(0.22)
+        self.assertIn(self.plays._pick(play, 0), small)
+        play.wants = [big]
+        self.assertIs(self.plays._pick(play, 0), big)
+        play.wants = small
+        self.assertIn(self.plays._pick(play, 0), small)
 
     def _viewer_read(self, title, rng):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)   # as a viewer, not coax itself
