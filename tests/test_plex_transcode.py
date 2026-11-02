@@ -450,6 +450,16 @@ class TranscodeFacadeTest(unittest.TestCase):
         except OSError:
             return False
 
+    def test_an_hls_run_going_on_after_an_earlier_one_carries_on_its_clock(self):
+        the_plan = {"video": "copy", "audio": "copy", "height": 720, "bitrate": 4000, "tonemap": False,
+                    "source_video": "h264", "source_audio": "aac"}
+        first = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 0, "cpu", False)
+        self.assertNotIn("-output_ts_offset", first)
+        seek = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 300.0, "cpu", False)
+        self.assertNotIn("-output_ts_offset", seek)     # a seek's playlist starts over
+        on = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 316.0, "cpu", False, 4, run_at=16.0)
+        self.assertEqual(on[on.index("-output_ts_offset") + 1], "16.000")
+
     def test_decision_direct_play_or_conversion(self):
         resp, body = self.request("/video/:/transcode/universal/decision?path=%s&session=d1" % PATH)
         self.assertEqual(json.loads(body)["MediaContainer"]["generalDecisionCode"], 1000)

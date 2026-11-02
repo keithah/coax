@@ -258,9 +258,11 @@ def video_args(the_plan, way, tonemap):
     return [], ["-vf", chain, "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high"] + rc
 
 
-def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tonemap, start_number=0):
+def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tonemap, start_number=0, run_at=0.0):
     """The ffmpeg command for one try. HLS writes index.m3u8 and NNNNN.ts (from start_number); DASH writes
-    manifest.mpd, init-<n>.m4s and chunk-<n>-NNNNN.m4s."""
+    manifest.mpd, init-<n>.m4s and chunk-<n>-NNNNN.m4s. run_at: an HLS run going on after an earlier one (a pause, a
+    dropped read) carries on the earlier run's timestamps from this many seconds, or a player's clock goes back to about
+    zero at that point."""
     pre, vout = video_args(the_plan, way, tonemap)
     cmd = [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
     if the_plan["audio"] == "aac":
@@ -272,6 +274,8 @@ def build_command(ff, url, viewer, outdir, the_plan, protocol, offset, way, tone
     cmd += ["-i", url]
     if protocol == "dash" and offset and offset > 0:
         cmd += ["-output_ts_offset", "%.3f" % offset]   # segments carry their real time in the title
+    elif protocol != "dash" and run_at > 0:
+        cmd += ["-output_ts_offset", "%.3f" % run_at]
     vmap = "0:%d" % the_plan["video_index"] if the_plan.get("video_index") is not None else "0:v:0"
     cmd += ["-map", vmap]
     if the_plan["audio"] is not None:
@@ -613,7 +617,7 @@ class Transcoder:
     def _launch(self, session, url, offset, ways):
         way, tonemap = ways[0]
         cmd = build_command(self.ffmpeg, url, session.viewer, session.dir, session.plan, session.protocol, offset,
-                            way, tonemap, session.hls_next)
+                            way, tonemap, session.hls_next, run_at=max(float(offset or 0) - session.offset, 0.0))
         with session.cond:
             if session.ended:
                 return
