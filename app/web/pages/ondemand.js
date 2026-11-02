@@ -360,9 +360,11 @@ function statusHtml(p) {
   const lib = p.library;
   const who = multi() ? `<b>${esc(p.name)}:</b> ` : "";
   if (!p.enabled) return `<div class="callout small od-callout">${icon("info")}<div>${who}This provider is switched off on the Providers page. Its titles stay where they are; nothing new is added until it is switched on.</div></div>`;
-  if (!lib || !channelsOn()) return "";   // the line below is Channels DVR's library
+  if (!lib) return "";
   // Sync now also serves the other destinations, so it stays when Channels DVR's Imports folder is missing.
   const sync = `<button class="btn btn-sm" data-act="sync" data-provider="${esc(p.id)}">${icon("refresh")}Sync now</button>`;
+  // CHANNELS_DVR=0: the lines below are Channels DVR's library. Sync now still serves Plex, Jellyfin and Emby.
+  if (!channelsOn()) return `<div class="card od-status"><div class="row row-wrap small" style="gap:8px"><span class="faint" style="flex:1;min-width:0">${who}${p.has_catalog ? `New titles reach ${esc(destWords("and"))} by themselves.` : "The provider's list has not been read yet."}</span>${sync}</div></div>`;
   if (!lib.imports_ok) return `<div class="callout small od-callout">${icon("alert")}<div style="flex:1;min-width:0">${who}${esc(lib.imports_message)}</div>${sync}</div>`;
   const bits = [];
   if (lib.movies != null) bits.push(`In Channels DVR: ${fmtInt(lib.movies)} movies, ${fmtInt(lib.shows || 0)} shows (${fmtInt(lib.episodes || 0)} episodes)`);
