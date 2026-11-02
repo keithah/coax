@@ -996,6 +996,13 @@ def cushlim():
     dp = dep or 3 * tgt
     return max(min(3 * tgt, dp - min(CL + xb, clcap())), 2 * tgt)
 
+# CHANNELS_DVR=0 joins three segments behind live, so the reserve is thin and always "nearly empty" with short segments:
+# 2 s segments would switch streams, and charge the stream, after a 4 s hiccup. The feed gets this many seconds first.
+HOLD = 12.0 if UNIV else 0.0
+
+def holdoff():
+    return max(cushlim(), HOLD)
+
 def watch():
     global xb, pk, lj
     if not chid.isdigit():
@@ -1538,7 +1545,7 @@ while not gone():
             left = Qs[0] + max(wlead, 0.0)
             if last is not None and since > max(3 * tgt, 15) and (since > 0.5 * (left + since) or left < 15):
                 log("playlist stale %ds before new video arrived; reserve down to %ds" % (since, left))
-        if mono() - got > lim or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+        if mono() - got > lim or (mono() - got > holdoff() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("no new video for %ds" % (mono() - got))
             if not stalled:
                 continue
@@ -1673,7 +1680,7 @@ while not gone():
     except Exception as e:
         if e0 is None:
             e0 = mono()
-        if mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+        if mono() - got > max(cushlim(), DEADT) or (mono() - got > holdoff() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 err = 0
@@ -1687,6 +1694,8 @@ while not gone():
         dl = min(int(ra), 30) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
+            if UNIV and mono() - got < holdoff():   # the thin reserve cannot sit out a retry past the moment to switch
+                dl = max(0.5, min(dl, holdoff() - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))
         inc("pe")
         rb = mono() + dl

@@ -528,6 +528,15 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(ns["join"](segs), segs[-n:], env)
             self.assertEqual(ns["dep"], n * 10.0)
 
+    def test_short_segments_never_switch_on_a_hiccup_without_channels_dvr(self):
+        for tgt, off_hold, on_cush in ((2.0, 12.0, 6.0), (4.0, 12.0, 12.0), (10.0, 26.0, 30.0)):
+            for env, want in ((OFF, off_hold), (ON, on_cush)):
+                ns = engine_parts("hlsloop", {"UNIV", "JOIN", "HOLD", "clcap", "cushlim", "holdoff", "join"}, env)
+                ns.update(tgt=tgt, dep=0.0, CL=4.0, xb=0.0)
+                ns["join"](list(range(60)))
+                self.assertEqual(ns["holdoff"](), want, (tgt, env))
+                self.assertEqual(ns["holdoff"]() == ns["cushlim"](), env is ON or tgt == 10.0)   # Channels DVR: as before
+
     def test_switch_parsed_in_both_engines(self):
         for name in ("hlsloop", "tsloop"):
             self.assertTrue(engine_parts(name, {"UNIV"}, OFF)["UNIV"])
