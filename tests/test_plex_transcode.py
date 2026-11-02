@@ -495,6 +495,50 @@ class TranscodeFacadeTest(unittest.TestCase):
         cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 0, "cpu", False)
         self.assertIn("0:a:0?", cmd)                                       # and no failure for a title with no audio
 
+    def test_old_format_rule(self):
+        for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
+                           ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),
+                           ({"container": "mkv", "videoCodec": "h264"}, False), ({"container": "mp4", "videoCodec": "hevc"}, False),
+                           ({"container": "avi"}, True), ({"container": "mkv"}, False), ({}, False)):
+            self.assertEqual(transcode.old_format(media), old, media)
+
+    def test_old_formats_are_converted_for_every_app_only_when_opted_in(self):
+        facts = self.service.facts
+        old = dict(PROBE, format=dict(PROBE["format"], format_name="avi"),
+                   streams=[dict(s, codec_name="mpeg4", width=576, height=432, pix_fmt="yuv420p")
+                            if s.get("codec_type") == "video" else s for s in PROBE["streams"]])
+        saved = facts.prober
+        facts.prober = lambda url, timeout: old
+
+        def clear():
+            with facts._lock:
+                facts._data.clear()
+                facts._failed.clear()
+        self.addCleanup(lambda: (setattr(facts, "prober", saved), clear(), self.cfg["plex"].pop("convert_old_formats", None)))
+        clear()
+        queue = "/playQueues?type=video&key=%2Flibrary%2Fmetadata%2F303"
+
+        def part():
+            conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ctx, timeout=40)
+            conn.request("POST", queue, headers={"Accept": "application/json", "X-Plex-Token": "good"})
+            body = conn.getresponse().read()
+            conn.close()
+            return json.loads(body)["MediaContainer"]["Metadata"][0]["Media"][0]["Part"][0]["key"]
+
+        def decision():
+            body = self.request("/video/:/transcode/universal/decision?path=%s&session=o1&directPlay=1" % PATH)[1]
+            return json.loads(body)["MediaContainer"]["generalDecisionCode"]
+        self.assertIn("/library/parts/", part())                   # off by default: as it is
+        self.assertEqual(decision(), 1000)
+        self.cfg["plex"]["convert_old_formats"] = True
+        steered = part()
+        self.assertIn("/video/:/transcode/universal/start.m3u8?", steered)
+        self.assertEqual(decision(), 1001)                         # an app that asks is told the same
+        resp, body = self.request(steered)
+        self.assertEqual(resp.status, 200, body)                   # and the address plays
+        self.assertIn(b"#EXTM3U", body)
+        self.service.transcoder.stop_viewer("127.0.0.1")
+
     def test_decision_direct_play_or_conversion(self):
         resp, body = self.request("/video/:/transcode/universal/decision?path=%s&session=d1" % PATH)
         self.assertEqual(json.loads(body)["MediaContainer"]["generalDecisionCode"], 1000)

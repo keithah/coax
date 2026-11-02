@@ -82,7 +82,9 @@ def default_config():
         # checks each Plex client's token. No address is guessed: the user types it in Settings.
         "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": "",
                  "convert": True,          # convert for apps that cannot play a file as is (off: never)
-                 "convert_heavy": False},   # full conversion of 4K, HDR and Dolby Vision video (heavy): off
+                 "convert_heavy": False,    # full conversion of 4K, HDR and Dolby Vision video (heavy): off
+                 "convert_old_formats": False},   # opt in: every app gets anything but H.264 or HEVC, or in an old
+                                                  # container like AVI, converted, whatever it says it can play
         # Jellyfin plays coax's .strm files from a folder both containers mount: `folder` is where coax writes it,
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
         # Jellyfin's API, which coax uses to make its Movies and TV Shows libraries.
@@ -324,6 +326,7 @@ def validate(cfg):
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
     _require(isinstance(plex.get("convert_heavy", False), bool), "plex.convert_heavy must be true or false")
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
+    _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
     if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")

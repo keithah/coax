@@ -88,6 +88,19 @@ def client_fields(query, headers):
     return out
 
 
+MODERN_VIDEO = {"h264", "avc1", "hevc", "h265"}
+OLD_CONTAINERS = {"avi", "divx", "wmv", "asf", "flv", "mpg", "mpeg", "vob", "rm", "rmvb", "ogm", "3gp"}
+
+
+def old_format(media):
+    """A title in a format many players reject: video that is not H.264 or HEVC, or an old container whatever it holds
+    (Settings' "convert old formats"). What the file really holds is known only once it has been read: until then, its
+    container alone."""
+    container = (media.get("container") or "").lower().split(",")[0].strip()
+    codec = (media.get("videoCodec") or "").lower()
+    return container in OLD_CONTAINERS or bool(codec and codec not in MODERN_VIDEO)
+
+
 def can_direct_play(query, fields, media):
     """False when the request says the app cannot play the file as it is: directPlay=0, or a browser that does not
     take the container or a codec."""

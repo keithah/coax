@@ -913,7 +913,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if base is None:
             raise Refused(404, "Not Found")
         box = dict(base["MediaContainer"])
-        box.update(Metadata=found, size=len(found))
+        box.update(Metadata=self._steered(found), size=len(found))
         return {"MediaContainer": box}
 
     def h_children(self, key):
@@ -1079,7 +1079,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         fields = transcodemod.client_fields(self.query, self.headers)
         media0 = dict(((item.get("Media") or [{}])[0]))
         media0.setdefault("container", (part.get("container") or ""))
-        direct = transcodemod.can_direct_play(self.query, fields, media0)
+        direct = transcodemod.can_direct_play(self.query, fields, media0) and not self._converts_old(media0, part, fields)
         log.info("Plex: %s (%s on %s) asks to play %s (%s, %s video, %s audio%s): %s",
                  self._client_name(fields), fields.get("X-Plex-Product") or "?", fields.get("X-Plex-Platform") or "?",
                  item.get("title") or key, media0.get("container") or "?", media0.get("videoCodec") or "?",
@@ -1120,6 +1120,34 @@ class PlexHandler(BaseHTTPRequestHandler):
             generalDecisionText="Direct play OK.", directPlayDecisionCode=1000,
             directPlayDecisionText="Direct play OK.", mdeDecisionCode=1000, mdeDecisionText="Direct play OK.",
             Metadata=[item]))
+
+    def _converts_old(self, media, part, fields):
+        """Settings' "convert old formats": this title goes to every app converted, whatever the app says it can play.
+        Off by default. Not when conversion is off, nor when it would be a heavy one that is not allowed."""
+        settings = self.service.settings()
+        if settings.get("convert_old_formats") is not True or not self._converting():
+            return False
+        if not transcodemod.old_format(media):
+            return False
+        facts = self.service.facts.get(part.get("id")) or {}
+        return not self._heavy_refused(transcodemod.plan(facts, self._plan_query("hls"), {}))
+
+    def _steered(self, items):
+        """Titles with their address changed to the conversion where _converts_old says so, for an app that takes the
+        address and plays it without asking for a decision (a Plex app handing the title to another player)."""
+        out = []
+        for item in items:
+            media = (item.get("Media") or [{}])[0]
+            parts = media.get("Part") or []
+            if item.get("type") in PLAYABLE and parts and self._converts_old(media, parts[0], {}):
+                item = copy.deepcopy(item)
+                part = item["Media"][0]["Part"][0]
+                who = hashlib.sha1((self._client_key() or self.client_address[0]).encode()).hexdigest()[:10]
+                part["key"] = "/video/:/transcode/universal/start.m3u8?" + urllib.parse.urlencode({
+                    "path": "/library/metadata/%s" % item.get("ratingKey"), "protocol": "hls", "directPlay": "0",
+                    "session": "old-%s-%s" % (part.get("id"), who)})
+            out.append(item)
+        return out
 
     def _converting(self):
         """Converting for apps that cannot play a file as is: on unless switched off in Settings."""
@@ -1388,7 +1416,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             if str(selected) in keys:
                 at = keys.index(str(selected))
                 queue = [items[0]] + every[at + 1:at + QUEUE_AHEAD]
-        listed = [dict(entry, playQueueItemID=n + 1) for n, entry in enumerate(queue)]
+        listed = [dict(entry, playQueueItemID=n + 1) for n, entry in enumerate(self._steered(queue))]
         return container(size=len(listed), identifier="com.plexapp.plugins.library", playQueueID=queue_id,
                          playQueueSelectedItemID=1, playQueueSelectedItemOffset=0,
                          playQueueSelectedMetadataItemID=str(selected), playQueueShuffled=False,

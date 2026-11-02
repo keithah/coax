@@ -36,7 +36,7 @@ export async function mount(el) {
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
-    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_heavy: cfg.plex?.convert_heavy === true },
+    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
@@ -86,7 +86,8 @@ function render() {
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
-        <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the second switch.</p>
+        <label class="switch" ${d.plex.convert ? "" : "hidden"} title="Older formats like AVI and old MPEG-4 video do not play in every player, and a player that cannot read a file just shows an error. With this on, coax converts them for every Plex app, so they play everywhere. Off by default because converting takes GPU or CPU time."><input type="checkbox" data-plx="convert_old_formats" ${d.plex.convert_old_formats ? "checked" : ""}><span class="track"></span><span>Always convert old formats (anything but H.264 or HEVC, or in a container like AVI)</span></label>
+        <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the second switch. The third, off by default, is for files many players cannot read at all (an old AVI, say): coax converts anything that is not H.264 or HEVC for every Plex app, so it plays everywhere, for the GPU or CPU time that takes. Jellyfin and Emby make this choice themselves.</p>
         <div class="form-grid">
           <div class="field"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
           <div class="field"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
@@ -426,8 +427,8 @@ function wire() {
       draft.audio_language = t.value;
     } else if (t.dataset.plx) {
       const k = t.dataset.plx;
-      draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" ? t.checked : k === "port" ? Number(t.value) : t.value;
-      if (k === "convert") t.closest(".card").querySelector('[data-plx="convert_heavy"]').closest(".switch").hidden = !t.checked;
+      draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" || k === "convert_old_formats" ? t.checked : k === "port" ? Number(t.value) : t.value;
+      if (k === "convert") for (const name of ["convert_heavy", "convert_old_formats"]) t.closest(".card").querySelector(`[data-plx="${name}"]`).closest(".switch").hidden = !t.checked;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.dataset.em) {
@@ -525,7 +526,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
-      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy },
+      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
     });
