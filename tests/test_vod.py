@@ -803,6 +803,38 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_a_playback_piece_of_the_title_before_never_takes_a_second_line(self):
+        # 22:25:59: the player went on with a 4 MB playback piece of the title before, as the new one opened. It looks
+        # like a real read but for one thing: a title it really opens starts with its first byte.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # its play ended, with no report
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)  # playing 43
+        self.assertEqual(self._viewer_read("42", "bytes=4194304-8388607")[0], vodproxy.STRAY_STATUS)
+        self.assertEqual(self._viewer_read("42", "bytes=4194304-7999999")[0], vodproxy.STRAY_STATUS)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_playback_piece_of_the_title_before_a_moment_ahead_of_the_open_is_refused(self):
+        vodproxy.STRAY_WAIT = 3.0
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        out = []
+        thread = threading.Thread(target=lambda: out.append(self._viewer_read("42", "bytes=4194304-8388607")), daemon=True)
+        thread.start()
+        time.sleep(0.5)
+        self.assertEqual(self.plays.status(), [])
+        self.assertEqual(self._viewer_read("43", "bytes=0-0"), (206, OTHER[:1]))
+        thread.join(2)
+        self.assertEqual(out[0][0], vodproxy.STRAY_STATUS)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        self.assertEqual(self.panel.requests, ["bytes=0-"])   # the provider never heard of the title before
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def _stray_reads(self, title="42"):
         """Native Player's background reads of the title it played before, in flight: [(status, body)] as they end."""
         out = []

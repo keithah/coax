@@ -443,14 +443,13 @@ class Plays:
         with self._lock:
             if self._plays.get((client_ip, provider_id, item)) is not None:
                 return False
-            return any(ip == client_ip and it != item and not p.stray and p.agent == agent
+            return any(ip == client_ip and it != item and (p.pieces or not p.stray) and p.agent == agent
                        and not p.stopped for (ip, _pid, it), p in self._plays.items())
 
     def _stray_waits(self, client_ip, provider_id, item, agent):
         """A read that looks stray, of a title with no play and with nothing else going on. When Native Player comes
-        back to the screen to play another title it first goes on with its background reads of the old one, about a
-        second before it opens the new one, and those would take a line and a provider connection for the old title
-        just then. So such a read takes nothing yet: it waits briefly. True: the player opened another title (or its
+        back to the screen to play another title it first goes on with its reads of the old one, about a second before
+        it opens the new one, and those would take a line and a provider connection for the old title just then. So such a read takes nothing yet: it waits briefly. True: the player opened another title (or its
         viewer backed out), refuse it. False: a play of this title began (it joins that), or nothing happened, and it
         goes on as a real read: a player reading on after a long pause is only held up this once."""
         deadline = time.monotonic() + STRAY_WAIT
@@ -732,11 +731,12 @@ class Plays:
             return self._refuse(handler, STRAY_STATUS, "the viewer left this title", item)
         opening = parse_range(handler.headers.get("Range"))
         fresh = opening is None or opening[0] == 0
-        # What a stray background read looks like (Native Player's, of a title it played before): a small piece
-        # with an end, away from the start. A player resuming a title elsewhere reads on to the end or a large
-        # piece, and is never taken for one.
-        stray = not fresh and opening[0] is not None and opening[1] is not None \
-            and opening[1] - opening[0] + 1 < SMALL_PIECE
+        # What a stray read looks like: a read with an end, away from the start. Native Player reads its title in pieces
+        # with an end, and every time it really opens one it reads the first byte first; the player it played the title
+        # before in goes on where it stopped when it comes back to the screen, scrub pictures and playback pieces alike
+        # (a 4 MB piece of the title before took a second line at 22:25:59). A read on to the end of the file (Infuse,
+        # the Plex apps resuming partway) is never taken for one.
+        stray = not fresh and opening[0] is not None and opening[1] is not None
         agent = handler.headers.get("User-Agent") or ""
         if fresh:
             with self._lock:
