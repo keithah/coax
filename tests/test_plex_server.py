@@ -569,6 +569,43 @@ class FacadeTest(unittest.TestCase):
         self.request("/playQueues?type=video&key=%2Flibrary%2Fmetadata%2F303", method="POST", accept="application/json")
         self.assertEqual(len(self.probes), count + 1)              # once
 
+    def test_a_title_waiting_behind_another_titles_read_is_read_next(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        gate = threading.Event()
+        probed = []
+
+        def prober(url, timeout):
+            probed.append(url)
+            if len(probed) == 1:
+                gate.wait(5)
+            return PROBE
+        facts = playback.Facts(os.path.join(root, "f.json"), prober=prober,
+                               url_for=lambda i: "u%s" % i.get("item_id"),
+                               resolve=lambda pid: {"provider_id": "p", "kind": "m", "item_id": str(pid), "ext": "mkv"})
+        facts.ensure(1, wait=False)                                  # title 1's read is running
+        threading.Timer(0.2, gate.set).start()
+        self.assertIsNotNone(facts.read_before_play(2, timeout=3))   # title 2 is not left without
+        self.assertEqual(probed, ["u1", "u2"])
+
+    def test_a_read_that_failed_long_ago_is_tried_again_at_the_play_queue(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        now = [1000.0]
+        outcomes = [playback.ProbeError("busy"), PROBE]
+
+        def prober(url, timeout):
+            out = outcomes.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return out
+        facts = playback.Facts(os.path.join(root, "f.json"), prober=prober, url_for=lambda i: "u", clock=lambda: now[0],
+                               resolve=lambda pid: {"provider_id": "p", "kind": "m", "item_id": str(pid), "ext": "mkv"})
+        self.assertIsNone(facts.ensure(5))
+        self.assertIsNone(facts.read_before_play(5, timeout=0.5))    # just failed: no waiting on it
+        now[0] += playback.RETRY_AFTER + 1
+        self.assertIsNotNone(facts.read_before_play(5, timeout=3))
+
     def test_a_slow_read_never_holds_a_play_queue_past_its_limit(self):
         release, facts = threading.Event(), None
         root = tempfile.mkdtemp()

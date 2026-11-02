@@ -27,7 +27,7 @@ from app import config as configmod
 log = logging.getLogger("coax.plex")
 
 PROBE_TIMEOUT = 60
-RETRY_AFTER = 600.0
+RETRY_AFTER = 60.0           # a read that failed is not tried again for this long (a busy line is soon free again)
 PLAY_WAIT = 8.0              # a play queue waits this long for a title's facts
 WATCHED_AT = 0.9          # Plex counts a title watched past 90%
 QUEUE_LIMIT = 500
@@ -282,17 +282,18 @@ class Facts:
         """A title is about to play: wait for its facts, up to `timeout` (a provider that takes longer must not hold up
         the app, whose own decision then waits as it always did). Plex apps choose between playing the file and asking
         for a conversion from what the play queue says about it, so it has to say."""
-        self.ensure(part, wait=False)
-        deadline = time.monotonic() + timeout
         info = self._info(part)
         if info is None:
             return None
         key = part_key(info)
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            known = self.ensure(part, wait=False)   # again each time: another title's read may be running first
+            if known is not None:
+                return known
             with self._lock:
-                if key in self._data:
-                    return self._data[key]
-                if key in self._failed or not self._background:
+                failed = self._failed.get(key)
+                if failed is not None and self.clock() - failed < RETRY_AFTER:
                     return None
             time.sleep(0.05)
         return None
