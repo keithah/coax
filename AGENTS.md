@@ -452,13 +452,39 @@ pass record every one of them).
   then episode lists newest `last_modified` first in batches (`BATCH_SERIES` 300 or `BATCH_SECONDS` 600, each
   published at once) within `EPISODE_BUDGET` (30 min); series left over set `continue_at` (15 min, or 1 h after
   throttling) so the next sync comes before the daily refresh.
-- **Playback.** `Plays` keys a play by (client IP, provider), takes a hub slot (`Hub.vod_hold`, a `VodHold` in
-  `_slots`), and passes bytes through untouched. One provider connection per play: a request needing the
-  provider closes the older one first; requests within 1 s debounce 0.35 s; the last 4 MB of the file is fetched
-  once with an explicit range and serves the player's index reads; only explicit ranges go upstream (some CDNs
-  answer 500 to `bytes=-N`); busy answers retried 10 s; the slot lingers 8 s after the last request. `Hub.open`
-  stops a VOD play (2.5 s at most) when every line is busy: tunes and recordings win. `Plays.status()` feeds
-  `/api/status` `vod_plays` (one Status card per play).
+- **Playback.** `Plays` keys a play by (client IP, provider, title), takes a hub slot (`Hub.vod_hold`, a `VodHold` in
+  `_slots`), and passes bytes through untouched. Nothing in it names a player: every rule goes by the shape of the
+  reads and what the app reports. One fetcher thread per play (`_fetch`) holds the one provider connection and moves it,
+  closing the old one first, between `Want`s (one per request):
+  - `_pick`: small reads (under `SMALL_PIECE`) and playback take turns when both wait (`SMALL_SLICE` 1 s, `BIG_SLICE` 4 s).
+    Bytes go to every want at the connection's position. A want's bytes are limited (`PIECE_HOLD`, `AHEAD`), the play's
+    too (`PLAY_HOLD`, the stalest unread want given up). The first 8 MB (`HEAD`) is kept and a want takes from it.
+  - Strays: a closed read away from byte 0 of a title with no play is `stray`. It waits `STRAY_WAIT` (4 s) with no line
+    and no connection, joins a play of the title that begins, and is refused `STRAY_STATUS` (410) once the same player
+    (address and User-Agent) plays another title (`_elsewhere`) or its viewer backed out (`_backed_out`). A large piece of
+    a title really played with no stop report is a refill (`_refill`). A fresh open first ends that player's strays,
+    connection closed, and rests its other titles (`_leave_others`, `Play.rest`).
+  - The line (`Play.keeps_line_for`): a stop report ends the named title at once (`stopped_title`, `stop_idle(files=)`,
+    `Transcoder.stop_titles`); 8 s (`LINGER`) when the app reported a pause (`app_paused`), when coax's converter reads
+    it, or at most a probe's worth was read; else 45 s (`LINGER_READING`, longer than a player's refill gap). A read left open
+    gives its line back too (`Play.park`) and the next bytes take one (`_take_line`).
+  - The provider: a connection silent for `STALL_READ` (5 s) is cut and reopened at the same byte, uncounted as a failure;
+    failures are cleared only by bytes delivered; busy answers retried 10 s and logged at info. Only explicit ranges go
+    upstream (some CDNs answer 500 to `bytes=-N`). A closed read near the end fetches what it asks; a read to the end of
+    the file fetches and keeps the last 4 MB (`TAIL`).
+  - `_player_gone` ends a want its player closed (over TLS, anything readable is the close).
+  `Hub.open` stops a VOD play (2.5 s at most) when every line is busy: tunes and recordings win. `Plays.status()` feeds
+  `/api/status` `vod_plays` (one Status card per play holding a line, not coax's own reads; a conversion shows its encoder).
+  `vodproxy.py`'s constants carry the reasons.
+- **Plex first plays and conversions (`app/plexserver/`).** Browsing reads no file. `h_queue_create` reads a title's facts
+  (`Facts.read_before_play`, 8 s at most, failures retried after 60 s), because Plex for Apple TV asks for a conversion of a
+  file the queue says nothing about. `plex.convert_old_formats` (off by default): `transcode.old_format` converts anything not
+  in `LEFT_ALONE_VIDEO` and `LEFT_ALONE_CONTAINERS`, listed on the Settings page and in the README: the decision says convert and
+  `_steered` points `Part.key` at the conversion. Such an app gets a whole-title HLS video (`wholeTitle=1`, `whole_playlist`,
+  `_whole_segment`, forced keyframes every `SEGMENT`, no LIVE badge, idle `WHOLE_IDLE` 45 s). An app's own conversions are
+  growing playlists and it seeks with a new start. Every conversion reads at 2x after a 30 s burst (`READ_RATE`, `READ_BURST`),
+  tries the GPU end to end, then CPU decode with GPU encode (`*_upload`, first for anything but H.264 or HEVC), then the CPU. An HLS run after an
+  earlier one carries on its clock (`run_at`), and one that died or ended well short of the title starts again at the next request.
 - **On demand page API (app/ondemand.py, server `h_ondemand*`).** `Catalogs`: per provider a list of slotted
   `Title`s (kind, id, name, year, groups interned, quality, search text, added, hash of the plan's file name for
   duplicates) newest first, rebuilt when `vod-<pid>.json` changes (mtime, size), one build at a time per provider

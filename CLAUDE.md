@@ -235,6 +235,17 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   and *Coax TV Shows*. Channels DVR stays possible but slowed to a crawl at 92,000 movies (every movie request
   walks its library): every Channels on demand description says large libraries slow it badly and points to
   Plex. Each title and each group's Add all has its own Channels and Plex choice (`plex_all`, `plex_picks`).
+- **On demand rules name no player** (it has to work for everybody; Nov 2). They go by how a player reads and what the
+  app reports. One provider connection per play, and a player's new title never opens beside its old one, not even to measure.
+- **On demand lines:** stop report at once, reported pause or converter or probe 8 s after the reads end, else 45 s. 8 s for
+  everyone was tried: the line blinked through normal playback and a one-line provider could lose it in the gap. A pause
+  cannot be seen over HTTP, so it cannot be instant without a report.
+- **Browsing reads no file** (scrolling opened a line per episode). The file is read at the play queue, and that read must stay:
+  without it Plex for Apple TV asks for a conversion of every first play.
+- **Always convert old formats** (off by default, Plex only: Jellyfin and Emby convert for themselves) lists what is left alone, H.264,
+  HEVC, AV1, VP9, VVC in MKV, WebM, MP4, M4V, MOV, TS, MPG; everything else converts, MPEG-2 included. MPG stays on the list:
+  Channels DVR records H.264 in it. A failure cannot be caught and recovered from, so the choice is made up front. A deliberate
+  exception to the no-knobs rule.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s
@@ -326,6 +337,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 37. Run every candidate ffmpeg command offline for a few seconds on real data of that feed before it reaches a
     live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 38. After any live code patch, check for undefined names (`pyflakes`); a removed helper crashed a live stream.
+
+### On demand
+53. Reconnects do not slow the provider (98, 40, 178 Mbps straight after 25 in a row); it goes silent by itself for 5 to 30 s. The
+    "provider slows down" theory hid a scheduling bug: a 34 s piece was playback waiting behind small reads.
+54. Replay the player's real requests, in order, against the fake provider. A made-up player passed tests that the real trace failed.
+55. A rule shaped to one symptom ("small reads") misses the next: a 4 MB piece of the old episode took a second line.
+56. A reported symptom may be a word away from what was meant: "old episode opening" was a connection, not a picture. Ask once.
+57. A new test must fail on the old code. Several timing tests passed on both until replaced with direct ones.
+58. A restart guard that checks for running plays misses a play pressed a second ago: announce a restart before doing it mid-testing.
+59. A playlist with no end shows LIVE and cannot seek in an app that was only handed an address; the whole title up front can.
 
 ### Hub, Smart Standby and logs
 39. Engine log wording is an API to the hub: `PROBLEMS` and the timeline patterns match any line containing the
@@ -581,3 +602,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - `desync` entries in `feedhealth` `TEXT`/`RANK_W` and `verified()` have no producer; harmless.
 - A long, untouched coax run to compare with the Dispatcharr baseline.
 - 1.0.6 GPU paths (VAAPI/NVENC keep-feeding in tsloop, the GPU-decode fallback) to be confirmed on the production server.
+- On demand, not tested on a device: Infuse, Plezy, Plozz, NVENC, interlaced MPEG-2 in a conversion. Native Player gets its own Plex
+  support soon (per its developer): retest then.
+- Converted audio is AAC stereo, so the old formats switch loses surround.
+- `plexserver/server.py` `_background_sync` has no caller since browsing stopped reading files.
