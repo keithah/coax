@@ -520,6 +520,9 @@ class TranscodeFacadeTest(unittest.TestCase):
         cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 300.0, "vaapi_upload", False)
         self.assertLess(cmd.index("-readrate"), cmd.index("-i"))   # an input option
 
+    def test_a_whole_title_session_is_not_idle_between_a_buffering_players_reads(self):
+        self.assertGreater(transcode.WHOLE_IDLE, 30.0)   # it asks about every 30 s
+
     def test_old_format_rule(self):
         for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),

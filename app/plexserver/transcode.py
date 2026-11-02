@@ -31,6 +31,8 @@ import time
 
 log = logging.getLogger("coax.plex")
 
+WHOLE_IDLE = 45.0           # the same for a whole-title session: its player buffers ahead and asks every 30 s or so, like
+                            # any player that reads ahead (vodproxy.LINGER_READING), and the line must not blink meanwhile
 IDLE = 20.0                 # a session nobody asked a segment (or a ping) of this long is killed: its line goes
 READY_WAIT = 30.0           # a playlist or segment request waits this long for ffmpeg to write it
 FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first output, is retried the next way
@@ -504,7 +506,8 @@ class Transcoder:
     def sweep(self):
         now = self.clock()
         with self._lock:
-            idle = [s for s in self._sessions.values() if not s.ended and now - s.last > self.idle]
+            idle = [s for s in self._sessions.values()
+                    if not s.ended and now - s.last > (max(self.idle, WHOLE_IDLE) if s.whole else self.idle)]
         for session in idle:
             log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
             if self.stop(session.id, quiet=True) and session.args:
