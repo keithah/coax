@@ -14,6 +14,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
       - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
+      - CHANNELS_DVR=${CHANNELS_DVR:-1} # 1 = built for Channels DVR (the default). 0 = any IPTV app or media server: plain M3U, XMLTV and an HDHomeRun tuner per lineup, no Channels DVR options
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off

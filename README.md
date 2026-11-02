@@ -162,6 +162,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
       - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
+      - CHANNELS_DVR=${CHANNELS_DVR:-1} # 1 = built for Channels DVR (the default). 0 = any IPTV app or media server: plain M3U, XMLTV and an HDHomeRun tuner per lineup, no Channels DVR options
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
@@ -281,6 +282,21 @@ GPU_DEVICE=
 # Do not set both: Intel/AMD uses GPU_DEVICE above, NVIDIA uses this one.
 # Default: runc
 DOCKER_RUNTIME=
+
+
+# ----- CHANNELS_DVR (which apps coax serves) ---------------------------------------------------------
+# coax is built for Channels DVR, and that is the default. Set it to 0 to use coax with any other IPTV
+# app or media server instead: TiviMate, Kodi, VLC and other M3U players, and Plex, Jellyfin or Emby.
+#   1  = Channels DVR (the default): one-click Add to Channels DVR, Gracenote station IDs, the viewer
+#        head start for shared tuners and longer recordings for the reserve.
+#   0  = any app: every lineup is a plain M3U playlist (with its guide address in it), an XMLTV guide and
+#        an HDHomeRun tuner for Plex, Jellyfin and Emby. Every Channels DVR option is hidden. Guides come
+#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three segments behind live (about
+#        30 seconds on most providers) like any IPTV app, not about a minute. Your Channels DVR settings
+#        are kept for switching back.
+# See "Using coax without Channels DVR" in the README. After changing it, run the up -d command again.
+# Default: 1
+CHANNELS_DVR=1
 
 
 # ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
@@ -468,6 +484,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
       - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
+      - CHANNELS_DVR=${CHANNELS_DVR:-1} # 1 = built for Channels DVR (the default). 0 = any IPTV app or media server: plain M3U, XMLTV and an HDHomeRun tuner per lineup, no Channels DVR options
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
       - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
@@ -599,6 +616,21 @@ GPU_DEVICE=
 # Do not set both: Intel/AMD uses GPU_DEVICE above, NVIDIA uses this one.
 # Default: runc
 DOCKER_RUNTIME=
+
+
+# ----- CHANNELS_DVR (which apps coax serves) ---------------------------------------------------------
+# coax is built for Channels DVR, and that is the default. Set it to 0 to use coax with any other IPTV
+# app or media server instead: TiviMate, Kodi, VLC and other M3U players, and Plex, Jellyfin or Emby.
+#   1  = Channels DVR (the default): one-click Add to Channels DVR, Gracenote station IDs, the viewer
+#        head start for shared tuners and longer recordings for the reserve.
+#   0  = any app: every lineup is a plain M3U playlist (with its guide address in it), an XMLTV guide and
+#        an HDHomeRun tuner for Plex, Jellyfin and Emby. Every Channels DVR option is hidden. Guides come
+#        from XMLTV only (Gracenote needs Channels DVR), and HLS starts three segments behind live (about
+#        30 seconds on most providers) like any IPTV app, not about a minute. Your Channels DVR settings
+#        are kept for switching back.
+# See "Using coax without Channels DVR" in the README. After changing it, run the up -d command again.
+# Default: 1
+CHANNELS_DVR=1
 
 
 # ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
