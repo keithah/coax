@@ -275,6 +275,16 @@ class ServerTest(unittest.TestCase):
                 {"provider": "p1", "kind": "movies", "group": "G", "on": True, "dest": "channels"}).encode(),
                 headers=json_type)[0], 400)
 
+    def test_channels_report_the_tvg_id_standing_in_for_a_station(self):
+        streams = {"1": {"tvg_id": "cnn.us"}}
+        with mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+            with mock.patch.dict(os.environ, OFF):
+                channels = {c["id"]: c for c in self.call("GET", "/api/channels")[1]["channels"]}
+                self.assertEqual(channels[1]["stream_tvg_id"], "cnn.us")
+                self.assertEqual(channels[3]["stream_tvg_id"], "")
+            with mock.patch.dict(os.environ, ON):   # the Channels DVR answer is unchanged
+                self.assertNotIn("stream_tvg_id", self.call("GET", "/api/channels")[1]["channels"][0])
+
     def test_deleting_a_provider_drops_its_on_demand_lists_when_off(self):
         lists = os.path.join(self.dir, "cache", "vod-p1.json")
         os.makedirs(os.path.dirname(lists), exist_ok=True)

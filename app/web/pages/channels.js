@@ -135,7 +135,7 @@ const leftAsIs = (c) => !!(c.guide || {}).reviewed;
 // Which guide a channel needs, from its lineups: a Gracenote-only lineup needs a station ID,
 // an XMLTV-only lineup needs an XMLTV ID, anything else is happy with either.
 // CHANNELS_DVR=0 (coax for any app): no Gracenote, so every channel's guide is an XMLTV id; a channel matched to a
-// station earlier takes its stream's tvg-id instead (the server does that), so it counts as having one.
+// station earlier takes its stream's tvg-id instead (the server does that and reports it), if a stream has one.
 const cdvrOn = () => S.config?.channels_dvr_available !== false;
 function guideNeed(c) {
   if (!cdvrOn()) return "xmltv";
@@ -149,7 +149,7 @@ const hasGuide = (c) => {
   const g = c.guide || {};
   const need = guideNeed(c);
   if (need === "gracenote") return !!g.station_id;
-  if (need === "xmltv") return !!g.xmltv_id || (!cdvrOn() && !!g.station_id);
+  if (need === "xmltv") return !!g.xmltv_id || (!cdvrOn() && !!g.station_id && !!c.stream_tvg_id);
   // Otherwise the channel's own mode decides: a provider tvg-id beside an unmatched Gracenote channel is only
   // a hint for Auto-match, not a guide.
   return g.mode === "gracenote" ? !!g.station_id : g.mode === "xmltv" ? !!g.xmltv_id : false;
@@ -455,7 +455,9 @@ function currentGuide(c) {
   const mode = g.mode || "none";
   let inner;
   if (!cdvrOn() && g.station_id && !g.xmltv_id) {
-    inner = `<span class="badge badge-info">XMLTV</span><span class="faint small ellip" data-pop="Its stream's tvg-id" data-pop-sub="Matched to a Gracenote station for Channels DVR. Without Channels DVR, the guide comes from the XMLTV id its stream carries. Pick an XMLTV channel to choose another.">stream's tvg-id</span>`;
+    inner = c.stream_tvg_id
+      ? `<span class="badge badge-info">XMLTV</span><span class="mono small ellip" data-pop="${esc(c.stream_tvg_id)}" data-pop-sub="Its stream's tvg-id. Matched to a Gracenote station for Channels DVR. Without Channels DVR, the guide comes from the XMLTV id its stream carries. Pick an XMLTV channel to choose another.">${esc(c.stream_tvg_id)}</span>`
+      : `<span class="faint" data-pop="No guide" data-pop-sub="Matched to a Gracenote station for Channels DVR, but none of its streams carries an XMLTV id. Pick an XMLTV channel to give it a guide.">No guide</span>`;
   } else if (mode === "gracenote" && g.station_id) {
     inner = `<span class="badge badge-accent">GN</span>${stationLabel(g)}${g.confidence != null ? confidenceHtml(g.confidence) : ""}`;
   } else if ((mode === "xmltv" || !cdvrOn()) && g.xmltv_id) {
@@ -1007,7 +1009,7 @@ function guideModal(c) {
   const el = m.el;
   const summary = () => {
     $("#gSummary", el).innerHTML = !cdvrOn()
-      ? (g.xmltv_id ? `XMLTV <span class="mono">${esc(g.xmltv_id)}</span>` : g.station_id ? "XMLTV from its stream's tvg-id" : "No guide") +
+      ? (g.xmltv_id ? `XMLTV <span class="mono">${esc(g.xmltv_id)}</span>` : g.station_id && c.stream_tvg_id ? `XMLTV <span class="mono">${esc(c.stream_tvg_id)}</span> from its stream` : "No guide") +
         (hadStation && !g.station_id ? ` <span style="color:var(--warn)">· Saving replaces its Gracenote station ${esc(hadStation)}, which Channels DVR would use if coax runs with it again.</span>` : "")
       : `Mode <b>${esc(g.mode)}</b>${g.station_id ? ` · station <span class="num">${esc(g.station_id)}</span>` : ""}${g.mode === "xmltv" && g.xmltv_id ? ` · xmltv <span class="mono">${esc(g.xmltv_id)}</span>` : ""}`;
     $$("[data-pane]", el).forEach((pane) => {

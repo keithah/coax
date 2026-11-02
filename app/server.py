@@ -1940,6 +1940,9 @@ class Handler(BaseHTTPRequestHandler):
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])
+        if not configmod.channels_dvr_available():   # what stands in for a Gracenote station's guide (the page shows it)
+            off = lazy("app.guide.output").off_providers(cfg)
+            view["stream_tvg_id"] = lazy("app.universal").stream_tvg_id(channel, off)[0]
         return view
 
     def _provider_num(self, channel):
