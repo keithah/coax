@@ -348,6 +348,9 @@ class ProxyTests(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.plays.status(), [])
         self._viewer_read("42", "bytes=100000-199999")
+        end = time.monotonic() + 3   # (a request counts what it sent after the player already has it)
+        while self.plays.status()[0]["sent"] < 200000 and time.monotonic() < end:
+            time.sleep(0.01)
         now = self.plays.status()[0]
         self.assertEqual((now["started"], now["sent"]), (first, 200000))
         self.wait_idle()
