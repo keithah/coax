@@ -445,6 +445,19 @@ class ProxyTests(unittest.TestCase):
         self.panel.stall_for = 0
         self.wait_idle()
 
+    def test_a_provider_that_answers_and_sends_nothing_is_not_asked_again_without_end(self):
+        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)
+        self.panel.strict = False                           # no busy answers: only the empty ones count here
+        self.panel.empty_after = len(self.panel.requests)
+        asked = len(self.panel.requests)
+        began = time.monotonic()
+        status, _body = self._viewer_read("42", "bytes=6000000-6099999")
+        self.assertEqual(status, 502)
+        self.assertLess(time.monotonic() - began, 3.0)
+        self.assertEqual(len(self.panel.requests) - asked, vodproxy.OPEN_TRIES)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

@@ -968,6 +968,7 @@ class Plays:
         """The play's fetcher: one provider connection at a time, moved to whichever request comes next. Bytes go
         to every request waiting at the connection's position, so neighbouring pieces share one read."""
         resp = chunks = None
+        brought = False                # the open connection has brought a request some bytes
         pos = None                     # file offset of the next byte the open connection gives
         reach = JOIN                   # how far ahead of pos a read may start and still be read on to
         tries = 0
@@ -1043,7 +1044,7 @@ class Plays:
                             play.cond.notify_all()
                         continue
                     chunks = resp.iter_content(CHUNK)
-                    tries = 0
+                    brought = False
                     with play.cond:
                         for w in play.wants:   # the size is known now: requests reading to the end get theirs
                             if w.end is None and play.size is not None:
@@ -1060,11 +1061,16 @@ class Plays:
                     resp = chunks = None
                     pos = None
                     with play.cond:
-                        if not play.stopped and chunk is None:
+                        # Dropped, or an answer that ended with nothing for anyone: tries are cleared only by bytes
+                        # that reached a request, so a provider that answers and sends nothing cannot be asked again
+                        # and again without end. (A read that simply ended, its bytes delivered, is no failure.)
+                        if not play.stopped and (chunk is None or not brought):
                             tries += 1
                             if tries >= OPEN_TRIES:
                                 target.failed = 502
                                 tries = 0
+                            else:
+                                play.cond.wait(0.5 * tries)
                         play.cond.notify_all()
                     continue
                 with play.cond:
@@ -1078,6 +1084,8 @@ class Plays:
                             last = pos - 1 if w.end is None else min(pos - 1, w.end)
                             w.buf += chunk[w.next - at:last - at + 1]
                             w.next = last + 1
+                            brought = True
+                            tries = 0
                     play.fed = time.monotonic()
                     play.cond.notify_all()
         finally:
