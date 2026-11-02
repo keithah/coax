@@ -1011,7 +1011,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_hdhr_scan(self, lineup_id):
         """Plex asks the tuner to scan for channels; the lineup is always ready. Any body is read and dropped."""
         length = (self.headers.get("Content-Length") or "0").strip()
-        if not length.isdigit() or int(length) > 65536:
+        if self.headers.get("Transfer-Encoding") or not length.isdigit() or int(length) > 65536:
             self.close_connection = True   # never read an unknown or huge body: drop the connection after answering
         elif int(length):
             self.rfile.read(int(length))

@@ -162,6 +162,17 @@ class HdhrTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(configmod, "DATA_DIR", d):
             self.assertNotEqual(universal.discover(cfg, "main")["DeviceID"], first)   # another install
 
+    def test_first_requests_at_once_agree_on_one_salt(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(configmod, "DATA_DIR", d):
+            got = []
+            threads = [threading.Thread(target=lambda: got.append(universal.install_salt())) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(len(set(got)), 1)
+            self.assertTrue(got[0])
+
 
 class ServerTest(unittest.TestCase):
     def setUp(self):

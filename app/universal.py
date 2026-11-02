@@ -61,26 +61,36 @@ def device_id(lineup_id, salt=""):
 
 def install_salt():
     """A random id made once per install (data/cache/hdhr-id), so device ids stay the same when the Base URL changes
-    and two coax servers never share one. Falls back to "" when the data folder cannot be written."""
+    and two coax servers never share one. Created with O_EXCL, so two first requests at once agree on one id. Falls back
+    to "" when the data folder cannot be written."""
     import os
     import secrets
     path = os.path.join(configmod.DATA_DIR, "cache", "hdhr-id")
-    try:
-        with open(path) as f:
-            salt = f.read().strip()
-        if salt:
-            return salt
-    except OSError:
-        pass
-    salt = secrets.token_hex(8)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+    for _ in range(3):
+        try:
+            with open(path) as f:
+                salt = f.read().strip()
+            if salt:
+                return salt
+            time.sleep(0.05)   # another request just created it and is writing
+            continue
+        except FileNotFoundError:
+            pass
+        except OSError:
+            break
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            continue           # lost the race: read the winner's id
+        except OSError:
+            break
+        salt = secrets.token_hex(8)
+        with os.fdopen(fd, "w") as f:
             f.write(salt)
-    except OSError:
-        log.warning("could not keep the HDHomeRun device id salt in %s; ids follow the lineup id only", path)
-        return ""
-    return salt
+        return salt
+    log.warning("could not keep the HDHomeRun device id salt in %s; ids follow the lineup id only", path)
+    return ""
 
 
 def base_url(cfg):
