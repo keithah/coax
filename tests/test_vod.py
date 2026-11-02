@@ -560,6 +560,24 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_opening_a_title_again_after_its_line_went_takes_the_line_back_from_its_players_next(self):
+        vodproxy.PROBE = 100000
+        vodproxy.LINGER_READING = 0.3
+        conn = self._reader("bytes=0-")                                       # left open, unread
+        resp = conn.getresponse()
+        resp.read(1000)
+        end = time.monotonic() + 6
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)                # it gave its line back
+        self.assertEqual(self._viewer_read("43", "bytes=0-199999")[0], 206)   # the next title has it
+        time.sleep(1.1)
+        status, body = self._viewer_read("42", "bytes=0-999999")              # opened again
+        self.assertEqual((status, body == DATA[:1000000]), (206, True))
+        conn.close()
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

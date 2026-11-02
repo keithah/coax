@@ -597,8 +597,8 @@ class Plays:
                 self._janitor = threading.Thread(target=self._sweep, name="vod-janitor", daemon=True)
                 self._janitor.start()
             play = self._plays.get(key)
-            if play is not None and not play.stopped and not (fresh and play.left):
-                return play
+            if play is not None and not play.stopped and not (fresh and (play.left or play.hold is None)):
+                return play   # (a play that gave its line back, opened again, goes through a new one's takeover)
             reopened = play if play is not None and not play.stopped else None
             left_until = self._left.get((client_ip, provider["id"], kind, item_id))
         if reopened is not None:   # the viewer left this title and opens it again: a new play, from nothing
