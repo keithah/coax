@@ -6,8 +6,9 @@ none of them Channels DVR specific:
     station IDs;
   - the lineup's XMLTV (guide.xmltv, universal rules: every channel's guide is its XMLTV id, a channel matched to a
     Gracenote station uses its stream's tvg-id instead, and coax writes the channel list with the lineup's numbers);
-  - an HDHomeRun tuner per lineup at /hdhr/<lineup>/ (discover.json, lineup.json, lineup_status.json, device.xml), for
-    Plex, Jellyfin and Emby. It is only offered here: Channels DVR treats an HDHomeRun as a real antenna tuner.
+  - an HDHomeRun tuner per lineup at /hdhr/<lineup>/ (discover.json, lineup.json, lineup_status.json, device.xml,
+    tuners.html), for Plex, Jellyfin and Emby. It is only offered here: Channels DVR treats an HDHomeRun as a real
+    antenna tuner.
 The streams are the same /stream/<uuid>.ts addresses. Each connection is one engine and one provider line, as always
 (the apps and media servers share their own tuners). The engines join HLS at the usual three segments behind live and
 skip the Channels DVR viewer head start, recording extension and slow-play refill (app/engine, CHANNELS_DVR).
@@ -16,6 +17,7 @@ skip the Channels DVR viewer head start, recording extension and slow-play refil
 import copy
 import hashlib
 import logging
+import re
 import threading
 import time
 from xml.sax.saxutils import escape
@@ -198,6 +200,23 @@ def lineup_json(cfg, lineup_id):
 def lineup_status(cfg, lineup_id):
     _lineup(cfg, lineup_id)
     return {"ScanInProgress": 0, "ScanPossible": 1, "Source": "Cable", "SourceList": ["Cable"]}
+
+
+def tuners_html(cfg, lineup_id, lines=()):
+    """The tuner status page a real HDHomeRun serves at /tuners.html. Emby reads it for its tuner list (Jellyfin no
+    longer does): it strips the tags of each line, splits it at the first "Channel" and reads the rest as what the tuner
+    plays, "none" when idle. So each tuner is one line with no space between its cells, and no other line says Channel.
+    lines is the hub's line_status(): the lineup's channels playing fill the first tuners, as "<number> <name>"."""
+    from app.guide import xmltv
+    shown = {ch.get("id"): "%s %s" % (number, ch.get("name") or "") for ch, number in lineup_numbers(cfg, lineup_id)}
+    playing = [shown[c.get("id")] for line in lines or () for c in line.get("channels") or () if c.get("id") in shown]
+    rows = []
+    for tuner in range(tuner_count(cfg, lineup_id)):
+        # Emby cuts tags as text and never decodes entities: < and > go, & stays as is (A&E, not A&amp;E)
+        text = " ".join(re.sub(r"[<>]", " ", xmltv.clean_text(playing[tuner])).split()) if tuner < len(playing) else ""
+        rows.append("<tr><td>Tuner %d Channel</td><td>%s</td></tr>\n" % (tuner, text or "none"))
+    return ("<!DOCTYPE html>\n<html>\n<head><title>Tuner status</title></head>\n<body>\n<table>\n%s</table>\n</body>\n"
+            "</html>\n") % "".join(rows)
 
 
 def device_xml(cfg, lineup_id):

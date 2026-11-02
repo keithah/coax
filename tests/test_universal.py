@@ -163,6 +163,37 @@ class HdhrTest(unittest.TestCase):
         self.assertIn(d["DeviceID"], xml)
         self.assertEqual(root.findtext("{urn:schemas-upnp-org:device-1-0}URLBase"), d["BaseURL"])
 
+    def test_tuners_html(self):
+        """Emby's tuners.html reader: per line, tags stripped, split at the first "Channel"."""
+        cfg = make_config()
+        cfg["channels"][1]["name"] = "A&E <East>"
+
+        def strip(line):   # HdHomerunHost.StripXML: drop everything from < to >
+            out, tag = [], False
+            for c in line:
+                if c in "<>":
+                    tag = c == "<"
+                elif not tag:
+                    out.append(c)
+            return "".join(out)
+
+        def parse(page):
+            rows = []
+            for line in page.splitlines():
+                text = strip(line)
+                if "Channel" in text:
+                    at = text.lower().index("channel")
+                    rows.append((text[:at - 1], text[at + 7:]))
+            return rows
+
+        idle = parse(universal.tuners_html(cfg, "main"))
+        self.assertEqual(idle, [("Tuner 0", "none"), ("Tuner 1", "none"), ("Tuner 2", "none")])
+        self.assertEqual(len(idle), universal.tuner_count(cfg, "main"))
+        lines = [{"provider_id": "p1", "line_id": "l1", "channels": [{"id": 2, "name": "ESPN"}]},
+                 {"provider_id": "p1", "line_id": "l2", "channels": [{"id": 99, "name": "not in the lineup"}]}]
+        self.assertEqual(parse(universal.tuners_html(cfg, "main", lines)),
+                         [("Tuner 0", "7 A&E East"), ("Tuner 1", "none"), ("Tuner 2", "none")])
+
     def test_tuner_count_respects_provider_cap(self):
         cfg = make_config()
         cfg["providers"][0]["max_streams"] = 2
@@ -235,6 +266,7 @@ class ServerTest(unittest.TestCase):
     def test_hdhr_only_when_off(self):
         with mock.patch.dict(os.environ, ON):
             self.assertEqual(self.call("GET", "/hdhr/main/discover.json")[0], 404)
+            self.assertEqual(self.call("GET", "/hdhr/main/tuners.html")[0], 404)
         with mock.patch.dict(os.environ, OFF):
             status, body = self.call("GET", "/hdhr/main/discover.json")
             self.assertEqual(status, 200)
@@ -245,6 +277,10 @@ class ServerTest(unittest.TestCase):
             status, body = self.call("GET", "/hdhr/main/device.xml")
             self.assertEqual(status, 200)
             self.assertIn(b"<URLBase>http://192.168.1.50:7780/hdhr/main</URLBase>", body)
+            tuners = self.call("GET", "/hdhr/main/discover.json")[1]["TunerCount"]
+            status, body = self.call("GET", "/hdhr/main/tuners.html")
+            self.assertEqual(status, 200)
+            self.assertEqual(body.count(b" Channel</td><td>none</td></tr>\n"), tuners)   # the hub is off: all idle
             # Plex posts the scan as a form: no JSON body rule for the tuner
             self.assertEqual(self.call("POST", "/hdhr/main/lineup.post?scan=start", body=b"x=1",
                                        headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 200)

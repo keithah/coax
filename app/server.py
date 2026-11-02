@@ -664,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/hdhr/([A-Za-z0-9_-]+)/lineup\.json", "h_hdhr_lineup"),
         ("GET", r"/hdhr/([A-Za-z0-9_-]+)/lineup_status\.json", "h_hdhr_status"),
         ("GET", r"/hdhr/([A-Za-z0-9_-]+)/device\.xml", "h_hdhr_device"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/tuners\.html", "h_hdhr_tuners"),
         ("POST", r"/hdhr/([A-Za-z0-9_-]+)/lineup\.post", "h_hdhr_scan"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
@@ -1011,6 +1012,12 @@ class Handler(BaseHTTPRequestHandler):
     def h_hdhr_device(self, lineup_id):
         universal, cfg = self._hdhr(lineup_id)
         self._send_bytes(200, universal.device_xml(cfg, lineup_id).encode("utf-8"), "application/xml; charset=utf-8",
+                         {"Cache-Control": "no-cache"}, head_only=self.command == "HEAD")
+
+    def h_hdhr_tuners(self, lineup_id):
+        universal, cfg = self._hdhr(lineup_id)
+        lines = self.app.hub.line_status() if self.app.hub is not None else []
+        self._send_bytes(200, universal.tuners_html(cfg, lineup_id, lines).encode("utf-8"), "text/html; charset=utf-8",
                          {"Cache-Control": "no-cache"}, head_only=self.command == "HEAD")
 
     def h_hdhr_scan(self, lineup_id):

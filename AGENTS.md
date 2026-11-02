@@ -581,8 +581,12 @@ Auto-match).
   it is tested for blank. Text coax writes into the guide, the universal M3U and `device.xml` loses characters XML 1.0
   does not allow (`xmltv.clean_text`). The event entries `_add_events` writes (names from provider stream names) are
   cleaned the same way in both modes, Channels DVR included; valid text is written unchanged.
-- **HDHomeRun:** `/hdhr/<lineup>/discover.json`, `lineup.json`, `lineup_status.json`, `device.xml`, POST
-  `lineup.post` (no JSON rule). 404 while Channels DVR is on (it would take coax for an antenna tuner). DeviceID is
+- **HDHomeRun:** `/hdhr/<lineup>/discover.json`, `lineup.json`, `lineup_status.json`, `device.xml`, `tuners.html`,
+  POST `lineup.post` (no JSON rule). `tuners.html` is the status page Emby reads for its tuner list
+  (`universal.tuners_html`; Jellyfin 12.4 no longer reads it): one `<tr><td>Tuner N Channel</td><td>...</td></tr>` line
+  per tuner (Emby strips the tags per line and splits at the first "Channel", so no other line may contain it and the
+  cells have no space between them), "none" when idle, else "<number> <name>" of the lineup's channels holding a line
+  (`Hub.line_status`). 404 while Channels DVR is on (it would take coax for an antenna tuner). DeviceID is
   stable per install and lineup and passes libhdhomerun's checksum; TunerCount sums the connections of the
   providers the lineup uses (capped by each provider's total). Verified with Plex 1.43 (in its web page: device added by address with
   the path, channels matched by number; tune, channel changes and stop through its API), Jellyfin 12.4 (HDHomeRun and M3U tuners, XMLTV guide,
