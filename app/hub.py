@@ -57,6 +57,7 @@ STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is sta
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
+TUNE_POLL = 0.1            # how often a tune waiting for a line tries again
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 
@@ -811,11 +812,12 @@ class Hub:
 
     # -- tune (ah4c tune()) ---------------------------------------------------------
 
-    def open(self, uuid, client_ip, user_agent):
+    def open(self, uuid, client_ip, user_agent, wait=0.0, gone=None):
         """Take a line slot for this channel. None means answer 503.
 
         With every line busy, a VOD play on one of the channel's providers gives its line up: a tune or a recording
-        always wins over a movie."""
+        always wins over a movie. `wait` is how many seconds to keep trying for a line while the viewer (`gone`, a
+        callable, True once they left) waits: a line only comes free after the old engine is dead."""
         cfg = self._config()
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
@@ -833,6 +835,10 @@ class Hub:
                 with self._lock:
                     for pid in pids:
                         self._evicting.pop(pid, None)
+        deadline = time.monotonic() + wait
+        while session is None and time.monotonic() < deadline and not (gone is not None and gone()):
+            time.sleep(TUNE_POLL)
+            session = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session

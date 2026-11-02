@@ -33,6 +33,11 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY = 16 * 1024 * 1024
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
+# CHANNELS_DVR=0: a tune waits this long for a line before answering 503. A player changing channels opens the new one as
+# it closes the old one (or a moment before), and the old line only comes free once its engine is dead (under a second).
+# On a one-line provider an instant 503 is a failed channel change: players give up on one (ExoPlayer's own connect
+# timeout is 8 s, so this stays below it).
+ZAP_WAIT = 5.0
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
 # minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
 # movie is in Channels DVR's one "movies" group); episodes a steady 145 a minute. For the Add all time estimate.
@@ -1022,7 +1027,11 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
-        session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        if configmod.channels_dvr_available():
+            session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        else:
+            session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""), wait=ZAP_WAIT,
+                               gone=self._client_gone)
         if session is None:
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         self.close_connection = True

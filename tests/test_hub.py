@@ -50,6 +50,24 @@ class HubTests(unittest.TestCase):
         self.assertEqual(h.line_status()[0]["used"], 0)
         self.assertEqual(h.status(), [])
 
+    def test_a_tune_can_wait_for_a_line_coming_free(self):
+        h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]))
+        old = h.open("uuid-1", "ip", "ua")
+        self.assertIsNone(h.open("uuid-2", "ip", "ua"))                 # no wait asked: an answer at once, as always
+        threading.Timer(0.3, old.close).start()
+        started = time.monotonic()
+        new = h.open("uuid-2", "ip", "ua", wait=5.0)
+        self.assertIsNotNone(new)
+        self.assertLess(time.monotonic() - started, 3)                  # it did not sit out the whole wait
+        started = time.monotonic()
+        self.assertIsNone(h.open("uuid-1", "ip", "ua", wait=0.3))       # still busy: gives up after the wait
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        started = time.monotonic()
+        self.assertIsNone(h.open("uuid-1", "ip", "ua", wait=5.0, gone=lambda: True))   # the viewer already left
+        self.assertIsNone(h.open("uuid-nope", "ip", "ua", wait=5.0))    # an unknown channel never waits
+        self.assertLess(time.monotonic() - started, 1)
+        new.close()
+
     def test_busy_line_gives_none_then_second_line_then_other_provider(self):
         cfg = config([provider("p1", 1, 1), provider("p2", 1)],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p1", "c"), ("p2", "d")]),
