@@ -613,6 +613,7 @@ class OnDemandListsTest(unittest.TestCase):
         self.lib._catalog_tried.clear()
         self.provider["refresh_hours"] = 0                                        # refreshed by hand: not when old
         self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), [])
+        self.assertEqual(self.read({"movies": []}), [])                         # nor an old summary without a date
 
     def test_nothing_read_for_a_provider_off_or_without_available_groups(self):
         self.provider["enabled"] = False

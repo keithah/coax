@@ -1876,8 +1876,8 @@ class Library:
             hours = vod_hours(provider)
             read = vodcat.summary(pid)
             age = catalog.age_hours(read) if read else None
-            if read is not None and age is not None and (hours is None or age < hours):
-                continue
+            if read is not None and (hours is None or (age is not None and age < hours)):
+                continue   # fresh, or refreshed by hand (an old summary may not say when it was read)
             if time.time() - self._catalog_tried.get(pid, 0) < (600 if read is None else (hours or 0) * 3600):
                 continue
             self._catalog_tried[pid] = time.time()
