@@ -522,6 +522,14 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.panel.stall_for = 0
 
+    def test_a_read_with_an_end_near_the_end_of_the_file_fetches_only_what_it_asks(self):
+        # Native Player's index read at each open. A player waiting on 28 KB must not wait on all of TAIL.
+        offset = SIZE - 28000
+        self.assertEqual(self._viewer_read("42", "bytes=%d-%d" % (offset, SIZE - 1)), (206, DATA[offset:]))
+        self.assertEqual(self.panel.requests[-1], "bytes=%d-" % offset)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

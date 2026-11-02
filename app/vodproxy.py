@@ -21,8 +21,9 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
   the file up to AHEAD ahead, so the connection is free again within seconds (the provider is far faster than
   playback). Memory is bounded per request and per play (PLAY_HOLD), and nothing is kept on disk;
 - a newer read to the end of the file ends an older one (Infuse and Plex give up a read when they ask for another);
-- the end of the file is read once, at the player's first index read, and kept in memory: its later index
-  reads (one per seek) are answered by coax without touching the provider. The beginning (HEAD) is kept likewise;
+- the end of the file is read once, at the player's first index read to the end of the file, and kept in memory: its
+  later index reads (one per seek) are answered by coax without touching the provider. The beginning (HEAD) is kept
+  likewise;
 - only explicit byte ranges go to the provider (some CDNs answer 500 to a "last N bytes" range);
 - a busy answer right after a reconnect (509 and the like: the panel has not noticed the old connection close
   yet) is retried for a few seconds;
@@ -877,9 +878,11 @@ class Plays:
         closed = wanted is not None and wanted[0] is not None and wanted[1] is not None
         if closed and play.client_ip != OWN_READS and last - start + 1 > PROBE_PIECE:
             play.pieces = True   # an external player reading ahead in pieces (Native Player)
-        if start >= size - TAIL and play.tail is None:
-            # An index read near the end: the whole end of the file is fetched once and kept, so the player's later
-            # index reads (one per seek) never move the connection.
+        if not closed and start >= size - TAIL and play.tail is None:
+            # An index read near the end, to the end of the file (Infuse, the Plex apps): the whole end of the file is
+            # fetched once and kept, so the player's later index reads (one per seek) never move the connection. A read
+            # with an end (Native Player's, once per open) takes just what it asks: at 22:40:55 a player waiting on 28 KB
+            # waited on all 4 MB, for 17 s, while the provider sent nothing.
             tail = self._want(play, provider, size - TAIL if size > TAIL else 0, size - 1, small=True, handler=handler)
             ok = self._await(play, tail, lambda: tail.next > tail.end)
             with play.cond:
