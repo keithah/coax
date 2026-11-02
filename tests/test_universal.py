@@ -411,6 +411,56 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(Path(path).read_text(encoding="utf-8"), before)
 
 
+class OnDemandListsTest(unittest.TestCase):
+    """With CHANNELS_DVR=0 the Channels DVR sync is off, but Plex, Jellyfin and Emby still need fresh movie and series
+    lists: new titles of an Add all group must keep arriving."""
+
+    def setUp(self):
+        from app import vod as vodlib
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.provider = {"id": "p1", "type": "xtream", "refresh_hours": 24, "lines": [], "vod": {"movies": ["G"]}}
+        provider = self.provider
+
+        class Store:
+            def get(self):
+                return {"providers": [provider]}
+        self.lib = vodlib.Library(Store(), self.dir, imports_dir=self.dir, dvr_call=lambda *a: {})
+
+    def read(self, summary):
+        calls = []
+        with mock.patch("app.providers.vod.summary", lambda pid: summary), \
+                mock.patch("app.providers.vod.refresh", lambda provider: calls.append(provider["id"])):
+            self.lib.refresh_catalogs()
+        return calls
+
+    def test_lists_are_read_when_missing_or_old_and_only_then(self):
+        from app.providers import catalog
+        fresh = {"fetched_at": catalog.now_iso()}
+        self.assertEqual(self.read(fresh), [])
+        self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), ["p1"])
+        self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), [])   # just tried: not every minute
+        self.lib._catalog_tried.clear()
+        self.assertEqual(self.read(None), ["p1"])
+        self.lib._catalog_tried.clear()
+        self.provider["refresh_hours"] = 0                                        # refreshed by hand: not when old
+        self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), [])
+
+    def test_nothing_read_for_a_provider_off_or_without_available_groups(self):
+        self.provider["enabled"] = False
+        self.assertEqual(self.read(None), [])
+        self.provider["enabled"] = True
+        self.provider["vod"] = {}
+        self.assertEqual(self.read(None), [])
+
+    def test_a_failure_never_escapes(self):
+        def fails(provider):
+            raise OSError("down")
+        with mock.patch("app.providers.vod.summary", lambda pid: None), mock.patch("app.providers.vod.refresh", fails):
+            self.lib.refresh_catalogs()
+        self.assertEqual(self.lib.running, {})
+
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 
 

@@ -169,7 +169,9 @@ def main(argv=None):
         vod = importlib.import_module("app.vod")
         library = vod.Library(store, os.path.dirname(os.path.abspath(path)))
         if configmod.channels_dvr_available():
-            library.start()   # on demand in Channels DVR; with CHANNELS_DVR=0 it only names titles for Plex and the rest
+            library.start()   # on demand in Channels DVR
+        else:
+            library.start_catalogs()   # Plex, Jellyfin and Emby read the movie and series lists; it also names titles
         app.vod = library
         app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
     except Exception:  # noqa: BLE001 - live TV works without video on demand

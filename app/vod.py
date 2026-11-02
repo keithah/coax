@@ -724,6 +724,7 @@ class Library:
         self._local = threading.local()
         self._saved_at = 0.0
         self.running = {}                      # provider id -> what the running sync is doing
+        self._catalog_tried = {}               # provider id -> when refresh_catalogs last read its lists
         self.state = self._load_state()
 
     # -- state ------------------------------------------------------------------------------------------------------
@@ -1859,6 +1860,48 @@ class Library:
                 self._save_state()
             from app.providers import vod as vodcat
             vodcat.forget(pid)
+
+    def refresh_catalogs(self):
+        """CHANNELS_DVR=0: nothing goes to Channels DVR, but Plex, Jellyfin and Emby read the provider's movie and series
+        lists that a sync would have kept fresh, so keep them on the same schedule. Reads the small summary file, not the
+        lists (they are tens of megabytes); a failure waits 10 minutes."""
+        from app.providers import vod as vodcat, catalog
+        for provider in self.store.get().get("providers") or []:
+            pid = provider.get("id")
+            movie_groups, series_groups = selected(provider)
+            if self._stop.is_set() or (provider.get("type") or "xtream") != "xtream" or \
+                    provider.get("enabled", True) is False or not (movie_groups or series_groups):
+                continue
+            if time.time() - self._catalog_tried.get(pid, 0) < 600:
+                continue
+            hours = vod_hours(provider)
+            read = vodcat.summary(pid)
+            age = catalog.age_hours(read) if read else None
+            if read is not None and age is not None and (hours is None or age < hours):
+                continue
+            self._catalog_tried[pid] = time.time()
+            self.running[pid] = "reading the provider's movies and series"
+            try:
+                vodcat.refresh(provider)
+            except Exception as exc:  # noqa: BLE001 - the last good lists stay; never takes coax down
+                from app.providers.net import redact, secrets_of
+                log.warning("VOD lists of provider %s not refreshed: %s", pid, redact(exc, secrets_of(provider)))
+            finally:
+                self.running.pop(pid, None)
+
+    def start_catalogs(self):
+        """CHANNELS_DVR=0: only the loop that keeps the providers' movie and series lists fresh."""
+        def loop():
+            while not self._stop.is_set():
+                try:
+                    self.refresh_catalogs()
+                except Exception:  # noqa: BLE001
+                    log.exception("VOD list refresh pass failed")
+                self._wake.wait(TICK_SECONDS)
+                self._wake.clear()
+        self._thread = threading.Thread(target=loop, name="vod-lists", daemon=True)
+        self._thread.start()
+        return self
 
     def start(self):
         def loop():
