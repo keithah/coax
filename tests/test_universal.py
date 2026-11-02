@@ -574,6 +574,21 @@ class SwitchingBackTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertIsNone(channels_dvr.push_after_universal(s, False))
 
+    def test_an_error_while_reloading_is_logged_and_tried_at_the_next_start(self):
+        from app import channels_dvr
+
+        def breaks(cfg, lid):
+            raise RuntimeError("unexpected")
+        s, _calls = self.syncer([True, True, True], breaks)
+        channels_dvr.note_universal()
+        uncaught = []
+        with mock.patch.object(threading, "excepthook", uncaught.append), \
+                self.assertLogs(channels_dvr.log, "ERROR") as logged:
+            channels_dvr.push_after_universal(s, False).join(5)
+        self.assertEqual(uncaught, [])
+        self.assertEqual(str(logged.records[0].exc_info[1]), "unexpected")
+        self.assertTrue(os.path.exists(channels_dvr._universal_mark()))   # the mark stays
+
 
 class OnDemandListsTest(unittest.TestCase):
     """With CHANNELS_DVR=0 the Channels DVR sync is off, but Plex, Jellyfin and Emby still need fresh movie and series

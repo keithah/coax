@@ -351,6 +351,12 @@ def push_after_universal(syncer, wait_for_server=True):
         return None
 
     def push():
+        try:
+            reload_all()
+        except Exception:  # noqa: BLE001 - the mark stays: tried again at the next start
+            log.exception("Channels DVR sources not reloaded after CHANNELS_DVR=0, trying at the next start")
+
+    def reload_all():
         cfg = syncer.store.get()
         if wait_for_server:
             _wait_for_server(cfg)
