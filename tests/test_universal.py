@@ -112,6 +112,16 @@ class PlaylistTest(unittest.TestCase):
         cfg["channels"][0]["number"] = "1" * 400   # a number too long for a float does not break the playlist
         self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["1" * 400, "02", "3", "4"])
         self.assertIn('tvg-chno="02"', output.m3u_universal(cfg, "main"))
+        # Subchannels compare by their parts, ATSC style: 5.1 and 5.10 are two channels, 5.01 is 5.1 again
+        for i, number in enumerate(("5.1", "5.10", "5.01", "")):
+            cfg["channels"][i]["number"] = number
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["5.1", "5.10", "6", "7"])
+        self.assertIn('tvg-chno="5.10"', output.m3u_universal(cfg, "main"))
+        self.assertEqual([x["GuideNumber"] for x in universal.lineup_json(cfg, "main")], ["5.1", "5.10", "6", "7"])
+        # A number of 16 digits does not move the next free number
+        for i, number in enumerate(("9" * 16, "5.10", "5.1", "")):
+            cfg["channels"][i]["number"] = number
+        self.assertEqual([n for _c, n in output.numbered(cfg, "main")], ["9" * 16, "5.10", "5.1", "6"])
 
     def test_server_serves_universal_m3u_only_when_off(self):
         app = servermod.App.__new__(servermod.App)

@@ -2,7 +2,6 @@
 
 import re
 import unicodedata
-from decimal import Decimal, InvalidOperation
 
 from app.guide import xmltv
 
@@ -121,19 +120,22 @@ def entries(config, lineup_id):
 
 
 def _same_number(number):
-    """What makes two channel numbers the same for an app: their value (2, 02 and 2.0 are one number); text that is
-    not a number compares as itself."""
-    try:
-        value = Decimal(number.strip())
-    except (InvalidOperation, ValueError):
+    """What makes two channel numbers the same for an app: the integers of their parts, ATSC style (major.minor), so
+    2, 02 and 2.0 are one number and 5.01 is 5.1, while 5.1 and 5.10 are two. The parts stay text without leading
+    zeros, so a number of any length compares; text that is not digits and dots compares as itself."""
+    parts = number.strip().split(".")
+    if not all(part.isascii() and part.isdigit() for part in parts):
         return number
-    return value if value.is_finite() else number
+    parts = [part.lstrip("0") or "0" for part in parts]
+    while len(parts) > 1 and parts[-1] == "0":
+        parts.pop()
+    return tuple(parts)
 
 
 def numbered(config, lineup_id):
     """entries() with a number for every channel (apps and media servers need one): a channel without a number gets
-    the next one after the highest number in the lineup, in lineup order. Numbers are unique by value (a second 2,
-    02 or 2.0 gets a new one); each keeps the text it was typed with."""
+    the next one after the highest number in the lineup, in lineup order. Numbers are unique by their parts (a second
+    2, 02 or 2.0 gets a new one; 5.1 and 5.10 are two numbers); each keeps the text it was typed with."""
     rows = entries(config, lineup_id)
     used = set()
     top = 0
@@ -142,16 +144,16 @@ def numbered(config, lineup_id):
             key = _same_number(number)
             used.add(key)
             # No app takes a number longer than 15 digits; one that long does not move the next number.
-            if isinstance(key, Decimal) and key.adjusted() < 15:
-                top = max(top, int(key))
+            if isinstance(key, tuple) and len(key[0]) <= 15:
+                top = max(top, int(key[0]))
     out, taken = [], set()
     for ch, number in rows:
         if not number or _same_number(number) in taken:
             top += 1
-            while Decimal(top) in used:
+            while (str(top),) in used:
                 top += 1
             number = str(top)
-            used.add(Decimal(top))
+            used.add((str(top),))
         taken.add(_same_number(number))
         out.append((ch, number))
     return out
