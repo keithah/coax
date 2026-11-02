@@ -1292,7 +1292,7 @@ function lineupModal(ids) {
   const m = openModal({
     title: chans.length === 1 ? `Lineups · ${chans[0].name}` : `Lineups for ${chans.length} channels`,
     body: `<p class="muted small" style="margin-bottom:12px">A channel can be in any number of lineups. ${cdvrOn() ? "Each lineup is its own source in the DVR." : "Each lineup is its own playlist, guide and tuner."}</p>
-      <div class="group-list">${S.lineups.map((l) => `<label class="group-item">${checkHtml(state.get(l.id) === true, `data-l="${esc(l.id)}"`)}<span class="gname">${esc(l.name)}</span><span class="badge ${guideBadge(l.guide)}">${esc(l.guide || "per-channel")}</span></label>`).join("")}</div>`,
+      <div class="group-list">${S.lineups.map((l) => `<label class="group-item">${checkHtml(state.get(l.id) === true, `data-l="${esc(l.id)}"`)}<span class="gname">${esc(l.name)}</span>${cdvrOn() ? `<span class="badge ${guideBadge(l.guide)}">${esc(l.guide || "per-channel")}</span>` : ""}</label>`).join("")}</div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
   });
   $$("[data-l]", m.el).forEach((cb) => { if (state.get(cb.dataset.l) === null) cb.indeterminate = true; cb.onchange = () => state.set(cb.dataset.l, cb.checked); });
