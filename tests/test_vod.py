@@ -380,6 +380,60 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def _reader(self, rng, title="42"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        return conn
+
+    def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
+        # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
+        # take turns, and the piece and the small reads all come whole.
+        vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 0.3, 0.6
+        self.panel.header_delay = 0.15
+        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)
+        done, stop, small = {}, threading.Event(), []
+
+        def scrub():
+            rnd = random.Random(3)
+            while not stop.is_set():
+                offset = rnd.randrange(6_000_000, SIZE - 2_000_000)
+                began = time.monotonic()
+                status, body = self._viewer_read("42", "bytes=%d-%d" % (offset, offset + 99999))
+                small.append((status, body == DATA[offset:offset + 100000], time.monotonic() - began))
+        scrubbers = [threading.Thread(target=scrub, daemon=True) for _ in range(2)]
+        for t in scrubbers:
+            t.start()
+        time.sleep(0.5)                                     # the small reads have the connection
+        began = time.monotonic()
+        conn = self._reader("bytes=1000000-3999999")
+        body = conn.getresponse().read()
+        done["took"] = time.monotonic() - began
+        conn.close()
+        stop.set()
+        for t in scrubbers:
+            t.join(10)
+        self.assertEqual(body, DATA[1000000:4000000])
+        self.assertLess(done["took"], 4.0)                  # with the small reads first it never gets its turn
+        self.assertTrue(small and all(s[0] == 206 and s[1] for s in small))
+        self.assertLess(max(s[2] for s in small), 5.0)      # and they are not starved in turn
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_read_its_player_gave_up_never_moves_the_connection(self):
+        vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 0.2, 30.0
+        vodproxy.AHEAD = 64 * 1024                          # the connection sits at 1 MB, the piece below keeps it busy
+        self.assertEqual(self._viewer_read("42", "bytes=0-99999")[0], 206)
+        self.panel.header_delay = 0.2
+        conn = self._reader("bytes=11000000-11099999")      # a scrub read that will not get the connection first...
+        time.sleep(0.05)
+        conn.close()                                        # ...given up at once
+        time.sleep(0.5)
+        self.assertEqual(self.plays.status()[0]["streaming"], False)
+        self.assertNotIn("bytes=11000000-", self.panel.requests)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def _viewer_read(self, title, rng):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)   # as a viewer, not coax itself
         conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.9"})

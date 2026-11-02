@@ -14,9 +14,8 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
   side by side and small reads all over the file for seeks and scrub pictures) registers the bytes it wants, and
   each request is answered on its own, as a server with the file on its disk would;
 - the play's fetcher (Plays._fetch) holds the one provider connection and moves it to whichever request comes
-  next: small reads first, since the player waits on them, then the playback piece that carries on from where the
-  connection is. A playback piece is never cut off for a small read: the connection fetches the small read and
-  comes back to the very byte the piece had reached. Bytes go to every request waiting at the connection's
+  next: small reads and playback take turns when both wait (Plays._pick). A playback piece is never cut off for a
+  small read: the connection fetches the small read and comes back to the very byte the piece had reached. Bytes go to every request waiting at the connection's
   position, so neighbouring pieces share one read;
 - a piece is brought in whole (up to PIECE_HOLD) even while its player takes it slowly, and a read to the end of
   the file up to AHEAD ahead, so the connection is free again within seconds (the provider is far faster than
@@ -41,6 +40,7 @@ A provider that ignores the range and sends the whole file is read from its star
 import ipaddress
 import logging
 import re
+import select
 import socket
 import threading
 import time
@@ -59,8 +59,9 @@ PIECE_HOLD = 48 * 1024 * 1024   # a piece with an end is brought in whole (up to
 JOIN = 24 * 1024 * 1024      # the connection reads on (rather than moving) to a read starting this far ahead of it
 READ_THROUGH = 64 * 1024 * 1024   # a provider that ignores byte ranges is read from its start up to this far, no more
 SMALL_PIECE = 2 * 1024 * 1024   # a piece with an end smaller than this, past the start: a seek's or a scrub
-                                # picture's read, which the player waits on; the connection serves it first...
-BIG_SLICE = 1.5              # ...except that playback, once it has the connection, keeps it at least this long
+                                # picture's read. The connection takes turns between those and playback, when both wait:
+SMALL_SLICE = 1.0            # small reads go on this long (the one under way finishes), about one move and read...
+BIG_SLICE = 4.0              # ...then playback this long, enough for a 34 MB piece at the provider's usual speed
 OPEN_TRIES = 3               # a read the provider fails this many times running is answered with the error
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
 LINGER = 8.0                 # a play keeps its line this long after its last request ends...
@@ -136,6 +137,20 @@ def _window(chunks, start, end):
             return
 
 
+def _player_gone(handler):
+    """True when the player has closed this request (it gave the read up). Never blocks; a handler with no socket of
+    its own (in a test) never counts as gone."""
+    sock = getattr(handler, "connection", None)
+    if sock is None:
+        return False
+    try:
+        if not select.select([sock], [], [], 0)[0]:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
 def _hard_close(resp):
     """Close a provider response at once, even while another thread is blocked reading it."""
     try:
@@ -208,7 +223,8 @@ class Play:
         self.wants = []                # the requests waiting for bytes (see Want)
         self.fetcher = None            # the thread holding the provider connection (see Plays._fetch)
         self.fed = 0.0                 # when the provider last sent bytes (monotonic)
-        self.big_since = None          # since when playback has had the connection (see BIG_SLICE)
+        self.big_since = None          # since when playback has had the connection's turn (see BIG_SLICE)...
+        self.small_since = None        # ...or the small reads (see SMALL_SLICE)
         self.stopped = False
         self.released = False          # the line went back to the hub
         self.active = 0
@@ -782,7 +798,7 @@ class Plays:
 
         # The size first (from the provider's first answer): ranges counted from the end and every header need it.
         if play.size is None:
-            probe = self._want(play, provider, 0, 0, small=True)
+            probe = self._want(play, provider, 0, 0, small=True, handler=handler)
             ok = self._await(play, probe, lambda: play.size is not None)
             self._drop(play, probe)
             if not ok:
@@ -808,7 +824,7 @@ class Plays:
         if start >= size - TAIL and play.tail is None:
             # An index read near the end: the whole end of the file is fetched once and kept, so the player's later
             # index reads (one per seek) never move the connection.
-            tail = self._want(play, provider, size - TAIL if size > TAIL else 0, size - 1, small=True)
+            tail = self._want(play, provider, size - TAIL if size > TAIL else 0, size - 1, small=True, handler=handler)
             ok = self._await(play, tail, lambda: tail.next > tail.end)
             with play.cond:
                 if ok and play.tail is None:
@@ -830,8 +846,12 @@ class Plays:
             sent = start
             while sent <= last:
                 with play.cond:
+                    deadline = time.monotonic() + RETRY_FOR + CLOSE_WAIT
                     while not want.buf and not play.stopped and not want.done and want.failed is None:
-                        play.cond.wait(1.0)
+                        if _player_gone(handler) or time.monotonic() > deadline:
+                            want.done = True   # its player left, or no bytes for this long: it asks again
+                            break
+                        play.cond.wait(0.25)
                     if not want.buf:
                         break   # stopped, failed, or ended for a newer read
                     data = bytes(want.buf[:CHUNK])
@@ -878,32 +898,52 @@ class Plays:
         with play.cond:
             while not ready() and not play.stopped and not want.done and want.failed is None \
                     and time.monotonic() < deadline:
-                play.cond.wait(0.5)
+                if _player_gone(want.handler):   # it gave the read up: the connection must not move for it
+                    want.done = True
+                    break
+                play.cond.wait(0.25)
             return ready() and not play.stopped and not want.done
 
     def _pick(self, play, pos):
-        """Under `cond`: the request the connection serves next. Small reads first (a seek's or a scrub picture's:
-        the player waits on them), but once the connection is on playback it stays there at least BIG_SLICE (or
-        until playback has all it can take), so playback is never starved; among playback pieces, the one that
-        carries on from where the connection is, else the oldest."""
+        """Under `cond`: the request the connection serves next. Native Player keeps two small reads waiting nearly all
+        the time (it reads scrub pictures all over the file, the next as soon as the last is done), so small reads and
+        playback take turns when both wait, or one starves: small reads first (the player may be waiting on a seek's),
+        one at least, then playback until it has what it asked for or BIG_SLICE is up. When only one of them waits it
+        has the connection. Among playback pieces, the one that carries on from where the connection is, else the
+        oldest."""
         waiting = [w for w in play.wants if w.needs() and w.room()]
         if not waiting:
-            play.big_since = None
+            play.big_since = play.small_since = None
             return None
         small = [w for w in waiting if w.small]
         big = [w for w in waiting if not w.small]
         now = time.monotonic()
-        if small and not (big and play.big_since is not None and now - play.big_since < BIG_SLICE):
+        under_way = [w for w in small if w.next == pos and w.next > w.start]
+        if small and big:
+            if play.big_since is not None:
+                if now - play.big_since >= BIG_SLICE:
+                    play.big_since, play.small_since = None, now
+            else:
+                if play.small_since is None:
+                    play.small_since = now
+                skipped_since = max(play.small_since, min(w.made for w in big))
+                if now - skipped_since >= SMALL_SLICE and not under_way:
+                    play.big_since, play.small_since = now, None
+        elif big:
+            play.small_since = None
+            if play.big_since is None:
+                play.big_since = now
+        else:
             play.big_since = None
-            return min(small, key=lambda w: w.made)
-        pool = big or small
-        if play.big_since is None and big:
-            play.big_since = now
+            if play.small_since is None:
+                play.small_since = now
+        if play.big_since is None:
+            return under_way[0] if under_way else min(small, key=lambda w: w.made)
         if pos is not None:
-            ahead = [w for w in pool if pos <= w.next <= pos + JOIN]   # read on rather than move
+            ahead = [w for w in big if pos <= w.next <= pos + JOIN]   # read on rather than move
             if ahead:
                 return min(ahead, key=lambda w: w.next)
-        return min(pool, key=lambda w: w.made)
+        return min(big, key=lambda w: w.made)
 
     def _fetch(self, play, provider):
         """The play's fetcher: one provider connection at a time, moved to whichever request comes next. Bytes go
