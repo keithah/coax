@@ -549,7 +549,8 @@ Auto-match).
   3 s, when a lineup's channels, numbers, names, logos, guide ids or event entries change), the on demand
   `vod.Library` runs only `start_catalogs` (`refresh_catalogs` keeps `vod-<pid>.json` fresh on the sync's schedule for
   Plex, Jellyfin and Emby; it still names titles; a provider deleted during a read has its files forgotten again, and
-  one refreshed by hand is never read on its own), `/api/lineups/<id>/dvr*` and Gracenote search answer
+  one refreshed by hand is read on its own only while its lists do not exist yet, every 10 minutes until they do),
+  `/api/lineups/<id>/dvr*` and Gracenote search answer
   404, Auto-match returns backups only (no `guide_error`), `/api/lineups` reports every lineup's guide as `xmltv` and
   a lineup save keeps the stored guide. `ondemand.dest_on` is false for Channels DVR: its picks, Add all and unsaved
   changes are kept and cannot change.
@@ -562,18 +563,24 @@ Auto-match).
   for the line only after 1 s of that (`TUNE_BEFORE_EVICT`). A Channels DVR tune answers at once.
 - **Playlist:** `guide.output.m3u_universal`: `#EXTM3U url-tvg=... x-tvg-url=...` with the lineup's XMLTV address,
   `tvg-chno` from `output.numbered` (a channel's number or the lineup's numbering, blanks and duplicates get the next
-  number after the highest; duplicates by value, so 2, 02 and 2.0 are one number), no `tvc-guide-stationid`.
+  number after the highest; duplicates by the integers of the dot-separated parts, ATSC style: 2, 02 and 2.0 are one
+  number, 5.01 is 5.1, 5.1 and 5.10 are two; parts compare as text without leading zeros, so any length works), no
+  `tvc-guide-stationid`.
   `output.entries` is the one listing both M3Us use; `output.m3u` (Channels DVR) gives the same text as before.
   `universal.lineup_numbers` adds provider numbers for lineups sorted by them.
 - **Guide:** `xmltv.build_plan` treats every lineup as XMLTV; a channel with a station and no XMLTV id uses the catalog
   `tvg_id` of its first stream that can play and has one (`universal.stream_tvg_id`), and `events.lineup_events` counts
   that as its guide. A failed source never holds a lineup back (`_keep_old_programmes`): the file is always written,
   with the channel list, the working sources' programs, and the previous programs for the failed source's channels
-  except event channels (their old programs may be coax's own airings; `_add_events` writes the current ones). Each feed
+  except the event channels `_add_events` writes (their old programs may be coax's own airings; it writes the current
+  ones). An event name with a time and no day cannot be placed without Channels DVR's guide, gets no event entries, and
+  keeps its previous programs like any other channel. Each feed
   is read through once before anything is taken from it, so one that breaks partway counts as failed whole.
   `_add_channels` writes coax's own `<channel>` list (name, number, "number name", `lcn`, logo) and the sources' channel
-  elements are left out (`parse_source(channels=False)`), so apps match by id, number or name. Text coax writes into the
-  guide, the universal M3U and `device.xml` loses characters XML 1.0 does not allow (`xmltv.clean_text`).
+  elements are left out (`parse_source(channels=False)`), so apps match by id, number or name; a name is cleaned before
+  it is tested for blank. Text coax writes into the guide, the universal M3U and `device.xml` loses characters XML 1.0
+  does not allow (`xmltv.clean_text`). The event entries `_add_events` writes (names from provider stream names) are
+  cleaned the same way in both modes, Channels DVR included; valid text is written unchanged.
 - **HDHomeRun:** `/hdhr/<lineup>/discover.json`, `lineup.json`, `lineup_status.json`, `device.xml`, POST
   `lineup.post` (no JSON rule). 404 while Channels DVR is on (it would take coax for an antenna tuner). DeviceID is
   stable per install and lineup and passes libhdhomerun's checksum; TunerCount sums the connections of the
