@@ -1521,6 +1521,11 @@ class PlexHandler(BaseHTTPRequestHandler):
             # The player closed: its conversion and its provider line go at once, not after the idle wait.
             self.service.transcoder.stop_viewer(ip, client)
             plays = getattr(self.service, "plays", None)
+            files = self._timeline_files(key)
+            if files and plays is not None and hasattr(plays, "stopped_title"):
+                # The title ends now, even one an external player reads (Strimr hands it to Native Player and
+                # reports the stop when the viewer backs out); that player's stray reads of it are refused.
+                plays.stopped_title(self.client_address[0], files)
             if plays is not None and hasattr(plays, "stop_idle"):
                 plays.stop_idle(self.client_address[0])
         self._answer(container())

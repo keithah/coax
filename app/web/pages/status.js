@@ -5,6 +5,7 @@ import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
 const SPARK_N = 40;
+const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
@@ -81,9 +82,13 @@ async function poll() {
   const plays = s.vod_plays || [];
   for (const x of plays) {
     const key = vkey(x);
-    const prev = lastBytes.get(key);
-    const rate = prev && x.sent != null ? ((x.sent - prev.b) * 8) / Math.max(0.5, (now - prev.t) / 1000) : 0;
-    if (x.sent != null) lastBytes.set(key, { b: x.sent, t: now });
+    // Averaged over the last minute: a player that reads ahead in bursts (Native Player) and then plays from its
+    // own buffer would otherwise show its burst speed, then 0 bps for half a minute.
+    const seen = (lastBytes.get(key) || []).filter((v) => now - v.t <= VOD_RATE_MS && v.b <= x.sent);
+    if (x.sent != null) seen.push({ b: x.sent, t: now });
+    lastBytes.set(key, seen);
+    const span = seen.length > 1 ? (seen[seen.length - 1].t - seen[0].t) / 1000 : 0;
+    const rate = span >= 1 ? ((seen[seen.length - 1].b - seen[0].b) * 8) / span : 0;
     const h = history.get(key) || [];
     h.push(Math.max(0, rate));
     while (h.length > SPARK_N) h.shift();

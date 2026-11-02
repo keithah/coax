@@ -178,6 +178,8 @@ class ProxyTests(unittest.TestCase):
         vodproxy.JOIN = 256 * 1024
         vodproxy.BEHIND = 64 * 1024
         vodproxy.KEEP = 4 * 1024 * 1024
+        vodproxy.PROBE_PIECE = 512 * 1024
+        vodproxy.LINGER_PIECES = 2.0
         vodproxy.RETRY_FOR = 4.0
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
@@ -291,13 +293,17 @@ class ProxyTests(unittest.TestCase):
         spans = [(1_000_000, 1_600_000), (4_000_000, 4_500_000), (6_000_000, 6_400_000), (7_500_000, 7_900_000)]
         got = {}
 
-        def ask(span):
-            try:
-                st, data, c, _ = get(self.port, path, "bytes=%d-%d" % span)
-                c.close()
-                got[span] = (st, data == DATA[span[0]:span[1] + 1])
-            except (OSError, http.client.HTTPException) as exc:
-                got[span] = (type(exc).__name__, False)
+        def ask(span):   # as Native Player: asks again when turned away
+            for _ in range(40):
+                try:
+                    st, data, c, _ = get(self.port, path, "bytes=%d-%d" % span)
+                    c.close()
+                    got[span] = (st, data == DATA[span[0]:span[1] + 1])
+                except (OSError, http.client.HTTPException) as exc:
+                    got[span] = (type(exc).__name__, False)
+                if got[span][0] != 503:
+                    return
+                time.sleep(0.2)
         threads = [threading.Thread(target=ask, args=(span,)) for span in spans]
         for t in threads:
             t.start()
@@ -319,6 +325,217 @@ class ProxyTests(unittest.TestCase):
         get(self.port, path, "bytes=100000-199999")[2].close()
         now = self.plays.status()[0]
         self.assertEqual((now["started"], now["sent"]), (first, 200000))
+        self.wait_idle()
+
+    def test_a_piece_its_player_stopped_reading_never_freezes_a_fast_forward(self):
+        # Native Player gives up on a piece when it seeks but can leave its connection open, unread. The far piece it
+        # asks for next must not wait behind that stalled piece.
+        path = "/vod/p1/m/42.mkv"
+        get(self.port, path, "bytes=0-0")[2].close()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", path, headers={"Range": "bytes=1000000-5999999"})
+        stalled = conn.getresponse()
+        stalled.read(1000)   # then never reads again, never closes
+        time.sleep(0.3)
+        began = time.monotonic()
+        status, body, other, _ = get(self.port, path, "bytes=6000000-8099999")   # playback after the jump
+        other.close()
+        self.assertEqual((status, body), (206, DATA[6000000:8100000]))
+        self.assertLess(time.monotonic() - began, 3.0)
+        self.assertEqual(self.panel.max_open, 1)
+        stalled.close()
+        conn.close()
+        self.wait_idle()
+
+    def test_a_small_read_during_playback_is_served_at_once_and_playback_goes_on_unbroken(self):
+        # Native Player scrubs (small reads all over the file) while a playback piece is still coming from the
+        # provider. Each small read is served at once; the playback piece is never cut off and comes back whole.
+        vodproxy.AHEAD = 512 * 1024
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # a piece: Native Player
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=1000000-5999999",
+                                                        vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        playing = conn.getresponse()
+        got = [playing.read(1000)]
+
+        def play_on():
+            while True:
+                chunk = playing.read(64 * 1024)
+                if not chunk:
+                    return
+                got.append(chunk)
+                time.sleep(0.02)
+        player = threading.Thread(target=play_on)
+        player.start()
+        for offset in (7000000, 300000, 6500000, 7800000):   # scrubbing back and forth
+            began = time.monotonic()
+            status, body = self._viewer_read("42", "bytes=%d-%d" % (offset, offset + 299999))
+            self.assertEqual((status, body == DATA[offset:offset + 300000]), (206, True))
+            self.assertLess(time.monotonic() - began, 1.5)
+        player.join()
+        conn.close()
+        self.assertTrue(b"".join(got) == DATA[1000000:6000000])   # playback whole and right
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def _viewer_read(self, title, rng):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)   # as a viewer, not coax itself
+        conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        return resp.status, body
+
+    def test_a_player_reading_ahead_keeps_its_line_while_it_plays_from_its_buffer(self):
+        # Native Player reads a piece, then plays from its own buffer: the play and its line stay through that gap
+        # (LINGER_PIECES), not just the short LINGER.
+        self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999"), (206, DATA[1000000:2000000]))
+        time.sleep(1.0)   # longer than LINGER, shorter than LINGER_PIECES
+        self.assertEqual([p["streaming"] for p in self.plays.status()], [False])
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        time.sleep(vodproxy.LINGER_PIECES + 0.5)
+        self.wait_idle()
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+
+    def test_the_apps_stopped_report_ends_the_title_at_once_and_refuses_its_stray_reads(self):
+        # Strimr reports "stopped" when the viewer backs out of Native Player: the line goes at once, and Native
+        # Player's background reads of that title that follow are refused. Opening it again works.
+        self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999")[0], 206)
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stopped_title("192.168.1.9", [("p1", "m", "42")])
+        self.wait_idle()
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(self.plays.status(), [])
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5999999")[0], 503)   # a background read after
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(self._viewer_read("42", "bytes=0-0"), (206, DATA[:1]))      # opened again on purpose
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_opening_a_title_again_starts_its_playing_time_over(self):
+        # Backing out and opening the same title again is a new play: its time starts at nothing, while a play that
+        # only went quiet (a long pause) carries on.
+        self._viewer_read("42", "bytes=0-99999")
+        first = self.plays.status()[0]["started"]
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+        time.sleep(0.05)
+        self._viewer_read("42", "bytes=0-0")   # opened again
+        self.assertGreater(self.plays.status()[0]["started"], first)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_two_titles_from_one_address_reading_to_the_end_each_keep_their_play(self):
+        # A media server or relay reads several titles for several viewers from one address: starting a second
+        # title must not end the first, nor refuse its next seek.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        vodproxy.LINGER = 5.0
+        def read(title, rng):   # all from one address that is not coax itself
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+            conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.20"})
+            resp = conn.getresponse()
+            body = resp.read(1000)
+            conn.close()
+            return resp.status, body
+        self.assertEqual(read("42", "bytes=0-")[0], 206)
+        self.assertEqual(read("43", "bytes=0-")[0], 206)
+        time.sleep(1.5)
+        self.assertEqual(sorted(p["item_id"] for p in self.plays.status()), ["42", "43"])
+        self.assertEqual(read("42", "bytes=3000000-"), (206, DATA[3000000:3001000]))   # a seek in 42
+        vodproxy.LINGER = 0.5
+        self.plays.stop_viewer("192.168.1.20")
+        self.wait_idle()
+
+    def test_the_apps_stopped_report_ends_a_play_whose_piece_its_player_left_open(self):
+        # Native Player can leave a piece it gave up on open and unread; the stop report still frees the line now.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=1000000-5999999",
+                                                        vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        stalled = conn.getresponse()
+        stalled.read(1000)   # then never reads again, never closes
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stopped_title("192.168.1.9", [("p1", "m", "42")])
+        end = time.monotonic() + 2
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)   # at once, not after the socket times out
+        stalled.close()
+        conn.close()
+        self.wait_idle()
+
+    def test_on_a_one_line_provider_a_stray_read_of_the_title_left_never_takes_the_line(self):
+        # Native Player opens B after A on a one-connection line: A gives way, and its background reads that follow
+        # are refused instead of taking the line back from B.
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # B opened: A gave way
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 503)   # A's stray read
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        status, body = self._viewer_read("43", "bytes=1000000-1999999")
+        self.assertEqual((status, len(body), body == OTHER[1000000:2000000]), (206, 1000000, True))
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_with_a_free_line_opening_another_title_never_ends_a_play_at_the_same_address(self):
+        # Two Native Player devices behind one address: one opening a title must not end the other's play, nor
+        # refuse its next refill. (A viewer's own old title ends on the app's stopped report instead.)
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # device 1 plays 42
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # device 2 opens 43
+        self.assertEqual(sorted(p["item_id"] for p in self.plays.status()), ["42", "43"])
+        status, body = self._viewer_read("42", "bytes=1000000-1999999")       # device 1's next refill
+        self.assertEqual((status, body == DATA[1000000:2000000]), (206, True))
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_read_elsewhere_is_served_at_once_once_playback_has_all_its_bytes(self):
+        # A rewind: Native Player reads its playback piece slowly (as it plays) while it asks for small pieces
+        # elsewhere. The provider sent the whole playback piece long ago: the connection moves to the small piece
+        # at once, and the playback piece finishes from memory.
+        vodproxy.AHEAD = 4 * 1024 * 1024
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # a piece: Native Player
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=1000000-2999999",
+                                                        vodproxy.VIEWER_HEADER: "192.168.1.9"})
+        playing = conn.getresponse()
+        got = []
+
+        def play_on():   # takes the piece in slowly, as it plays: about 64 KB every 0.1 s
+            while True:
+                chunk = playing.read(64 * 1024)
+                if not chunk:
+                    return
+                got.append(chunk)
+                time.sleep(0.1)
+        player = threading.Thread(target=play_on)
+        player.start()
+        time.sleep(0.5)   # the provider has sent the whole piece by now; the player is still taking it
+        began = time.monotonic()
+        status, body = self._viewer_read("42", "bytes=7000000-7299999")   # small, far: the rewind's read
+        self.assertEqual((status, body == DATA[7000000:7300000]), (206, True))
+        self.assertLess(time.monotonic() - began, 2.0)   # not after the playback piece
+        player.join()
+        self.assertTrue(b"".join(got) == DATA[1000000:3000000])   # the playback piece, whole and right
+        conn.close()
+        self.assertEqual(self.panel.max_open, 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_a_stray_read_of_an_old_title_minutes_later_takes_no_line(self):
+        # Native Player picks an old title's background reads up again even minutes after the viewer moved on. While
+        # it plays another title, those reads are refused, however long ago the old one ended.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.plays.stop_viewer("192.168.1.9", [("p1", "m", "42")])          # 42's play long gone
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)   # now playing 43
+        self.assertEqual(self._viewer_read("42", "bytes=5000000-5099999")[0], 503)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        self.assertEqual(self._viewer_read("42", "bytes=0-0"), (206, DATA[:1]))   # opening it again works
+        self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
     def test_a_read_by_the_plex_converter_shows_as_converting(self):
@@ -478,10 +695,10 @@ class ProxyTests(unittest.TestCase):
         status, body, conn, resp = get(self.port, "/vod/p1/m/7.mkv", "bytes=6000000-", read=1000)
         conn.close()
         self.assertEqual((status, resp.getheader("Content-Length"), body), (206, str(SIZE - 6000000), DATA[6000000:6001000]))
-        # the index at the end would need the whole file read first: a clean error, not the file from byte 0
+        # the index at the end of this small file: read through from the start (a large one answers 502)
         status, body, conn, _ = get(self.port, "/vod/p1/m/7.mkv", "bytes=-1000")
         conn.close()
-        self.assertEqual((status, len(body) < 1000), (502, True))
+        self.assertEqual((status, body == DATA[-1000:]), (206, True))
 
     def test_tune_takes_the_line_from_a_movie(self):
         _s, _b, conn, resp = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
