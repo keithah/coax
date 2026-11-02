@@ -541,6 +541,16 @@ class ProxyTests(unittest.TestCase):
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
 
+    def test_silence_that_outlasts_a_few_reconnects_is_not_a_failed_read(self):
+        # The owner's provider has gone silent for 13 s and more: not 502 after three cuts, while bytes may yet come.
+        vodproxy.STALL_READ = 0.3
+        self.panel.strict = False
+        self.panel.stall_for, self.panel.stall_count = 10.0, 5
+        status, body = self._viewer_read("42", "bytes=0-999999")
+        self.assertEqual((status, body == DATA[:1000000]), (206, True))
+        self.plays.stop_viewer("192.168.1.9")
+        self.panel.stall_for = 0
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

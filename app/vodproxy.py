@@ -251,6 +251,7 @@ class Play:
         self.fetcher = None            # the thread holding the provider connection (see Plays._fetch)
         self.fed = 0.0                 # when the provider last sent bytes (monotonic)
         self.reading = None            # since when the fetcher has been waiting for the provider's next bytes
+        self.cut = False               # the connection was cut for sending nothing: no failure of the read
         self.big_since = None          # since when playback has had the connection's turn (see BIG_SLICE)...
         self.small_since = None        # ...or the small reads (see SMALL_SLICE)
         self.stopped = False
@@ -325,6 +326,7 @@ class Play:
             if self.reading is not None and now - self.reading >= STALL_READ and self.upstream is not None:
                 log.info("VOD: %s: provider sent nothing for %.0f s, reconnecting", self.name, now - self.reading)
                 self.reading = None
+                self.cut = True
                 _hard_close(self.upstream)
 
     def stop(self):
@@ -1186,7 +1188,9 @@ class Plays:
                         # Dropped, or an answer that ended with nothing for anyone: tries are cleared only by bytes
                         # that reached a request, so a provider that answers and sends nothing cannot be asked again
                         # and again without end. (A read that simply ended, its bytes delivered, is no failure.)
-                        if not play.stopped and (chunk is None or not brought):
+                        if play.cut:   # silence: tried again as long as a request waits (its own deadline ends it)
+                            play.cut = False
+                        elif not play.stopped and (chunk is None or not brought):
                             tries += 1
                             if tries >= OPEN_TRIES:
                                 target.failed = 502
