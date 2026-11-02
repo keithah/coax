@@ -552,6 +552,7 @@ class ProxyTests(unittest.TestCase):
         self.panel.stall_for = 0
 
     def test_a_title_taken_over_by_the_same_players_next_is_never_a_refill(self):
+        self._as_a_player_not_the_converter()
         vodproxy.PROBE, vodproxy.LINGER_READING = 100000, 30.0
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # really played, in pieces
         time.sleep(1.1)
@@ -697,6 +698,12 @@ class ProxyTests(unittest.TestCase):
         play.wants = small
         self.assertIn(self.plays._pick(play, 0), small)
 
+    def _as_a_player_not_the_converter(self):
+        """_viewer_read comes from this machine with the viewer's name, as coax's converter does. A real player's play is
+        not converting."""
+        vodproxy.Play.converting = property(lambda _s: False, lambda _s, _v: None)
+        self.addCleanup(delattr, vodproxy.Play, "converting")
+
     def _viewer_read(self, title, rng):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)   # as a viewer, not coax itself
         conn.request("GET", "/vod/p1/m/%s.mkv" % title, headers={"Range": rng, vodproxy.VIEWER_HEADER: "192.168.1.9"})
@@ -707,6 +714,7 @@ class ProxyTests(unittest.TestCase):
 
     def test_one_rule_for_every_player_a_play_really_playing_keeps_its_line_between_its_reads(self):
         # 00:20: a read every 30 s or so, the line gone in between, and on one line someone else could take it.
+        self._as_a_player_not_the_converter()
         vodproxy.PROBE = 100000
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
         time.sleep(1.0)                                             # past LINGER: it stays
@@ -721,6 +729,7 @@ class ProxyTests(unittest.TestCase):
         self.wait_idle()
 
     def test_one_rule_for_every_player_an_app_that_reports_its_pause_gets_its_line_back_sooner(self):
+        self._as_a_player_not_the_converter()
         vodproxy.PROBE, vodproxy.LINGER_READING = 100000, 30.0
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
         self.plays.app_paused("192.168.1.9", [("p1", "m", "42")])
@@ -777,6 +786,14 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
+
+    def test_a_conversion_gives_its_line_back_soon_after_it_stops_reading(self):
+        vodproxy.PROBE, vodproxy.LINGER_READING = 100000, 30.0
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)     # with the viewer's name: the converter
+        end = time.monotonic() + 3
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
 
     def test_one_rule_for_every_player_a_paused_read_to_the_end_gives_the_line_back_with_its_socket_open(self):
         # Infuse or a Plex app pausing: its read stays open, unread, and no report is needed. Nothing is cut: when it
