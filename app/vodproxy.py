@@ -420,16 +420,15 @@ class Plays:
 
     def stopped_title(self, client_ip, files):
         """A Plex app says its viewer stopped this title ([(provider id, "m"|"e", item id)], every version): its play
-        ends now, and stray reads of it (Native Player's background reads go on after the viewer backed out) are
-        refused for LEFT_FOR. Opening it again from its first byte lets it through again."""
+        ends now, even with a read open, for every player, and stray reads of it (Native Player's background reads go
+        on after the viewer backed out) are refused for LEFT_FOR. Opening it again from its first byte lets it through
+        again, and so does a read to the end of the file."""
         until = time.monotonic() + LEFT_FOR
         names = {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id)) for pid, kind, item_id in files}
         with self._lock:
             mine = [p for (ip, pid, it), p in self._plays.items()
-                    if ip == client_ip and (pid, it[0], it[1]) in names and not p.stopped and p.pieces]
-            # Only for an external player reading in pieces (playing now, or until a moment ago): a Plex app that
-            # plays the title itself closes its connections, and stop_idle ends its play as before.
-            ended = {(pid, it[0], it[1]) for (ip, pid, it), v in self._ended.items() if ip == client_ip and v[3]}
+                    if ip == client_ip and (pid, it[0], it[1]) in names and not p.stopped]
+            ended = {(pid, it[0], it[1]) for (ip, pid, it), v in self._ended.items() if ip == client_ip}
             for key, value in list(self._ended.items()):   # no refill of a title its viewer has left (see _refill)
                 if key[0] == client_ip and (key[1], key[2][0], key[2][1]) in names:
                     self._ended[key] = value[:4] + (True,) + value[5:]

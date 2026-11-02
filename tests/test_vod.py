@@ -644,6 +644,22 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         return resp.status, body
 
+    def test_a_stop_report_ends_the_title_at_once_for_every_player_even_with_a_read_open(self):
+        conn = self._reader("bytes=0-")                     # a read to the end, as Infuse or a Plex app, still open
+        resp = conn.getresponse()
+        resp.read(1000)
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stopped_title("192.168.1.9", [("p1", "m", "42")])
+        end = time.monotonic() + 1
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        conn.close()
+        status, body = self._viewer_read("42", "bytes=0-999")   # playing it again works
+        self.assertEqual((status, body), (206, DATA[:1000]))
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_one_rule_for_every_player_the_line_goes_soon_after_the_last_read(self):
         # Native Player reads a piece, then plays from its own buffer or sits paused, and says neither.
         self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999"), (206, DATA[1000000:2000000]))
