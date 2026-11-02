@@ -19,6 +19,7 @@ import copy
 import logging
 import os
 import re
+import socket
 import threading
 import time
 
@@ -329,20 +330,45 @@ def note_universal():
         log.warning("could not note that coax runs with CHANNELS_DVR=0: %s", exc)
 
 
-def push_after_universal(syncer, delay=5.0):
+def _wait_for_server(cfg, seconds=60):
+    """Until coax's own port answers (it starts after the syncer), so Channels DVR can read the playlist back."""
+    port = (cfg.get("server") or {}).get("port") or 7780
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.25)
+
+
+def push_after_universal(syncer, wait_for_server=True):
     """Back on Channels DVR after CHANNELS_DVR=0: reload every added lineup's source and guide once, so nobody has to
-    press Refresh in Channels DVR to get the station IDs back. Nothing happens on any other start. The mark stays until
-    every source took it, so a DVR that is down is tried again at the next start."""
+    press Refresh in Channels DVR to get the station IDs back. The source itself is written again too, as a Base URL
+    edited meanwhile never reached it. A source deleted in Channels DVR is left deleted. Nothing happens on any other
+    start. The mark stays until Channels DVR answered, so a DVR that is down is tried again at the next start."""
     if not os.path.exists(_universal_mark()):
         return None
 
     def push():
-        time.sleep(delay)   # the server is up by now: Channels DVR reads the playlist back from it
-        ok = True
-        for lineup in syncer.store.get().get("lineups") or []:
-            if lineup.get("dvr"):
-                result = syncer.sync_now(lineup["id"]) or {}
-                ok = ok and bool(result.get("ok"))
+        cfg = syncer.store.get()
+        if wait_for_server:
+            _wait_for_server(cfg)
+        ok, rebuilt = True, []   # the XMLTV is rebuilt once, not once per lineup
+        for lineup in cfg.get("lineups") or []:
+            if not lineup.get("dvr"):
+                continue
+            there = status(cfg, lineup["id"])
+            if there["error"]:
+                ok = False
+                log.warning("Channels DVR sources not reloaded after CHANNELS_DVR=0, trying at the next start: %s",
+                            there["error"])
+                break
+            if not there["in_dvr"]:
+                continue
+            with syncer.lock:
+                syncer.baseline.pop(lineup["id"], None)   # no baseline: the source's settings are written again
+            ok = bool((syncer._sync(cfg, lineup["id"], force=True, rebuilt=rebuilt) or {}).get("ok")) and ok
         if ok:
             try:
                 os.unlink(_universal_mark())

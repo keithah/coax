@@ -459,39 +459,60 @@ class SwitchingBackTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def syncer(self, results):
+    def syncer(self, results, there=None):
         calls = []
 
         class Syncer:
+            lock = threading.RLock()
+            baseline = {"b": {"m3u": "x"}, "c": {"m3u": "x"}, "d": {"m3u": "x"}}
+
             class store:
                 @staticmethod
                 def get():
-                    return {"lineups": [{"id": "b"}, {"id": "c", "dvr": {"key": "x"}}]}
+                    return {"lineups": [{"id": "a"}, {"id": "b", "dvr": {"key": "x"}}, {"id": "c", "dvr": {"key": "y"}},
+                                        {"id": "d", "dvr": {"key": "z"}}]}
 
             @staticmethod
-            def sync_now(lineup_id):
-                calls.append(lineup_id)
+            def _sync(cfg, lineup_id, force, rebuilt):
+                self.assertTrue(force)
+                self.assertNotIn(lineup_id, Syncer.baseline)   # so the source's settings are written again
+                rebuilt.append(lineup_id)
+                calls.append((lineup_id, len(rebuilt)))
                 return {"ok": results.pop(0)}
+        patcher = mock.patch("app.channels_dvr.status", there or (lambda cfg, lid: {"in_dvr": True, "error": ""}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return Syncer, calls
 
     def test_sources_reload_once_after_running_without_channels_dvr(self):
         from app import channels_dvr
-        s, calls = self.syncer([True, True])
-        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))   # an ordinary start does nothing
+        s, calls = self.syncer([True, True, True])
+        self.assertIsNone(channels_dvr.push_after_universal(s, False))   # an ordinary start does nothing
         self.assertEqual(calls, [])
         channels_dvr.note_universal()
-        channels_dvr.push_after_universal(s, delay=0).join(5)
-        self.assertEqual(calls, ["c"])
-        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))   # once
+        channels_dvr.push_after_universal(s, False).join(5)
+        self.assertEqual(calls, [("b", 1), ("c", 2), ("d", 3)])          # one list for the XMLTV rebuild: rebuilt once
+        self.assertIsNone(channels_dvr.push_after_universal(s, False))   # once
+
+    def test_a_source_deleted_in_channels_dvr_stays_deleted_and_does_not_repeat(self):
+        from app import channels_dvr
+        s, calls = self.syncer([True, True], lambda cfg, lid: {"in_dvr": lid != "c", "error": ""})
+        channels_dvr.note_universal()
+        channels_dvr.push_after_universal(s, False).join(5)
+        self.assertEqual([c[0] for c in calls], ["b", "d"])
+        self.assertIsNone(channels_dvr.push_after_universal(s, False))
 
     def test_a_dvr_that_is_down_is_tried_at_the_next_start(self):
         from app import channels_dvr
-        s, calls = self.syncer([False, True])
+        answers = [{"in_dvr": False, "error": "could not reach"}]
+        s, calls = self.syncer([True, True, True],
+                               lambda cfg, lid: answers.pop() if answers else {"in_dvr": True, "error": ""})
         channels_dvr.note_universal()
-        channels_dvr.push_after_universal(s, delay=0).join(5)
-        channels_dvr.push_after_universal(s, delay=0).join(5)
-        self.assertEqual(calls, ["c", "c"])
-        self.assertIsNone(channels_dvr.push_after_universal(s, delay=0))
+        channels_dvr.push_after_universal(s, False).join(5)
+        self.assertEqual(calls, [])
+        channels_dvr.push_after_universal(s, False).join(5)
+        self.assertEqual(len(calls), 3)
+        self.assertIsNone(channels_dvr.push_after_universal(s, False))
 
 
 class OnDemandListsTest(unittest.TestCase):
@@ -523,7 +544,11 @@ class OnDemandListsTest(unittest.TestCase):
         self.assertEqual(self.read(fresh), [])
         self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), ["p1"])
         self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), [])   # just tried: not every minute
-        self.lib._catalog_tried.clear()
+        self.lib._catalog_tried["p1"] -= 3600                                     # an old list: its hours, not minutes
+        self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), [])
+        self.lib._catalog_tried["p1"] -= 24 * 3600
+        self.assertEqual(self.read({"fetched_at": "2020-01-01T00:00:00Z"}), ["p1"])
+        self.lib._catalog_tried["p1"] -= 601                                      # never read: 10 minutes
         self.assertEqual(self.read(None), ["p1"])
         self.lib._catalog_tried.clear()
         self.provider["refresh_hours"] = 0                                        # refreshed by hand: not when old
