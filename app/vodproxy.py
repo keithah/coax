@@ -29,9 +29,10 @@ one-connection line answers 509 and a recording on the line can die. So, per pla
   yet) is retried for a few seconds;
 - a tune or recording that finds every line busy stops the play to take its line (Hub.open).
 
-One rule for every player: a play holds its line only while the provider is needed, and gives it back LINGER seconds
-after nothing wants bytes from it, even with a request still open, so a pause frees the line with no report from the
-player (which no player is obliged to send). The next read takes a line again. Nothing here depends on which player it is.
+One rule for every player: a play holds its line while the provider may be needed, and gives it back a while after
+nothing wants bytes from it (LINGER, LINGER_READING), even with a request still open, so a pause frees the line with no
+report from the player (which no player is obliged to send). The next read takes a line again. Nothing here depends on
+which player it is, only on what the reads and the app's own reports show.
 
 A play is one viewer (client address) playing one title. Viewers that share an address (behind NAT, or a relay)
 each get their own play and line for different titles; one title from one address is one play. A viewer who starts
@@ -72,10 +73,13 @@ SMALL_SLICE = 1.0            # small reads go on this long (the one under way fi
 BIG_SLICE = 4.0              # ...then playback this long, enough for a 34 MB piece at the provider's usual speed
 OPEN_TRIES = 3               # a read the provider fails this many times running is answered with the error
 STOP_HOLD = 15.0             # a play stopped by hand: its viewer's requests for it are refused this long
-LINGER = 8.0                 # the one rule for every player: a line is held only while the provider is needed. Once
-                             # nothing has wanted bytes from it for this long, the connection closes and the line goes
-                             # back, and the next read takes a line again. A pause needs no report (no player is obliged
-                             # to send one): a player that stops reading has a full buffer here, or nothing open.
+# The one rule for every player, with no player named: a play holds its line while the provider may be needed. How long
+# after nothing has wanted bytes from it depends only on what is known, never on which player it is:
+LINGER = 8.0                 # the app says it paused, or the play has read no more than a probe's worth (PROBE)
+LINGER_READING = 45.0        # no word from the app and it is really playing: players buffer ahead and read every 30 s
+                             # or so. On a one-line provider someone else must not get the line in such a gap: the
+                             # viewer's picture would stop when its buffer runs out. A pause then frees it this long
+                             # after the reads stop, with no report (no player is obliged to send one).
 BURST = 1.0                  # a viewer's own play idle this long gives its line to their next title
 RETRY_FOR = 10.0             # keep retrying a busy provider this long
 TAKEOVER_WAIT = 3.0          # a viewer's new title waits this long for their old title's connection to close
@@ -263,12 +267,12 @@ class Play:
         self.sent = 0
         self.earlier = 0               # bytes sent by this viewer's earlier plays of the title (see RESUME)
         self.pieces = False            # its player reads ahead in pieces with an end (an external player)
-        self.linger = LINGER           # how long the play keeps its line once nothing is open
         self.left = False              # its viewer stopped it or started another title: no linger once nothing is open
         self.agent = ""                # the player's User-Agent: one player's titles, apart from another's at the address
         self.stray = stray             # made only by reads that look stray (see Plays.serve), not yet any other read
         self.resting = False           # its player opened another title: it holds no provider connection while idle
         self.unneeded = None           # since when no request has wanted bytes from the provider (monotonic)
+        self.said_paused = False       # the Plex app that plays it says it is paused (see Plays.app_paused)
         self.started = time.time()
 
     def downloading(self, now):
@@ -290,16 +294,24 @@ class Play:
             self.resting = True
             self.cond.notify_all()   # the fetcher closes it
 
+    def keeps_line_for(self):
+        """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
+        if self.left:
+            return 0.0
+        if self.said_paused or self.earlier + self.sent <= PROBE:
+            return LINGER
+        return LINGER_READING
+
     def park(self):
-        """Nothing wants the provider: give the line back, with a request possibly still open (a player that stopped
-        reading a read to the end of the file, paused). Its socket stays open; the next bytes it wants take a line again.
-        The caller, the fetcher, has closed the connection."""
+        """Nothing has wanted the provider for keeps_line_for(): give the line back, with a request possibly still open
+        (a player that stopped reading a read to the end of the file, paused). Its socket stays open; the next bytes it
+        wants take a line again. The caller, the fetcher, has closed the connection."""
         with self.cond:
             hold = None if self.stopped or self.upstream is not None or self.opening else self.hold
             self.hold = None if hold is not None else self.hold
         if hold is not None:
             self.plays.hub.vod_release(hold)
-            log.debug("VOD: %s: nothing read for %.0f s, line given back", self.name, LINGER)
+            log.debug("VOD: %s: nothing read for %.0f s, line given back", self.name, self.keeps_line_for())
 
     def cut_if_stalled(self, now):
         """Close a connection that has sent nothing for STALL_READ. The fetcher sees it drop, and opens again at the
@@ -404,6 +416,18 @@ class Plays:
         for play in mine:
             play.stop()
         return len(mine)
+
+    def app_paused(self, client_ip, files, paused=True):
+        """A Plex app reports this title paused (or, with paused=False, playing on): its line goes back soon after the
+        reads stop, LINGER rather than LINGER_READING. Any app that reports gets this; none has to."""
+        only = {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id)) for pid, kind, item_id in files}
+        with self._lock:
+            mine = [p for (ip, pid, item), p in self._plays.items()
+                    if ip == client_ip and (pid, item[0], item[1]) in only and not p.stopped]
+        for play in mine:
+            with play.cond:
+                play.said_paused = paused
+                play.cond.notify_all()
 
     def stop_title(self, client_ip, provider_id, kind, item_id, hold=STOP_HOLD):
         """End a viewer's play of one title now (the Status page's Stop button). For `hold` seconds that viewer's
@@ -546,7 +570,7 @@ class Plays:
             now = time.monotonic()
             with self._lock:
                 every = list(self._plays.values())
-                idle = [p for p in every if p.active == 0 and now - p.last_end > p.linger]
+                idle = [p for p in every if p.active == 0 and now - p.last_end > p.keeps_line_for()]
             for play in every:
                 play.cut_if_stalled(now)
             for play in idle:
@@ -806,8 +830,6 @@ class Plays:
             with play.cond:
                 play.active -= 1
                 play.last_end = time.monotonic()
-                if play.active == 0:   # a title its viewer left gives its line back at once
-                    play.linger = 0.0 if play.left else LINGER
                 play.cond.notify_all()
 
     def _from_tail(self, play, wanted):
@@ -1062,7 +1084,7 @@ class Plays:
                         now = time.monotonic()
                         if play.unneeded is None:
                             play.unneeded = now
-                        park = now - play.unneeded >= LINGER and (resp is not None or play.hold is not None)
+                        park = now - play.unneeded >= play.keeps_line_for() and (resp is not None or play.hold is not None)
                         if park or (play.resting and resp is not None):
                             break
                         play.cond.wait(0.5)

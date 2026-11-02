@@ -205,6 +205,8 @@ class ProxyTests(unittest.TestCase):
         vodproxy.PIECE_HOLD = 48 * 1024 * 1024
         vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 128 * 1024 * 1024, 5.0
         vodproxy.STALL_READ = 5.0
+        vodproxy.PROBE = 32 * 1024 * 1024
+        vodproxy.LINGER_READING = 2.0
         self.panel = FakePanel()
         self.cfg = config([provider("p1", 1)], [channel(1, [("p1", "s1")])])
         self.cfg["providers"][0]["server"] = self.panel.url
@@ -644,6 +646,36 @@ class ProxyTests(unittest.TestCase):
         conn.close()
         return resp.status, body
 
+    def test_one_rule_for_every_player_a_play_really_playing_keeps_its_line_between_its_reads(self):
+        # 00:20: a read every 30 s or so, the line gone in between, and on one line someone else could take it.
+        vodproxy.PROBE = 100000
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        time.sleep(1.0)                                             # past LINGER: it stays
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999")[0], 206)
+        time.sleep(1.0)
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        time.sleep(vodproxy.LINGER_READING + 1.2)                   # no more reads, no word: a pause. It goes
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(self._viewer_read("42", "bytes=2000000-2999999")[0], 206)   # and comes back
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_one_rule_for_every_player_an_app_that_reports_its_pause_gets_its_line_back_sooner(self):
+        vodproxy.PROBE, vodproxy.LINGER_READING = 100000, 30.0
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.plays.app_paused("192.168.1.9", [("p1", "m", "42")])
+        end = time.monotonic() + 3
+        while self.hub.line_status()[0]["used"] and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual(self.hub.line_status()[0]["used"], 0)
+        self.assertEqual(self._viewer_read("42", "bytes=1000000-1999999")[0], 206)
+        self.plays.app_paused("192.168.1.9", [("p1", "m", "42")], paused=False)
+        time.sleep(1.5)                                             # playing on: it keeps its line again
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stop_report_ends_the_title_at_once_for_every_player_even_with_a_read_open(self):
         conn = self._reader("bytes=0-")                     # a read to the end, as Infuse or a Plex app, still open
         resp = conn.getresponse()
@@ -676,6 +708,7 @@ class ProxyTests(unittest.TestCase):
         # Infuse or a Plex app pausing: its read stays open, unread, and no report is needed. Nothing is cut: when it
         # plays on, the read carries on from the very byte, on a line taken again.
         self.panel.strict = False
+        vodproxy.LINGER_READING = vodproxy.LINGER
         conn = self._reader("bytes=0-")
         resp = conn.getresponse()
         got = [resp.read(100000)]

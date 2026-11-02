@@ -1512,12 +1512,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             while len(self.service._paused) > 256:
                 self.service._paused.pop(next(iter(self.service._paused)))
             plays = getattr(self.service, "plays", None)
+            if plays is not None and hasattr(plays, "app_paused"):   # its line goes back soon after the reads stop
+                plays.app_paused(self.client_address[0], self._timeline_files(key))
             if time.monotonic() - since >= PAUSE_GRACE and plays is not None and hasattr(plays, "stop_viewer"):
                 # Only the title it paused: another title at this address may be another app's. A timeline that
                 # names no known title stops them all, since a paused player must not hold a line.
                 plays.stop_viewer(self.client_address[0], self._timeline_files(key))
         else:
-            self.service._paused.pop(client or ip, None)
+            if self.service._paused.pop(client or ip, None) is not None:
+                plays = getattr(self.service, "plays", None)
+                if plays is not None and hasattr(plays, "app_paused"):
+                    plays.app_paused(self.client_address[0], self._timeline_files(key), paused=False)
         if self.query.get("state") == "stopped":
             # The player closed: its conversion and its provider line go at once, not after the idle wait.
             self.service.transcoder.stop_viewer(ip, client)
