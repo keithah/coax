@@ -250,14 +250,22 @@ def _copy_programmes(path, channel_ids, writer):
                 root.clear()
 
 
-def _keep_old_programmes(lineup_id, writer, needs, bad, members):
+def _keep_old_programmes(config, lineup_id, writer, needs, bad, members):
     """CHANNELS_DVR=0, a guide source failed: the lineup still gets its channel list and the programs of the sources
     that worked (apps need the list to match channels, and a source can stay broken for good), and the channels of the
-    failed sources keep the programs they had. A file that cannot be read only costs those old programs."""
+    failed sources keep the programs they had. Event channels keep none: their old programs may be coax's own event
+    airings, and _add_events writes the current ones. A file that cannot be read only costs those old programs."""
     path = guide_path(lineup_id)
     fed = {coax_id for pid in bad for ids in (needs.get(pid) or {}).values() for coax_id in ids}
     fed = (fed & set(members)) - writer.covered   # a source that failed partway has already written these
     if not fed or not os.path.isfile(path):
+        return
+    try:
+        from app.guide import events
+        fed -= {int(ch["id"]) for ch, _p in events.lineup_events(config, lineup_id)}
+    except Exception:  # noqa: BLE001 - the previous programs are still kept, as before
+        log.exception("could not read the event channels of lineup %s", lineup_id)
+    if not fed:
         return
     try:
         _copy_programmes(path, fed, writer)
@@ -481,7 +489,7 @@ def _refresh(config):
             if bad and universal:
                 log.warning("XMLTV guide for lineup %s rebuilt; its channels on a failed source keep their previous "
                             "programs (failed: %s)", lineup_id, ", ".join(bad))
-                _keep_old_programmes(lineup_id, writer, needs, bad, lineup_members.get(lineup_id, ()))
+                _keep_old_programmes(config, lineup_id, writer, needs, bad, lineup_members.get(lineup_id, ()))
             elif bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
                             lineup_id, ", ".join(bad))

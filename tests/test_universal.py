@@ -366,6 +366,38 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(refresh(full), 3)
         self.assertEqual(refresh(cut), 3)
 
+    def test_a_failed_source_does_not_freeze_an_event_channels_airings(self):
+        import datetime
+        from app.guide import events
+        cfg = make_config()
+        # Local is an event channel whose XMLTV id its feed does not carry: its programs are coax's event entries
+        cfg["channels"][2]["guide"].update(mode="xmltv", xmltv_id="local.us", xmltv_provider="p1")
+        streams = {"1": {"tvg_id": "cnn.us"}, "2": {"tvg_id": "espn.us"}, "3": {"name": "NHL 06: NO EVENT"}}
+        now = datetime.datetime(2026, 10, 30, 16, 0, tzinfo=datetime.timezone.utc)
+
+        def refresh(download):
+            def no_espn(url):
+                raise OSError("offline")
+            with mock.patch.dict(os.environ, OFF), mock.patch.object(xmltv, "download", download), \
+                    mock.patch.object(events, "clock", lambda: now), mock.patch.object(events, "_espn_json", no_espn), \
+                    mock.patch("app.providers.catalog.find_stream", lambda pid, sid: streams.get(str(sid))):
+                xmltv.refresh(cfg)
+            root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+            return [p.findtext("title") for p in root.findall("programme") if p.get("channel") == "coax-3"]
+
+        def good(url, dest, ua=""):
+            shutil.copyfile(os.path.join(FIXTURES, "provider1.xml"), dest)
+
+        def fails(url, dest, ua=""):
+            raise OSError("404")
+        self.assertEqual(refresh(good), ["No event scheduled"])
+        # The slot gets a game while the feed is down: the guide shows the game, not the old filler.
+        streams["3"]["name"] = "NHL 06: Rangers vs Bruins @ 30 Oct 07:00 PM ET"
+        titles = refresh(fails)
+        self.assertNotEqual(titles, ["No event scheduled"])
+        self.assertEqual(titles.count("No event scheduled"), 1)   # only the filler after the game
+        self.assertTrue(any((t or "").startswith("Up next: Rangers") for t in titles), titles)
+
     def test_station_channel_takes_the_tvg_id_of_a_stream_that_can_play(self):
         channel = {"streams": [{"provider": "off", "stream_id": "1"}, {"provider": "p1", "stream_id": "2", "disabled": True},
                                {"provider": "p1", "stream_id": "3"}, {"provider": "p1", "stream_id": "4"}]}
