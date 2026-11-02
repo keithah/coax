@@ -93,17 +93,18 @@ def client_fields(query, headers):
 
 
 MODERN_VIDEO = {"h264", "avc1", "hevc", "h265"}
-LEFT_ALONE_VIDEO = MODERN_VIDEO | {"av1", "vp9"}   # modern formats too: never "old", though a GPU may not decode them
-OLD_CONTAINERS = {"avi", "divx", "wmv", "asf", "flv", "mpg", "mpeg", "vob", "rm", "rmvb", "ogm", "3gp"}
+# What Settings' "convert old formats" leaves alone, and says so on the page and in the README: everything else is converted.
+LEFT_ALONE_VIDEO = MODERN_VIDEO | {"av1", "vp9", "vvc", "h266"}
+# (MPG too: the name says little. Channels DVR records H.264 in .mpg files. Its video decides, as it does in the others.)
+LEFT_ALONE_CONTAINERS = {"mkv", "matroska", "webm", "mp4", "m4v", "mov", "ts", "m2ts", "mts", "mpegts", "mpg", "mpeg"}
 
 
 def old_format(media):
-    """A title in a format many players reject: video that is not H.264, HEVC, AV1 or VP9, or an old container whatever it holds
-    (Settings' "convert old formats"). What the file really holds is known only once it has been read: until then, its
-    container alone."""
+    """A title Settings' "convert old formats" converts: video or a container not on the lists above. What the file really
+    holds is known only once it has been read: until then, its container alone."""
     container = (media.get("container") or "").lower().split(",")[0].strip()
     codec = (media.get("videoCodec") or "").lower()
-    return container in OLD_CONTAINERS or bool(codec and codec not in LEFT_ALONE_VIDEO)
+    return bool(container and container not in LEFT_ALONE_CONTAINERS) or bool(codec and codec not in LEFT_ALONE_VIDEO)
 
 
 def can_direct_play(query, fields, media):

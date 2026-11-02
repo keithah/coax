@@ -528,7 +528,11 @@ class TranscodeFacadeTest(unittest.TestCase):
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),
                            ({"container": "mkv", "videoCodec": "h264"}, False), ({"container": "mp4", "videoCodec": "hevc"}, False),
                            ({"container": "mkv", "videoCodec": "av1"}, False), ({"container": "webm", "videoCodec": "vp9"}, False),
-                           ({"container": "mkv", "videoCodec": "vp8"}, True),
+                           ({"container": "mkv", "videoCodec": "vp8"}, True), ({"container": "mkv", "videoCodec": "vvc"}, False),
+                           ({"container": "mpegts", "videoCodec": "h264"}, False), ({"container": "m2ts", "videoCodec": "hevc"}, False),
+                           ({"container": "wmv", "videoCodec": "h264"}, True), ({"container": "mpeg", "videoCodec": "mpeg2video"}, True),
+                           ({"container": "mpg", "videoCodec": "h264"}, False), ({"container": "mpg", "videoCodec": "hevc"}, False),
+                           ({"container": "mpg", "videoCodec": "mpeg2video"}, True), ({"container": "mpg"}, False),
                            ({"container": "avi"}, True), ({"container": "mkv"}, False), ({}, False)):
             self.assertEqual(transcode.old_format(media), old, media)
 
