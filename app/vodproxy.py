@@ -367,7 +367,10 @@ class Plays:
     def status(self):
         """The plays holding a line now, for the Status page: each one uses a provider connection like a tune."""
         with self._lock:
-            plays = [p for p in self._plays.values() if not p.stopped and p.hold is not None]
+            # Not coax's own read of a title's facts (OWN_READS): no viewer is watching it, and "127.0.0.1" with an id
+            # for a name is only confusing for the second or two it lasts. Its line still counts on the Status page.
+            plays = [p for p in self._plays.values() if not p.stopped and p.hold is not None
+                     and p.client_ip != OWN_READS]
         out = []
         for p in plays:
             hold = p.hold

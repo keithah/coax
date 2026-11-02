@@ -343,12 +343,11 @@ class ProxyTests(unittest.TestCase):
     def test_a_viewer_back_on_a_title_soon_carries_on_its_playing_time(self):
         # Native Player reads ahead in bursts: its play ends between them and starts again. The Status page must
         # show how long the title has been playing, not the latest burst.
-        path = "/vod/p1/m/42.mkv"
-        get(self.port, path, "bytes=0-99999")[2].close()
+        self._viewer_read("42", "bytes=0-99999")
         first = self.plays.status()[0]["started"]
         self.wait_idle()
         self.assertEqual(self.plays.status(), [])
-        get(self.port, path, "bytes=100000-199999")[2].close()
+        self._viewer_read("42", "bytes=100000-199999")
         now = self.plays.status()[0]
         self.assertEqual((now["started"], now["sent"]), (first, 200000))
         self.wait_idle()
@@ -674,6 +673,15 @@ class ProxyTests(unittest.TestCase):
         time.sleep(1.5)                                             # playing on: it keeps its line again
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
         self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
+    def test_coaxs_own_read_of_a_title_is_not_listed_as_a_play(self):
+        status, body, conn, _r = get(self.port, "/vod/p1/m/42.mkv", "bytes=0-", read=1000)   # from 127.0.0.1, no viewer named
+        self.assertEqual(status, 206)
+        self.assertEqual(self.plays.status(), [])
+        self.assertEqual(self.hub.line_status()[0]["used"], 1)
+        conn.close()
+        self.plays.stop_viewer("127.0.0.1")
         self.wait_idle()
 
     def test_a_stop_report_ends_the_title_at_once_for_every_player_even_with_a_read_open(self):
@@ -1082,7 +1090,7 @@ class ProxyTests(unittest.TestCase):
 
     def test_a_read_by_the_plex_converter_shows_as_converting(self):
         _s, _b, direct, _ = get(self.port, "/vod/p1/m/42.mkv", "bytes=0-", read=1000)
-        self.assertEqual([p["converting"] for p in self.plays.status()], [False])   # sent as the provider has it
+        self.assertEqual([p.converting for p in self.plays._plays.values()], [False])   # sent as the provider has it
         direct.close()
         self.plays.stop_viewer("127.0.0.1")
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
