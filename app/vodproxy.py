@@ -290,14 +290,15 @@ class Play:
         return self.hold
 
     def rest(self):
-        """Hold no provider connection while nothing is being read: closed now if idle (the caller opens another title
-        only then, so the two never overlap), else once it goes idle."""
+        """Hold no provider connection while nothing is being read: closed now if idle, else once it goes idle. Waits
+        for that, up to STOP_WAIT, so the caller's next title opens after this connection has gone. A longer download
+        (another device at the address, most likely) goes on beside it, on a line of its own."""
         deadline = time.monotonic() + STOP_WAIT
         with self.cond:
             self.resting = True
             self.cond.notify_all()   # the fetcher closes it
             while self.upstream is not None and self.fetcher is not None and not self.stopped \
-                    and time.monotonic() < deadline and not any(w.needs() for w in self.wants):
+                    and time.monotonic() < deadline:
                 self.cond.wait(0.02)
 
     def keeps_line_for(self):
@@ -592,6 +593,8 @@ class Plays:
     def _play_for(self, client_ip, provider, item, title=None, fresh=False, agent="", stray=False, reads_on=False):
         kind, item_id, _ext = item
         key = (client_ip, provider["id"], item)
+        if fresh and client_ip != OWN_READS:   # first, whichever way this goes: the player is on this title now
+            self._leave_others(client_ip, item, agent)
         with self._lock:
             if self._janitor is None:
                 self._janitor = threading.Thread(target=self._sweep, name="vod-janitor", daemon=True)
@@ -603,8 +606,6 @@ class Plays:
             left_until = self._left.get((client_ip, provider["id"], kind, item_id))
         if reopened is not None:   # the viewer left this title and opens it again: a new play, from nothing
             reopened.stop()
-        if fresh and client_ip != OWN_READS:
-            self._leave_others(client_ip, item, agent)
         if left_until is not None and not fresh and not reads_on and time.monotonic() < left_until:
             return None   # a stray read of a title its viewer left that raced past serve's check (_was_left)
         name = title or self.title(kind, item_id, provider["id"]) or ("%s %s" % (kind, item_id))
