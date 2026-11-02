@@ -1864,7 +1864,8 @@ class Library:
     def refresh_catalogs(self):
         """CHANNELS_DVR=0: nothing goes to Channels DVR, but Plex, Jellyfin and Emby read the provider's movie and series
         lists that a sync would have kept fresh, so keep them on the same schedule. Reads the small summary file, not the
-        lists (they are tens of megabytes); a failure waits 10 minutes."""
+        lists (they are tens of megabytes). A failure waits like the Channels DVR sync's: 10 minutes for lists never read,
+        else the provider's hours, since they are read whole and a provider that cut its list answers the same each time."""
         from app.providers import vod as vodcat, catalog
         for provider in self.store.get().get("providers") or []:
             pid = provider.get("id")
@@ -1872,12 +1873,12 @@ class Library:
             if self._stop.is_set() or (provider.get("type") or "xtream") != "xtream" or \
                     provider.get("enabled", True) is False or not (movie_groups or series_groups):
                 continue
-            if time.time() - self._catalog_tried.get(pid, 0) < 600:
-                continue
             hours = vod_hours(provider)
             read = vodcat.summary(pid)
             age = catalog.age_hours(read) if read else None
             if read is not None and age is not None and (hours is None or age < hours):
+                continue
+            if time.time() - self._catalog_tried.get(pid, 0) < (600 if read is None else (hours or 0) * 3600):
                 continue
             self._catalog_tried[pid] = time.time()
             self.running[pid] = "reading the provider's movies and series"
