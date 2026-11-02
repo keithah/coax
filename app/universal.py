@@ -201,6 +201,7 @@ def lineup_status(cfg, lineup_id):
 
 
 def device_xml(cfg, lineup_id):
+    from app.guide import xmltv
     info = discover(cfg, lineup_id)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<root xmlns="urn:schemas-upnp-org:device-1-0">\n'
@@ -215,7 +216,7 @@ def device_xml(cfg, lineup_id):
             '    <serialNumber>%s</serialNumber>\n'
             '    <UDN>uuid:%s</UDN>\n'
             '  </device>\n'
-            '</root>\n') % tuple(escape(str(v)) for v in (
+            '</root>\n') % tuple(escape(xmltv.clean_text(v)) for v in (
                 info["BaseURL"], info["FriendlyName"], info["Manufacturer"], MODEL, MODEL, info["DeviceID"],
                 info["DeviceID"]))
 

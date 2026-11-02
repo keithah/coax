@@ -220,8 +220,9 @@ def m3u_universal(config, lineup_id):
             ("tvg-logo", ch.get("logo") or ""),
             ("group-title", ch.get("group") or ""),
         ]
-        attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
-        lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
+        # no control characters: the same names as the guide's channel list (xmltv._add_channels)
+        attr_text = " ".join(f'{key}="{_attr(xmltv.clean_text(value))}"' for key, value in attrs)
+        lines.append(f"#EXTINF:-1 {attr_text},{_title(xmltv.clean_text(name))}")
         lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
     return "\n".join(lines) + "\n"
 

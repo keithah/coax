@@ -18,6 +18,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -33,6 +34,24 @@ DOWNLOAD_TIMEOUT = (15, 120)      # connect, read (seconds)
 GUIDE_MODES = ("xmltv", "both")
 
 _refresh_lock = threading.Lock()
+
+# Characters XML 1.0 does not allow: one in a channel name would make the whole file unreadable.
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def clean_text(value):
+    """Text without the characters XML 1.0 does not allow (control characters a provider or a user typed)."""
+    return _NOT_XML.sub("", "" if value is None else str(value))
+
+
+def _clean(elem):
+    """Strip characters XML 1.0 does not allow from an element's text and attributes, children included."""
+    for node in elem.iter():
+        if node.text:
+            node.text = clean_text(node.text)
+        for key, value in list(node.attrib.items()):
+            node.set(key, clean_text(value))
+    return elem
 
 
 # ----------------------------------------------------------------------
@@ -535,7 +554,7 @@ def _add_channels(config, lineup_id, writer):
             ET.SubElement(elem, "lcn").text = number
         if ch.get("logo"):
             ET.SubElement(elem, "icon", src=ch["logo"])
-        elem.tail = "\n"
+        _clean(elem).tail = "\n"
         writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
         writer.channel_count += 1
         writer.listed.add(int(ch["id"]))
@@ -552,7 +571,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
         log.exception("event guide entries for lineup %s failed", lineup_id)
         return
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
-        elem.tail = "\n"
+        _clean(elem).tail = "\n"   # names come from the provider's stream names
         out.write("  " + ET.tostring(elem, encoding="unicode"))
     writer.channel_count += len(channels)
     writer.programme_count += len(programs)

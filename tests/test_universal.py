@@ -347,6 +347,22 @@ class GuideTest(unittest.TestCase):
         # CNN (station only) gets its stream's tvg-id; ESPN its XMLTV id; Local has none
         self.assertEqual(programmes, ["coax-1", "coax-2"])
 
+    def test_control_characters_never_break_the_guide_or_playlist(self):
+        cfg = make_config()
+        cfg["channels"][0].update(name="CNN\x0b\x00", logo="http://logo/\x01cnn.png")
+        cfg["lineups"][0]["name"] = "Main\x0b"
+        root = self.refresh(OFF, cfg)   # parses
+        cnn = root.find("channel[@id='coax-1']")
+        self.assertEqual([n.text for n in cnn.findall("display-name")], ["CNN", "8", "8 CNN"])
+        self.assertEqual(cnn.find("icon").get("src"), "http://logo/cnn.png")
+        text = output.m3u_universal(cfg, "main")
+        self.assertIn('tvg-name="CNN"', text)
+        self.assertIn(",CNN\n", text)
+        with mock.patch.object(universal, "install_salt", lambda: "salt"):
+            device = ET.fromstring(universal.device_xml(cfg, "main"))
+        self.assertEqual(device.findtext("{urn:schemas-upnp-org:device-1-0}device/"
+                                         "{urn:schemas-upnp-org:device-1-0}friendlyName"), "coax Main")
+
     def test_a_feed_that_breaks_partway_keeps_the_previous_programs(self):
         cfg = make_config()
         text = Path(FIXTURES, "provider1.xml").read_text(encoding="utf-8")
