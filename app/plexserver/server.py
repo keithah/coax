@@ -1524,10 +1524,15 @@ class PlexHandler(BaseHTTPRequestHandler):
                 if plays is not None and hasattr(plays, "app_paused"):
                     plays.app_paused(self.client_address[0], self._timeline_files(key), paused=False)
         if self.query.get("state") == "stopped":
-            # The player closed: its conversion and its provider line go at once, not after the idle wait.
-            self.service.transcoder.stop_viewer(ip, client)
+            # The player closed: its conversion and its provider line go at once, not after the idle wait. Only the
+            # title it names: the report can arrive after the next title started.
             plays = getattr(self.service, "plays", None)
             files = self._timeline_files(key)
+            if files:
+                self.service.transcoder.stop_titles(ip, client, [
+                    "/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item) for pid, kind, item in files])
+            else:
+                self.service.transcoder.stop_viewer(ip, client)
             if files and plays is not None and hasattr(plays, "stopped_title"):
                 # The title ends now, whichever player reads it (Strimr hands it to Native Player and reports the
                 # stop when the viewer backs out), and that player's stray reads of it are refused.

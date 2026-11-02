@@ -725,6 +725,24 @@ class Transcoder:
             log.info("Plex: %s stopped watching %s", s.client, s.title)
         return len(gone)
 
+    def stop_titles(self, viewer, client, fragments):
+        """The app stopped these titles (their /vod/ addresses), by its timeline: their conversions end now. Another
+        title it has gone on to is left alone."""
+        with self._lock:
+            gone = [s for s in self._sessions.values()
+                    if s.mine(viewer, client) and any(f in (s.url or "") for f in fragments)]
+            for s in gone:
+                self._sessions.pop(s.id, None)
+            for sid in [k for k, (a, _r) in self._idle_ended.items()
+                        if a["viewer"] == viewer and (client in (None, viewer)
+                                                      or (a.get("client_id") or viewer) in (client, viewer))
+                        and any(f in (a.get("url") or "") for f in fragments)]:
+                del self._idle_ended[sid]
+        for s in gone:
+            self._end(s)
+            log.info("Plex: %s stopped watching %s", s.client, s.title)
+        return len(gone)
+
     def stop_reading(self, fragment, viewer):
         """End this viewer's conversions whose input address contains `fragment` (a title's /vod/ path): a play stopped
         by hand must not be reopened by its ffmpeg. Another viewer's conversion of the title goes on. Returns how many."""
