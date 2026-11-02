@@ -20,6 +20,7 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 ```
 app/
   main.py            entry: load config, start hub, feed health, DVR sync, backups, cleanup, scheduler, HTTP
+  universal.py       CHANNELS_DVR=0: HDHomeRun tuner per lineup, guide numbering, guide rebuilds on change
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
@@ -536,6 +537,41 @@ pass record every one of them).
 - **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
   `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series
   outside `keep` (the Channels DVR sync passes the provider's whole series list), so no caller drops another's.
+
+## Universal mode (CHANNELS_DVR=0, app/universal.py)
+
+The `CHANNELS_DVR` environment variable (compose `${CHANNELS_DVR:-1}`) picks who coax serves. Unset or 1 is the
+Channels DVR appliance, unchanged. 0 serves any IPTV app and media server. Nothing in the config is rewritten either
+way: `config.channels_dvr_available()` reads the switch, `config.dvr_url(cfg)` returns "" while it is off, and every
+Channels DVR read goes through it (`channels_dvr.dvr_url` answers 404, `events.Guide`, server `_cdvr_url`,
+Auto-match).
+- **Off paths:** the Channels DVR source sync is replaced by `universal.GuideSyncer` (rebuilds the XMLTV, debounced
+  3 s, when a lineup's channels, numbers, names, logos, guide ids or event entries change), the on demand
+  `vod.Library` is made but not started (it still names titles), `/api/lineups/<id>/dvr*` and Gracenote search answer
+  404, Auto-match returns backups only (no `guide_error`), `/api/lineups` reports every lineup's guide as `xmltv` and
+  a lineup save keeps the stored guide.
+- **Playlist:** `guide.output.m3u_universal`: `#EXTM3U url-tvg=... x-tvg-url=...` with the lineup's XMLTV address,
+  `tvg-chno` from `output.numbered` (a channel's number or the lineup's numbering, blanks and duplicates get the
+  next number after the highest), no `tvc-guide-stationid`. `output.entries` is the one listing both M3Us use;
+  `output.m3u` (Channels DVR) gives the same text as before. `universal.lineup_numbers` adds provider numbers for
+  lineups sorted by them.
+- **Guide:** `xmltv.build_plan` treats every lineup as XMLTV; a channel with a station and no XMLTV id uses its first
+  stream's catalog `tvg_id` (`universal.stream_tvg_id`), and `events.lineup_events` counts that as its guide.
+  `_add_channels` writes coax's own `<channel>` list (name, number, "number name", `lcn`, logo) and the sources'
+  channel elements are left out (`parse_source(channels=False)`), so apps match by id, number or name.
+- **HDHomeRun:** `/hdhr/<lineup>/discover.json`, `lineup.json`, `lineup_status.json`, `device.xml`, POST
+  `lineup.post` (no JSON rule). 404 while Channels DVR is on (it would take coax for an antenna tuner). DeviceID is
+  stable per install and lineup and passes libhdhomerun's checksum; TunerCount sums the connections of the
+  providers the lineup uses (capped by each provider's total). Verified with Plex 1.43 (device added by address with
+  the path, channels matched by number, tune and stop), Jellyfin 12.4 (HDHomeRun and M3U tuners, XMLTV guide,
+  playback, close frees the line in about a second). Emby 4.10 needs Emby Premiere for any Live TV.
+- **Engines:** `UNIV` from the environment. hlsloop `JOIN` 0 (three segments, the RFC 8216 and player default)
+  instead of 60 s; no 3% refill in either engine; `watch()` returns before any Channels DVR call. Everything else
+  (retries, failover, keepalive, pacing) is shared.
+- **Web:** `channels_dvr_available` in `/api/config` (and `channels.enabled` in the On demand frame) hides every
+  Channels DVR control: the DVR URL and Auto-match region in Settings, the Add to Channels DVR block and guide
+  choice on Lineups (cards show M3U, XMLTV and HDHR), the Gracenote picker in the guide editor, the Channels DVR
+  destination on On demand.
 
 ## Web UI (app/web)
 

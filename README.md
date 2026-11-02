@@ -11,7 +11,8 @@
 coax is designed specifically for [Channels DVR](https://getchannels.com/). It is a small,
 self-hosted IPTV appliance: you give it your IPTV playlists (Xtream Codes logins or M3U URLs), and it gives
 your DVR a steady tuner stream for each channel, an M3U with Gracenote station IDs, and an optional XMLTV
-guide.
+guide. Other IPTV apps, Plex, Jellyfin and Emby work too, with one setting:
+[Using coax without Channels DVR](#using-coax-without-channels-dvr).
 
 It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database.
 Everything you set lives in one folder, `./data`.
@@ -48,6 +49,7 @@ Everything you set lives in one folder, `./data`.
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
 - [Event channels](#event-channels)
+- [Using coax without Channels DVR](#using-coax-without-channels-dvr)
 - [Video on demand](#video-on-demand)
 - [On demand in Plex](#on-demand-in-plex)
 - [On demand in Jellyfin](#on-demand-in-jellyfin)
@@ -111,6 +113,9 @@ Channel names, providers and logos below are made up for the demo.
   ("NHL 01: Devils vs. Golden Knights @ 30 Oct 06:00 PM ET") get a real, recordable airing, matched to the
   game's Gracenote listing in Channels DVR when your guide has it. Built on ideas from
   [epg3r](https://github.com/maddox/epg3r) by Jon Maddox. See [Event channels](#event-channels).
+- **Works without Channels DVR too** (`CHANNELS_DVR=0`): a plain M3U and an XMLTV guide for any IPTV app, and
+  an HDHomeRun tuner per lineup for Plex, Jellyfin and Emby. See
+  [Using coax without Channels DVR](#using-coax-without-channels-dvr).
 - **Transcoding (recommended)** to one fixed format (1080p or 720p, 60/30/50/25 fps, AAC stereo or Dolby
   Digital 5.1 audio) on Intel or AMD graphics (VAAPI), NVIDIA (NVENC), or the CPU. It is also what makes
   automatic failover possible.
@@ -1441,6 +1446,47 @@ Names coax does not read, on purpose:
 Those channels stay as they were. Any channel that is not an event channel is never changed, and a channel
 with a Gracenote station, or an XMLTV id the provider has programs for, keeps that guide. Lineups set to
 *Gracenote* guide data only take no XMLTV, so they get none of this.
+
+## Using coax without Channels DVR
+
+coax is built for Channels DVR, and everything above assumes it. If you watch in another app, set
+`CHANNELS_DVR=0` in your `.env` (or `-e CHANNELS_DVR=0` with plain `docker run`) and run the `up -d` command again.
+coax then works with any IPTV app that reads an M3U playlist (TiviMate, Kodi's IPTV Simple Client, VLC and
+others) and with **Plex**, **Jellyfin** and **Emby** as an HDHomeRun tuner. It is the same coax with the same
+engine: retries, failover, keepalive, Smart Standby and transcoding all work as described above.
+
+Every lineup on the **Lineups** page then shows three addresses:
+
+| Address | For |
+| --- | --- |
+| **M3U** `http://<coax>:7780/output/m3u/<lineup>.m3u` | IPTV apps. The playlist carries the guide's address (`url-tvg`), so most apps load the guide by themselves. Every channel has a number (`tvg-chno`): its own, the lineup's numbering, or the next free number. |
+| **XMLTV** `http://<coax>:7780/output/xmltv/<lineup>.xml` | The guide, for apps that ask for it separately and for Plex, Jellyfin and Emby. It lists every channel of the lineup under the same number and name the playlist and the tuner use, so the apps match them by themselves. |
+| **HDHR** `http://<coax>:7780/hdhr/<lineup>` | Plex, Jellyfin and Emby: one HDHomeRun tuner per lineup, with as many tuners as the lineup's provider lines allow. |
+
+**Plex:** Settings, *Live TV & DVR*, *Set up Plex DVR*. When no tuner is found, choose *Don't see your HDHomeRun
+device? Enter its network address manually* and type the HDHR address. For the guide, choose *Have an XMLTV
+guide on your server? Click here to use it* and give it the XMLTV address. Plex matches the channels by number.
+
+**Jellyfin:** Dashboard, *Live TV*. Add a tuner device of type *HDHomeRun* with the HDHR address (or type *M3U
+Tuner* with the M3U address), then add a TV guide data provider of type *XMLTV* with the XMLTV address.
+
+**Emby:** the same steps as Jellyfin. Emby only offers Live TV with an Emby Premiere subscription.
+
+What is different from the Channels DVR setup:
+
+| | With Channels DVR | `CHANNELS_DVR=0` |
+| --- | --- | --- |
+| Guide | Gracenote station IDs or XMLTV | XMLTV only (Gracenote comes through Channels DVR). A channel you matched to a Gracenote station uses the guide ID its stream carries. Auto-match suggests backup streams only. |
+| Delay behind live (HLS) | About a minute: the [reserve](#the-reserve) | Three segments, about 30 seconds on most providers: where every IPTV app plays HLS. The app keeps its own buffer on top. |
+| Slow-play refill | Yes, while transcoding ([why 3%](#refilling-the-reserve-3-slower)) | No: apps keep their own place behind live |
+| Tuner sharing | Channels DVR shares one stream, coax gives each new viewer a head start | Plex, Jellyfin and Emby share their own tuners. Two IPTV apps playing the same channel use two provider connections. |
+| [Recordings](#recordings) | Extended to cover the delay | Set end padding in your DVR |
+| [On demand](#video-on-demand) | Channels DVR, Plex, Jellyfin, Emby | Plex, Jellyfin, Emby |
+| HDHomeRun tuner | Off: Channels DVR would take it for an antenna tuner | On |
+
+Nothing is rewritten when you switch. Your Channels DVR address, Gracenote stations, lineup guide settings and
+on demand picks for Channels DVR stay in the config, and setting `CHANNELS_DVR=1` (or removing it) brings them
+all back.
 
 ## Video on demand
 

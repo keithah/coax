@@ -49,7 +49,8 @@ usually after a mistake.
   lines; an extra line can only be an optional bonus on top of something that already works with one.
 - **HLS first.** MPEG-TS is used only when HLS is not possible. Nothing may force TS where HLS can play.
 - **Gracenote station IDs in the M3U are a hard requirement. Channels DVR is the platform.** Do not suggest
-  another player.
+  another player. The one exception is the owner's own `CHANNELS_DVR=0` switch (Nov 2): any IPTV app, Plex,
+  Jellyfin and Emby, built as a separate path that never changes the Channels DVR one (AGENTS.md, Universal mode).
 - **When porting, keep every feature and every piece of documented research**, but improve rather than copy
   blindly.
 
@@ -235,6 +236,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   and *Coax TV Shows*. Channels DVR stays possible but slowed to a crawl at 92,000 movies (every movie request
   walks its library): every Channels on demand description says large libraries slow it badly and points to
   Plex. Each title and each group's Add all has its own Channels and Plex choice (`plex_all`, `plex_picks`).
+- **Universal mode (`CHANNELS_DVR=0`)** (owner, Nov 2): no fan-out (tuner sharing is Channels DVR's; Plex,
+  Jellyfin and Emby share their own tuners), no guide time shift and no deep reserve: HLS joins three segments behind
+  live like every IPTV app, no refill, no recording extension. The HDHomeRun tuner exists only in this mode. Settings
+  for Channels DVR are kept, never rewritten, so switching back changes nothing.
 - **On demand rules name no player** (it has to work for everybody; Nov 2). They go by how a player reads and what the
   app reports. One provider connection per play, and a player's new title never opens beside its old one, not even to measure.
 - **On demand lines:** stop report at once, reported pause or converter or probe 8 s after the reads end, else 45 s. 8 s for
