@@ -58,6 +58,23 @@ for (const checked of [true, false]) {
 console.log(JSON.stringify(seen));""" % block
         self.assertEqual(run(script), [False, False, True, True])
 
+    def test_settings_save_leaves_channels_dvr_settings_alone_without_channels_dvr(self):
+        body = re.search(r"api\.putConfig\((\{.*?\n    \})\);", source("settings.js"), re.S).group(1)
+        script = """
+const d = { base_url: "http://c:7780/", port: 7780, dvr: "http://dvr:8089/", transcode: true, transcode_dolby: false,
+  audio_language: "", timezone: "", backups: {}, plex: {},
+  regions: [{ country: "USA", postal: "10001" }, { country: "CAN", postal: "" }] };
+const sources = [], jellyfin = {}, emby = {};
+const seen = [];
+for (const on of [true, false]) {
+  const cdvrOn = () => on;
+  const sent = %s;
+  seen.push([sent.channels_dvr || null, sent.gracenote || null]);
+}
+console.log(JSON.stringify(seen));""" % body
+        self.assertEqual(run(script), [[{"url": "http://dvr:8089"}, {"regions": [{"country": "USA", "postal": "10001"}]}],
+                                       [None, None]])
+
     def test_bulk_add_warning_counts_channels_when_it_is_the_only_destination_shown(self):
         line = re.search(r"^\s*const toChannels = .*;$", source("ondemand.js"), re.M).group(0)
         script = """

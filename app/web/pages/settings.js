@@ -521,13 +521,14 @@ async function save() {
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
-      channels_dvr: { url: d.dvr.replace(/\/+$/, "") },
+      // Without Channels DVR its settings are hidden: they are left out, so the saved ones stay exactly as they are.
+      ...(cdvrOn() ? { channels_dvr: { url: d.dvr.replace(/\/+$/, "") } } : {}),
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       audio_language: d.audio_language || "",
       xmltv_sources: sources,
       timezone: (d.timezone || "").trim(),
-      gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
+      ...(cdvrOn() ? { gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) } } : {}),
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
