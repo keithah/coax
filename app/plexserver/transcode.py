@@ -35,6 +35,8 @@ IDLE = 20.0                 # a session nobody asked a segment (or a ping) of th
 READY_WAIT = 30.0           # a playlist or segment request waits this long for ffmpeg to write it
 FALLBACK_WINDOW = 15.0      # an ffmpeg that fails this soon, before its first output, is retried the next way
 SEGMENT = 4                 # seconds per segment
+SHORT_END = 30.0            # an HLS run that ended cleanly this far short of the title's end lost its read: it goes on
+DRY_RESTARTS = 3            # ...but not after this many runs in a row that added nothing (the length was wrong)
 HW_CACHE = "/tmp/hlsloop-hw.txt"   # the live engines' GPU detection, shared
 RENDER_NODE = "/dev/dri/renderD128"
 BROWSERS = ("chrome", "firefox", "safari", "edge", "opera", "microsoft edge", "chromium", "vivaldi", "brave", "arc")
@@ -382,6 +384,7 @@ class Session:
         self.made = []             # [(seconds, name)] of the earlier runs
         self.hls_time = 0.0
         self.hls_next = 0
+        self.dry_restarts = 0       # runs started in a row, after a short end, that made no segment
         self.cond = threading.Condition()
 
     def mine(self, viewer, client):
@@ -661,10 +664,26 @@ class Transcoder:
 
     @staticmethod
     def _failed(session):
-        """The current run ended with an error after it wrote something (the provider dropped mid-title)."""
+        """The current run died mid-title: it ended with an error after it wrote something, or after an earlier run
+        did (its read was refused: a tune has the line for now), or, since a read refused looks to ffmpeg like the end
+        of the file, it ended cleanly well short of the title's end. The app's next request starts it again."""
         proc = session.proc
-        return (not session.paused and proc is not None and proc.poll() not in (None, 0)
-                and Transcoder._wrote(session))
+        if session.paused or proc is None:
+            return False
+        code = proc.poll()
+        if code is None:
+            return False
+        if code != 0:
+            return bool(session.made) or Transcoder._wrote(session)
+        return Transcoder._ended_short(session)
+
+    @staticmethod
+    def _ended_short(session):
+        if session.protocol == "dash" or not session.duration or session.dry_restarts >= DRY_RESTARTS:
+            return False
+        path = os.path.join(session.dir, "index.m3u8")
+        run = sum(seconds for seconds, _name in hls_entries(_read(path)))
+        return session.hls_time + run < session.duration / 1000.0 - SHORT_END
 
     def _hls_keep(self, session):
         """The segments the stopped HLS run listed join session.made, and the next run goes on after them. Its
@@ -686,8 +705,10 @@ class Transcoder:
                 return
             proc, session.proc = session.proc, None
         _kill(proc)
+        before = session.hls_next
         if proc is not None:
             self._hls_keep(session)
+        session.dry_restarts = 0 if session.hls_next != before else session.dry_restarts + 1
         session.paused = False
         log.debug("Plex: %s plays %s on from %d:%02d", session.client, session.title, session.hls_time // 60,
                  session.hls_time % 60)
@@ -917,7 +938,7 @@ def hls_playlist(session, text):
         if new_run:
             lines.append("#EXT-X-DISCONTINUITY")
         lines += ["#EXTINF:%.6f," % seconds, name]
-    if current and "#EXT-X-ENDLIST" in text:
+    if (current or session.dry_restarts >= DRY_RESTARTS) and "#EXT-X-ENDLIST" in text:
         lines.append("#EXT-X-ENDLIST")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

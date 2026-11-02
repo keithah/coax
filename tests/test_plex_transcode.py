@@ -460,6 +460,35 @@ class TranscodeFacadeTest(unittest.TestCase):
         on = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "hls", 316.0, "cpu", False, 4, run_at=16.0)
         self.assertEqual(on[on.index("-output_ts_offset") + 1], "16.000")
 
+    def _ended_run(self, code):
+        class Done:
+            returncode = code
+
+            def poll(self):
+                return code
+        session = transcode.Session("s", tempfile.mkdtemp(), "hls", "T", "tv", "1.2.3.4", "movie", {}, 7200000, "c")
+        self.addCleanup(shutil.rmtree, session.root, True)
+        os.makedirs(session.dir, exist_ok=True)
+        session.proc = Done()
+        return session
+
+    def test_a_run_refused_after_a_pause_is_started_again(self):
+        # A tune took the only line during the pause: the run after it fails before it writes anything.
+        session = self._ended_run(1)
+        self.assertFalse(transcode.Transcoder._failed(session))            # nothing made at all: not this
+        session.made = [(4.0, "00000.ts", False)]
+        self.assertTrue(transcode.Transcoder._failed(session))
+
+    def test_a_clean_end_well_short_of_the_title_is_a_lost_read_and_goes_on(self):
+        session = self._ended_run(0)
+        with open(os.path.join(session.dir, "index.m3u8"), "w") as handle:
+            handle.write("#EXTM3U\n#EXTINF:4.0,\n00000.ts\n#EXT-X-ENDLIST\n")
+        self.assertTrue(transcode.Transcoder._failed(session))
+        session.hls_time = 7190.0                                          # the real end of a 2 hour title
+        self.assertFalse(transcode.Transcoder._failed(session))
+        session.hls_time, session.dry_restarts = 0.0, transcode.DRY_RESTARTS   # the length was wrong: it stops trying
+        self.assertFalse(transcode.Transcoder._failed(session))
+
     def test_decision_direct_play_or_conversion(self):
         resp, body = self.request("/video/:/transcode/universal/decision?path=%s&session=d1" % PATH)
         self.assertEqual(json.loads(body)["MediaContainer"]["generalDecisionCode"], 1000)
