@@ -399,7 +399,7 @@ class PageTest(unittest.TestCase):
     def test_sync_now_stays_without_the_imports_folder(self):
         fn = re.search(r"^function statusHtml\(p\) \{.*?^}\n", uitests.source("ondemand.js"), re.S | re.M).group(0)
         stubs = ("const multi = () => false; const esc = (s) => String(s); const icon = () => '';"
-                 "const fmtInt = String; const fmtAgo = String;")
+                 "const fmtInt = String; const fmtAgo = String; const channelsOn = () => true;")
         got = uitests.run(stubs + fn + """console.log(JSON.stringify([
           statusHtml({ id: "p1", enabled: true, has_catalog: true, library: { imports_ok: false, imports_message: "Mount it" } }),
           statusHtml({ id: "p1", enabled: true, has_catalog: true, library: { imports_ok: true } }),
@@ -413,13 +413,17 @@ class PageTest(unittest.TestCase):
         helpers = re.search(r"^const plexPlace = .*?^}\n", source, re.S | re.M).group(0)
         rest = source.replace(helpers, "")
         self.assertNotIn("Plex", re.sub(r"plexPlace|plexAvailable|//.*", "", rest))
-        got = uitests.run("let plexAvailable = false;" + helpers + """
-          const off = vodIntro(); plexAvailable = true; console.log(JSON.stringify([off, vodIntro()]));""")
+        got = uitests.run("let plexAvailable = false; let cdvr = true;" + helpers + """
+          const off = vodIntro(); plexAvailable = true; const on = vodIntro(); cdvr = false;
+          console.log(JSON.stringify([off, on, vodIntro()]));""")
         self.assertNotIn("Plex", got[0])
         self.assertIn("never transcodes", got[0])
         self.assertIn("Plex, Jellyfin or Emby", got[1])
         self.assertIn("coax converts one only for a Plex app", got[1])
         self.assertNotIn("never", got[1])
+        self.assertIn("Channels DVR, Plex", got[1])
+        self.assertIn("for Plex, Jellyfin or Emby", got[2])   # CHANNELS_DVR=0: no Channels DVR
+        self.assertNotIn("Channels DVR", got[2])
 
     STOP = """
 const toasts = [], errors = [];

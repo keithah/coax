@@ -119,6 +119,7 @@ class HdhrTest(unittest.TestCase):
             self.assertTrue(universal.device_id_valid(int(did, 16)))
         self.assertEqual(universal.device_id("main", "http://a:7780"), universal.device_id("main", "http://a:7780"))
         self.assertNotEqual(universal.device_id("main", "http://a:7780"), universal.device_id("main", "http://b:7780"))
+        self.assertTrue(universal.device_id_valid(0x1063F9E0))   # a real HDHomeRun CONNECT DUO's id
         did = int(universal.device_id("main", "http://a:7780"), 16)
         self.assertFalse(universal.device_id_valid(did ^ 1))   # the last digit is the check digit
 

@@ -984,7 +984,7 @@ function guideModal(c) {
     title: `Guide · ${c.name}`,
     wide: true,
     body: `
-      <div class="row row-wrap" style="margin-bottom:16px">${logo(c.logo, c.name, "logo-lg")}<div><div style="font-weight:620;font-size:16px">${esc(c.name)}</div><div class="faint small">${esc(c.group || "")}${xmltvOnly(c) ? " · in XMLTV-only lineups" : ""}</div></div><span class="spacer"></span>
+      <div class="row row-wrap" style="margin-bottom:16px">${logo(c.logo, c.name, "logo-lg")}<div><div style="font-weight:620;font-size:16px">${esc(c.name)}</div><div class="faint small">${esc(c.group || "")}${xmltvOnly(c) && cdvrOn() ? " · in XMLTV-only lineups" : ""}</div></div><span class="spacer"></span>
       </div>
       <div class="grid ${cdvrOn() ? "grid-2" : ""}">
         <div class="stack" data-pane="gn" ${cdvrOn() ? "" : 'hidden style="display:none"'}>
@@ -1005,7 +1005,9 @@ function guideModal(c) {
   });
   const el = m.el;
   const summary = () => {
-    $("#gSummary", el).innerHTML = `Mode <b>${esc(g.mode)}</b>${g.station_id ? ` · station <span class="num">${esc(g.station_id)}</span>` : ""}${g.mode === "xmltv" && g.xmltv_id ? ` · xmltv <span class="mono">${esc(g.xmltv_id)}</span>` : ""}`;
+    $("#gSummary", el).innerHTML = !cdvrOn()
+      ? (g.xmltv_id ? `XMLTV <span class="mono">${esc(g.xmltv_id)}</span>` : g.station_id ? "XMLTV from its stream's tvg-id" : "No guide")
+      : `Mode <b>${esc(g.mode)}</b>${g.station_id ? ` · station <span class="num">${esc(g.station_id)}</span>` : ""}${g.mode === "xmltv" && g.xmltv_id ? ` · xmltv <span class="mono">${esc(g.xmltv_id)}</span>` : ""}`;
     $$("[data-pane]", el).forEach((pane) => {
       pane.style.opacity = "1";
     });
@@ -1084,7 +1086,7 @@ function guideModal(c) {
       // The channel's name and group rank the results (an NFL PACKAGE channel leans to NFL entries).
       const r = await api.xmltvIds(src, $("#xmQ", el).value.trim(), `${c.name} ${c.group || ""}`);
       if (seq !== xmSeq) return;
-      list.innerHTML = r.length ? r.slice(0, 100).map((x) => `<button type="button" class="result ${g.mode === "xmltv" && x.id === g.xmltv_id ? "picked" : ""}" data-xmid="${esc(x.id)}">${logo(x.icon, x.name || x.id, "logo-sm")}<span class="r-main" data-pop="${esc(x.name || x.id)}"><span class="r-title">${esc(x.name || x.id)}</span><br><span class="r-sub mono">${esc(x.id)}</span></span></button>`).join("") : `<div class="faint small">No XMLTV channels match. The feed may not be downloaded yet.</div>`;
+      list.innerHTML = r.length ? r.slice(0, 100).map((x) => `<button type="button" class="result ${(g.mode === "xmltv" || !cdvrOn()) && x.id === g.xmltv_id ? "picked" : ""}" data-xmid="${esc(x.id)}">${logo(x.icon, x.name || x.id, "logo-sm")}<span class="r-main" data-pop="${esc(x.name || x.id)}"><span class="r-title">${esc(x.name || x.id)}</span><br><span class="r-sub mono">${esc(x.id)}</span></span></button>`).join("") : `<div class="faint small">No XMLTV channels match. The feed may not be downloaded yet.</div>`;
     } catch (e) { if (seq === xmSeq) list.innerHTML = `<div class="callout">${icon("alert")}<div>${esc(e.message)}</div></div>`; }
   }, 250);
   $("#xmQ", el).addEventListener("input", searchXm);
