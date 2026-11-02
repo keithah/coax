@@ -241,7 +241,9 @@ def detect_hw(ff):
 
 
 def attempts(the_plan, hw):
-    """The ways to try, best first: [(hw, tonemap)]. A copy needs no encoder at all."""
+    """The ways to try, best first: [(way, tonemap)]. A copy needs no encoder at all. The GPU first: decoding on it
+    and encoding on it, then decoding on the CPU and still encoding on it (a GPU cannot decode every old format: an
+    Intel GPU has no MPEG-4 ASP at all), then the CPU for all of it."""
     if the_plan["video"] == "copy":
         return [("copy", False)]
     out = []
@@ -249,6 +251,11 @@ def attempts(the_plan, hw):
         if the_plan["tonemap"]:
             out.append((way, True))
         out.append((way, False))
+    if hw in ("vaapi", "nvenc"):
+        upload = (hw + "_upload", False)
+        # H.264 and HEVC are what GPUs decode. Anything else starts straight at the upload, without a failed try first.
+        at = 0 if (the_plan.get("source_video") or "").lower() not in MODERN_VIDEO else next(n for n, entry in enumerate(out) if entry[0] == "cpu")
+        out.insert(at, upload)
     return out
 
 
@@ -265,6 +272,14 @@ def video_args(the_plan, way, tonemap):
             "scale_vaapi=w=-2:h=%d:format=nv12" % height
         return (["-hwaccel", "vaapi", "-hwaccel_device", RENDER_NODE, "-hwaccel_output_format", "vaapi"],
                 ["-vf", chain, "-c:v", "h264_vaapi", "-bf", "0"] + rc)
+    if way == "vaapi_upload":
+        return (["-init_hw_device", "vaapi=va:%s" % RENDER_NODE, "-filter_hw_device", "va"],
+                ["-vf", "format=nv12,hwupload,scale_vaapi=w=-2:h=%d:format=nv12" % height, "-c:v", "h264_vaapi", "-bf", "0"]
+                + rc)
+    if way == "nvenc_upload":
+        return (["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu"],
+                ["-vf", "format=nv12,hwupload_cuda,scale_cuda=w=-2:h=%d:format=nv12" % height, "-c:v", "h264_nvenc",
+                 "-preset", "p4", "-bf", "0"] + rc)
     if way == "nvenc":
         chain = "scale_cuda=w=-2:h=%d" % height + \
             (",tonemap_cuda=tonemap=bt2390:t=bt709:m=bt709:p=bt709:format=nv12" if tonemap else ":format=nv12")
@@ -670,6 +685,7 @@ class Transcoder:
                 log.warning("Plex: converting %s did not start (%s); trying %s", session.title, reason,
                             describe(session.plan, ways[1][0]) + ("" if ways[1][1] else " without tone mapping"
                                                                   if session.plan["tonemap"] else ""))
+                session.ways = ways[1:]   # (a seek restarts on the way that works)
                 return self._launch(session, url, offset, ways[1:])
         log.warning("Plex: converting %s failed: %s", session.title, reason)
 

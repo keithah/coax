@@ -140,7 +140,7 @@ class PlanTest(unittest.TestCase):
         the_plan = transcode.plan(f, {"videoResolution": "1280x720"}, {})
         self.assertTrue(the_plan["tonemap"])
         self.assertEqual(transcode.attempts(the_plan, "vaapi"),
-                         [("vaapi", True), ("vaapi", False), ("cpu", True), ("cpu", False)])
+                         [("vaapi", True), ("vaapi", False), ("vaapi_upload", False), ("cpu", True), ("cpu", False)])
         cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", the_plan, "dash", 125.5, "vaapi", True)
         self.assertEqual(cmd[cmd.index("-hwaccel") + 1], "vaapi")
         self.assertIn("tonemap_vaapi", cmd[cmd.index("-vf") + 1])
@@ -504,6 +504,17 @@ class TranscodeFacadeTest(unittest.TestCase):
         self.assertEqual(body.count("#EXTINF"), 3)                 # 4 s, 4 s, 2 s
         self.assertIn("#EXTINF:2.000000,\n00002.ts", body)
 
+    def test_a_format_the_gpu_cannot_decode_still_encodes_on_it(self):
+        old = {"video": "transcode", "tonemap": False, "source_video": "mpeg4", "height": 432, "bitrate": 3000, "audio": "aac"}
+        self.assertEqual(transcode.attempts(old, "vaapi"), [("vaapi_upload", False), ("vaapi", False), ("cpu", False)])
+        modern = dict(old, source_video="h264")
+        self.assertEqual(transcode.attempts(modern, "vaapi"), [("vaapi", False), ("vaapi_upload", False), ("cpu", False)])
+        self.assertEqual(transcode.attempts(old, None), [("cpu", False)])
+        cmd = transcode.build_command("ff", "u", "1.2.3.4", "/t", old, "hls", 0, "vaapi_upload", False)
+        self.assertNotIn("-hwaccel", cmd)                          # decoded on the CPU
+        self.assertIn("h264_vaapi", cmd)                           # encoded on the GPU
+        self.assertIn("hwupload", cmd[cmd.index("-vf") + 1])
+
     def test_old_format_rule(self):
         for media, old in (({"container": "avi", "videoCodec": "mpeg4"}, True), ({"container": "avi", "videoCodec": "h264"}, True),
                            ({"container": "mkv", "videoCodec": "mpeg4"}, True), ({"container": "mkv", "videoCodec": "vc1"}, True),
@@ -679,6 +690,9 @@ class TranscodeFacadeTest(unittest.TestCase):
         for _ in range(3):   # a player re-reads a stream's manifest every few seconds
             resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=r1&protocol=dash" % PATH)
             self.assertEqual(resp.status, 200)
+        deadline = time.monotonic() + 5   # the manifest answers at once; ffmpeg starts beside it (slower on some machines)
+        while not [r for r in self.runs()[before:] if "r1" in r["args"][-1]] and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(len([r for r in self.runs()[before:] if "r1" in r["args"][-1]]), 1)
         resp, _ = self.request("/video/:/transcode/universal/start.mpd?path=%s&session=r1&protocol=dash&offset=300" % PATH)
         deadline = time.monotonic() + 5   # the manifest answers at once; ffmpeg starts beside it
