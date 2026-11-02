@@ -397,6 +397,21 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
+    def test_a_stop_report_for_the_old_title_leaves_the_new_one_playing(self):
+        # The next episode is open, idle between two reads, when the report for the one before arrives.
+        self.cfg["providers"][0]["lines"][0]["max_streams"] = 4
+        self.panel.strict = False
+        self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)
+        self.assertEqual(self._viewer_read("43", "bytes=0-999999")[0], 206)
+        files = [("p1", "m", "42")]
+        self.plays.stopped_title("192.168.1.9", files)
+        self.plays.stop_idle("192.168.1.9", files=files)
+        self.assertEqual([p["item_id"] for p in self.plays.status()], ["43"])
+        status, body = self._viewer_read("43", "bytes=5000000-5099999")
+        self.assertEqual((status, body), (206, OTHER[5000000:5100000]))
+        self.plays.stop_viewer("192.168.1.9")
+        self.wait_idle()
+
     def test_a_stream_of_small_reads_never_starves_a_playback_piece(self):
         # Native Player keeps two small reads waiting while it plays: a 34 MB piece waited 34 s behind them. Now they
         # take turns, and the piece and the small reads all come whole.

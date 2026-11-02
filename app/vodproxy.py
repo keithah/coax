@@ -324,16 +324,20 @@ class Plays:
         out.sort(key=lambda x: x["started"])
         return out
 
-    def stop_idle(self, client_ip, provider_id=None, wait=2.0):
+    def stop_idle(self, client_ip, provider_id=None, wait=2.0, files=None):
         """Stop a viewer's plays once they have nothing open, at once instead of after LINGER, waiting up to `wait`
         seconds for a request still winding down. For coax's own reads (the Plex facade's ffprobe), whose line the
-        viewer's play that follows needs on a one-line provider."""
+        viewer's play that follows needs on a one-line provider. `files`, as in stop_viewer, limits it to those: a
+        report that a viewer stopped one title must not end the next title, idle for a moment between two reads."""
+        only = None if files is None else {(pid, "episode" if kind in ("e", "episode") else "movie", str(item_id))
+                                           for pid, kind, item_id in files}
         deadline = time.monotonic() + wait
         stopped = 0
         while True:
             with self._lock:
-                mine = [p for (ip, pid, _i), p in self._plays.items()
-                        if ip == client_ip and (provider_id is None or pid == provider_id) and not p.stopped]
+                mine = [p for (ip, pid, item), p in self._plays.items()
+                        if ip == client_ip and (provider_id is None or pid == provider_id) and not p.stopped
+                        and (only is None or (pid, item[0], item[1]) in only)]
             for play in mine:
                 if play.active == 0:
                     play.stop()
@@ -385,11 +389,14 @@ class Plays:
             for name in names:
                 if name in ended or any((p.provider_id, p.item[0], p.item[1]) == name for p in mine):
                     self._left[(client_ip,) + name] = until
-            # Backed out: until the viewer opens something again, this player's reads of titles it has no play of
-            # are its background reads of earlier titles (Native Player goes on with them), and take no line.
-            self._quiet[client_ip] = until
             strays = [p for (ip, _pid, _it), p in self._plays.items()
                       if ip == client_ip and not p.stopped and p.stray and p not in mine]
+            # Backed out: until the viewer opens something again, this player's reads of titles it has no play of
+            # are its background reads of earlier titles (Native Player goes on with them), and take no line. Not
+            # when something else plays at this address: the report may be for the title before it.
+            if not any(ip == client_ip and not p.stopped and not p.stray and (pid, it[0], it[1]) not in names
+                       for (ip, pid, it), p in self._plays.items()):
+                self._quiet[client_ip] = until
         for play in mine + strays:   # even with a read open: Native Player can leave a piece open, unread
             with play.cond:
                 play.left = True

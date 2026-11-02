@@ -1524,7 +1524,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                 # reports the stop when the viewer backs out); that player's stray reads of it are refused.
                 plays.stopped_title(self.client_address[0], files)
             if plays is not None and hasattr(plays, "stop_idle"):
-                plays.stop_idle(self.client_address[0])
+                plays.stop_idle(self.client_address[0], files=files or None)
         self._answer(container())
 
     def _state_keys(self):

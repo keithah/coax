@@ -148,7 +148,7 @@ class FakePlays:
         handler.end_headers()
         handler.wfile.write(body)
 
-    def stop_idle(self, client_ip, provider_id=None):
+    def stop_idle(self, client_ip, provider_id=None, files=None):
         self.released.append((client_ip, provider_id))
 
 
