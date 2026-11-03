@@ -8,6 +8,12 @@
 
 > **Not affiliated with Fancy Bits, LLC.** coax is an independent, unofficial project. It is not affiliated with, endorsed by, sponsored by, or supported by Fancy Bits, LLC or Channels DVR. Fancy Bits and Channels DVR will not provide support for coax; please do not contact them about it. Channels DVR is a trademark of Fancy Bits, LLC. All other trademarks and product names are the property of their respective owners and are used here only to describe compatibility.
 
+> [!NOTE]
+> **coax has a new maintainer.** coax was created by [@mackid1993](https://github.com/mackid1993), who has
+> handed the project to [@keithah](https://github.com/keithah). Keith maintains coax with the original author's
+> authorization and is responsible for its code, releases and direction from here on. This repository is the
+> official home of coax and carries its complete history. See [Maintainers](#maintainers).
+
 coax is designed specifically for [Channels DVR](https://getchannels.com/). It is a small,
 self-hosted IPTV appliance: you give it your IPTV playlists (Xtream Codes logins or M3U URLs), and it gives
 your DVR a steady tuner stream for each channel, an M3U with Gracenote station IDs, and an optional XMLTV
@@ -69,6 +75,7 @@ Everything you set lives in one folder, `./data`.
 - [Building from source](#building-from-source)
 - [Credits](#credits)
 - [Acknowledgments](#acknowledgments)
+- [Maintainers](#maintainers)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -2280,6 +2287,15 @@ What the image and the compose files bring along:
   is Plex's own software under Plex's terms.
 - The [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
   fonts (SIL Open Font License) in the web UI, with their licenses in `app/web/vendor/fonts/`.
+
+## Maintainers
+
+- **Maintainer:** [@keithah](https://github.com/keithah), since November 2026.
+- **Original author:** [@mackid1993](https://github.com/mackid1993), who created and developed coax.
+
+In November 2026 the original author handed coax over to Keith and authorized him to maintain, develop and
+release it. The full commit history is preserved here. The original copyright notice in [LICENSE](LICENSE)
+stays in place, as the MIT License requires; later contributions are copyright their respective authors.
 
 ## Contributing
 
