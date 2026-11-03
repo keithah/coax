@@ -4,8 +4,8 @@ name: image
 # (Actions > image > Run workflow). Pushes never build or publish an image.
 #
 # Inputs:
-#   version  e.g. 1.0.0  -> published as ghcr.io/mackid1993/coax:1.0.0 (optional)
-#   tag      e.g. latest -> published as ghcr.io/mackid1993/coax:latest (optional; test, beta, ...)
+#   version  e.g. 1.0.0  -> published as ghcr.io/<owner>/<repo>:1.0.0 (optional)
+#   tag      e.g. latest -> published as ghcr.io/<owner>/<repo>:latest (optional; test, beta, ...)
 # At least one is required. Both point at the same image digest.
 
 on:
@@ -127,7 +127,8 @@ jobs:
         run: |
           set -eu
           VERSION="${VERSION#v}"
-          image=ghcr.io/mackid1993/coax
+          # The image is named after this repository, so it works in any fork or new home.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
           tags=""
           if [ -n "$VERSION" ]; then
             [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must look like 1.0.0"; exit 1; }
@@ -180,7 +181,7 @@ jobs:
           push: true
           tags: ${{ steps.tags.outputs.list }}
           labels: |
-            org.opencontainers.image.source=https://github.com/mackid1993/coax
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ inputs.version }}
             org.opencontainers.image.licenses=MIT
