@@ -159,9 +159,9 @@ variables section.
 
 ```yaml
 services:
-  # GitHub home for this project with setup instructions: https://github.com/mackid1993/coax
+  # GitHub home for this project with setup instructions: https://github.com/keithah/coax
   coax: # This compose file needs no editing. Put your values in .env (or the Environment variables section of Portainer).
-    image: ghcr.io/mackid1993/coax:${TAG:-latest} # latest is the newest release. Set TAG to a version (an image tag) to freeze one
+    image: ghcr.io/keithah/coax:${TAG:-latest} # latest is the newest release. Set TAG to a version (an image tag) to freeze one
     container_name: ${CONTAINER_NAME:-coax}
     runtime: ${DOCKER_RUNTIME:-runc} # GPU transcoding on NVIDIA only. Set DOCKER_RUNTIME=nvidia. Requires the NVIDIA driver and NVIDIA Container Toolkit on the host
     devices:
@@ -434,7 +434,7 @@ editing.
 
 ```yaml
 services:
-  # GitHub home for this project with setup instructions: https://github.com/mackid1993/coax
+  # GitHub home for this project with setup instructions: https://github.com/keithah/coax
   # Gluetun (https://github.com/qdm12/gluetun, MIT) carries all of coax's traffic through your VPN. Its setup guide: https://github.com/qdm12/gluetun-wiki
   # This compose file needs no editing. Put your values in .env (or the Environment variables section of Portainer).
   gluetun:
@@ -483,7 +483,7 @@ services:
     restart: unless-stopped
 
   coax:
-    image: ghcr.io/mackid1993/coax:${TAG:-latest} # latest is the newest release. Set TAG to a version (an image tag) to freeze one
+    image: ghcr.io/keithah/coax:${TAG:-latest} # latest is the newest release. Set TAG to a version (an image tag) to freeze one
     container_name: ${CONTAINER_NAME:-coax}
     network_mode: service:gluetun # All of coax's traffic goes through Gluetun. No ports here; they are on the gluetun service
     depends_on:
@@ -943,7 +943,7 @@ docker run -d --name coax --network coax --restart unless-stopped \
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
   -v "$PWD/coax-plex/control-media:/plex-control" \
-  ghcr.io/mackid1993/coax:latest
+  ghcr.io/keithah/coax:latest
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
   -p 33400:32400 \
@@ -986,7 +986,7 @@ docker run -d --name coax --network container:coax-gluetun --restart unless-stop
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
   -v "$PWD/coax-plex/control-media:/plex-control" \
-  ghcr.io/mackid1993/coax:latest
+  ghcr.io/keithah/coax:latest
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
   -p 33400:32400 \
@@ -2300,7 +2300,7 @@ Actions by commit SHA.
 ## Credits
 
 - The stream engine (`app/engine/hlsloop.py`, `app/engine/tsloop.py`) comes from
-  [mackid1993/channels-dvr-iptv-tools](https://github.com/mackid1993/channels-dvr-iptv-tools),
+  the original author's `channels-dvr-iptv-tools` project (no longer public),
   where it ran in production as Dispatcharr stream profiles.
 - The tuner handoff to Channels DVR (`app/hub.py`: one connection, one engine, one line slot; copy with a
   flush after every chunk; stop the engine before freeing its slot) and the one-click "Add to Channels DVR"
