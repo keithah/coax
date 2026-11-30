@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pve3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,10 +49,8 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+            runner: pve3
+    runs-on: [self-hosted, '${{ matrix.runner }}']
     permissions:
       contents: read
     steps:
@@ -113,7 +111,7 @@ jobs:
 
   publish:
     needs: [test, smoke]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pve3]
     permissions:
       contents: read
       packages: write
