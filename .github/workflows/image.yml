@@ -89,6 +89,8 @@ jobs:
         shell: bash
         run: |
           set -eu
+          # Self-hosted runners persist: clear anything a previous run left behind.
+          docker rm -f coax >/dev/null 2>&1 || true
           # Docker creates ./data as root, the way a first-time user's would be.
           docker run -d --name coax -p 7780:7780 -v "$PWD/data:/data" coax:smoke
           for i in $(seq 1 60); do
@@ -108,6 +110,13 @@ jobs:
       - name: Container log
         if: always()
         run: docker logs coax 2>&1 | tail -n 100 || true
+
+      # Self-hosted runners persist: remove the container and its root-owned data so the next run starts clean.
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f coax >/dev/null 2>&1 || true
+          docker run --rm -v "$PWD:/w" --entrypoint sh coax:smoke -c 'rm -rf /w/data' >/dev/null 2>&1 || true
 
   publish:
     needs: [test, smoke]
