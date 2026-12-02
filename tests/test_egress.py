@@ -803,21 +803,53 @@ class NoiseTest(unittest.TestCase):
 class HighFindingRegressionTest(unittest.TestCase):
     """Each of these was a real defect found by review after the tests were already green."""
 
-    def test_an_http_error_reaches_the_round_with_no_strike_intact(self):
-        # A blanket `except Exception` re-wrapped our own PathError and dropped its flag, so a provider's error
-        # still charged the endpoint a strike.
-        class Boom(Exception):
-            pass
+    def test_a_providers_http_error_does_not_strike_the_endpoint_in_a_real_round(self):
+        # The defect: measure() re-wrapped our own PathError in a blanket except, so the flag was lost and a
+        # provider's own error charged the endpoint a strike. Driving a real round is what proves it, because
+        # replicating the try/except here would only test the copy.
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": ""}],
+            },
+        })
 
-        try:
-            try:
-                raise egressmod.PathError("the provider answered HTTP 502", no_strike=True)
-            except egressmod.PathError:
-                raise
-            except Exception as exc:
-                raise egressmod.PathError(egressmod._explain(exc)) from None
-        except egressmod.PathError as exc:
-            self.assertTrue(getattr(exc, "no_strike", False))
+        class Failing:
+            """A panel that answers 502: the path works, the provider is broken."""
+
+            def get(self, *a, **k):
+                resp = mock.Mock()
+                resp.status_code = 502
+                resp.close = lambda: None
+                return resp
+
+            def close(self):
+                pass
+
+            proxies = {}
+
+        with mock.patch.object(egressmod, "_session", lambda socks: Failing()):
+            egressmod.Prober(store).run_once()
+
+        endpoint = store.cfg["egress"]["endpoints"][0]
+        self.assertEqual(endpoint.get("strikes"), 0,
+                         "a provider's HTTP error must not strike the endpoint")
+        self.assertIn("502", str((store.cfg["egress"]["scores"]["p1"]["a"] or {}).get("error")))
+
+    def test_a_dead_path_does_strike_the_endpoint_in_a_real_round(self):
+        # The counterpart: when the path itself cannot answer, the endpoint is charged.
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "127.0.0.1:1"}],
+            },
+        })
+        egressmod.Prober(store).run_once()
+        self.assertGreaterEqual(store.cfg["egress"]["endpoints"][0].get("strikes") or 0, 1)
 
     def test_a_provider_chosen_direct_by_hand_is_not_overruled_by_automatic(self):
         settings = egressmod.default_settings() | {
