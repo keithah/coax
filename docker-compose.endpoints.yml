@@ -10,8 +10,12 @@
 # with the next SOCKS port (1081, 1082, ...), the next control port (8002, 8003, ...) and that provider's
 # credentials. Each is a separate exit, so coax can keep one IPTV panel on Mullvad NL and another on WARP.
 #
-# Ports are bound to 127.0.0.1 on purpose: an open SOCKS proxy on the LAN is an open relay, and the control server
-# can read the VPN's settings.
+# Ports are bound to 0.0.0.0 inside this file's network, NOT published to the LAN: coax reaches them by service
+# name (gluetun-a:1080), although its container is in another compose project. Publish one on the host's loopback
+# instead only if coax runs on the host rather than in Docker.
+#
+# A SOCKS proxy listening on the LAN is an open relay, so this file intentionally does not publish these ports.
+# Gluetun's SOCKS5 server is off by default and must be switched on with SOCKS5_ENABLED=on.
 
 services:
   # --- VPN endpoint A: any provider Gluetun supports ---------------------------------------------------
@@ -22,9 +26,6 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
-    ports:
-      - 127.0.0.1:1080:1080   # SOCKS5 for coax
-      - 127.0.0.1:8001:8000   # control server (tunnel status and exit IP) for coax
     environment:
       - TZ=${TZ:-Etc/UTC}
       # ---- the VPN itself ------------------------------------------------------------------------------
@@ -39,8 +40,13 @@ services:
       - SERVER_CITIES=${VPN_A_CITY:-}
       - SERVER_HOSTNAMES=${VPN_A_SERVER:-}
       # ---- coax's access --------------------------------------------------------------------------------
-      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
+      # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
+      - SOCKS5_ENABLED=on
+      - SOCKS5_LISTENING_ADDRESS=:1080
+      # Only coax may use it. Set this to coax's container subnet, or leave the LAN ranges below.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # The LAN, so coax can reach Channels DVR through this namespace. Required.
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS, for example 192.168.42.0/24}
       # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback. Off.
@@ -48,10 +54,12 @@ services:
       - BLOCK_SURVEILLANCE=off
       - BLOCK_ADS=off
     restart: unless-stopped
+    networks:
+      - coax-egress
 
   # --- A second VPN endpoint: copy the block above -----------------------------------------------------
   # gluetun-b:
-  #   ... same, with 127.0.0.1:1081:1080, 127.0.0.1:8002:8000 and VPN_B_* variables
+  #   ... same, with the same network and VPN_B_* variables
 
   # --- Cloudflare WARP ----------------------------------------------------------------------------------
   # Official Cloudflare client (MASQUE), exposing SOCKS5. No account needed; WARP_LICENSE_KEY is optional and
@@ -66,7 +74,7 @@ services:
     devices:
       - /dev/net/tun:/dev/net/tun
     ports:
-      - 127.0.0.1:1082:1080  # SOCKS5 for coax
+      - 127.0.0.1:1082:1080  # SOCKS5 for coax, on the host loopback only
     environment:
       - WARP_SLEEP=2
       - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}   # optional, WARP+ only
@@ -80,3 +88,11 @@ services:
       - net.ipv4.conf.all.src_valid_mark=1
     volumes:
       - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again
+    networks:
+      - coax-egress
+
+networks:
+  # One shared network, so coax (in its own compose project) can reach the sidecars by service name.
+  # Create it once: docker network create coax-egress
+  coax-egress:
+    external: true

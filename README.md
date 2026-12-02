@@ -908,14 +908,28 @@ This is a setting, not a second compose file. Endpoints are sidecars you run; co
 so adding a path never means changing how coax itself is deployed.
 
 1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
-   location, each with its own SOCKS and control port) and a WARP block. Every port binds to `127.0.0.1` only:
-   an open SOCKS proxy on your LAN is an open relay.
-2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address, and for Gluetun its control
-   server address plus the API key from your compose file. A WARP row needs only its SOCKS address.
-3. Press **Test this endpoint** on a row to check that one path: the tunnel state and exit IP from Gluetun's
-   control server (which is how a wrong credential shows up, rather than as an unrelated stream failure), then one
-   measurement per provider through that path.
-4. Press **Test paths** to measure everything, then choose *Automatic* or *Fixed*.
+   location, each with its own provider credentials) and a WARP block. They share one Docker network with coax and
+   publish no ports at all, so coax reaches them as `gluetun-a:1080` and `coax-warp:1080`. A SOCKS proxy on the LAN
+   would be an open relay, so nothing is exposed. Gluetun's SOCKS server is off by default and the file switches it
+   on (`SOCKS5_ENABLED=on`) and limits who may use it (`SOCKS5_ALLOWED_CIDRS`).
+2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
+   Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
+   needs only its SOCKS address, because WARP has no control server.
+3. Press **Test this endpoint** on a row to check that one path. For Gluetun it reads the tunnel state, the exit IP
+   and the provider it is really on, so a wrong API key or a bad country shows up as that, not as an unrelated
+   stream failure. For WARP it reads Cloudflare's own trace through the tunnel, where `warp=on` or `warp=plus`
+   means traffic is really leaving by WARP and `warp=off` means the container is up but not tunnelled. Either way it
+   then measures every provider through that path.
+4. Press **Test paths** to measure everything, then choose one of three ways to decide:
+   - **Automatic**: each provider is kept on whichever path measured best for it.
+   - **Fixed**: the per-provider choice is left exactly as set.
+   - **Send every provider through** one endpoint: the "just put everything on the one that won" case. It beats
+     automatic picking, because measuring and then pinning one path is a decision, not an input to a decision. Any
+     provider can still be given its own path, or kept direct, per provider.
+5. For Gluetun, **Apply location now** changes the country, city or server over the container's control server,
+   with no restart. Leaving a field empty sends an explicit empty list, which is how "Auto" clears an old country;
+   sending nothing at all would leave the previous location in place. The provider and tunnel type are read back
+   from the container and repeated, never invented: coax only ever changes server selection.
 
 ### How a path is scored
 
@@ -927,7 +941,7 @@ than a steady 12 Mbit/s one. The score is therefore:
 | --- | --- | --- |
 | Consistency | 45% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
 | First byte | 25% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
-| Headroom | 20% | A burst read judged against that provider's own stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". |
+| Headroom | 20% | A burst read of the provider's own playlist, judged against that provider's stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". When a panel returns too little to judge, headroom is left out and the other three parts are re-weighted, rather than scoring a path zero for an answer nobody measured. |
 | Recovery | 10% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |
 
 The four parts are shown with every score (hover a cell), so a ranking is explained rather than asserted. Two
@@ -938,10 +952,13 @@ two addresses at once.
 A failed path takes strikes and a doubling cooldown rather than being removed, endpoints that fail are skipped, and
 a provider with nothing reachable stays **direct** instead of being pinned to a path that has not answered.
 
-Gluetun's location is set by its own environment (`SERVER_COUNTRIES`, `SERVER_CITIES`, `SERVER_HOSTNAMES`) and
-cannot be changed at runtime, so coax shows those fields as the endpoint's label: to add a location, start another
-Gluetun. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its container). Switching a
-provider's path happens between tunes, never mid-stream.
+Gluetun's location starts from its own environment (`SERVER_COUNTRIES`, `SERVER_CITIES`, `SERVER_HOSTNAMES`), and
+can then be changed at runtime through its control server by **Apply location now**. That works because
+`PUT /v1/vpn/settings` merges only what is sent, and an explicitly empty list clears a filter while an absent
+key leaves it alone. A container still needs to exist per VPN provider: the provider name and the tunnel type
+cannot be changed from coax. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its
+container, which needs its data folder deleted to register again). Switching a provider's path happens between
+tunes, never mid-stream.
 
 ## Run it without Compose
 
@@ -1140,7 +1157,7 @@ The *Settings* page. Everything is saved in `data/config.json`.
 | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
 | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
-| VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves its control server, its tunnel and its exit IP, and measures each provider through it. *Test paths* measures every provider against every endpoint, one at a time, and with *Automatic* each provider goes to its own best one; *Fixed* keeps the choice you make. A playing stream keeps the address it was tuned on; a new pick applies at the next tune. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
+| VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. A playing stream keeps the address it was tuned on; a new pick applies at the next tune. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
