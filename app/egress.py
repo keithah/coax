@@ -771,7 +771,10 @@ class Prober:
             # default endpoint is the user's decision, and a round must not overwrite it with its own pick.
             choosing = settings.get("mode") == "auto" and not settings.get("default_endpoint")
             if choosing and pid in (settings.get("assignments") or {}):
-                continue        # this provider was chosen by hand: automatic does not touch it
+                # Chosen by hand: automatic does not touch this provider, and its old automatic pick is dropped so
+                # the two maps cannot disagree about where it goes.
+                settings["automatic"].pop(pid, None)
+                continue
             if choosing and best:
                 # Hysteresis: stay on the current path unless the candidate is better by more than the noise
                 # margin, so a provider's address does not flap between rounds on a reading that means nothing.

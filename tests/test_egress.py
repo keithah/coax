@@ -1033,6 +1033,7 @@ class AutomaticRoundTest(unittest.TestCase):
     def test_a_choice_made_by_hand_is_never_overwritten_by_a_round(self):
         store = self._store()
         store.cfg["egress"]["assignments"] = {"p1": "b"}
+        store.cfg["egress"]["automatic"] = {"p1": "a"}   # left over from before the user chose by hand
         with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
                 mock.patch.object(egressmod, "measure", lambda *a, **k: self._detail(0.10)):
             egressmod.Prober(store).run_once()
@@ -1199,3 +1200,67 @@ class TuneRouteTest(unittest.TestCase):
     def test_the_public_lookup_still_takes_the_lock(self):
         fn, _, hub = self._hub([self._session("p1", "127.0.0.1:1082")])
         self.assertEqual(fn(hub, "p1"), "127.0.0.1:1082")
+
+class SettingsSavePruneTest(unittest.TestCase):
+    """Removing an endpoint must remain saveable after the prober has written a pick for it.
+
+    The existing round tests use a store whose `update` never validates, which is how a save that failed
+    validation in the real app stayed green here.
+    """
+
+    def _prune(self, block):
+        """The same pruning the Settings merge does, applied to a block."""
+        from app.egress import DIRECT
+
+        live = {e.get("id") for e in (block.get("endpoints") or []) if isinstance(e, dict)}
+        allowed = live | {DIRECT}
+        block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items() if e in allowed}
+        block["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live}
+                           for p, row in (block.get("scores") or {}).items()}
+        return block
+
+    def _config(self, endpoint_ids, automatic, scores):
+        return {"providers": [], "egress": egressmod.default_settings() | {
+            "enabled": True, "mode": "auto",
+            "endpoints": [egressmod.default_endpoint() | {"id": i, "socks": "127.0.0.1:108%d" % n}
+                          for n, i in enumerate(endpoint_ids)],
+            "automatic": automatic, "scores": scores,
+        }}
+
+    def test_a_stale_automatic_pick_fails_validation_until_it_is_pruned(self):
+        # This is the breakage: the prober's pick names an endpoint the user has just removed, and the merged save
+        # then refuses to validate at all, so Settings could not delete an endpoint.
+        cfg = self._config(["a"], {"p1": "b"}, {"p1": {"b": {"score": 0.2}}})
+        with self.assertRaises(configmod.ConfigError):
+            configmod.validate(configmod.fill_defaults(cfg))
+
+        pruned = self._prune(cfg["egress"])
+        self.assertEqual(pruned["automatic"], {})
+        self.assertEqual(pruned["scores"]["p1"], {})
+        configmod.validate(configmod.fill_defaults(dict(cfg, egress=pruned)))   # must not raise
+
+    def test_a_pick_on_a_live_endpoint_is_kept(self):
+        cfg = self._config(["a", "b"], {"p1": "b"}, {"p1": {"a": {"score": 0.4}, "b": {"score": 0.2}}})
+        pruned = self._prune(cfg["egress"])
+        self.assertEqual(pruned["automatic"], {"p1": "b"})
+        self.assertEqual(set(pruned["scores"]["p1"]), {"a", "b"})
+
+    def test_direct_is_not_pruned(self):
+        cfg = self._config(["a"], {"p1": "direct"}, {})
+        pruned = self._prune(cfg["egress"])
+        self.assertEqual(pruned["automatic"], {"p1": "direct"})
+        configmod.validate(configmod.fill_defaults(dict(cfg, egress=pruned)))
+
+
+class EgressMaskingTest(unittest.TestCase):
+    """Every response a page can read carries masked endpoint secrets."""
+
+    def test_mask_hides_a_set_key_and_leaves_an_unset_one_empty(self):
+        masked = configmod.mask_endpoint({"id": "a", "api_key": "REAL", "license_key": ""})
+        self.assertEqual(masked["api_key"], configmod.MASK)
+        self.assertEqual(masked["license_key"], "", "an unset secret must stay unset, not become a mask")
+
+    def test_mask_does_not_mutate_the_stored_endpoint(self):
+        stored = {"id": "a", "api_key": "REAL"}
+        configmod.mask_endpoint(stored)
+        self.assertEqual(stored["api_key"], "REAL", "the stored config must not be touched by a read")

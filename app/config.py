@@ -612,6 +612,17 @@ def mask_provider(provider):
     return mask({"providers": [provider]})["providers"][0]
 
 
+def mask_endpoint(endpoint):
+    """One endpoint with its secrets replaced by MASK. Empty stays empty, so the form can tell "unset" from "set"."""
+    if not isinstance(endpoint, dict):
+        return endpoint
+    out = dict(endpoint)
+    for key in ("api_key", "license_key"):
+        if out.get(key):
+            out[key] = MASK
+    return out
+
+
 def unmasked_endpoint(endpoint, stored_cfg):
     """One endpoint with masked secrets replaced by the stored values.
 

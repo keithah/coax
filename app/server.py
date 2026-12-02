@@ -1114,6 +1114,19 @@ class Handler(BaseHTTPRequestHandler):
                     keep = {k: stored[k] for k in ("scores", "checks", "last_run", "last_error", "automatic")
                             if k in stored}
                     merged["egress"] = dict(value, **keep)
+                    # An endpoint the user just removed may still be named by the prober's own `automatic` pick or
+                    # by a score. Keeping a dangling reference makes the whole save fail validation, so the form
+                    # could not remove an endpoint at all; prune them instead, and the next round re-picks.
+                    block = merged["egress"]
+                    live = {e.get("id") for e in (block.get("endpoints") or []) if isinstance(e, dict)}
+                    from app.egress import DIRECT as _DIRECT
+                    allowed = live | {_DIRECT}
+                    block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items()
+                                          if e in allowed}
+                    block["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live}
+                                       for p, row in (block.get("scores") or {}).items()}
+                    # A hand-made choice naming a removed endpoint is the user's mistake, not the prober's: it
+                    # still fails validation so the message can say which provider needs attention.
                 elif key in ("version", "next_channel_id", "next_provider_id"):
                     continue
                 else:
@@ -2252,6 +2265,10 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         settings = egressmod.default_settings()
         settings.update(cfg.get("egress") or {})
+        # Masked like `/api/config` does it. An endpoint's `api_key` is a Gluetun control-server credential and
+        # `license_key` is a WARP+ key, and this response is read by a browser page, so it carries the same shape
+        # rather than the stored secrets.
+        settings["endpoints"] = [configmod.mask_endpoint(e) for e in settings.get("endpoints") or []]
         providers = [{"id": p.get("id"), "name": p.get("name")} for p in cfg.get("providers") or []]
         chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"])[0] for p in providers}
         return {"ok": True, "egress": settings, "providers": providers, "chosen": chosen,
