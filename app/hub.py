@@ -238,6 +238,7 @@ class Session:
         self.reading = False       # a thread is inside os.read on proc.stdout
         self.egress_socks = None   # SOCKS address this session was tuned on (None = direct), fixed for its life
         self.egress_name = "direct"
+        self.on_air = False        # True between the tune and the end of the session: a live stream on this route
         self._lock = threading.Lock()  # guards proc and closed
 
     # -- engine process ---------------------------------------------------------
@@ -546,6 +547,7 @@ class Session:
             if self.closed:
                 return
             self.closed = True
+            self.on_air = False        # no longer on a route, so downloads stop following it
             proc, self.proc = self.proc, None
             reading = self.reading
         self._kill(proc, close_stdout=not reading)
@@ -647,6 +649,27 @@ class Hub:
                 self._drop_locked(session, key)
             if session in self._sessions:
                 self._sessions.remove(session)
+
+    def live_egress(self, provider_id):
+        """The SOCKS address a provider's playing stream is using, or None when it has no live stream.
+
+        A provider must not be seen from two addresses at once: the transport session, the redirects and the CDN's
+        cache are all keyed to the address the tune used. So while a stream of this provider is on air, plain
+        provider requests (guide refreshes, channel updates) follow that stream's route instead of re-deciding from
+        the config, which may have been saved since the tune.
+        """
+        from app.providers.net import NO_LIVE
+
+        provider_id = str(provider_id or "")
+        if not provider_id:
+            return NO_LIVE
+        with self._lock:
+            for session in self._sessions:
+                if session.closed or not session.on_air:
+                    continue
+                if str(session.provider_id) == provider_id:
+                    return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
+        return NO_LIVE
 
     # -- what the hub learns from engines ------------------------------------------
 
@@ -870,6 +893,7 @@ class Hub:
                     session.instance = next(i for i in range(len(taken) + 1) if i not in taken)
                     self._hold_locked(session, (provider.get("id"), line.get("id")))
                     self._sessions.append(session)
+                    session.on_air = True
                 try:
                     session.url = self._stream_url(provider, line, str(stream.get("stream_id")))
                 except Exception as exc:  # noqa: BLE001
@@ -1156,6 +1180,15 @@ class Hub:
                 s.drop_after_kill.append((s.provider_id, s.line_id))
                 s.provider_id, s.provider_name = provider_id, provider.get("name") or provider_id
                 s.line_id, s.line_name = line.get("id"), line.get("name") or line.get("id")
+                # A switch to another provider changes whose traffic this is, so it needs that provider's own
+                # path: keeping the old one would send the new provider out by the exit chosen for the old.
+                # Within one provider the address is still fixed for the session's life.
+                try:
+                    from app import egress as egressmod
+                    name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
+                    s.egress_name, s.egress_socks = name, socks
+                except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
+                    log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
             s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key))
             s.extra_slots = []
             s.fmt, s.url, s.stream_id = fmt, url, stream_id

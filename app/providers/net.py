@@ -26,6 +26,13 @@ sleep = time.sleep
 # Where provider traffic leaves the house (app/egress.py). main.py points this at the config store; without it
 # every request goes direct, which is what coax did before the setting existed.
 EGRESS = None
+# Which address a provider is actually playing on, when it has a live stream. main.py points this at the hub; it
+# answers _NO_LIVE when nothing of that provider is on air, so a download follows a stream's route only when one
+# exists and otherwise takes the current config.
+LIVE_EGRESS = None
+
+
+NO_LIVE = object()       # the hub has no live stream for this provider, so the config decides
 
 
 def proxies_for(provider_id=None, settings=None):
@@ -34,9 +41,21 @@ def proxies_for(provider_id=None, settings=None):
     Per provider, because the whole point of the setting is that one panel can be fast through one VPN and awful
     through another. A download with no provider (a guide source, a logo) has no assignment of its own and goes
     direct, which is also what every request did before this setting existed.
+
+    While a stream of that provider is on air, its route wins: a provider must never be reached from two addresses
+    at once, because its session, redirects and cached segments belong to the address the tune used. Otherwise the
+    config decides, which is what makes a newly saved choice apply to the next tune.
     """
     from app import egress as egressmod
 
+    live = LIVE_EGRESS
+    if live is not None and provider_id:
+        try:
+            on_air = live(provider_id)
+            if on_air is not NO_LIVE:
+                return egressmod.proxies_of(on_air or None)
+        except Exception:  # noqa: BLE001 - a route lookup must never break a download
+            pass
     if settings is None:
         if EGRESS is None:
             return None

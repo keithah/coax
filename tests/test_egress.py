@@ -192,15 +192,19 @@ class MeasureTest(unittest.TestCase):
         self.assertNotIn("headroom", detail["parts"])
         self.assertGreaterEqual(detail["score"], 0.0)
 
-    def test_an_unknown_headroom_is_left_out_rather_than_scored_zero(self):
+    def test_an_unknown_headroom_is_not_scored_as_zero(self):
+        # Comparing two separate measurements would compare timing noise, so the counterfactual is built from the
+        # parts this measurement did observe: what the score would be if headroom were counted as zero.
         FakePanel.size = 20
         unknown = egressmod.measure(None, self.url)
-        FakePanel.size = 512 * 1024
-        known = egressmod.measure(None, self.url)
-        # Judging speed on a body that was never served would punish every provider equally; the parts that could
-        # be measured carry the score instead.
-        self.assertTrue(known["headroom_known"])
-        self.assertLessEqual(known["score"], unknown["score"])
+        parts = unknown["parts"]
+        weights = egressmod.WEIGHTS
+        if_zero = (weights["consistency"] * (1 - parts["consistency"])
+                   + weights["first_byte"] * (1 - parts["first_byte"])
+                   + weights["recovery"] * (1 - parts["recovery"])
+                   + weights["headroom"])            # headroom as a total miss
+        self.assertLess(unknown["score"], if_zero - 0.1,
+                        "an unmeasurable headroom must not be charged as a failed one")
 
     def test_the_score_is_worse_when_the_path_is_slower(self):
         fast = egressmod.measure(None, self.url)["score"]
@@ -638,3 +642,106 @@ class RedactionTest(unittest.TestCase):
         self.assertIn("alice123", url)          # by design: the panel needs the login
         # which is exactly why every message about it goes through the mask
         self.assertNotIn("alice123", egressmod.mask_login(url))
+
+
+class LiveRouteTest(unittest.TestCase):
+    """A provider with a live stream must not be reached from a second address.
+
+    The transport session, the redirects and the CDN's cache all belong to the address the tune used, so a config
+    change saved mid-stream must not move plain provider downloads onto a different exit.
+    """
+
+    def setUp(self):
+        from app.providers import net
+
+        self.net = net
+        self._egress = net.EGRESS
+        self._live = net.LIVE_EGRESS
+        self.addCleanup(setattr, net, "EGRESS", self._egress)
+        self.addCleanup(setattr, net, "LIVE_EGRESS", self._live)
+
+        class Store:
+            def get(self_inner):
+                return {"egress": egressmod.default_settings() | {
+                    "enabled": True,
+                    "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}],
+                    "default_endpoint": "warp",
+                }}
+
+        net.EGRESS = Store()
+
+    def test_with_nothing_playing_the_config_decides(self):
+        self.net.LIVE_EGRESS = lambda pid: self.net.NO_LIVE
+        self.assertEqual(self.net.proxies_for("p1"),
+                         egressmod.proxies_of("127.0.0.1:1082"))
+
+    def test_a_live_stream_keeps_its_own_route(self):
+        # The stream was tuned on mullvad; the config now says warp. The stream's address wins.
+        self.net.LIVE_EGRESS = lambda pid: "127.0.0.1:1081"
+        self.assertEqual(self.net.proxies_for("p1"),
+                         egressmod.proxies_of("127.0.0.1:1081"))
+
+    def test_a_live_stream_on_direct_stays_direct(self):
+        self.net.LIVE_EGRESS = lambda pid: ""      # on air, but tuned direct
+        self.assertIsNone(self.net.proxies_for("p1"))
+
+    def test_another_providers_stream_does_not_apply(self):
+        self.net.LIVE_EGRESS = lambda pid: "127.0.0.1:1081" if pid == "p2" else self.net.NO_LIVE
+        self.assertEqual(self.net.proxies_for("p1"), egressmod.proxies_of("127.0.0.1:1082"))
+
+    def test_a_failing_lookup_falls_back_to_the_config_instead_of_breaking(self):
+        def boom(pid):
+            raise RuntimeError("hub exploded")
+
+        self.net.LIVE_EGRESS = boom
+        self.assertEqual(self.net.proxies_for("p1"), egressmod.proxies_of("127.0.0.1:1082"))
+
+
+class HubLiveEgressTest(unittest.TestCase):
+    """Hub.live_egress: which address a provider is playing on, if any."""
+
+    def hub_with(self, sessions):
+        from app.hub import Hub
+
+        class Fake:
+            _sessions = sessions
+            _lock = threading.Lock()
+
+        fake = Fake()
+        return Hub.live_egress, fake
+
+    def session(self, provider_id, socks, on_air=True, closed=False):
+        return type("S", (), {"provider_id": provider_id, "egress_socks": socks,
+                             "on_air": on_air, "closed": closed})()
+
+    def test_an_on_air_stream_reports_its_route(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082")])
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1082")
+
+    def test_a_stream_tuned_direct_reports_direct_not_missing(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p1", None)])
+        # "" means "on air, direct": a real route, not the absence of one.
+        self.assertEqual(fn(hub, "p1"), "")
+        self.assertIsNot(fn(hub, "p1"), NO_LIVE)
+
+    def test_no_stream_for_that_provider_says_no_live(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p2", "127.0.0.1:1081")])
+        self.assertIs(fn(hub, "p1"), NO_LIVE)
+
+    def test_a_closed_session_is_ignored(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082", on_air=True, closed=True)])
+        self.assertIs(fn(hub, "p1"), NO_LIVE)
+
+    def test_a_session_that_is_not_on_air_is_ignored(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082", on_air=False)])
+        self.assertIs(fn(hub, "p1"), NO_LIVE)
+
+    def test_an_empty_provider_id_says_no_live(self):
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082")])
+        self.assertIs(fn(hub, ""), NO_LIVE)

@@ -155,7 +155,12 @@ def main(argv=None):
     # started here so a switch happens without a restart. Switched off, every request is direct as before.
     try:
         egressmod = importlib.import_module("app.egress")
-        importlib.import_module("app.providers.net").EGRESS = store
+        netmod = importlib.import_module("app.providers.net")
+        netmod.EGRESS = store
+        # A provider with a live stream keeps that stream's address: downloads follow it rather than re-deciding
+        # from a config saved since the tune, so the provider is never seen from two addresses at once.
+        if hub is not None:
+            netmod.LIVE_EGRESS = hub.live_egress
         app.egress = egressmod.prober(store, hub)
         app.egress.start()
     except Exception:  # noqa: BLE001 - coax streams without any egress choice
