@@ -615,3 +615,26 @@ class ControlServerTest(unittest.TestCase):
     def test_a_plain_socks_endpoint_has_no_status_api_to_test(self):
         out = egressmod.probe_endpoint(self.endpoint(kind="direct", control_url=""))
         self.assertIn("note", out)
+
+
+class RedactionTest(unittest.TestCase):
+    """The probe URL carries a provider login, so no failure message may echo it."""
+
+    def test_a_login_in_a_url_is_masked_in_an_error_message(self):
+        class Boom(Exception):
+            pass
+
+        text = egressmod._explain(Boom(
+            "Max retries exceeded with url: /player_api.php?username=alice123&password=hunter2xyz"))
+        self.assertNotIn("alice123", text)
+        self.assertNotIn("hunter2xyz", text)
+        self.assertIn("username=********", text)
+        self.assertIn("password=********", text)
+
+    def test_the_probe_url_carries_the_login_so_it_must_never_be_logged_raw(self):
+        provider = {"id": "p1", "type": "xtream", "server": "https://panel.example",
+                    "lines": [{"username": "alice123", "password": "hunter2xyz"}]}
+        url = egressmod._probe_url(provider)
+        self.assertIn("alice123", url)          # by design: the panel needs the login
+        # which is exactly why every message about it goes through the mask
+        self.assertNotIn("alice123", egressmod.mask_login(url))

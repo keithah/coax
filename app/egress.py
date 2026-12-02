@@ -32,10 +32,19 @@ asks once at tune time and the engine keeps that address for its whole life).
 
 import json
 import logging
+import re
 import threading
 import time
 
 log = logging.getLogger("coax.egress")
+
+# A probe URL carries the provider's login, and requests puts the URL into its exception text. Both fields are
+# masked, because the repo's redact() only covers `password=` and a username is a working half of a login.
+_LOGIN_IN_URL = re.compile(r"((?:username|password)=)[^&\s'\"]*", re.IGNORECASE)
+
+
+def mask_login(text):
+    return _LOGIN_IN_URL.sub(r"\1********", str(text))
 
 # "direct" is always available, always the fallback, and never wins a measurement on numbers alone.
 DIRECT = "direct"
@@ -463,7 +472,9 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         recovery = time.monotonic() - started
         resp.close()
     except Exception as exc:  # noqa: BLE001 - the caller turns this into a strike
-        raise PathError(_explain(exc)) from exc
+        # No `from exc`: the original exception's text holds the probe URL, with the provider's login in it, and
+        # a logged traceback would print the whole chain. The message above is the redacted form.
+        raise PathError(_explain(exc)) from None
     finally:
         session.close()
 
@@ -506,8 +517,16 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
 
 
 def _explain(exc):
+    """A short, safe description of a failure.
+
+    The probe URL carries the provider's login (player_api.php?username=...&password=...), and requests puts the
+    URL in its exception text, so every message built here is passed through the repo's own redaction. Without
+    this, a timeout would print a working username and password into the log and the Settings page.
+    """
     name = type(exc).__name__
-    text = str(exc)
+    from app.providers.net import redact
+
+    text = mask_login(redact(str(exc)))
     if "Missing dependencies for SOCKS" in text or name == "InvalidSchema":
         return "this build has no SOCKS support"
     if name in ("ProxyError", "ConnectTimeout", "ConnectionError"):
