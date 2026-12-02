@@ -610,7 +610,7 @@ class ControlServerTest(unittest.TestCase):
         self.addCleanup(setattr, FakeControlServer, "trace", None)
         with self.assertRaises(egressmod.PathError) as caught:
             egressmod.probe_endpoint(endpoint)
-        self.assertIn("not tunnelled", str(caught.exception))
+        self.assertIn("not tunnelling", str(caught.exception))
 
     def test_a_plain_socks_endpoint_has_no_status_api_to_test(self):
         out = egressmod.probe_endpoint(self.endpoint(kind="direct", control_url=""))

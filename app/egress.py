@@ -137,7 +137,16 @@ def _local_sidecar_host(host):
 
 
 class PathError(Exception):
-    """An endpoint could not complete the probe."""
+    """An endpoint could not complete the probe.
+
+    `no_strike` marks a failure the path is not to blame for. An HTTP error proves the path works and that the
+    provider (or the login) is what refused, so punishing the endpoint for it would push every endpoint into
+    cooldown the moment a provider changes its panel or a password goes stale.
+    """
+
+    def __init__(self, message, no_strike=False):
+        super().__init__(message)
+        self.no_strike = no_strike
 
 
 # Gluetun's control server answers these; a write only ever changes locations, never credentials.
@@ -190,7 +199,9 @@ def probe_control(endpoint):
     is exactly what a credential test has to answer.
     """
     if not str(endpoint.get("control_url") or "").strip():
-        raise PathError("no control URL: add Gluetun's control server address to test its status and exit IP")
+        # Still measurable over SOCKS: this only means the tunnel's own status cannot be read.
+        raise PathError("no control URL, so the tunnel status is unknown; the path itself is measured below",
+                        no_strike=True)
     status_doc = _control_get(endpoint, CONTROL_VPN_STATUS)
     ip_doc = _control_get(endpoint, CONTROL_PUBLIC_IP)
     status = (status_doc or {}).get("status")
@@ -285,11 +296,14 @@ def probe_warp(endpoint):
         if "=" in line:
             name, _, value = line.partition("=")
             fields[name.strip()] = value.strip()
-    state = fields.get("warp") or "unknown"
-    out = {"warp": state, "public_ip": fields.get("ip"), "location": fields.get("loc"),
+    state = fields.get("warp") or ""
+    out = {"warp": state or "unknown", "public_ip": fields.get("ip"), "location": fields.get("loc"),
            "colo": fields.get("colo")}
-    if state == "off":
-        raise PathError("the WARP container is running but traffic is not tunnelled (warp=off)")
+    # Only an affirmative state counts: a trace with no warp field, or one this build does not know, is not
+    # evidence that the tunnel is carrying traffic.
+    if state not in ("on", "plus"):
+        detail = "reported warp=%s" % (state or "nothing")
+        raise PathError("the WARP container is not tunnelling: %s" % detail)
     return out
 
 
@@ -326,18 +340,33 @@ def endpoint_for(settings, provider_id):
     """
     if not settings or not settings.get("enabled"):
         return DIRECT, None
-    assigned = (settings.get("assignments") or {}).get(provider_id)
-    chosen = assigned or settings.get("default_endpoint") or DIRECT
-    if settings.get("mode") == "auto" and not settings.get("default_endpoint"):
-        chosen = _best_for(settings, provider_id) or chosen
-    if chosen == DIRECT:
+    assigned = (settings.get("assignments") or {}).get(provider_id) or ""
+    fixed = assigned or settings.get("default_endpoint") or ""
+    if fixed:
+        # An explicit choice is honoured. If the path it names is unavailable, the answer is direct rather than
+        # another endpoint the provider was never measured on: that is what "Fixed" means.
+        return _usable(settings, fixed)
+    if settings.get("mode") != "auto":
         return DIRECT, None
-    endpoint = endpoints_by_id(settings).get(chosen)
+    # Automatic: keep the current pick unless another is better by more than the noise floor, so a provider's
+    # address does not flap between rounds on a reading that is inside the margin.
+    previous = _usable(settings, (settings.get("assignments") or {}).get(provider_id) or "")
+    best = _best_for(settings, provider_id)
+    if best and (previous[0] == DIRECT or _worth_switching(settings, provider_id, previous[0], best)):
+        return _usable(settings, best)
+    return previous
+
+
+def _usable(settings, endpoint_id):
+    """That endpoint's id and SOCKS address, or direct when it is missing, off, or cooling down."""
+    if not endpoint_id or endpoint_id == DIRECT:
+        return DIRECT, None
+    endpoint = endpoints_by_id(settings).get(endpoint_id)
     if endpoint is None or not endpoint.get("enabled", True):
         return DIRECT, None
     if endpoint.get("cooldown_until", 0) > time.time():
         return DIRECT, None
-    return chosen, endpoint.get("socks") or None
+    return endpoint_id, endpoint.get("socks") or None
 
 
 def _best_for(settings, provider_id):
@@ -396,8 +425,13 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
             started = time.monotonic()
             resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
             first = time.monotonic() - started
+            code = resp.status_code
             resp.close()
-            fetches.append({"ttfb": first, "status": resp.status_code})
+            # A 404 or a 502 is fast on every path; scoring it would rank a broken provider by its error page.
+            if code >= 400:
+                raise PathError("the provider answered HTTP %d, so this path cannot be judged" % code,
+                                no_strike=True)
+            fetches.append({"ttfb": first, "status": code})
 
         ttfb = [f["ttfb"] for f in fetches]
         # 2. One burst read: can the path fill coax's reserve at all, and how fast. Read from the playlist when
@@ -581,8 +615,9 @@ class Prober:
             try:
                 checks[endpoint["id"]] = probe_endpoint(endpoint)
             except PathError as exc:
-                checks[endpoint["id"]] = {"error": str(exc)} if endpoint.get("kind") in ("gluetun", "warp") \
-                    else {"note": str(exc)}
+                # A note is a gap in what can be read; an error means the path itself is not use.
+                checks[endpoint["id"]] = {"note": str(exc)} if getattr(exc, "no_strike", False) \
+                    else {"error": str(exc)}
 
         report = {}
         for provider in providers:
@@ -596,12 +631,21 @@ class Prober:
                 if endpoint.get("cooldown_until", 0) > time.time():
                     row[endpoint["id"]] = {"error": "cooling down", "score": None}
                     continue
+                check = checks.get(endpoint["id"]) or {}
+                if check.get("error"):
+                    # The tunnel is down, so the measurement would only time out; keep the reason instead.
+                    row[endpoint["id"]] = {"error": check["error"], "score": None}
+                    continue
                 try:
                     detail = measure(endpoint.get("socks"), url,
                                      bitrate_mbps=_bitrate(cfg, pid, self.hub),
                                      user_agent=provider.get("user_agent") or None,
                                      burst_url=_burst_url(provider))
                 except PathError as exc:
+                    if getattr(exc, "no_strike", False):
+                        row[endpoint["id"]] = {"error": str(exc), "score": None}
+                        log.info("egress %s for provider %s: %s", endpoint["id"], pid, exc)
+                        continue
                     endpoint["strikes"] = int(endpoint.get("strikes") or 0) + 1
                     if endpoint["strikes"] >= MAX_STRIKES:
                         endpoint["cooldown_until"] = time.time() + min(
