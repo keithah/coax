@@ -68,6 +68,9 @@ export const routes = {
   lineupDvr: (id) => `/api/lineups/${enc(id)}/dvr`,
   lineupDvrSync: (id) => `/api/lineups/${enc(id)}/dvr/sync`,
   status: () => "/api/status",
+  egress: () => "/api/egress",
+  egressTest: () => "/api/egress/test",
+  egressEndpointTest: () => "/api/egress/endpoint/test",
   network: () => "/api/network",
   backups: () => "/api/backups",
   backup: (name) => `/api/backups/${encodeURIComponent(name)}`,
@@ -219,6 +222,10 @@ export const api = {
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
 
   status: () => get(routes.status(), { timeout: 8000 }),
+  getEgress: () => get(routes.egress()),
+  // A measurement walks every provider against every endpoint, one at a time: give it room.
+  egressTest: (body) => post(routes.egressTest(), body || {}, { timeout: 300000 }),
+  egressTestEndpoint: (body) => post(routes.egressEndpointTest(), body || {}, { timeout: 180000 }),
   // {ip, country, region, city, checked_at, error}
   backups: () => get(routes.backups()),
   backupNow: () => post(routes.backups(), {}),

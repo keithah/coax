@@ -226,6 +226,7 @@ class App:
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
+        self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
@@ -689,6 +690,9 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
         ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
         ("POST", r"/api/status/stop", "h_status_stop"),
+        ("POST", r"/api/egress/test", "h_egress_test"),
+        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
+        ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -2162,6 +2166,60 @@ class Handler(BaseHTTPRequestHandler):
         except (LookupError, ValueError, TypeError) as exc:
             raise bad_request(str(exc))
         return {"ok": True, "text": text}
+
+    def h_egress_test(self):
+        """Measure every (provider, endpoint) pair now and report the scores.
+
+        Runs in this request on purpose: the user pressed the button and wants the answer. Endpoints are probed
+        one at a time and a playing stream is never touched, so a test during playback is safe.
+        """
+        prober = self.app.egress
+        if prober is None:
+            raise bad_request("egress probes are not running; restart coax and try again")
+        body = self._body_object()
+        wanted = body.get("providers")
+        provider_ids = [p for p in wanted if isinstance(p, str)] if isinstance(wanted, list) else None
+        try:
+            report = prober.run_once(provider_ids)
+        except Exception as exc:  # noqa: BLE001 - report the failure instead of a 500
+            raise bad_request("the measurement failed: %s" % exc)
+        return {"ok": True, "report": report, "egress": self.app.store.get().get("egress") or {}}
+
+    def h_egress_endpoint_test(self):
+        """Test one endpoint: its Gluetun control server (credentials, tunnel, exit IP) and each provider's path.
+
+        Accepts the row as it stands in the form, so credentials can be tested before they are saved.
+        """
+        from app import egress as egressmod
+
+        prober = self.app.egress
+        if prober is None:
+            raise bad_request("egress probes are not running; restart coax and try again")
+        body = self._body_object()
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, dict):
+            raise bad_request("send the endpoint to test")
+        problem = egressmod.validate_endpoint(endpoint)
+        if problem:
+            raise bad_request(problem)
+        cfg = self.app.store.get()
+        providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True)]
+        try:
+            return {"ok": True, "result": egressmod.test_endpoint(endpoint, providers)}
+        except Exception as exc:  # noqa: BLE001 - report, do not 500
+            raise bad_request("the test failed: %s" % exc)
+
+    def h_egress_get(self):
+        """The endpoints, the stored scores and the current pick per provider, for the Settings page."""
+        from app import egress as egressmod
+
+        cfg = self.app.store.get()
+        settings = egressmod.default_settings()
+        settings.update(cfg.get("egress") or {})
+        providers = [{"id": p.get("id"), "name": p.get("name")} for p in cfg.get("providers") or []]
+        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"])[0] for p in providers}
+        return {"ok": True, "egress": settings, "providers": providers, "chosen": chosen,
+                "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 
     def h_status_stop(self):
         """The Status page's Stop button: end a live channel's session, or one viewer's play of an on demand title

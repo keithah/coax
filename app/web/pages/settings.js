@@ -19,6 +19,11 @@ let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
+// The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
+const WEIGHTS = { consistency: 0.45, first_byte: 0.25, headroom: 0.20, recovery: 0.10 };
+let egReport = null;   // the last measurement, shown under the endpoint list
+let egOne = {};        // {endpoint index: {text}} last per-endpoint test line
+
 export async function mount(el) {
   root = el;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
@@ -40,6 +45,15 @@ export async function mount(el) {
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
+    // Where provider traffic leaves by. Endpoints are sidecars the user runs (Gluetun or WARP); coax only uses
+    // their SOCKS port, so nothing here starts a container.
+    egress: {
+      enabled: cfg.egress?.enabled === true,
+      mode: cfg.egress?.mode || "auto",
+      interval_minutes: cfg.egress?.interval_minutes ?? 30,
+      endpoints: JSON.parse(JSON.stringify(cfg.egress?.endpoints || [])),
+      assignments: JSON.parse(JSON.stringify(cfg.egress?.assignments || {})),
+    },
   };
   savedPlex = JSON.stringify(draft.plex);
   dirty = false;
@@ -139,6 +153,19 @@ function render() {
           <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
+
+    <section class="card"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.vpn.yml</code> first.</p></div>
+      <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <div class="row row-wrap" style="gap:16px;align-items:center">
+          <label class="switch"><input type="checkbox" data-eg="enabled" ${d.egress.enabled ? "checked" : ""}><span class="track"></span><span>Use a VPN or WARP for provider traffic</span></label>
+          <div class="field"><label>Choosing</label><select class="input input-sm" data-eg="mode"><option value="auto" ${d.egress.mode === "auto" ? "selected" : ""}>Automatic (measure and pick)</option><option value="fixed" ${d.egress.mode === "fixed" ? "selected" : ""}>Fixed (I choose per provider)</option></select></div>
+          <div class="field"><label>Measure every (minutes)</label><input class="input input-sm mono" type="number" min="5" max="1440" data-eg="interval_minutes" value="${esc(d.egress.interval_minutes)}"></div>
+        </div>
+        <div class="stack" id="egList" style="gap:10px">${egHtml()}</div>
+        <button class="btn btn-sm" data-egadd>${icon("plus")}Add endpoint</button>
+        <div id="egReport" class="stack" style="gap:8px"></div>
+        <p class="faint small">A path is scored on four things, weighted: <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A playing stream keeps the address it was tuned on; a new pick applies to the next tune.</p></div></section>
 
     <section class="card"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -412,6 +439,138 @@ function langOptions(sel) {
     <optgroup label="Most spoken">${all.slice(0, langs.top).map(opt).join("")}</optgroup>
     <optgroup label="All languages, A to Z">${all.slice(langs.top).map(opt).join("")}</optgroup>`;
 }
+function egHtml() {
+  const list = draft.egress.endpoints || [];
+  if (!list.length) return `<p class="faint small">No endpoints yet. Add one for each Gluetun container (one per VPN provider or location) and one for WARP.</p>`;
+  return list.map((e, i) => `
+    <div class="stack" style="gap:6px;padding:10px 0;border-top:1px solid var(--line)" data-egi="${i}">
+      <div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field"><label>Kind</label><select class="input input-sm" data-egf="kind">
+          <option value="gluetun" ${e.kind === "gluetun" ? "selected" : ""}>Gluetun</option>
+          <option value="warp" ${e.kind === "warp" ? "selected" : ""}>WARP</option>
+          <option value="direct" ${e.kind === "direct" ? "selected" : ""}>Other SOCKS</option></select></div>
+        <div class="field" style="flex:1;min-width:150px"><label>Name</label><input class="input input-sm" data-egf="name" value="${esc(e.name || "")}" placeholder="${e.kind === "warp" ? "WARP" : "Mullvad NL"}"></div>
+        <div class="field" style="flex:1;min-width:150px"><label>SOCKS address</label><input class="input input-sm mono" data-egf="socks" value="${esc(e.socks || "")}" placeholder="127.0.0.1:1080"></div>
+        <label class="switch"><input type="checkbox" data-egf="enabled" ${e.enabled !== false ? "checked" : ""}><span class="track"></span><span>On</span></label>
+      </div>
+      <div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://127.0.0.1:8001"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
+        <div class="field" style="flex:1;min-width:130px"><label>API key</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
+        <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:110px"></div>
+        <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:110px"></div>
+        <div class="field"><label>One server</label><input class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:130px"></div>
+      </div>
+      ${e.kind === "warp" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:200px"><label>WARP+ license key (optional)</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
+      </div>` : ""}
+      <div class="row row-wrap" style="gap:8px;align-items:center">
+        <button class="btn btn-sm" data-egtest1="${i}">${icon("refresh")}Test this endpoint</button>
+        <button class="btn btn-sm btn-ghost" data-egdel="${i}" title="Remove">${icon("trash")}Remove</button>
+        <span class="faint small" id="egr${i}" aria-live="polite">${esc((egOne[i] && egOne[i].text) || "")}</span>
+      </div>
+    </div>`).join("");
+}
+
+function egReportHtml() {
+  if (!egReport) return "";
+  const providers = egReport.providers || [];
+  const rows = egReport.rows || [];
+  if (!providers.length || !rows.length) return `<p class="faint small">${esc(egReport.note || "Nothing measured yet.")}</p>`;
+  const head = `<tr><th>Provider</th>${rows.map((r) => `<th>${esc(r.name)}</th>`).join("")}<th>Chosen</th></tr>`;
+  const body = providers.map((p) => {
+    const cells = rows.map((r) => {
+      const cell = p.cells?.[r.id] || {};
+      if (cell.error) return `<td class="faint small" title="${esc(cell.error)}">no answer</td>`;
+      if (cell.score == null) return `<td class="faint small">-</td>`;
+      const best = cell.best ? " style=\"font-weight:600\"" : "";
+      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${cell.mbps} Mbit/s, recovery ${cell.recovery_ms} ms">${cell.score.toFixed(3)}</td>`;
+    }).join("");
+    return `<tr><td>${esc(p.name)}</td>${cells}<td>${esc(p.chosen_label || p.chosen || "direct")}</td></tr>`;
+  }).join("");
+  return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+    <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;
+}
+
+function drawEgReport() {
+  const box = $("#egReport", root);
+  if (box) box.innerHTML = egReportHtml();
+}
+
+async function testOneEndpoint(i, btn) {
+  const endpoint = draft.egress.endpoints[i];
+  if (!endpoint) return;
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Testing...";
+  try {
+    const r = await api.egressTestEndpoint({ endpoint });
+    const res = r.result || {};
+    let text;
+    if (res.error) text = res.error;
+    else {
+      const ip = res.public_ip ? `exit IP ${res.public_ip}` : "";
+      const provs = Object.entries(res.providers || {});
+      const scored = provs.filter(([, v]) => v && v.score != null);
+      const failed = provs.filter(([, v]) => v && v.error);
+      const best = scored.length ? `, best path ${Math.min(...scored.map(([, v]) => v.score)).toFixed(3)}` : "";
+      text = `${ip || res.note || "tunnel answered"}${best}${failed.length ? `, ${failed.length} provider(s) unreachable` : ""}`;
+    }
+    egOne[i] = { text };
+    const slot = $(`#egr${i}`, root);
+    if (slot) slot.textContent = text;
+    toast(res.error ? "Endpoint problem" : "Endpoint works", text, res.error ? "warn" : "ok");
+  } catch (e) {
+    const text = e?.message || "the test failed";
+    egOne[i] = { text };
+    const slot = $(`#egr${i}`, root);
+    if (slot) slot.textContent = text;
+    toastError("Could not test the endpoint", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+async function testEgress(btn) {
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Measuring...";
+  try {
+    const r = await api.egressTest({});
+    const egress = r.egress || {};
+    draft.egress.endpoints = JSON.parse(JSON.stringify(egress.endpoints || draft.egress.endpoints || []));
+    draft.egress.assignments = JSON.parse(JSON.stringify(egress.assignments || {}));
+    egReport = shapeReport(egress);
+    render();
+    toast("Measured", "Each provider is on its best reachable path. A playing stream keeps its address.", "ok");
+  } catch (e) {
+    toastError("Could not measure the paths", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+// The API returns scores keyed by provider and endpoint; the table wants rows of endpoints per provider.
+function shapeReport(egress) {
+  const endpoints = egress.endpoints || [];
+  const scores = egress.scores || {};
+  const assignments = egress.assignments || {};
+  const ids = Object.keys(scores);
+  if (!ids.length) return { rows: [], providers: [], note: egress.last_error || "Nothing measured yet." };
+  const rows = endpoints.map((e) => ({ id: e.id, name: e.name || e.id }));
+  const providers = ids.map((pid) => {
+    const cells = {};
+    let best = null;
+    for (const row of rows) {
+      const cell = (scores[pid] || {})[row.id] || {};
+      cells[row.id] = cell;
+      if (cell.score != null && (best == null || cell.score < best)) best = cell.score;
+    }
+    for (const row of rows) if (cells[row.id] && cells[row.id].score === best) cells[row.id].best = true;
+    const chosen = assignments[pid] || "direct";
+    const label = chosen === "direct" ? "Direct" : (rows.find((r) => r.id === chosen)?.name || chosen);
+    return { id: pid, name: pid, cells, chosen, chosen_label: label };
+  });
+  return { rows, providers };
+}
+
 function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
@@ -431,6 +590,13 @@ function wire() {
       if (k === "convert") for (const name of ["convert_heavy", "convert_old_formats"]) t.closest(".card").querySelector(`[data-plx="${name}"]`).closest(".switch").hidden = !t.checked;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
+    } else if (t.dataset.egf) {
+      const i = Number(t.closest("[data-egi]").dataset.egi);
+      const key = t.dataset.egf;
+      draft.egress.endpoints[i][key] = t.type === "checkbox" ? t.checked : t.value;
+    } else if (t.dataset.eg) {
+      const key = t.dataset.eg;
+      draft.egress[key] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.em) {
       draft.emby[t.dataset.em] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.name === "tc") {
@@ -456,6 +622,21 @@ function wire() {
     if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : jb.dataset.jfdisconnect != null ? disconnectJellyfin : checkJellyfinFolder); return; }
     const jr = e.target.closest("[data-jfremove]");
     if (jr) { busy(jr, () => removeServer("jellyfin")); return; }
+    const eg = e.target.closest("[data-egadd]");
+    if (eg) {
+      draft.egress.endpoints.push({ id: "ep" + Date.now().toString(36), kind: "gluetun", name: "", socks: "", enabled: true, strikes: 0, cooldown_until: 0 });
+      render(); markDirty(); return;
+    }
+    const ed = e.target.closest("[data-egdel]");
+    if (ed) {
+      const i = Number(ed.dataset.egdel);
+      draft.egress.endpoints.splice(i, 1);
+      render(); markDirty(); return;
+    }
+    const et = e.target.closest("[data-egtest]");
+    if (et) { testEgress(et); return; }
+    const e1 = e.target.closest("[data-egtest1]");
+    if (e1) { testOneEndpoint(Number(e1.dataset.egtest1), e1); return; }
     if (e.target.closest("[data-addsrc]")) {
       draft.xmltv_sources.push({ id: "", name: "", url: "", refresh_hours: 24 });
       $("#xsList", root).innerHTML = xsHtml(); markDirty();
@@ -529,6 +710,17 @@ async function save() {
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
+      egress: {
+        enabled: !!d.egress.enabled,
+        mode: d.egress.mode || "auto",
+        interval_minutes: Number(d.egress.interval_minutes) || 30,
+        endpoints: (d.egress.endpoints || []).map((e) => ({
+          id: String(e.id || "").trim(), kind: e.kind || "gluetun", name: String(e.name || "").trim(),
+          socks: String(e.socks || "").trim(), enabled: e.enabled !== false,
+          strikes: Number(e.strikes) || 0, cooldown_until: Number(e.cooldown_until) || 0,
+        })),
+        assignments: d.egress.assignments || {},
+      },
     });
     invalidate("config");
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
