@@ -520,7 +520,13 @@ function egReportHtml() {
       if (cell.score == null) return `<td class="faint small">-</td>`;
       const best = cell.best ? " style=\"font-weight:600\"" : "";
       const speed = cell.headroom_known === false ? "throughput not measurable" : `${cell.mbps} Mbit/s`;
-      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms">${cell.score.toFixed(3)}</td>`;
+      // A score is the median of recent rounds, so say how many back it and what this round alone said: that is
+      // the difference between a steady path and one whose numbers swing.
+      const n = (cell.history || []).length;
+      const spread = n > 1
+        ? `, median of ${n} rounds (latest ${Number(cell.sample ?? cell.score).toFixed(3)})`
+        : ", one round so far";
+      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms${spread}">${cell.score.toFixed(3)}</td>`;
     }).join("");
     return `<tr><td>${esc(p.name)}</td>${cells}<td>${esc(p.chosen_label || p.chosen || "direct")}</td></tr>`;
   }).join("");

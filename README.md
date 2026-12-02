@@ -944,6 +944,7 @@ than a steady 12 Mbit/s one. The score is therefore:
 | Part | Weight | What it measures |
 | --- | --- | --- |
 | Consistency | 45% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
+| *History* | — | Each score is the median of the last few rounds, not one reading: measured against live panels, the same path scored 0.136 one round and 0.552 the next, so a single sample decides nothing. Hover a score to see how many rounds back it and what the latest round alone said. |
 | First byte | 25% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
 | Headroom | 20% | A burst read of the provider's own playlist, judged against that provider's stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". When a panel returns too little to judge, headroom is left out and the other three parts are re-weighted, rather than scoring a path zero for an answer nobody measured. |
 | Recovery | 10% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |

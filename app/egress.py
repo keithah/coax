@@ -54,6 +54,10 @@ KINDS = ("direct", "gluetun", "warp")
 WEIGHTS = {"consistency": 0.45, "first_byte": 0.25, "headroom": 0.20, "recovery": 0.10}
 # A provider is only moved off its endpoint for a real difference: the noise floor of a handful of requests.
 SWITCH_MARGIN = 0.12
+# Measured against live panels, one round of a path varied by up to 4x (0.136 to 0.552 for the same pair), so a
+# single reading decides nothing here. Each pair keeps its recent scores and is judged on the median of them,
+# which is why a provider's path only changes once the evidence is there rather than on one unlucky sample.
+SCORE_HISTORY = 5
 # Strikes and cooldown, the Smart Standby shape: one failure never decides, and the wait doubles.
 MAX_STRIKES = 3
 COOLDOWN_START = 60.0
@@ -378,6 +382,24 @@ def _usable(settings, endpoint_id):
     return endpoint_id, endpoint.get("socks") or None
 
 
+def _remember(previous, score):
+    """Fold one fresh score into the pair's recent history.
+
+    Returns (median, history): `history` is the samples to store on the pair, `median` is what every comparison
+    uses, so no caller ever acts on the number one noisy round produced on its own.
+    """
+    import statistics
+
+    history = []
+    if isinstance(previous, dict):
+        history = [h for h in (previous.get("history") or []) if isinstance(h, (int, float))]
+        if not history and isinstance(previous.get("score"), (int, float)):
+            history = [previous["score"]]
+    history.append(score)
+    history = history[-SCORE_HISTORY:]
+    return statistics.median(history), history
+
+
 def _best_for(settings, provider_id):
     """The highest-scoring reachable endpoint for this provider, or None."""
     scored = ((settings.get("scores") or {}).get(provider_id) or {})
@@ -675,6 +697,8 @@ class Prober:
                     continue
                 endpoint["strikes"] = 0
                 endpoint["cooldown_until"] = 0.0
+                median, history = _remember(row.get(endpoint["id"]), detail["score"])
+                detail = dict(detail, score=median, history=history, sample=detail["score"])
                 row[endpoint["id"]] = detail
                 report.setdefault(pid, {})[endpoint["id"]] = detail
                 log.info("egress %s for provider %s scored %.3f (ttfb %d ms, jitter %d ms, %s, "

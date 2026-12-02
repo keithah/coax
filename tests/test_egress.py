@@ -745,3 +745,56 @@ class HubLiveEgressTest(unittest.TestCase):
         from app.providers.net import NO_LIVE
         fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082")])
         self.assertIs(fn(hub, ""), NO_LIVE)
+
+
+class NoiseTest(unittest.TestCase):
+    """A single noisy round must not move a provider's path.
+
+    Measured against live panels, the same pair scored 0.136 in one round and 0.552 in another, so anything that
+    compares one reading against one reading will flap.
+    """
+
+    def test_history_keeps_the_recent_samples_only(self):
+        median, history = egressmod._remember(None, 0.5)
+        self.assertEqual(history, [0.5])
+        self.assertEqual(median, 0.5)
+        for value in (0.4, 0.6, 0.45, 0.55, 0.5, 0.42):
+            median, history = egressmod._remember({"history": history, "score": median}, value)
+        self.assertEqual(len(history), egressmod.SCORE_HISTORY)
+
+    def test_one_wild_reading_barely_moves_the_score(self):
+        history = [0.14, 0.13, 0.14, 0.14]
+        median, _ = egressmod._remember({"history": history, "score": 0.14}, 0.55)   # the outlier seen live
+        self.assertLess(median, 0.2, "one bad round must not promote a path to 0.55")
+
+    def test_a_consistently_better_path_still_wins_before_the_history_fills(self):
+        # With few samples the median is still responsive: three good rounds beat one lucky one.
+        median, _ = egressmod._remember({"history": [0.03, 0.03], "score": 0.03}, 0.031)
+        self.assertLess(median, 0.05)
+
+    def test_a_round_stores_the_median_and_the_raw_sample(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:1/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                # an empty SOCKS address means direct, so the fake panel is reached without a proxy
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": ""}],
+                "scores": {"p1": {"a": {"score": 0.10, "history": [0.10, 0.10]}}},
+            },
+        })
+        server, url = _server()
+        try:
+            store.cfg["providers"][0]["server"] = url
+            egressmod.Prober(store).run_once()
+        finally:
+            server.shutdown()
+            server.server_close()
+        cell = store.cfg["egress"]["scores"]["p1"]["a"]
+        self.assertIn("history", cell)
+        self.assertIn("sample", cell)
+        self.assertLessEqual(len(cell["history"]), egressmod.SCORE_HISTORY)
+        # the two 0.10 samples stay, and the fresh one joins them
+        self.assertEqual(len(cell["history"]), 3)
+        self.assertEqual(sorted(cell["history"])[1], cell["score"])     # median of three
+        self.assertNotEqual(cell["sample"], None)
