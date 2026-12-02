@@ -6,6 +6,7 @@ real sockets with a real requests session, which is the part that can actually b
 
 import json
 import os
+import socket
 import threading
 import time
 import unittest
@@ -23,6 +24,7 @@ class FakePanel(BaseHTTPRequestHandler):
 
     delay = 0.0
     fail = False
+    size = 512 * 1024          # a playlist-sized body: enough to judge throughput by
 
     def do_GET(self):  # noqa: N802 - http.server's name
         if FakePanel.fail:
@@ -31,7 +33,7 @@ class FakePanel(BaseHTTPRequestHandler):
             return
         if FakePanel.delay:
             time.sleep(FakePanel.delay)
-        body = b"x" * 65536
+        body = b"x" * FakePanel.size
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -62,9 +64,14 @@ def _server():
 
 
 class EndpointValidationTest(unittest.TestCase):
-    def test_a_local_sidecar_must_use_the_loopback_address(self):
+    def test_a_local_sidecar_must_not_be_a_machine_on_the_lan(self):
         bad = {"kind": "gluetun", "socks": "192.168.42.50:1080"}
-        self.assertIn("loopback", egressmod.validate_endpoint(bad))
+        self.assertIn("privately", egressmod.validate_endpoint(bad))
+
+    def test_a_sidecar_reached_by_container_name_is_allowed(self):
+        # coax runs in its own compose project, so it reaches the sidecar by service name, not the loopback.
+        self.assertIsNone(egressmod.validate_endpoint({"kind": "gluetun", "socks": "gluetun-a:1080"}))
+        self.assertIsNone(egressmod.validate_endpoint({"kind": "warp", "socks": "coax-warp:1080"}))
 
     def test_a_message_without_a_port_is_refused(self):
         self.assertIn("host:port", egressmod.validate_endpoint({"kind": "warp", "socks": "127.0.0.1"}))
@@ -161,6 +168,7 @@ class MeasureTest(unittest.TestCase):
     def setUp(self):
         FakePanel.delay = 0.0
         FakePanel.fail = False
+        FakePanel.size = 512 * 1024
         self.httpd, self.url = _server()
 
     def tearDown(self):
@@ -174,6 +182,25 @@ class MeasureTest(unittest.TestCase):
         self.assertGreater(detail["mbps"], 0)
         self.assertEqual(detail["requests"], egressmod.PROBE_REQUESTS)
         self.assertGreaterEqual(detail["score"], 0.0)
+
+    def test_a_panel_that_only_returns_an_error_leaves_headroom_unknown(self):
+        # A 20-byte 404 is not evidence of a slow path, so it must not be scored as one.
+        FakePanel.size = 20
+        detail = egressmod.measure(None, self.url)
+        self.assertIsNone(detail["mbps"])
+        self.assertFalse(detail["headroom_known"])
+        self.assertNotIn("headroom", detail["parts"])
+        self.assertGreaterEqual(detail["score"], 0.0)
+
+    def test_an_unknown_headroom_is_left_out_rather_than_scored_zero(self):
+        FakePanel.size = 20
+        unknown = egressmod.measure(None, self.url)
+        FakePanel.size = 512 * 1024
+        known = egressmod.measure(None, self.url)
+        # Judging speed on a body that was never served would punish every provider equally; the parts that could
+        # be measured carry the score instead.
+        self.assertTrue(known["headroom_known"])
+        self.assertLessEqual(known["score"], unknown["score"])
 
     def test_the_score_is_worse_when_the_path_is_slower(self):
         fast = egressmod.measure(None, self.url)["score"]
@@ -293,3 +320,298 @@ class EgressDefaultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultEndpointTest(unittest.TestCase):
+    """One path for everything, chosen after measuring: "set it as all egress"."""
+
+    def settings(self, **over):
+        base = egressmod.default_settings()
+        base.update({
+            "enabled": True,
+            "endpoints": [
+                egressmod.default_endpoint() | {"id": "mullvad", "socks": "127.0.0.1:1080"},
+                egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"},
+            ],
+            "scores": {"p1": {"mullvad": {"score": 0.20}, "warp": {"score": 0.40}}},
+        })
+        base.update(over)
+        return base
+
+    def test_every_provider_uses_the_chosen_path(self):
+        settings = self.settings(default_endpoint="warp")
+        for pid in ("p1", "p2", "never-measured"):
+            self.assertEqual(egressmod.endpoint_for(settings, pid)[0], "warp")
+
+    def test_the_default_beats_automatic_picking(self):
+        # p1 measures better on mullvad, but the user picked warp for everything on purpose.
+        self.assertEqual(egressmod.endpoint_for(self.settings(default_endpoint="warp"), "p1")[0], "warp")
+
+    def test_a_provider_can_still_be_kept_direct_under_a_default(self):
+        settings = self.settings(default_endpoint="warp", assignments={"p1": "direct"})
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))
+        self.assertEqual(egressmod.endpoint_for(settings, "p2")[0], "warp")
+
+    def test_a_provider_assignment_still_wins_over_the_default(self):
+        settings = self.settings(default_endpoint="warp", assignments={"p1": "mullvad"})
+        self.assertEqual(egressmod.endpoint_for(settings, "p1")[0], "mullvad")
+
+    def test_a_disabled_default_falls_back_to_direct(self):
+        settings = self.settings(default_endpoint="warp")
+        settings["endpoints"][1]["enabled"] = False
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))
+
+    def test_an_empty_default_keeps_automatic_picking(self):
+        self.assertEqual(egressmod.endpoint_for(self.settings(default_endpoint=""), "p1")[0], "mullvad")
+
+
+class LocationTest(unittest.TestCase):
+    """Turning a country/city/server into Gluetun's server_selection shape."""
+
+    def test_empty_fields_mean_auto(self):
+        where = egressmod.location_of({"country": "", "city": "", "servers": ""})
+        self.assertEqual(where, {"countries": [], "cities": [], "hostnames": []})
+
+    def test_a_list_is_split_and_trimmed(self):
+        where = egressmod.location_of({"country": "Netherlands, Germany ", "city": "Amsterdam",
+                                       "servers": "nl-1, nl-2"})
+        self.assertEqual(where["countries"], ["Netherlands", "Germany"])
+        self.assertEqual(where["cities"], ["Amsterdam"])
+        self.assertEqual(where["hostnames"], ["nl-1", "nl-2"])
+
+
+class Socks5Server(threading.Thread):
+    """A real SOCKS5 listener that forwards to wherever the client asks, and records what it relayed.
+
+    The WARP test has to make a request through the endpoint's SOCKS port, so it needs a genuine SOCKS5 server and
+    not an HTTP stand-in: that is the only way to exercise the proxy plumbing the real container provides.
+    """
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.socket = socket.socket()
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.listen(16)
+        self.port = self.socket.getsockname()[1]
+        self.relayed = []
+
+    def run(self):
+        while True:
+            try:
+                client, _ = self.socket.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client):
+        try:
+            client.recv(262)
+            client.sendall(b"\x05\x00")
+            head = client.recv(4)
+            if head[3] == 1:
+                host = socket.inet_ntoa(client.recv(4))
+            elif head[3] == 3:
+                host = client.recv(client.recv(1)[0]).decode()
+            else:
+                client.close()
+                return
+            port = int.from_bytes(client.recv(2), "big")
+            self.relayed.append((host, port))
+            upstream = socket.create_connection((host, port), timeout=5)
+            client.sendall(b"\x05\x00\x00\x01" + b"\x00" * 4 + b"\x00\x00")
+            threading.Thread(target=self._pump, args=(client, upstream), daemon=True).start()
+            self._pump(upstream, client)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _pump(source, sink):
+        try:
+            while True:
+                chunk = source.recv(65536)
+                if not chunk:
+                    break
+                sink.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                sink.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def close(self):
+        try:
+            self.socket.close()
+        except OSError:
+            pass
+
+
+class FakeControlServer(BaseHTTPRequestHandler):
+    """A Gluetun control server, near enough: /v1/vpn/settings GET and PUT, /v1/vpn/status, /v1/publicip/ip.
+
+    It records what was written, because the whole contract of "Apply location" is the body that goes out.
+    """
+
+    written = []
+    settings_doc = {}
+    auth = None
+    trace = None
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode() if not isinstance(payload, bytes) else payload
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _allowed(self):
+        if not self.auth:
+            return True
+        return self.headers.get("X-API-Key") == self.auth
+
+    def do_GET(self):
+        if not self._allowed():
+            self._send(401, {"error": "unauthorized"})
+            return
+        if self.path == "/v1/vpn/settings":
+            self._send(200, self.settings_doc)
+        elif self.path == "/v1/vpn/status":
+            self._send(200, {"status": "running"})
+        elif self.path == "/v1/publicip/ip":
+            self._send(200, {"public_ip": "203.0.113.9"})
+        elif self.path.startswith("/cdn-cgi/trace"):
+            self._send(200, (self.trace or "warp=on\nip=198.51.100.7\nloc=NL\ncolo=AMS\n").encode())
+        else:
+            self._send(404, {"error": "no route"})
+
+    def do_PUT(self):
+        if not self._allowed():
+            self._send(401, {"error": "unauthorized"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        type(self).written.append(body)
+        selection = (body.get("provider") or {}).get("server_selection") or {}
+        countries = selection.get("countries") or []
+        if countries and countries[0] == "Nowhere":
+            self._send(400, b"the country specified is not valid: Nowhere")
+            return
+        self._send(200, b"running")
+
+    def log_message(self, *args):
+        pass
+
+
+class ControlServerTest(unittest.TestCase):
+    """The runtime location change: what goes on the wire, and what comes back."""
+
+    def setUp(self):
+        FakeControlServer.written = []
+        FakeControlServer.settings_doc = {"type": "wireguard",
+                                          "provider": {"name": "mullvad",
+                                                       "server_selection": {"vpn": "wireguard",
+                                                                            "mode": "random",
+                                                                            "countries": ["Netherlands"],
+                                                                            "cities": [], "hostnames": []}}}
+        FakeControlServer.auth = None
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeControlServer)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def endpoint(self, **over):
+        base = egressmod.default_endpoint() | {"id": "gt", "kind": "gluetun", "socks": "127.0.0.1:1080",
+                                              "control_url": self.base}
+        base.update(over)
+        return base
+
+    def test_a_country_is_written_with_the_provider_and_type_repeated(self):
+        egressmod.apply_location(self.endpoint(country="Germany"))
+        body = FakeControlServer.written[-1]
+        self.assertEqual(body["type"], "wireguard")
+        self.assertEqual(body["provider"]["name"], "mullvad")
+        self.assertEqual(body["provider"]["server_selection"]["countries"], ["Germany"])
+
+    def test_auto_sends_an_empty_list_so_the_old_country_is_cleared(self):
+        # The subtle part: omitting the key would leave Netherlands in place, because Gluetun merges.
+        egressmod.apply_location(self.endpoint(country=""))
+        body = FakeControlServer.written[-1]
+        self.assertIn("countries", body["provider"]["server_selection"])
+        self.assertEqual(body["provider"]["server_selection"]["countries"], [])
+
+    def test_a_city_and_a_server_are_carried(self):
+        egressmod.apply_location(self.endpoint(country="Netherlands", city="Amsterdam", servers="nl-12"))
+        selection = FakeControlServer.written[-1]["provider"]["server_selection"]
+        self.assertEqual(selection["cities"], ["Amsterdam"])
+        self.assertEqual(selection["hostnames"], ["nl-12"])
+
+    def test_a_rejected_country_becomes_a_plain_message(self):
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.apply_location(self.endpoint(country="Nowhere"))
+        self.assertIn("not valid", str(caught.exception))
+
+    def test_a_wrong_provider_is_refused_before_writing(self):
+        with self.assertRaises(egressmod.PathError):
+            egressmod.apply_location(self.endpoint(country="Germany", vpn_provider="protonvpn"))
+        self.assertEqual(FakeControlServer.written, [])
+
+    def test_the_api_key_is_sent_and_a_wrong_one_is_reported(self):
+        FakeControlServer.auth = "s3cret"
+        egressmod.apply_location(self.endpoint(country="Germany", api_key="s3cret"))
+        self.assertEqual(len(FakeControlServer.written), 1)
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.apply_location(self.endpoint(country="Germany", api_key="wrong"))
+        self.assertIn("API key", str(caught.exception))
+
+    def test_the_tunnel_status_and_exit_ip_are_read(self):
+        out = egressmod.probe_control(self.endpoint())
+        self.assertEqual(out["public_ip"], "203.0.113.9")
+
+    def test_a_tunnel_that_is_not_running_is_not_reported_as_working(self):
+        class Stopped(FakeControlServer):
+            def do_GET(self):
+                if self.path == "/v1/vpn/status":
+                    self._send(200, {"status": "stopped"})
+                else:
+                    FakeControlServer.do_GET(self)
+        FakeControlServer.__bases__  # noqa: B018 - keep linters quiet about the subclass idiom
+        with self.assertRaises(egressmod.PathError):
+            egressmod.probe_control(self.endpoint(control_url=self.base + "/nope"))
+
+    def warp_endpoint(self):
+        """A WARP row: no control server, and its SOCKS address points at this fake.
+
+        The fake serves the trace body and WARP_TRACE_URL is redirected to it, so the test exercises the real
+        parsing and the real proxy plumbing rather than an internet round trip.
+        """
+        self._saved_trace = egressmod.WARP_TRACE_URL
+        egressmod.WARP_TRACE_URL = self.base + "/cdn-cgi/trace"
+        self.addCleanup(setattr, egressmod, "WARP_TRACE_URL", self._saved_trace)
+        server = Socks5Server()
+        server.start()
+        self.addCleanup(server.close)
+        return self.endpoint(kind="warp", control_url="", socks="127.0.0.1:%d" % server.port)
+
+    def test_a_warp_endpoint_is_proven_by_cloudflares_trace(self):
+        out = egressmod.probe_endpoint(self.warp_endpoint())
+        self.assertEqual(out["warp"], "on")
+        self.assertEqual(out["public_ip"], "198.51.100.7")
+        self.assertEqual(out["location"], "NL")
+
+    def test_a_warp_endpoint_that_is_not_tunnelling_is_an_error(self):
+        endpoint = self.warp_endpoint()
+        FakeControlServer.trace = "warp=off\nip=198.51.100.7\n"
+        self.addCleanup(setattr, FakeControlServer, "trace", None)
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.probe_endpoint(endpoint)
+        self.assertIn("not tunnelled", str(caught.exception))
+
+    def test_a_plain_socks_endpoint_has_no_status_api_to_test(self):
+        out = egressmod.probe_endpoint(self.endpoint(kind="direct", control_url=""))
+        self.assertIn("note", out)

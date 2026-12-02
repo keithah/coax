@@ -54,6 +54,9 @@ COOLDOWN_MAX = 3600.0
 PROBE_REQUESTS = 6
 PROBE_SPACING = 0.35          # seconds between the paced requests: a compressed version of a segment cadence
 PROBE_BURST_BYTES = 2 * 1024 * 1024
+# Below this, a body is a login page or an error and says nothing about throughput, so headroom is left unknown
+# (and left out of the score) rather than scored zero.
+MIN_BURST_BYTES = 256 * 1024
 PROBE_TIMEOUT = (6, 20)
 # A stream needs about this much for 1080p; used only when the provider's own bitrate is unknown.
 ASSUMED_BITRATE_MBPS = 6.0
@@ -69,7 +72,8 @@ def default_settings():
         "enabled": False,
         "mode": "auto",            # auto: measure and pick per provider. fixed: keep `assignments` as set.
         "endpoints": [],           # [{id, kind, name, socks, enabled, strikes, cooldown_until}]
-        "assignments": {},         # {provider_id: endpoint_id}  ("direct" allowed, absent = auto)
+        "assignments": {},         # {provider_id: endpoint_id}  (overrides the default)
+        "default_endpoint": "",    # endpoint every provider without its own assignment uses ("" = direct)
         "scores": {},              # {provider_id: {endpoint_id: {...detail, score}}}
         "checks": {},              # {endpoint_id: {vpn, public_ip}} or {endpoint_id: {error}}
         "interval_minutes": 30,
@@ -94,7 +98,7 @@ def default_endpoint():
     return {
         "id": "", "kind": "gluetun", "name": "", "socks": "", "enabled": True,
         "control_url": "", "api_key": "",
-        "country": "", "city": "", "servers": "", "license_key": "",
+        "vpn_provider": "", "country": "", "city": "", "servers": "", "license_key": "",
         "strikes": 0, "cooldown_until": 0.0,
     }
 
@@ -110,17 +114,72 @@ def validate_endpoint(endpoint):
     host, _, port = socks.rpartition(":")
     if not host or not port.isdigit() or not (0 < int(port) < 65536):
         return "the SOCKS address must be host:port, for example 127.0.0.1:1080"
-    if kind in ("gluetun", "warp") and host not in ("127.0.0.1", "localhost"):
-        return ("a %s endpoint is a sidecar container on this machine, so its SOCKS address must be on the "
-                "loopback, 127.0.0.1:port (not %s)" % (kind, host))
+    # A sidecar endpoint is reached on the loopback when coax runs on the host, or by container name when coax runs
+    # in Docker. Anything else would be a proxy on another machine, which is a different trust decision, so it is
+    # refused rather than silently allowed to become an open relay.
+    if kind in ("gluetun", "warp") and not _local_sidecar_host(host):
+        return ("a %s endpoint must be a sidecar coax can reach privately: 127.0.0.1:port when coax runs on the "
+                "host, or a container name such as gluetun-a:1080 when it runs in Docker (not %s)" % (kind, host))
     control = str(endpoint.get("control_url") or "").strip()
     if control and not control.startswith(("http://", "https://")):
         return "the control URL must start with http:// or https:// (for example http://127.0.0.1:8001)"
     return None
 
 
+def _local_sidecar_host(host):
+    """True for a loopback address or a plain container name, false for anything routable elsewhere."""
+    host = host.strip().lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if "." in host or ":" in host:
+        return False        # an IP address or a dotted name: somewhere else on the network
+    return bool(host) and all(c.isalnum() or c in "-_" for c in host)   # a docker service name
+
+
 class PathError(Exception):
     """An endpoint could not complete the probe."""
+
+
+# Gluetun's control server answers these; a write only ever changes locations, never credentials.
+CONTROL_VPN_SETTINGS = "/v1/vpn/settings"
+CONTROL_VPN_STATUS = "/v1/vpn/status"
+CONTROL_PUBLIC_IP = "/v1/publicip/ip"
+# WARP has no status API, so Cloudflare's own trace is the only honest test of its tunnel.
+WARP_TRACE_URL = "https://cloudflare.com/cdn-cgi/trace"
+
+
+def _control_headers(endpoint):
+    headers = {}
+    key = str(endpoint.get("api_key") or "").strip()
+    if key:
+        headers["X-API-Key"] = key
+    return headers
+
+
+def _control_base(endpoint):
+    base = str(endpoint.get("control_url") or "").strip().rstrip("/")
+    if not base:
+        raise PathError("no control URL: add Gluetun's control server address (it publishes 8000/tcp)")
+    return base
+
+
+def _control_get(endpoint, path, timeout=(4, 10)):
+    """One read from Gluetun's control server, with its refusals translated into plain sentences."""
+    import requests
+
+    base = _control_base(endpoint)
+    try:
+        resp = requests.get(base + path, headers=_control_headers(endpoint), timeout=timeout)
+    except requests.RequestException as exc:
+        raise PathError("the control server did not answer at %s (%s)" % (base, _explain(exc))) from exc
+    if resp.status_code in (401, 403):
+        raise PathError("the control server refused the API key (HTTP %d)" % resp.status_code)
+    if resp.status_code >= 400:
+        raise PathError("the control server answered HTTP %d for %s" % (resp.status_code, path))
+    try:
+        return resp.json()
+    except ValueError:
+        return {"raw": resp.text[:200]}
 
 
 def probe_control(endpoint):
@@ -130,33 +189,119 @@ def probe_control(endpoint):
     an address of its own. That is the difference between "the container is running" and "the VPN works", which
     is exactly what a credential test has to answer.
     """
-    import requests
-
-    base = str(endpoint.get("control_url") or "").strip().rstrip("/")
-    if not base:
-        raise PathError("no control URL: add Gluetun's control server address to test its credits and status")
-    headers = {}
-    key = str(endpoint.get("api_key") or "").strip()
-    if key:
-        headers["X-API-Key"] = key
-    out = {}
-    for path, name in (("/v1/vpn/status", "vpn"), ("/v1/publicip/ip", "public_ip")):
-        try:
-            resp = requests.get(base + path, headers=headers, timeout=(4, 10))
-        except requests.RequestException as exc:
-            raise PathError("the control server did not answer at %s (%s)" % (base, _explain(exc))) from exc
-        if resp.status_code in (401, 403):
-            raise PathError("the control server refused the API key (HTTP %d)" % resp.status_code)
-        if resp.status_code >= 400:
-            raise PathError("the control server answered HTTP %d for %s" % (resp.status_code, path))
-        try:
-            out[name] = resp.json()
-        except ValueError:
-            out[name] = {"raw": resp.text[:200]}
-    status = (out.get("vpn") or {}).get("status")
+    if not str(endpoint.get("control_url") or "").strip():
+        raise PathError("no control URL: add Gluetun's control server address to test its status and exit IP")
+    status_doc = _control_get(endpoint, CONTROL_VPN_STATUS)
+    ip_doc = _control_get(endpoint, CONTROL_PUBLIC_IP)
+    status = (status_doc or {}).get("status")
     if status and status != "running":
         raise PathError("the tunnel is %s, not running yet" % status)
-    return {"vpn": out.get("vpn"), "public_ip": (out.get("public_ip") or {}).get("public_ip")}
+    return {"vpn": status_doc, "public_ip": (ip_doc or {}).get("public_ip")}
+
+
+def location_of(endpoint):
+    """The location fields one endpoint carries, as the lists Gluetun's API expects."""
+    def split(value):
+        text = str(value or "").strip()
+        if not text:
+            return []
+        return [part.strip() for part in text.split(",") if part.strip()]
+
+    return {"countries": split(endpoint.get("country")),
+            "cities": split(endpoint.get("city")),
+            "hostnames": split(endpoint.get("servers"))}
+
+
+def apply_location(endpoint, current=None):
+    """Point a Gluetun endpoint at a new country/city/server, over its control server, with no restart.
+
+    `PUT /v1/vpn/settings` merges what is sent over what is running, and an explicitly empty list CLEARS a filter
+    while an omitted key leaves it alone (gosettings.OverrideWithSlice). So "Auto" has to send [] and not skip the
+    key, or the old country would quietly survive. The VPN type and provider name are repeated from the current
+    settings because the merge requires them; the type cannot be empty.
+
+    This is the one place coax writes to a sidecar. It is deliberately limited to server selection: credentials,
+    the provider name and the tunnel type are never touched.
+    """
+    import requests
+
+    base = _control_base(endpoint)
+    if current is None:
+        current = _control_get(endpoint, CONTROL_VPN_SETTINGS)
+    if not isinstance(current, dict):
+        current = {}
+    vpn_type = str(current.get("type") or "").strip()
+    provider_block = current.get("provider")
+    provider = str((provider_block or {}).get("name") or "").strip() if isinstance(provider_block, dict) else ""
+    if not vpn_type or not provider:
+        raise PathError("the control server did not report the VPN type and provider, so it cannot be re-pointed")
+    wanted_provider = str(endpoint.get("vpn_provider") or "").strip()
+    if wanted_provider and wanted_provider.lower() != provider.lower():
+        raise PathError("this endpoint is on %s, not %s: the provider cannot be changed from coax; start a "
+                        "container for it instead" % (provider, wanted_provider))
+    where = location_of(endpoint)
+    body = {"type": vpn_type,
+            "provider": {"name": provider,
+                         "server_selection": {"vpn": vpn_type, "mode": "random",
+                                              "countries": where["countries"],
+                                              "cities": where["cities"],
+                                              "hostnames": where["hostnames"]}}}
+    try:
+        resp = requests.put(base + CONTROL_VPN_SETTINGS, headers=_control_headers(endpoint), json=body,
+                            timeout=(6, 30))
+    except requests.RequestException as exc:
+        raise PathError("could not reach the control server to change location (%s)" % _explain(exc)) from exc
+    text = (resp.text or "").strip()
+    if resp.status_code in (401, 403):
+        raise PathError("the control server refused the API key (HTTP %d)" % resp.status_code)
+    if resp.status_code >= 400:
+        # Gluetun answers 400 with the actual reason, e.g. "the country specified is not valid: ...".
+        raise PathError("the control server rejected the change: %s" % (text[:200] or "HTTP %d" % resp.status_code))
+    return {"status": text, "location": where}
+
+
+def probe_warp(endpoint):
+    """Prove a WARP sidecar is really on WARP, and read the address it leaves by.
+
+    WARP has no control server, so the only honest answer comes from Cloudflare's own trace through its SOCKS port:
+    `warp=on` or `warp=plus` means the tunnel is carrying the traffic, `warp=off` means the container is up but not
+    tunnelled. The exit IP is the address the provider will see.
+    """
+    import requests
+
+    socks = endpoint.get("socks")
+    if not socks:
+        raise PathError("no SOCKS address to test")
+    try:
+        resp = requests.get(WARP_TRACE_URL,
+                            proxies=proxies_of(socks), timeout=(6, 15),
+                            headers={"User-Agent": "coax-egress-test"})
+    except Exception as exc:  # noqa: BLE001 - every failure here is "the path does not work"
+        raise PathError("the WARP SOCKS address did not answer (%s)" % _explain(exc)) from exc
+    if resp.status_code >= 400:
+        raise PathError("Cloudflare's trace answered HTTP %d" % resp.status_code)
+    fields = {}
+    for line in (resp.text or "").splitlines():
+        if "=" in line:
+            name, _, value = line.partition("=")
+            fields[name.strip()] = value.strip()
+    state = fields.get("warp") or "unknown"
+    out = {"warp": state, "public_ip": fields.get("ip"), "location": fields.get("loc"),
+           "colo": fields.get("colo")}
+    if state == "off":
+        raise PathError("the WARP container is running but traffic is not tunnelled (warp=off)")
+    return out
+
+
+def probe_endpoint(endpoint):
+    """The honest test for one endpoint, whatever its kind."""
+    if endpoint.get("kind") == "warp":
+        return probe_warp(endpoint)
+    if endpoint.get("kind") == "gluetun":
+        return probe_control(endpoint)
+    return {"note": "a plain SOCKS endpoint has no status API; only the providers are measured"}
+
+
 
 
 
@@ -174,16 +319,17 @@ def endpoints_by_id(settings):
 def endpoint_for(settings, provider_id):
     """The endpoint id one provider should use now, and its SOCKS address (None means direct).
 
-    Order: fixed assignment, else the best scored endpoint for that provider, else direct. A cooling-down or
-    disabled endpoint falls back to direct rather than to another provider's choice, so a failure never silently
-    moves a provider onto a path it was not measured on.
+    Order: the provider's own assignment, else the configured default endpoint (the "all egress" case: one path
+    for everything without naming each provider), else in automatic mode the best scored endpoint for that
+    provider, else direct. A chosen default wins over automatic picking, because picking one path for everything
+    is a decision the user made after measuring; it must not be quietly overruled by the next round.
     """
     if not settings or not settings.get("enabled"):
         return DIRECT, None
     assigned = (settings.get("assignments") or {}).get(provider_id)
-    chosen = assigned
-    if settings.get("mode") == "auto":
-        chosen = _best_for(settings, provider_id) or assigned or DIRECT
+    chosen = assigned or settings.get("default_endpoint") or DIRECT
+    if settings.get("mode") == "auto" and not settings.get("default_endpoint"):
+        chosen = _best_for(settings, provider_id) or chosen
     if chosen == DIRECT:
         return DIRECT, None
     endpoint = endpoints_by_id(settings).get(chosen)
@@ -223,11 +369,15 @@ def _session(socks):
     return session
 
 
-def measure(socks, url, bitrate_mbps=None, user_agent=None):
+def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
     """Probe one (provider, endpoint) path and return its detail dict, `score` included (lower is better).
 
     The four parts are normalized to 0..1 (1 is best) before weighting, so the UI can show both the raw numbers
     and why the ranking came out as it did.
+
+    `burst_url` is the body used to judge throughput. When it is missing, or the answer is too small to say
+    anything about speed (a login page, an error), headroom is reported as None and left out of the score rather
+    than scored zero: a pair of provider errors would otherwise make every path look equally bad on speed.
     """
     import statistics
 
@@ -250,9 +400,10 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None):
             fetches.append({"ttfb": first, "status": resp.status_code})
 
         ttfb = [f["ttfb"] for f in fetches]
-        # 2. One burst read: can the path fill coax's reserve at all, and how fast.
+        # 2. One burst read: can the path fill coax's reserve at all, and how fast. Read from the playlist when
+        #    coax has one, because a panel root answers with a 20-byte error that says nothing about speed.
         started = time.monotonic()
-        resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
+        resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
         read = 0
         for chunk in resp.iter_content(64 * 1024):
             read += len(chunk)
@@ -260,7 +411,9 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None):
                 break
         burst_seconds = max(time.monotonic() - started, 0.001)
         resp.close()
-        mbps = (read / burst_seconds / 1024.0 / 1024.0) * 8.0
+        # Too small to judge: a login page, an error body or an empty playlist is not evidence of a slow path.
+        measurable = read >= MIN_BURST_BYTES
+        mbps = (read / burst_seconds / 1024.0 / 1024.0) * 8.0 if measurable else None
 
         # 3. Recovery: abort one request mid-flight, then see how fast the next answer arrives. A path that
         #    hesitates here is the one that drains the reserve after a provider hiccup.
@@ -292,19 +445,26 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None):
     # one). What stalls a stream is jitter approaching the time a segment takes to fetch, so the scale is absolute.
     consistency = max(0.0, min(1.0, 1.0 - ((jitter_ms - JITTER_FLOOR_MS) / (JITTER_FULL_MS - JITTER_FLOOR_MS))))
     first_byte = max(0.0, min(1.0, 1.0 - (median_ttfb / 1.5)))          # 1.5 s to first byte scores zero
-    headroom = max(0.0, min(1.0, (mbps / need) / 3.0))                    # 3x the stream's bitrate is full marks
+    headroom = None if mbps is None else max(0.0, min(1.0, (mbps / need) / 3.0))  # 3x bitrate is full marks
     recovery_part = max(0.0, min(1.0, 1.0 - (recovery / 2.0)))            # 2 s to recover scores zero
-    score = (WEIGHTS["consistency"] * (1.0 - consistency)
-             + WEIGHTS["first_byte"] * (1.0 - first_byte)
-             + WEIGHTS["headroom"] * (1.0 - headroom)
-             + WEIGHTS["recovery"] * (1.0 - recovery_part))
+    # Weights are re-normalized over the parts that could be measured, so a provider whose panel will not say how
+    # fast it is cannot be ranked on a headroom nobody observed.
+    weighted = [("consistency", consistency), ("first_byte", first_byte), ("recovery", recovery_part)]
+    if headroom is not None:
+        weighted.append(("headroom", headroom))
+    total_weight = sum(WEIGHTS[name] for name, _ in weighted)
+    score = sum(WEIGHTS[name] * (1.0 - value) for name, value in weighted) / total_weight
+    parts = {"consistency": round(consistency, 3), "first_byte": round(first_byte, 3),
+             "recovery": round(recovery_part, 3)}
+    if headroom is not None:
+        parts["headroom"] = round(headroom, 3)
     return {
         "score": round(score, 4),
-        "parts": {"consistency": round(consistency, 3), "first_byte": round(first_byte, 3),
-                  "headroom": round(headroom, 3), "recovery": round(recovery_part, 3)},
+        "parts": parts,
         "ttfb_ms": round(1000.0 * median_ttfb),
         "jitter_ms": round(jitter_ms),
-        "mbps": round(mbps, 1),
+        "mbps": None if mbps is None else round(mbps, 1),
+        "headroom_known": headroom is not None,
         "needed_mbps": round(need, 1),
         "recovery_ms": round(1000.0 * recovery),
         "requests": len(fetches),
@@ -321,8 +481,8 @@ def _explain(exc):
     return "%s: %s" % (name, text[:160])
 
 
-def test_endpoint(endpoint, providers=None):
-    """Test one endpoint on its own: its control server (credentials, tunnel state, exit IP) and, for each
+def test_endpoint(endpoint, providers=None, current_settings=None):
+    """Test one endpoint on its own: its status and exit IP, the location it is really on, and, for each
     provider, whether that path actually works against that provider's own address.
 
     This is the per-endpoint counterpart of a round: the user pressed Test on one row and wants the answer for
@@ -330,14 +490,35 @@ def test_endpoint(endpoint, providers=None):
     """
     out = {"endpoint": endpoint.get("id"), "name": endpoint.get("name") or endpoint.get("id")}
     try:
-        out.update(probe_control(endpoint))
+        out.update(probe_endpoint(endpoint))
     except PathError as exc:
-        if endpoint.get("control_url"):
+        if endpoint.get("kind") in ("gluetun", "warp"):
             out["error"] = str(exc)
         else:
             out["note"] = str(exc)
     if out.get("error"):
         return out                     # a tunnel that is not running cannot be measured honestly
+    # What the sidecar says it is actually connected to, which is how a country that did not take shows up.
+    if endpoint.get("kind") == "gluetun":
+        try:
+            settings_doc = _control_get(endpoint, CONTROL_VPN_SETTINGS)
+        except PathError as exc:
+            settings_doc = {"error": str(exc)}
+        if isinstance(settings_doc, dict):
+            provider_block = settings_doc.get("provider")
+            provider_block = provider_block if isinstance(provider_block, dict) else {}
+            selection = provider_block.get("server_selection")
+            selection = selection if isinstance(selection, dict) else {}
+            out["provider"] = provider_block.get("name")
+            out["vpn_type"] = settings_doc.get("type")
+            out["connected_to"] = {"countries": selection.get("countries") or [],
+                                   "cities": selection.get("cities") or [],
+                                   "hostnames": selection.get("hostnames") or []}
+            wanted = location_of(endpoint)
+            out["location_matches"] = all(
+                sorted(x.lower() for x in (selection.get(k) or [])) ==
+                sorted(x.lower() for x in (wanted[k] or []))
+                for k in ("countries", "cities", "hostnames"))
     out["providers"] = {}
     for provider in (providers or []):
         url = _probe_url(provider)
@@ -346,7 +527,8 @@ def test_endpoint(endpoint, providers=None):
             continue
         try:
             out["providers"][provider.get("id")] = measure(
-                endpoint.get("socks"), url, user_agent=provider.get("user_agent") or None)
+                endpoint.get("socks"), url, user_agent=provider.get("user_agent") or None,
+                burst_url=_burst_url(provider))
         except PathError as exc:
             out["providers"][provider.get("id")] = {"error": str(exc)}
     return out
@@ -397,9 +579,10 @@ class Prober:
         checks = {}
         for endpoint in endpoints:
             try:
-                checks[endpoint["id"]] = probe_control(endpoint)
+                checks[endpoint["id"]] = probe_endpoint(endpoint)
             except PathError as exc:
-                checks[endpoint["id"]] = {"error": str(exc)} if endpoint.get("control_url") else {"note": str(exc)}
+                checks[endpoint["id"]] = {"error": str(exc)} if endpoint.get("kind") in ("gluetun", "warp") \
+                    else {"note": str(exc)}
 
         report = {}
         for provider in providers:
@@ -416,7 +599,8 @@ class Prober:
                 try:
                     detail = measure(endpoint.get("socks"), url,
                                      bitrate_mbps=_bitrate(cfg, pid, self.hub),
-                                     user_agent=provider.get("user_agent") or None)
+                                     user_agent=provider.get("user_agent") or None,
+                                     burst_url=_burst_url(provider))
                 except PathError as exc:
                     endpoint["strikes"] = int(endpoint.get("strikes") or 0) + 1
                     if endpoint["strikes"] >= MAX_STRIKES:
@@ -430,16 +614,18 @@ class Prober:
                 endpoint["cooldown_until"] = 0.0
                 row[endpoint["id"]] = detail
                 report.setdefault(pid, {})[endpoint["id"]] = detail
-                log.info("egress %s for provider %s scored %.3f (ttfb %d ms, jitter %d ms, %.1f Mbit/s, "
+                log.info("egress %s for provider %s scored %.3f (ttfb %d ms, jitter %d ms, %s, "
                          "recovery %d ms)", endpoint["id"], pid, detail["score"], detail["ttfb_ms"],
-                         detail["jitter_ms"], detail["mbps"], detail["recovery_ms"])
+                         detail["jitter_ms"],
+                         "throughput unknown" if detail["mbps"] is None
+                         else "%.1f Mbit/s" % detail["mbps"], detail["recovery_ms"])
 
         # A provider with no reachable endpoint at all is recorded honestly, and its traffic stays direct.
         for provider in providers:
             pid = provider.get("id")
             best = _best_for(settings, pid)
             previous = (settings.get("assignments") or {}).get(pid)
-            if settings.get("mode") == "auto":
+            if settings.get("mode") == "auto" and not settings.get("default_endpoint"):
                 if best:
                     if previous != best and _worth_switching(settings, pid, previous, best):
                         settings["assignments"][pid] = best
@@ -516,15 +702,48 @@ def _save(store, settings, error=None):
 
 
 def _probe_url(provider):
-    """The address that decides whether that provider's streams will play: its panel, else its M3U."""
+    """The address that decides whether that provider's streams will play: its panel, else its M3U.
+
+    An Xtream panel only answers usefully when authenticated: the bare root is a 404 on a real provider, which
+    would measure a path by how fast it serves an error. So the login is included when coax has it.
+    """
     server = (provider.get("server") or "").strip()
     if server:
         if not server.startswith(("http://", "https://")):
             server = "http://" + server
-        return server.rstrip("/") + "/"
+        base = server.rstrip("/")
+        lines = provider.get("lines") or []
+        if provider.get("type") == "xtream" and lines:
+            line = lines[0]
+            if line.get("username") and line.get("password"):
+                import urllib.parse
+
+                return "%s/player_api.php?%s" % (base, urllib.parse.urlencode(
+                    {"username": line["username"], "password": line["password"]}))
+        return base + "/"
     m3u = (provider.get("m3u_url") or "").strip()
     if m3u:
         return m3u
+    return ""
+
+
+def _burst_url(provider):
+    """A payload big enough to judge throughput by: the provider's own playlist, not its front page.
+
+    The paced latency probe wants the smallest useful answer; headroom wants a body worth reading. A panel's root
+    is neither, so the playlist is used and the read stops at PROBE_BURST_BYTES.
+    """
+    server = (provider.get("server") or "").strip()
+    lines = provider.get("lines") or []
+    if server and provider.get("type") == "xtream" and lines:
+        line = lines[0]
+        if line.get("username") and line.get("password"):
+            if not server.startswith(("http://", "https://")):
+                server = "http://" + server
+            import urllib.parse
+
+            return "%s/get.php?%s" % (server.rstrip("/"), urllib.parse.urlencode(
+                {"username": line["username"], "password": line["password"], "type": "m3u_plus", "output": "ts"}))
     return ""
 
 
