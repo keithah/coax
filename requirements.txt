@@ -1,6 +1,7 @@
 # coax runtime dependencies: exact versions, every published file hash from PyPI.
 # Install with: pip install --require-hashes --no-deps --only-binary=:all: -r requirements.txt
-# Direct dependencies: requests (HTTP) and cryptography (AES-128 HLS segments in the engine).
+# Direct dependencies: requests (HTTP), cryptography (AES-128 HLS segments in the engine) and PySocks
+# (the SOCKS5 hop through Gluetun or WARP, app/egress.py).
 # certifi, charset-normalizer, idna and urllib3 are required by requests; cffi and pycparser by cryptography.
 # To update: bump a version, then replace its hashes from https://pypi.org/pypi/<name>/<version>/json
 certifi==2026.10.23 \
@@ -352,3 +353,6 @@ requests==2.33.0 \
 urllib3==2.8.0 \
     --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3 \
     --hash=sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
+PySocks==1.7.1 \
+    --hash=sha256:2725bd0a9925919b9b51739eea5f9e2bae91e83288108a9ad338b2e3a4435ee5 \
+    --hash=sha256:08e69f092cc6dbe92a0fdd16eeb9b9ffbc13cadfe5ca4c7bd92ffb078b293299
