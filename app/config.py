@@ -343,10 +343,13 @@ def _egress(cfg):
     assignments = block.get("assignments")
     _require(isinstance(assignments, dict), "egress.assignments must be an object")
     for provider_id, endpoint_id in assignments.items():
+        _require(isinstance(endpoint_id, str), "egress.assignments[%s] must name an endpoint" % provider_id)
         _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
                  "egress.assignments[%s] must be direct or the id of one of the endpoints" % provider_id)
-        _require(endpoint_id != "" and isinstance(endpoint_id, str),
-                 "egress.assignments[%s] must name an endpoint" % provider_id)
+    default = block.get("default_endpoint")
+    _require(isinstance(default, str), "egress.default_endpoint must be the id of one of the endpoints")
+    _require(default in ("", egressmod.DIRECT) or default in seen,
+             "egress.default_endpoint must be empty, direct, or the id of one of the endpoints")
 
 
 

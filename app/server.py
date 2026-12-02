@@ -692,6 +692,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/status/stop", "h_status_stop"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
+        ("POST", r"/api/egress/apply", "h_egress_apply"),
         ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
@@ -2208,6 +2209,31 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True, "result": egressmod.test_endpoint(endpoint, providers)}
         except Exception as exc:  # noqa: BLE001 - report, do not 500
             raise bad_request("the test failed: %s" % exc)
+
+    def h_egress_apply(self):
+        """Point one Gluetun endpoint at a country, city or server now, without restarting its container.
+
+        Only server selection is ever written: the provider and the VPN type are read back from the container and
+        repeated, never invented. The result is then read again from the control server so the GUI shows what the
+        container actually reports rather than what was asked for.
+        """
+        from app import egress as egressmod
+
+        body = self._body_object()
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, dict):
+            raise bad_request("send the endpoint to apply")
+        problem = egressmod.validate_endpoint(endpoint)
+        if problem:
+            raise bad_request(problem)
+        if endpoint.get("kind") != "gluetun":
+            raise bad_request("only a Gluetun endpoint can be re-pointed; WARP has no location setting")
+        try:
+            applied = egressmod.apply_location(endpoint)
+            return {"ok": True, "result": applied,
+                    "confirmed": egressmod.probe_control(endpoint)}
+        except egressmod.PathError as exc:
+            raise bad_request(str(exc))
 
     def h_egress_get(self):
         """The endpoints, the stored scores and the current pick per provider, for the Settings page."""

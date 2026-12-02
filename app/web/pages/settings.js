@@ -53,6 +53,7 @@ export async function mount(el) {
       interval_minutes: cfg.egress?.interval_minutes ?? 30,
       endpoints: JSON.parse(JSON.stringify(cfg.egress?.endpoints || [])),
       assignments: JSON.parse(JSON.stringify(cfg.egress?.assignments || {})),
+      default_endpoint: cfg.egress?.default_endpoint || "",
     },
   };
   savedPlex = JSON.stringify(draft.plex);
@@ -161,6 +162,11 @@ function render() {
           <label class="switch"><input type="checkbox" data-eg="enabled" ${d.egress.enabled ? "checked" : ""}><span class="track"></span><span>Use a VPN or WARP for provider traffic</span></label>
           <div class="field"><label>Choosing</label><select class="input input-sm" data-eg="mode"><option value="auto" ${d.egress.mode === "auto" ? "selected" : ""}>Automatic (measure and pick)</option><option value="fixed" ${d.egress.mode === "fixed" ? "selected" : ""}>Fixed (I choose per provider)</option></select></div>
           <div class="field"><label>Measure every (minutes)</label><input class="input input-sm mono" type="number" min="5" max="1440" data-eg="interval_minutes" value="${esc(d.egress.interval_minutes)}"></div>
+          <div class="field"><label>Send every provider through</label><select class="input input-sm" data-eg="default_endpoint">
+            <option value="" ${!d.egress.default_endpoint ? "selected" : ""}>My own choice per provider (or automatic)</option>
+            <option value="direct" ${d.egress.default_endpoint === "direct" ? "selected" : ""}>Direct, no VPN</option>
+            ${(d.egress.endpoints || []).map((e) => `<option value="${esc(e.id)}" ${d.egress.default_endpoint === e.id ? "selected" : ""}>${esc(e.name || e.id)}</option>`).join("")}
+          </select><span class="hint">One path for everything, unless a provider is given its own below.</span></div>
         </div>
         <div class="stack" id="egList" style="gap:10px">${egHtml()}</div>
         <button class="btn btn-sm" data-egadd>${icon("plus")}Add endpoint</button>
@@ -456,10 +462,15 @@ function egHtml() {
       <div class="row row-wrap" style="gap:8px;align-items:end">
         <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://127.0.0.1:8001"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
         <div class="field" style="flex:1;min-width:130px"><label>API key</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
-        <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:110px"></div>
-        <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:110px"></div>
-        <div class="field"><label>One server</label><input class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:130px"></div>
+        <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:130px"><span class="hint">ISO or name, comma-separated. Auto leaves it to Gluetun.</span></div>
+        <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:120px"></div>
+        <div class="field"><label>One server</label><input class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:140px"></div>
       </div>
+      ${e.kind === "gluetun" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:150px"><label>VPN provider in that container</label><input class="input input-sm mono" data-egf="vpn_provider" value="${esc(e.vpn_provider || "")}" placeholder="mullvad"><span class="hint">Only checked against the container, never sent: the provider cannot be changed from coax.</span></div>
+        <button class="btn btn-sm" data-egapply="${i}">${icon("refresh")}Apply location now</button>
+        <span class="faint small" id="ega${i}" aria-live="polite"></span>
+      </div>` : ""}
       ${e.kind === "warp" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
         <div class="field" style="flex:1;min-width:200px"><label>WARP+ license key (optional)</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
       </div>` : ""}
@@ -483,7 +494,8 @@ function egReportHtml() {
       if (cell.error) return `<td class="faint small" title="${esc(cell.error)}">no answer</td>`;
       if (cell.score == null) return `<td class="faint small">-</td>`;
       const best = cell.best ? " style=\"font-weight:600\"" : "";
-      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${cell.mbps} Mbit/s, recovery ${cell.recovery_ms} ms">${cell.score.toFixed(3)}</td>`;
+      const speed = cell.headroom_known === false ? "throughput not measurable" : `${cell.mbps} Mbit/s`;
+      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms">${cell.score.toFixed(3)}</td>`;
     }).join("");
     return `<tr><td>${esc(p.name)}</td>${cells}<td>${esc(p.chosen_label || p.chosen || "direct")}</td></tr>`;
   }).join("");
@@ -524,6 +536,40 @@ async function testOneEndpoint(i, btn) {
     const slot = $(`#egr${i}`, root);
     if (slot) slot.textContent = text;
     toastError("Could not test the endpoint", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+async function applyOneLocation(i, btn) {
+  const endpoint = draft.egress.endpoints[i];
+  if (!endpoint) return;
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Applying...";
+  const slot = $(`#ega${i}`, root);
+  try {
+    const r = await api.egressApply({ endpoint });
+    const res = r.result || {};
+    const loc = res.location || {};
+    const wanted = [].concat(loc.countries || [], loc.cities || [], loc.hostnames || []).join(", ") || "auto";
+    const text = res.status ? `${wanted}: ${res.status}` : `moved to ${wanted}`;
+    if (slot) slot.textContent = text;
+    toast("Location applied", `${wanted}. A stream already playing keeps the address it started on.`, "ok");
+    // Read back what the container reports, so a location that silently did not take is visible here.
+    const check = await api.egressTestEndpoint({ endpoint });
+    const confirmed = check.result || {};
+    if (confirmed.connected_to) {
+      const actually = [].concat(confirmed.connected_to.countries || [], confirmed.connected_to.cities || [],
+        confirmed.connected_to.hostnames || []).join(", ") || "auto";
+      const note = confirmed.location_matches === false
+        ? `the container reports ${actually}` : `connected to ${actually}`;
+      if (slot) slot.textContent = note;
+      if (confirmed.location_matches === false) toast("Location did not take", note, "warn");
+    }
+  } catch (e) {
+    const text = e?.message || "the location change failed";
+    if (slot) slot.textContent = text;
+    toastError("Could not change the location", e);
   } finally {
     btn.disabled = false; btn.innerHTML = label;
   }
@@ -624,7 +670,9 @@ function wire() {
     if (jr) { busy(jr, () => removeServer("jellyfin")); return; }
     const eg = e.target.closest("[data-egadd]");
     if (eg) {
-      draft.egress.endpoints.push({ id: "ep" + Date.now().toString(36), kind: "gluetun", name: "", socks: "", enabled: true, strikes: 0, cooldown_until: 0 });
+      draft.egress.endpoints.push({ id: "ep" + Date.now().toString(36), kind: "gluetun", name: "", socks: "",
+        enabled: true, control_url: "", api_key: "", vpn_provider: "", country: "", city: "", servers: "",
+        license_key: "", strikes: 0, cooldown_until: 0 });
       render(); markDirty(); return;
     }
     const ed = e.target.closest("[data-egdel]");
@@ -637,6 +685,8 @@ function wire() {
     if (et) { testEgress(et); return; }
     const e1 = e.target.closest("[data-egtest1]");
     if (e1) { testOneEndpoint(Number(e1.dataset.egtest1), e1); return; }
+    const ea = e.target.closest("[data-egapply]");
+    if (ea) { applyOneLocation(Number(ea.dataset.egapply), ea); return; }
     if (e.target.closest("[data-addsrc]")) {
       draft.xmltv_sources.push({ id: "", name: "", url: "", refresh_hours: 24 });
       $("#xsList", root).innerHTML = xsHtml(); markDirty();
@@ -714,9 +764,14 @@ async function save() {
         enabled: !!d.egress.enabled,
         mode: d.egress.mode || "auto",
         interval_minutes: Number(d.egress.interval_minutes) || 30,
+        default_endpoint: d.egress.default_endpoint || "",
         endpoints: (d.egress.endpoints || []).map((e) => ({
           id: String(e.id || "").trim(), kind: e.kind || "gluetun", name: String(e.name || "").trim(),
           socks: String(e.socks || "").trim(), enabled: e.enabled !== false,
+          control_url: String(e.control_url || "").trim(), api_key: String(e.api_key || "").trim(),
+          vpn_provider: String(e.vpn_provider || "").trim(), country: String(e.country || "").trim(),
+          city: String(e.city || "").trim(), servers: String(e.servers || "").trim(),
+          license_key: String(e.license_key || "").trim(),
           strikes: Number(e.strikes) || 0, cooldown_until: Number(e.cooldown_until) || 0,
         })),
         assignments: d.egress.assignments || {},
