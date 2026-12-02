@@ -880,3 +880,79 @@ class HighFindingRegressionTest(unittest.TestCase):
             "scores": {"p1": {"warp": {"score": 0.02}, "slow": {"score": 0.90}}},
         }
         self.assertEqual(egressmod.endpoint_for(settings, "p1")[0], "slow")
+class SlowStartPanel(BaseHTTPRequestHandler):
+    """A panel whose body arrives slowly at first, then fast: TCP slow start, in miniature.
+
+    The first WARMUP_BYTES trickle in over `slow_seconds`; everything after that is written in one burst. A
+    measurement that times the whole download therefore reports the trickle, and one that ignores the warm-up
+    reports the burst.
+    """
+
+    total = 640 * 1024
+    warmup = 128 * 1024
+    slow_seconds = 1.5
+
+    def do_GET(self):  # noqa: N802 - http.server's name
+        self.send_response(200)
+        self.send_header("Content-Length", str(SlowStartPanel.total))
+        self.end_headers()
+        head = b"x" * SlowStartPanel.warmup
+        # Trickle the warm-up out in slices so it genuinely takes `slow_seconds`.
+        slices = 8
+        for i in range(slices):
+            try:
+                self.wfile.write(head[i * (len(head) // slices):(i + 1) * (len(head) // slices)])
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            time.sleep(SlowStartPanel.slow_seconds / slices)
+        try:
+            self.wfile.write(b"x" * (SlowStartPanel.total - len(head)))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *args):  # silence
+        return
+
+
+class BurstMeasurementTest(unittest.TestCase):
+    """Throughput is judged after slow start, not during it."""
+
+    def setUp(self):
+        SlowStartPanel.total = 640 * 1024
+        SlowStartPanel.warmup = egressmod.PROBE_WARMUP_BYTES
+        SlowStartPanel.slow_seconds = 1.5
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), SlowStartPanel)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        port = self.httpd.server_address[1]
+        self.url = "http://127.0.0.1:%d/panel" % port
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def test_a_slow_start_is_not_reported_as_a_slow_path(self):
+        # The defect: the clock started at the request, so DNS, TCP, TLS and slow start were all charged to the
+        # path. Here the warm-up trickles 128 KiB over 1.5 s and the remaining 512 KiB is immediate, so timing the
+        # whole download reports roughly 3 Mbit/s (the trickle's rate) while timing only what follows the warm-up
+        # reports the local burst. The bar sits between those two figures rather than at an absolute number, so a
+        # regression that reinstates whole-download timing fails on any machine. The margin is 2.5x rather than
+        # more because loopback through requests tops out near 13 Mbit/s here, which bounds how far the two
+        # figures can be apart.
+        whole_download_mbps = (SlowStartPanel.total / SlowStartPanel.slow_seconds) / 1024.0 / 1024.0 * 8.0
+        detail = egressmod.measure(None, self.url, burst_url=self.url)
+        self.assertTrue(detail["headroom_known"], "the body is large enough to judge")
+        self.assertGreater(detail["mbps"], whole_download_mbps * 2.5,
+                           "the warm-up must not count toward throughput (timing the whole download gives "
+                           "about %.1f Mbit/s): got %.1f Mbit/s" % (whole_download_mbps, detail["mbps"]))
+
+    def test_a_body_that_ends_during_warm_up_is_still_left_unknown(self):
+        # A short body is a login page or an error, and it must stay "cannot judge" - not become a zero-speed
+        # path now that the warm-up bytes are excluded from the timed portion.
+        SlowStartPanel.total = egressmod.PROBE_WARMUP_BYTES // 2
+        SlowStartPanel.warmup = egressmod.PROBE_WARMUP_BYTES // 2
+        detail = egressmod.measure(None, self.url, burst_url=self.url)
+        self.assertFalse(detail["headroom_known"],
+                         "a body smaller than the warm-up cannot say anything about throughput")
+        self.assertIsNone(detail["mbps"])

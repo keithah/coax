@@ -66,10 +66,18 @@ COOLDOWN_MAX = 3600.0
 # The probe: a paced series of small requests (like segment arrival), then a burst, then one abort.
 PROBE_REQUESTS = 6
 PROBE_SPACING = 0.35          # seconds between the paced requests: a compressed version of a segment cadence
-PROBE_BURST_BYTES = 2 * 1024 * 1024
-# Below this, a body is a login page or an error and says nothing about throughput, so headroom is left unknown
-# (and left out of the score) rather than scored zero.
-MIN_BURST_BYTES = 256 * 1024
+PROBE_BURST_BYTES = 8 * 1024 * 1024
+# ...and no longer than this, so a genuinely slow path is measured rather than waited on for a minute.
+PROBE_BURST_SECONDS = 4.0
+# The head of a download is not the path's speed: DNS, TCP, TLS and slow start are all in it, and they dominate a
+# short read. Measured against a live panel, a 2 MiB read reported 3.1 Mbit/s where a sustained read of the same
+# URL gave about 1980 Mbit/s, because the transfer was over before it left slow start. Those bytes are read and
+# discarded - by count, or by time on a slow path that would otherwise never reach the count.
+PROBE_WARMUP_BYTES = 128 * 1024
+PROBE_WARMUP_SECONDS = 0.5
+# Below this many timed bytes, a body is a login page or an error and says nothing about throughput, so headroom is
+# left unknown (and left out of the score) rather than scored zero.
+MIN_BURST_BYTES = 64 * 1024
 PROBE_TIMEOUT = (6, 20)
 # A stream needs about this much for 1080p; used only when the provider's own bitrate is unknown.
 ASSUMED_BITRATE_MBPS = 6.0
@@ -463,18 +471,40 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         ttfb = [f["ttfb"] for f in fetches]
         # 2. One burst read: can the path fill coax's reserve at all, and how fast. Read from the playlist when
         #    coax has one, because a panel root answers with a 20-byte error that says nothing about speed.
-        started = time.monotonic()
         resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
-        read = 0
-        for chunk in resp.iter_content(64 * 1024):
-            read += len(chunk)
-            if read >= PROBE_BURST_BYTES:
-                break
-        burst_seconds = max(time.monotonic() - started, 0.001)
-        resp.close()
+        # `read` is everything received; only bytes after the warm-up are timed. `warm` is how much was discarded
+        # before the clock started, so a body that runs out during warm-up is still recognised as too small to
+        # judge rather than reported as a zero-speed path. The warm-up ends on bytes, or on time measured from the
+        # first byte of the body: the request's own connect and server think time must not count, or a panel that
+        # takes half a second to start answering would leave the warm-up unspent and charge slow start to the path.
+        read = warm = 0
+        first_byte_at = None
+        timed = 0.0
+        deadline = float("inf")
+        try:
+            for chunk in resp.iter_content(64 * 1024):
+                if not chunk:
+                    continue
+                now = time.monotonic()
+                if first_byte_at is None:
+                    first_byte_at = now
+                read += len(chunk)
+                if not timed:
+                    if read <= PROBE_WARMUP_BYTES and now - first_byte_at <= PROBE_WARMUP_SECONDS:
+                        warm = read
+                        continue
+                    timed = now              # the clock starts here, not at the request
+                    warm = read - len(chunk)  # only this chunk and what follows are timed
+                    deadline = now + PROBE_BURST_SECONDS
+                if read >= PROBE_BURST_BYTES or now >= deadline:
+                    break
+        finally:
+            burst_seconds = max(time.monotonic() - timed, 0.001) if timed else 0.0
+            resp.close()
+        timed_bytes = read - warm
         # Too small to judge: a login page, an error body or an empty playlist is not evidence of a slow path.
-        measurable = read >= MIN_BURST_BYTES
-        mbps = (read / burst_seconds / 1024.0 / 1024.0) * 8.0 if measurable else None
+        measurable = timed_bytes >= MIN_BURST_BYTES
+        mbps = (timed_bytes / burst_seconds / 1024.0 / 1024.0) * 8.0 if measurable else None
 
         # 3. Recovery: abort one request mid-flight, then see how fast the next answer arrives. A path that
         #    hesitates here is the one that drains the reserve after a provider hiccup.
@@ -822,8 +852,9 @@ def _probe_url(provider):
 def _burst_url(provider):
     """A payload big enough to judge throughput by: the provider's own playlist, not its front page.
 
-    The paced latency probe wants the smallest useful answer; headroom wants a body worth reading. A panel's root
-    is neither, so the playlist is used and the read stops at PROBE_BURST_BYTES.
+    The paced latency probe wants the smallest useful answer; headroom wants a body worth reading for long enough
+    to leave slow start behind. A panel's root is neither, so the playlist is used and the read stops at
+    PROBE_BURST_BYTES or PROBE_BURST_SECONDS, whichever comes first.
     """
     server = (provider.get("server") or "").strip()
     lines = provider.get("lines") or []
