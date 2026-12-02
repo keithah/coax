@@ -30,6 +30,7 @@ Two things it deliberately does not do: it never opens a second connection on a 
 asks once at tune time and the engine keeps that address for its whole life).
 """
 
+import copy
 import json
 import logging
 import re
@@ -75,9 +76,11 @@ PROBE_BURST_SECONDS = 4.0
 # discarded - by count, or by time on a slow path that would otherwise never reach the count.
 PROBE_WARMUP_BYTES = 128 * 1024
 PROBE_WARMUP_SECONDS = 0.5
-# Below this many timed bytes, a body is a login page or an error and says nothing about throughput, so headroom is
-# left unknown (and left out of the score) rather than scored zero.
-MIN_BURST_BYTES = 64 * 1024
+# Below this many timed bytes, a body is a login page, an error, or a playlist too short to say anything about
+# sustained speed: the timing granularity dominates and the figure comes out absurd (a 200 KiB body reported
+# 562 Mbit/s on loopback because it arrived in a single chunk). Headroom is then left unknown, and left out of the
+# score, rather than scored on a measurement that means nothing.
+MIN_BURST_BYTES = 1024 * 1024
 PROBE_TIMEOUT = (6, 20)
 # A stream needs about this much for 1080p; used only when the provider's own bitrate is unknown.
 ASSUMED_BITRATE_MBPS = 6.0
@@ -93,7 +96,8 @@ def default_settings():
         "enabled": False,
         "mode": "auto",            # auto: measure and pick per provider. fixed: keep `assignments` as set.
         "endpoints": [],           # [{id, kind, name, socks, enabled, strikes, cooldown_until}]
-        "assignments": {},         # {provider_id: endpoint_id}  (overrides the default)
+        "assignments": {},         # {provider_id: endpoint_id}  the user's own choices; never written by a round
+        "automatic": {},           # {provider_id: endpoint_id}  what the last automatic round picked
         "default_endpoint": "",    # endpoint every provider without its own assignment uses ("" = direct)
         "scores": {},              # {provider_id: {endpoint_id: {...detail, score}}}
         "checks": {},              # {endpoint_id: {vpn, public_ip}} or {endpoint_id: {error}}
@@ -340,7 +344,7 @@ def probe_endpoint(endpoint):
 
 
 
-def proxies_of(socks):
+def proxies_of(socks) -> "dict[str, str] | None":
     """requests proxies for one SOCKS5 listener; DNS resolves at the proxy, never locally."""
     if not socks:
         return None
@@ -370,6 +374,12 @@ def endpoint_for(settings, provider_id):
         return _usable(settings, settings["default_endpoint"])   # one path for everything
     if settings.get("mode") != "auto":
         return DIRECT, None
+    # The last path automatic picked, unless a fresher score is available. Reading this rather than the scores
+    # fresh is what keeps a provider on one address between rounds and between tunes: a new tune must reuse the
+    # route the provider is already on, not re-derive a different one from a noisy reading.
+    chosen = (settings.get("automatic") or {}).get(provider_id)
+    if chosen:
+        return _usable(settings, chosen)
     best = _best_for(settings, provider_id)
     return _usable(settings, best or "")
 
@@ -691,6 +701,7 @@ class Prober:
                     else {"error": str(exc)}
 
         report = {}
+        failed = set()          # endpoints that failed to answer at least one provider this round
         for provider in providers:
             pid = provider.get("id")
             url = _probe_url(provider)
@@ -719,16 +730,16 @@ class Prober:
                         row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
                         log.info("egress %s for provider %s: %s", endpoint["id"], pid, exc)
                         continue
-                    endpoint["strikes"] = int(endpoint.get("strikes") or 0) + 1
-                    if endpoint["strikes"] >= MAX_STRIKES:
-                        endpoint["cooldown_until"] = time.time() + min(
-                            COOLDOWN_MAX, COOLDOWN_START * (2 ** (endpoint["strikes"] - MAX_STRIKES)))
-                        endpoint["strikes"] = 0
+                    # Counted once per round, not once per provider: the endpoint is a shared path, so three
+                    # providers failing through one dead exit in a single round is one piece of evidence, and
+                    # charging it three times put the endpoint into cooldown after one bad round.
+                    failed.add(endpoint["id"])
                     row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
                     log.warning("egress %s for provider %s: %s", endpoint["id"], pid, exc)
                     continue
                 endpoint["strikes"] = 0
                 endpoint["cooldown_until"] = 0.0
+                failed.discard(endpoint["id"])
                 median, history = _remember(row.get(endpoint["id"]), detail["score"])
                 detail = dict(detail, score=median, history=history, sample=detail["score"])
                 row[endpoint["id"]] = detail
@@ -739,6 +750,19 @@ class Prober:
                          "throughput unknown" if detail["mbps"] is None
                          else "%.1f Mbit/s" % detail["mbps"], detail["recovery_ms"])
 
+        # One strike per endpoint per round, however many providers failed through it, and the cooldown doubles
+        # across consecutive rounds that keep failing. It only resets once the endpoint answers again, so a path
+        # that fails, waits out its cooldown and fails again backs off further instead of retrying every minute.
+        now = time.time()
+        for endpoint in endpoints:
+            if endpoint["id"] in failed:
+                endpoint["strikes"] = int(endpoint.get("strikes") or 0) + 1
+                if endpoint["strikes"] >= MAX_STRIKES:
+                    backoff = min(COOLDOWN_MAX, COOLDOWN_START * (2 ** (endpoint["strikes"] - MAX_STRIKES)))
+                    endpoint["cooldown_until"] = now + backoff
+                    log.warning("egress: endpoint %s cooling down for %.0fs after %d failed round(s)",
+                                endpoint["id"], backoff, endpoint["strikes"])
+
         # A provider with no reachable endpoint at all is recorded honestly, and its traffic stays direct.
         for provider in providers:
             pid = provider.get("id")
@@ -748,11 +772,18 @@ class Prober:
             choosing = settings.get("mode") == "auto" and not settings.get("default_endpoint")
             if choosing and pid in (settings.get("assignments") or {}):
                 continue        # this provider was chosen by hand: automatic does not touch it
-            previous = None
             if choosing and best:
-                settings["assignments"][pid] = best
+                # Hysteresis: stay on the current path unless the candidate is better by more than the noise
+                # margin, so a provider's address does not flap between rounds on a reading that means nothing.
+                current = (settings.get("automatic") or {}).get(pid)
+                if current and current != best and not _worth_switching(settings, pid, current, best):
+                    best = current
+                # Recorded separately from `assignments`: that map is the user's decisions, and a round writing
+                # its own pick there would make the next round mistake it for one and stop choosing altogether.
+                settings["automatic"][pid] = best
                 log.info("egress: provider %s automatic -> %s", pid, best)
-            elif choosing and not best:
+            elif choosing:
+                settings["automatic"].pop(pid, None)
                 remaining = (settings.get("scores") or {}).get(pid) or {}
                 if all((c or {}).get("score") is None for c in remaining.values()):
                     log.warning("egress: provider %s has no reachable endpoint; using direct until one "
@@ -804,9 +835,15 @@ def _worth_switching(settings, provider_id, previous, best):
 
 
 def _merged(block):
+    """A private copy of the `egress` block, with defaults filled.
+
+    A deep copy matters: `update` only copies the top level, so `settings["scores"]` and `endpoints` would be the
+    very objects the store is holding, and a round would mutate live config in place, outside the store's lock and
+    without going through validation. The round then writes its result back through `store.update`.
+    """
     merged = default_settings()
     if isinstance(block, dict):
-        merged.update(block)
+        merged.update(copy.deepcopy(block))
     return merged
 
 

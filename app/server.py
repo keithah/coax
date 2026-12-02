@@ -1111,7 +1111,8 @@ class Handler(BaseHTTPRequestHandler):
                     # scores, their history and the last run, so saving Settings does not throw away evidence the
                     # next automatic decision depends on.
                     stored = merged.get("egress") if isinstance(merged.get("egress"), dict) else {}
-                    keep = {k: stored[k] for k in ("scores", "checks", "last_run", "last_error") if k in stored}
+                    keep = {k: stored[k] for k in ("scores", "checks", "last_run", "last_error", "automatic")
+                            if k in stored}
                     merged["egress"] = dict(value, **keep)
                 elif key in ("version", "next_channel_id", "next_provider_id"):
                     continue
@@ -2210,6 +2211,7 @@ class Handler(BaseHTTPRequestHandler):
         problem = egressmod.validate_endpoint(endpoint)
         if problem:
             raise bad_request(problem)
+        endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
         cfg = self.app.store.get()
         providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True)]
         try:
@@ -2235,6 +2237,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request(problem)
         if endpoint.get("kind") != "gluetun":
             raise bad_request("only a Gluetun endpoint can be re-pointed; WARP has no location setting")
+        endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
         try:
             applied = egressmod.apply_location(endpoint)
             return {"ok": True, "result": applied,

@@ -658,17 +658,25 @@ class Hub:
         provider requests (guide refreshes, channel updates) follow that stream's route instead of re-deciding from
         the config, which may have been saved since the tune.
         """
+        with self._lock:
+            return self._live_egress_locked(provider_id)
+
+    def _live_egress_locked(self, provider_id):
+        """`live_egress` for a caller that already holds `self._lock`.
+
+        `_lock` is a plain Lock, not an RLock, so the tuning path - which calls this while holding it - would
+        deadlock on itself if it went through `live_egress`.
+        """
         from app.providers.net import NO_LIVE
 
         provider_id = str(provider_id or "")
         if not provider_id:
             return NO_LIVE
-        with self._lock:
-            for session in self._sessions:
-                if session.closed or not session.on_air:
-                    continue
-                if str(session.provider_id) == provider_id:
-                    return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
+        for session in self._sessions:
+            if session.closed or not session.on_air:
+                continue
+            if str(session.provider_id) == provider_id:
+                return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
         return NO_LIVE
 
     # -- what the hub learns from engines ------------------------------------------
@@ -885,8 +893,18 @@ class Hub:
                     # life (app/egress.py). Off or unanswered, this is direct, exactly as before.
                     try:
                         from app import egress as egressmod
-                        name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
-                        session.egress_name, session.egress_socks = name, socks
+                        from app.providers.net import NO_LIVE
+                        # A provider already playing on this coax keeps that route: reaching it from a second
+                        # address at the same moment is exactly what the one-route-per-provider rule exists to
+                        # prevent, and a fresh tune has no reason to land on a different exit than the stream
+                        # beside it. `settings` stays the deciding authority; this only says "the same one".
+                        route = self._live_egress_locked(provider.get("id"))
+                        if route != NO_LIVE:
+                            session.egress_socks = route or None
+                            session.egress_name = "direct" if not route else "live"
+                        else:
+                            name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
+                            session.egress_name, session.egress_socks = name, socks
                     except Exception:  # noqa: BLE001 - egress is a preference, never a reason a tune fails
                         log.exception("[%s] egress lookup failed; using direct", channel_cfg.get("name"))
                     taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)}

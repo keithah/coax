@@ -24,7 +24,9 @@ class FakePanel(BaseHTTPRequestHandler):
 
     delay = 0.0
     fail = False
-    size = 512 * 1024          # a playlist-sized body: enough to judge throughput by
+    # Large enough to leave the 1 MiB too-small floor behind once the warm-up is discounted: a body that is
+    # only just over the floor is timed too briefly to mean anything, and headroom is correctly left unknown.
+    size = 4 * 1024 * 1024
 
     def do_GET(self):  # noqa: N802 - http.server's name
         if FakePanel.fail:
@@ -168,7 +170,7 @@ class MeasureTest(unittest.TestCase):
     def setUp(self):
         FakePanel.delay = 0.0
         FakePanel.fail = False
-        FakePanel.size = 512 * 1024
+        FakePanel.size = 4 * 1024 * 1024
         self.httpd, self.url = _server()
 
     def tearDown(self):
@@ -240,7 +242,10 @@ class RoundTest(unittest.TestCase):
         report = prober.run_once()
         self.assertIn("p1", report)
         cfg = self.store.get()
-        self.assertEqual(cfg["egress"]["assignments"]["p1"], "warp")
+        # The pick goes to `automatic`, not `assignments`: the latter records what the user chose, and writing an
+        # automatic pick there made the next round treat it as a choice and stop choosing.
+        self.assertEqual(cfg["egress"]["automatic"]["p1"], "warp")
+        self.assertEqual(cfg["egress"]["assignments"], {})
         self.assertIsNotNone(cfg["egress"]["scores"]["p1"]["warp"]["score"])
 
     def test_a_round_does_nothing_while_switched_off(self):
@@ -706,6 +711,8 @@ class HubLiveEgressTest(unittest.TestCase):
         class Fake:
             _sessions = sessions
             _lock = threading.Lock()
+            live_egress = Hub.live_egress
+            _live_egress_locked = Hub._live_egress_locked   # live_egress delegates to it
 
         fake = Fake()
         return Hub.live_egress, fake
@@ -888,7 +895,7 @@ class SlowStartPanel(BaseHTTPRequestHandler):
     reports the burst.
     """
 
-    total = 640 * 1024
+    total = 1408 * 1024
     warmup = 128 * 1024
     slow_seconds = 1.5
 
@@ -919,7 +926,7 @@ class BurstMeasurementTest(unittest.TestCase):
     """Throughput is judged after slow start, not during it."""
 
     def setUp(self):
-        SlowStartPanel.total = 640 * 1024
+        SlowStartPanel.total = 1408 * 1024
         SlowStartPanel.warmup = egressmod.PROBE_WARMUP_BYTES
         SlowStartPanel.slow_seconds = 1.5
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), SlowStartPanel)
@@ -934,9 +941,9 @@ class BurstMeasurementTest(unittest.TestCase):
 
     def test_a_slow_start_is_not_reported_as_a_slow_path(self):
         # The defect: the clock started at the request, so DNS, TCP, TLS and slow start were all charged to the
-        # path. Here the warm-up trickles 128 KiB over 1.5 s and the remaining 512 KiB is immediate, so timing the
-        # whole download reports roughly 3 Mbit/s (the trickle's rate) while timing only what follows the warm-up
-        # reports the local burst. The bar sits between those two figures rather than at an absolute number, so a
+        # path. Here the warm-up trickles 128 KiB over 1.5 s and the remaining 1.25 MiB is immediate, so timing
+        # the whole download reports roughly 8 Mbit/s (the trickle's rate) while timing only what follows the
+        # warm-up reports the local burst. The bar sits between those two figures rather than at an absolute number, so a
         # regression that reinstates whole-download timing fails on any machine. The margin is 2.5x rather than
         # more because loopback through requests tops out near 13 Mbit/s here, which bounds how far the two
         # figures can be apart.
@@ -947,6 +954,19 @@ class BurstMeasurementTest(unittest.TestCase):
                            "the warm-up must not count toward throughput (timing the whole download gives "
                            "about %.1f Mbit/s): got %.1f Mbit/s" % (whole_download_mbps, detail["mbps"]))
 
+    def test_a_body_barely_past_the_warm_up_is_not_a_wildly_fast_path(self):
+        # The defect this guards: with the too-small floor at 64 KiB of timed bytes, a 200 KiB body landed in a
+        # single chunk and was timed over one instant, reporting 562 Mbit/s on loopback and 5250 for 800 KiB. A
+        # playlist that short says nothing about sustained speed, so it must be left unknown instead of scoring a
+        # path on an artefact of timing granularity.
+        SlowStartPanel.total = 200 * 1024
+        SlowStartPanel.warmup = egressmod.PROBE_WARMUP_BYTES
+        SlowStartPanel.slow_seconds = 0.02
+        detail = egressmod.measure(None, self.url, burst_url=self.url)
+        self.assertFalse(detail["headroom_known"],
+                         "a body too short to time honestly must not produce a throughput figure")
+        self.assertIsNone(detail["mbps"])
+
     def test_a_body_that_ends_during_warm_up_is_still_left_unknown(self):
         # A short body is a login page or an error, and it must stay "cannot judge" - not become a zero-speed
         # path now that the warm-up bytes are excluded from the timed portion.
@@ -956,3 +976,226 @@ class BurstMeasurementTest(unittest.TestCase):
         self.assertFalse(detail["headroom_known"],
                          "a body smaller than the warm-up cannot say anything about throughput")
         self.assertIsNone(detail["mbps"])
+
+class AutomaticRoundTest(unittest.TestCase):
+    """Automatic mode keeps choosing, round after round.
+
+    Both independent reviewers found this: the round wrote its own pick into `assignments`, the map of choices the
+    user made by hand, so the next round saw it there and skipped that provider for good. Automatic mode worked
+    exactly once.
+    """
+
+    def _store(self):
+        return FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            },
+        })
+
+    def _detail(self, score):
+        return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+
+    def test_a_second_round_can_move_the_provider(self):
+        store = self._store()
+        prober = egressmod.Prober(store)
+
+        # Round 1: `a` is the better path.
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure",
+                                  lambda socks, *a, **k: self._detail(0.10 if _sid(store, socks) == "a" else 0.90)):
+            prober.run_once()
+
+        self.assertEqual(store.cfg["egress"]["automatic"]["p1"], "a")
+        self.assertEqual(store.cfg["egress"]["assignments"], {},
+                         "an automatic pick must never be written into the user's own choices")
+        self.assertEqual(egressmod.endpoint_for(store.cfg["egress"], "p1")[0], "a")
+
+        # Then the scores invert for long enough to clear both the history window and the switch margin, so
+        # automatic must follow them rather than stay frozen on `a`. More than one round is the point: a single
+        # inverted sample is deliberately not enough to move a provider.
+        for _ in range(egressmod.SCORE_HISTORY + 2):
+            with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                    mock.patch.object(egressmod, "measure",
+                                      lambda socks, *a, **k: self._detail(
+                                          0.90 if _sid(store, socks) == "a" else 0.10)):
+                prober.run_once()
+
+        self.assertEqual(store.cfg["egress"]["automatic"]["p1"], "b",
+                         "a later round must still be able to choose")
+        self.assertEqual(egressmod.endpoint_for(store.cfg["egress"], "p1")[0], "b")
+
+    def test_a_choice_made_by_hand_is_never_overwritten_by_a_round(self):
+        store = self._store()
+        store.cfg["egress"]["assignments"] = {"p1": "b"}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: self._detail(0.10)):
+            egressmod.Prober(store).run_once()
+        self.assertEqual(store.cfg["egress"]["assignments"]["p1"], "b")
+        self.assertNotIn("p1", store.cfg["egress"]["automatic"],
+                         "a provider chosen by hand must not also get an automatic pick")
+        self.assertEqual(egressmod.endpoint_for(store.cfg["egress"], "p1")[0], "b")
+
+    def test_the_route_holds_steady_between_rounds(self):
+        # A new tune reuses the route the provider is already on, so it is not reached from two addresses at once
+        # and a fresh tune does not land on a different exit for no reason.
+        settings = egressmod.default_settings() | {
+            "enabled": True, "mode": "auto",
+            "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                          egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            "automatic": {"p1": "a"},
+            "scores": {"p1": {"a": {"score": 0.9}, "b": {"score": 0.1}}},
+        }
+        self.assertEqual(egressmod.endpoint_for(settings, "p1")[0], "a",
+                         "the current route is reused even though `b` scores better now")
+
+
+def _sid(store, socks):
+    """Which endpoint id a mocked measure() is being called for, from the socks it was handed."""
+    for endpoint in store.cfg["egress"]["endpoints"]:
+        if (endpoint.get("socks") or "") == (socks or ""):
+            return endpoint["id"]
+    return None
+
+class MaskedCredentialRoundTripTest(unittest.TestCase):
+    """A masked secret must never be sent as if it were the key.
+
+    GET /api/config masks the endpoint's `api_key` and `license_key`. The Settings form holds the row as it was
+    loaded, so Test and Apply posted the mask itself back, and the Gluetun control server rejected it - reading as
+    a wrong credential rather than as a masked field.
+    """
+
+    def setUp(self):
+        self.stored = {"egress": {"endpoints": [
+            {"id": "lon", "api_key": "REAL-KEY", "license_key": "REAL-LICENCE"},
+            {"id": "new", "api_key": "", "license_key": ""},
+        ]}}
+
+    def test_a_masked_key_is_replaced_with_the_stored_one(self):
+        posted = {"id": "lon", "api_key": configmod.MASK, "license_key": configmod.MASK}
+        out = configmod.unmasked_endpoint(posted, self.stored)
+        self.assertEqual(out["api_key"], "REAL-KEY")
+        self.assertEqual(out["license_key"], "REAL-LICENCE")
+
+    def test_a_key_typed_into_the_form_is_kept(self):
+        posted = {"id": "lon", "api_key": "TYPED-KEY", "license_key": ""}
+        out = configmod.unmasked_endpoint(posted, self.stored)
+        self.assertEqual(out["api_key"], "TYPED-KEY", "a newly typed key must not be replaced by the stored one")
+        self.assertEqual(out["license_key"], "", "an empty field keeps the stored value, which is not resent")
+
+    def test_a_masked_key_with_nothing_stored_becomes_empty(self):
+        posted = {"id": "unknown", "api_key": configmod.MASK, "license_key": configmod.MASK}
+        out = configmod.unmasked_endpoint(posted, self.stored)
+        self.assertEqual(out["api_key"], "", "better unset than sending the mask as a credential")
+        self.assertEqual(out["license_key"], "")
+
+    def test_the_posted_dict_is_not_mutated(self):
+        posted = {"id": "lon", "api_key": configmod.MASK, "license_key": configmod.MASK}
+        configmod.unmasked_endpoint(posted, self.stored)
+        self.assertEqual(posted["api_key"], configmod.MASK, "the caller's body must be left alone")
+
+class CooldownTest(unittest.TestCase):
+    """Strikes count per round, and the wait doubles while the endpoint keeps failing."""
+
+    def _store(self, n_providers=3):
+        return FakeStore({
+            "providers": [{"id": "p%d" % i, "name": "P%d" % i, "server": "http://127.0.0.1:9/",
+                           "enabled": True, "lines": [{"id": "l", "username": "u", "password": "p"}]}
+                          for i in range(n_providers)],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "dead", "socks": "127.0.0.1:1"}],
+            },
+        })
+
+    def _fail(self, prober):
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure",
+                                  side_effect=egressmod.PathError("the sidecar did not answer")):
+            prober.run_once()
+
+    def test_one_bad_round_across_many_providers_is_one_strike(self):
+        store = self._store(3)
+        prober = egressmod.Prober(store)
+        self._fail(prober)
+        self.assertEqual(store.cfg["egress"]["endpoints"][0]["strikes"], 1,
+                         "three providers failing through one endpoint is one round of evidence, not three")
+
+    def test_the_endpoint_is_not_cooled_after_a_single_bad_round(self):
+        store = self._store(3)
+        self._fail(egressmod.Prober(store))
+        self.assertEqual(store.cfg["egress"]["endpoints"][0]["cooldown_until"], 0.0,
+                         "one bad round must not put an endpoint into cooldown")
+
+    def test_the_wait_doubles_while_the_endpoint_keeps_failing(self):
+        store = self._store(1)
+        prober = egressmod.Prober(store)
+        waits = []
+        for _ in range(egressmod.MAX_STRIKES + 2):   # two before the limit, then three cooldowns
+            # Re-read each round: `_merged` deep-copies, so a round mutates its own copy and saves it back, and a
+            # reference taken once would go on describing the first round's endpoint forever.
+            store.cfg["egress"]["endpoints"][0]["cooldown_until"] = 0.0   # pretend the wait elapsed
+            self._fail(prober)
+            waits.append(store.cfg["egress"]["endpoints"][0]["cooldown_until"])
+        # Strike 3 is the first cooldown; 4 doubles it, 5 doubles again. A zero means no cooldown was set.
+        self.assertEqual(waits[:2], [0.0, 0.0], "a cooldown only starts at the strike limit")
+        self.assertAlmostEqual(waits[2] - time.time(), egressmod.COOLDOWN_START, delta=5)
+        self.assertAlmostEqual(waits[3] - time.time(), egressmod.COOLDOWN_START * 2, delta=5,
+                               msg="a second failed round must back off further, not retry at the same interval")
+        self.assertAlmostEqual(waits[4] - time.time(), egressmod.COOLDOWN_START * 4, delta=5)
+
+    def test_a_round_that_answers_clears_the_strikes(self):
+        store = self._store(1)
+        prober = egressmod.Prober(store)
+        self._fail(prober)
+        self.assertEqual(store.cfg["egress"]["endpoints"][0]["strikes"], 1)
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure",
+                                  lambda *a, **k: {"score": 0.2, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1,
+                                                   "mbps": 100.0, "headroom_known": True, "needed_mbps": 6.0,
+                                                   "recovery_ms": 20, "requests": 6}):
+            prober.run_once()
+        endpoint = store.cfg["egress"]["endpoints"][0]
+        self.assertEqual(endpoint["strikes"], 0, "a path that answers again starts over")
+        self.assertEqual(endpoint["cooldown_until"], 0.0)
+
+class TuneRouteTest(unittest.TestCase):
+    """A new tune must not deadlock, and must reuse the route its provider is already playing on."""
+
+    def _hub(self, sessions):
+        from app.hub import Hub
+
+        class Fake:
+            _sessions = sessions
+            _lock = threading.Lock()
+            live_egress = Hub.live_egress              # the public lookup takes the lock
+            _live_egress_locked = Hub._live_egress_locked   # the tuning path already holds it
+
+        return Hub.live_egress, Hub._live_egress_locked, Fake()
+
+    def _session(self, provider_id, socks, on_air=True):
+        return type("S", (), {"provider_id": provider_id, "egress_socks": socks,
+                              "on_air": on_air, "closed": False})()
+
+    def test_the_locked_lookup_does_not_deadlock(self):
+        # The tuning path calls this while already holding `_lock`, which is a plain Lock. Routing that call
+        # through live_egress (which takes the lock again) hung the tune forever: the vodproxy tests that tune a
+        # stream never completed. This must return, not block.
+        _, locked, hub = self._hub([self._session("p1", "127.0.0.1:1082")])
+        started = time.monotonic()
+        hub._lock.acquire()
+        try:
+            result = locked(hub, "p1")
+        finally:
+            hub._lock.release()
+        self.assertLess(time.monotonic() - started, 1.0, "the locked lookup must not wait on the lock it holds")
+        self.assertEqual(result, "127.0.0.1:1082")
+
+    def test_the_public_lookup_still_takes_the_lock(self):
+        fn, _, hub = self._hub([self._session("p1", "127.0.0.1:1082")])
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1082")

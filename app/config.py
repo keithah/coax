@@ -350,6 +350,14 @@ def _egress(cfg):
         _require(isinstance(endpoint_id, str), "egress.assignments[%s] must name an endpoint" % provider_id)
         _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
                  "egress.assignments[%s] must be direct or the id of one of the endpoints" % provider_id)
+    # What the last automatic round picked. Written by the prober, not the form, but validated the same way so a
+    # removed endpoint cannot leave a provider pointing at an id that no longer exists.
+    automatic = block.get("automatic")
+    _require(isinstance(automatic, dict), "egress.automatic must be an object")
+    for provider_id, endpoint_id in automatic.items():
+        _require(isinstance(endpoint_id, str), "egress.automatic[%s] must name an endpoint" % provider_id)
+        _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
+                 "egress.automatic[%s] must be direct or the id of one of the endpoints" % provider_id)
     default = block.get("default_endpoint")
     _require(isinstance(default, str), "egress.default_endpoint must be the id of one of the endpoints")
     _require(default in ("", egressmod.DIRECT) or default in seen,
@@ -602,6 +610,27 @@ def mask(cfg):
 
 def mask_provider(provider):
     return mask({"providers": [provider]})["providers"][0]
+
+
+def unmasked_endpoint(endpoint, stored_cfg):
+    """One endpoint with masked secrets replaced by the stored values.
+
+    `GET /api/config` masks `api_key` and `license_key`, and the Settings form posts the row back as it holds it,
+    so Test and Apply receive the mask itself. Without this, pressing either button on a saved endpoint sends
+    "********" as the key and the control server rejects it - which reads as a wrong credential rather than as a
+    masked field. A secret that is still masked and has no stored value stays empty: better to fail as unset than
+    to send the mask.
+    """
+    if not isinstance(endpoint, dict):
+        return endpoint
+    out = dict(endpoint)
+    previous = {e.get("id"): e for e in ((stored_cfg.get("egress") or {}).get("endpoints") or [])
+                if isinstance(e, dict)}
+    prior = previous.get(out.get("id")) or {}
+    for key in ("api_key", "license_key"):
+        if out.get(key) == MASK:
+            out[key] = prior.get(key, "")
+    return out
 
 
 def unmask(new_cfg, old_cfg):
