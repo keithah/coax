@@ -1357,3 +1357,63 @@ class ConcurrentSettingsTest(unittest.TestCase):
             egressmod.Prober(store).run_once()
         self.assertEqual(store.cfg["egress"]["endpoints"][0]["strikes"], 1,
                          "the round's own endpoint health must still be saved")
+
+class SaveAfterMidRoundRemovalTest(unittest.TestCase):
+    """A round that picked an endpoint the user then deleted must still save.
+
+    The round holds a copy of the block and writes its pick back at the end. If the user deleted that endpoint
+    while the round measured, the pick names an id that no longer exists; validation then rejects the whole save,
+    so the round's results are lost and - worse - every later save fails the same way.
+    """
+
+    def _detail(self, score):
+        return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+
+    def _store(self):
+        return FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            },
+        })
+
+    def _run(self, store, delete_on_measure):
+        def measure(socks, *a, **k):
+            if not store.cfg["egress"].get("_touched"):
+                store.cfg["egress"]["_touched"] = True
+                store.cfg["egress"]["endpoints"] = [
+                    e for e in store.cfg["egress"]["endpoints"] if e["id"] != delete_on_measure]
+            # the deleted endpoint scores best, so the round picks exactly the one that is gone
+            return self._detail(0.05 if socks == "socks-b:1080" else 0.60)
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", measure):
+            egressmod.Prober(store).run_once()
+
+    def test_the_pick_on_a_deleted_endpoint_is_dropped(self):
+        store = self._store()
+        self._run(store, "b")
+        egress = store.cfg["egress"]
+        self.assertNotIn("b", [e["id"] for e in egress["endpoints"]])
+        self.assertEqual(egress.get("automatic"), {},
+                         "a pick naming a deleted endpoint must be dropped, not left dangling")
+        self.assertEqual(set(egress.get("scores", {}).get("p1", {})), {"a"},
+                         "the deleted endpoint's score goes with it; the surviving one keeps its score")
+
+    def test_the_saved_block_still_validates(self):
+        # The point of the previous test: without the prune this raises, and in the real store the exception means
+        # the round's results are discarded.
+        store = self._store()
+        self._run(store, "b")
+        block = dict(store.cfg["egress"])
+        block.pop("_touched", None)
+        configmod.validate(configmod.fill_defaults({"providers": [], "egress": block}))   # must not raise
+
+    def test_a_pick_on_a_surviving_endpoint_is_kept(self):
+        store = self._store()
+        self._run(store, delete_on_measure="a")
+        self.assertEqual(store.cfg["egress"]["automatic"], {"p1": "b"},
+                         "the endpoint the round picked is still there, so the pick stands")

@@ -510,8 +510,9 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
                         warm = read
                         continue
                     timed = now              # the clock starts here, not at the request
-                    warm = read - len(chunk)  # only this chunk and what follows are timed
-                    deadline = now + PROBE_BURST_SECONDS
+                    warm = read              # ...and so do the timed bytes: this chunk arrived over the elapsed
+                    deadline = now + PROBE_BURST_SECONDS      # interval, so counting its bytes without its time
+                                                              # would report a speed nobody observed
                 if read >= PROBE_BURST_BYTES or now >= deadline:
                     break
         finally:
@@ -887,6 +888,14 @@ def _save(store, settings, error=None):
                     endpoint[key] = fresh.get(key, endpoint.get(key))
             rows.append(endpoint)
         merged["endpoints"] = rows
+        # The round may have picked an endpoint the user deleted while it was measuring. A dangling reference fails
+        # validation, which would reject this save entirely and lose the whole round, so drop it here as well as in
+        # the Settings merge; the next round picks from what is left.
+        live = {e.get("id") for e in rows}
+        merged["automatic"] = {p: e for p, e in (merged.get("automatic") or {}).items()
+                               if e in live or e == DIRECT}
+        merged["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live}
+                            for p, row in (merged.get("scores") or {}).items()}
         cfg["egress"] = merged
 
     try:
