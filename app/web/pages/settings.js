@@ -528,7 +528,9 @@ function egReportHtml() {
         : ", one round so far";
       return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms${spread}">${cell.score.toFixed(3)}</td>`;
     }).join("");
-    return `<tr><td>${esc(p.name)}</td>${cells}<td>${esc(p.chosen_label || p.chosen || "direct")}</td></tr>`;
+    // The server's label already names where that provider will leave by, whatever mode produced it.
+    const pick = p.chosen_label || p.chosen || "direct";
+    return `<tr><td>${esc(p.name || p.id)}</td>${cells}<td>${esc(pick)}</td></tr>`;
   }).join("");
   return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;
@@ -658,9 +660,13 @@ function shapeReport(egress) {
       if (cell.score != null && (best == null || cell.score < best)) best = cell.score;
     }
     for (const row of rows) if (cells[row.id] && cells[row.id].score === best) cells[row.id].best = true;
-    const chosen = assignments[pid] || "direct";
+    // The effective pick, in the order the server resolves it: a per-provider choice, then the one path for
+    // everything, then direct. Showing only `assignments` reported "direct" for a provider that was leaving by
+    // the default endpoint.
+    const chosen = assignments[pid] || egress.default_endpoint || "direct";
     const label = chosen === "direct" ? "Direct" : (rows.find((r) => r.id === chosen)?.name || chosen);
-    return { id: pid, name: pid, cells, chosen, chosen_label: label };
+    const known = (egProviders || []).find((p) => p.id === pid);
+    return { id: pid, name: known ? known.name : pid, cells, chosen, chosen_label: label };
   });
   return { rows, providers };
 }
@@ -736,7 +742,16 @@ function wire() {
     const ed = e.target.closest("[data-egdel]");
     if (ed) {
       const i = Number(ed.dataset.egdel);
+      const gone = draft.egress.endpoints[i];
       draft.egress.endpoints.splice(i, 1);
+      // Anything still naming the removed endpoint would fail validation on save, so drop those references here
+      // rather than letting the save report an endpoint id the user can no longer see.
+      const id = gone && gone.id;
+      if (id) {
+        const a = draft.egress.assignments || {};
+        for (const pid of Object.keys(a)) if (a[pid] === id) delete a[pid];
+        if (draft.egress.default_endpoint === id) draft.egress.default_endpoint = "";
+      }
       render(); markDirty(); return;
     }
     const et = e.target.closest("[data-egtest]");

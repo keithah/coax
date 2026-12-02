@@ -327,6 +327,10 @@ def _egress(cfg):
         block.setdefault(key, value)
     _require(isinstance(block.get("enabled"), bool), "egress.enabled must be true or false")
     _require(block.get("mode") in ("auto", "fixed"), "egress.mode must be auto or fixed")
+    # A string here makes the prober's own interval arithmetic raise on every loop, which ends the timer thread
+    # and silently stops measuring; a number keeps the loop alive.
+    _int_in(block.get("interval_minutes"), 5, 1440,
+            "egress.interval_minutes (minutes between measurements, 5 to 1440)")
     _url(block.get("probe_url", ""), "egress.probe_url")
     endpoints = block.get("endpoints")
     _require(isinstance(endpoints, list), "egress.endpoints must be a list")
@@ -585,6 +589,14 @@ def mask(cfg):
         for key in ("api_key", "token"):
             if isinstance(out.get(dest), dict) and out[dest].get(key):
                 out[dest][key] = MASK
+    # A Gluetun control-server key and a WARP+ licence are credentials too, and the egress block is returned by
+    # GET /api/config like everything else.
+    for endpoint in ((out.get("egress") or {}).get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        for key in ("api_key", "license_key"):
+            if endpoint.get(key):
+                endpoint[key] = MASK
     return out
 
 
@@ -608,6 +620,17 @@ def unmask(new_cfg, old_cfg):
         for key in ("api_key", "token"):
             if isinstance(server, dict) and server.get(key) == MASK:
                 server[key] = (old_cfg.get(dest) or {}).get(key, "")
+    # An endpoint detail can be a brand new one, so fall back to matching by id; an unknown id with a masked
+    # secret cannot be recovered and is better empty than stored as the mask itself.
+    previous = {e.get("id"): e for e in ((old_cfg.get("egress") or {}).get("endpoints") or [])
+                if isinstance(e, dict)}
+    for endpoint in ((new_cfg.get("egress") or {}).get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        prior = previous.get(endpoint.get("id")) or {}
+        for key in ("api_key", "license_key"):
+            if endpoint.get(key) == MASK:
+                endpoint[key] = prior.get(key, "")
     return new_cfg
 
 

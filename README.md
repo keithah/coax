@@ -474,7 +474,9 @@ services:
       - SOCKS5_LISTENING_ADDRESS=:1080
       - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       - VPN_PORT_FORWARDING=off
-      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:-changeme}"}
+      # No default key: a known key on a published port is worse than a failed start. `:?` makes compose refuse
+      # to start until it is set, which is the right failure.
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY to a random value, for example the output of openssl rand -hex 16}"}
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
     restart: unless-stopped
 
@@ -903,6 +905,10 @@ Everything else about Gluetun (options, health checks, troubleshooting) is in th
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki).
 
 ## Choosing the path (VPN and WARP)
+
+> `docker-compose.vpn.yml` refuses to start until `COAX_CONTROL_KEY` is set, because it publishes Gluetun's
+> control server on the host's loopback and a known default key there is worse than a failed start. Generate one:
+> `openssl rand -hex 16`.
 
 coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
 can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider

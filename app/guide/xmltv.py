@@ -49,12 +49,25 @@ def provider_xmltv_url(provider):
         return (provider.get("xmltv_url") or "").strip()
 
 
-def download(url, dest_path, user_agent=None):
-    """Stream `url` into `dest_path`. Raises on HTTP or network errors."""
+def download(url, dest_path, user_agent=None, provider=None):
+    """Stream `url` into `dest_path`. Raises on HTTP or network errors.
+
+    A provider's guide is fetched through that provider's own path, the same way its panel and streams are: the
+    guide is one of the addresses a provider sees, and reaching it from a different exit is exactly the split the
+    egress setting exists to avoid. No provider (a standalone source) goes direct, as before.
+    """
     import requests   # lazy so the module imports without it in minimal test setups
 
     headers = {"User-Agent": user_agent or __import__("app").USER_AGENT}
-    with requests.get(url, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT) as response:
+    proxies = None
+    if provider:
+        try:
+            from app.providers import net
+            proxies = net.proxies_for(provider.get("id"))
+        except Exception:  # noqa: BLE001 - a route lookup must never stop a guide refresh
+            proxies = None
+    with requests.get(url, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT,
+                      proxies=proxies) as response:
         response.raise_for_status()
         with open(dest_path, "wb") as f:
             for chunk in response.iter_content(chunk_size=256 * 1024):
@@ -432,7 +445,7 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
-        download(url, tmp, __import__("app").USER_AGENT)
+        download(url, tmp, __import__("app").USER_AGENT, provider)
         with open_source(tmp) as stream:
             return parse_source(stream, wanted, route)
     finally:

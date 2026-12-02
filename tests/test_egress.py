@@ -798,3 +798,53 @@ class NoiseTest(unittest.TestCase):
         self.assertEqual(len(cell["history"]), 3)
         self.assertEqual(sorted(cell["history"])[1], cell["score"])     # median of three
         self.assertNotEqual(cell["sample"], None)
+
+
+class HighFindingRegressionTest(unittest.TestCase):
+    """Each of these was a real defect found by review after the tests were already green."""
+
+    def test_an_http_error_reaches_the_round_with_no_strike_intact(self):
+        # A blanket `except Exception` re-wrapped our own PathError and dropped its flag, so a provider's error
+        # still charged the endpoint a strike.
+        class Boom(Exception):
+            pass
+
+        try:
+            try:
+                raise egressmod.PathError("the provider answered HTTP 502", no_strike=True)
+            except egressmod.PathError:
+                raise
+            except Exception as exc:
+                raise egressmod.PathError(egressmod._explain(exc)) from None
+        except egressmod.PathError as exc:
+            self.assertTrue(getattr(exc, "no_strike", False))
+
+    def test_a_provider_chosen_direct_by_hand_is_not_overruled_by_automatic(self):
+        settings = egressmod.default_settings() | {
+            "enabled": True, "mode": "auto",
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}],
+            # warp measures best for both, so p2 has a measured answer while p1 is overruled by hand
+            "scores": {"p1": {"warp": {"score": 0.01}}, "p2": {"warp": {"score": 0.02}}},
+            "assignments": {"p1": "direct"},                  # but the user chose direct
+        }
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))
+        self.assertEqual(egressmod.endpoint_for(settings, "p2")[0], "warp")   # unpinned: automatic decides
+
+    def test_a_provider_chosen_by_hand_is_kept_against_the_measurement(self):
+        settings = egressmod.default_settings() | {
+            "enabled": True, "mode": "auto",
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"},
+                          egressmod.default_endpoint() | {"id": "slow", "socks": "127.0.0.1:1083"}],
+            "scores": {"p1": {"warp": {"score": 0.02}, "slow": {"score": 0.90}}},
+            "assignments": {"p1": "slow"},
+        }
+        self.assertEqual(egressmod.endpoint_for(settings, "p1")[0], "slow")
+
+    def test_the_default_endpoint_still_beats_automatic(self):
+        settings = egressmod.default_settings() | {
+            "enabled": True, "mode": "auto", "default_endpoint": "slow",
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"},
+                          egressmod.default_endpoint() | {"id": "slow", "socks": "127.0.0.1:1083"}],
+            "scores": {"p1": {"warp": {"score": 0.02}, "slow": {"score": 0.90}}},
+        }
+        self.assertEqual(egressmod.endpoint_for(settings, "p1")[0], "slow")

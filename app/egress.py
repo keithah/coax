@@ -98,14 +98,14 @@ def default_settings():
 def default_endpoint():
     """One endpoint.
 
-    socks:       the SOCKS5 listener coax sends provider traffic through (127.0.0.1:1080 for Gluetun's built-in
-                 proxy, 127.0.0.1:1081 for the WARP container).
+    socks:       the SOCKS5 listener coax sends provider traffic through (gluetun-a:1080 by container name on a
+                 shared Docker network, or 127.0.0.1:1080 when coax runs on the host).
     control_url: Gluetun's HTTP control server (docker-compose.vpn.yml publishes 127.0.0.1:8001:8000). Optional:
                  with it, coax can read the VPN status and the public IP, which is how "test" proves the tunnel
                  is really carrying traffic. Without it coax still measures the SOCKS path itself.
-    country/city/servers: what this container was told to connect to (SERVER_COUNTRIES, SERVER_CITIES,
-                 SERVER_HOSTNAMES). Gluetun has no API to change these at runtime, so they are shown here as the
-                 endpoint's label and checked against the container; empty means Gluetun's own auto choice.
+    country/city/servers: where this container should connect. The environment sets the starting point
+                 (SERVER_COUNTRIES, SERVER_CITIES, SERVER_HOSTNAMES) and **Apply location now** changes it at
+                 runtime through the control server; empty means Gluetun's own auto choice.
     license_key: WARP+ license, for the WARP container (WARP_LICENSE_KEY).
     """
     return {
@@ -353,21 +353,17 @@ def endpoint_for(settings, provider_id):
     """
     if not settings or not settings.get("enabled"):
         return DIRECT, None
-    assigned = (settings.get("assignments") or {}).get(provider_id) or ""
-    fixed = assigned or settings.get("default_endpoint") or ""
-    if fixed:
-        # An explicit choice is honoured. If the path it names is unavailable, the answer is direct rather than
-        # another endpoint the provider was never measured on: that is what "Fixed" means.
-        return _usable(settings, fixed)
+    assignments = settings.get("assignments") or {}
+    # An explicit per-provider choice is honoured in every mode, "direct" included: it is the user saying which
+    # address this provider must use, and an automatic round must not quietly overrule it.
+    if provider_id in assignments:
+        return _usable(settings, assignments[provider_id] or "")
+    if settings.get("default_endpoint"):
+        return _usable(settings, settings["default_endpoint"])   # one path for everything
     if settings.get("mode") != "auto":
         return DIRECT, None
-    # Automatic: keep the current pick unless another is better by more than the noise floor, so a provider's
-    # address does not flap between rounds on a reading that is inside the margin.
-    previous = _usable(settings, (settings.get("assignments") or {}).get(provider_id) or "")
     best = _best_for(settings, provider_id)
-    if best and (previous[0] == DIRECT or _worth_switching(settings, provider_id, previous[0], best)):
-        return _usable(settings, best)
-    return previous
+    return _usable(settings, best or "")
 
 
 def _usable(settings, endpoint_id):
@@ -493,6 +489,10 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
         recovery = time.monotonic() - started
         resp.close()
+    except PathError:
+        # Already ours, and it carries `no_strike` when the provider is at fault. Re-wrapping it here would lose
+        # that flag and charge the endpoint for an error it did not cause.
+        raise
     except Exception as exc:  # noqa: BLE001 - the caller turns this into a strike
         # No `from exc`: the original exception's text holds the probe URL, with the provider's login in it, and
         # a logged traceback would print the whole chain. The message above is the redacted form.
@@ -670,12 +670,12 @@ class Prober:
             row = settings["scores"].setdefault(pid, {})
             for endpoint in endpoints:
                 if endpoint.get("cooldown_until", 0) > time.time():
-                    row[endpoint["id"]] = {"error": "cooling down", "score": None}
+                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error="cooling down", score=None)
                     continue
                 check = checks.get(endpoint["id"]) or {}
                 if check.get("error"):
                     # The tunnel is down, so the measurement would only time out; keep the reason instead.
-                    row[endpoint["id"]] = {"error": check["error"], "score": None}
+                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=check["error"], score=None)
                     continue
                 try:
                     detail = measure(endpoint.get("socks"), url,
@@ -684,7 +684,9 @@ class Prober:
                                      burst_url=_burst_url(provider))
                 except PathError as exc:
                     if getattr(exc, "no_strike", False):
-                        row[endpoint["id"]] = {"error": str(exc), "score": None}
+                        # Keep whatever history this pair already has: one bad round must not erase the evidence
+                        # the next automatic decision is based on, it only marks this round as unanswered.
+                        row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
                         log.info("egress %s for provider %s: %s", endpoint["id"], pid, exc)
                         continue
                     endpoint["strikes"] = int(endpoint.get("strikes") or 0) + 1
@@ -692,7 +694,7 @@ class Prober:
                         endpoint["cooldown_until"] = time.time() + min(
                             COOLDOWN_MAX, COOLDOWN_START * (2 ** (endpoint["strikes"] - MAX_STRIKES)))
                         endpoint["strikes"] = 0
-                    row[endpoint["id"]] = {"error": str(exc), "score": None}
+                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
                     log.warning("egress %s for provider %s: %s", endpoint["id"], pid, exc)
                     continue
                 endpoint["strikes"] = 0
@@ -711,17 +713,20 @@ class Prober:
         for provider in providers:
             pid = provider.get("id")
             best = _best_for(settings, pid)
-            previous = (settings.get("assignments") or {}).get(pid)
-            if settings.get("mode") == "auto" and not settings.get("default_endpoint"):
-                if best:
-                    if previous != best and _worth_switching(settings, pid, previous, best):
-                        settings["assignments"][pid] = best
-                        log.info("egress: provider %s %s -> %s", pid, previous or "auto", best)
-                elif previous and previous != DIRECT:
-                    remaining = ((settings.get("scores") or {}).get(pid) or {}).get(previous) or {}
-                    if remaining.get("score") is None:
-                        log.warning("egress: provider %s has no reachable endpoint; using direct until one "
-                                    "answers", pid)
+            # Only automatic mode with nothing chosen by hand may move a provider. A per-provider assignment or a
+            # default endpoint is the user's decision, and a round must not overwrite it with its own pick.
+            choosing = settings.get("mode") == "auto" and not settings.get("default_endpoint")
+            if choosing and pid in (settings.get("assignments") or {}):
+                continue        # this provider was chosen by hand: automatic does not touch it
+            previous = None
+            if choosing and best:
+                settings["assignments"][pid] = best
+                log.info("egress: provider %s automatic -> %s", pid, best)
+            elif choosing and not best:
+                remaining = (settings.get("scores") or {}).get(pid) or {}
+                if all((c or {}).get("score") is None for c in remaining.values()):
+                    log.warning("egress: provider %s has no reachable endpoint; using direct until one "
+                                "answers", pid)
         settings["last_run"] = time.time()
         settings["last_error"] = ""
         settings["checks"] = checks

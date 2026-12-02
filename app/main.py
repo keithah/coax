@@ -163,6 +163,11 @@ def main(argv=None):
             netmod.LIVE_EGRESS = hub.live_egress
         app.egress = egressmod.prober(store, hub)
         app.egress.start()
+        # Said out loud on success, not only on failure: "is the egress path actually wired?" has to be answerable
+        # from the startup log, which is how the AttributeError that sent every request direct was found.
+        log.info("egress: %s, %d endpoint(s) configured, downloads follow a live stream's route",
+                 "enabled" if (store.get().get("egress") or {}).get("enabled") else "present but switched off",
+                 len((store.get().get("egress") or {}).get("endpoints") or []))
     except Exception:  # noqa: BLE001 - coax streams without any egress choice
         log.exception("egress endpoints failed to start; every request goes direct")
         app.egress = None

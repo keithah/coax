@@ -1106,6 +1106,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
+                elif key == "egress" and isinstance(value, dict):
+                    # The form owns the settings; the prober owns the measurements. Merging keeps the measured
+                    # scores, their history and the last run, so saving Settings does not throw away evidence the
+                    # next automatic decision depends on.
+                    stored = merged.get("egress") if isinstance(merged.get("egress"), dict) else {}
+                    keep = {k: stored[k] for k in ("scores", "checks", "last_run", "last_error") if k in stored}
+                    merged["egress"] = dict(value, **keep)
                 elif key in ("version", "next_channel_id", "next_provider_id"):
                     continue
                 else:

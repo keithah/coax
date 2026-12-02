@@ -94,5 +94,16 @@ services:
 networks:
   # One shared network, so coax (in its own compose project) can reach the sidecars by service name.
   # Create it once: docker network create coax-egress
+  #
+  # coax must join it too, or these names do not resolve inside its container. In coax's own compose file:
+  #
+  #   services:
+  #     coax:
+  #       networks: [default, coax-egress]
+  #   networks:
+  #     coax-egress:
+  #       external: true
+  #
+  # then `docker compose up -d` in coax's directory to recreate it on both networks.
   coax-egress:
     external: true
