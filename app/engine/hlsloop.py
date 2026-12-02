@@ -116,6 +116,11 @@ if HSX.search(src):
     print("[hlsloop stream] input: provider stream URL is MPEG-TS; using its HLS form", file=sys.stderr, flush=True)
 FF = shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 s = requests.Session()
+# The endpoint this stream started on (COAX_PROXY, set by the hub at tune time from app/egress.py). A live
+# stream keeps its address for its whole life: the provider's session, redirects and segments belong to it.
+if os.environ.get("COAX_PROXY"):
+    s.proxies.update({"http": "socks5h://%s" % os.environ["COAX_PROXY"],
+                      "https": "socks5h://%s" % os.environ["COAX_PROXY"]})
 s.headers["User-Agent"] = ua
 PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Required (a line-wide hiccup, not one stream)
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)

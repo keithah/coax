@@ -236,6 +236,8 @@ class Session:
         self.proc = None
         self.closed = False
         self.reading = False       # a thread is inside os.read on proc.stdout
+        self.egress_socks = None   # SOCKS address this session was tuned on (None = direct), fixed for its life
+        self.egress_name = "direct"
         self._lock = threading.Lock()  # guards proc and closed
 
     # -- engine process ---------------------------------------------------------
@@ -255,6 +257,14 @@ class Session:
             env["COAX_NEWSTREAM"] = "1"
         else:
             env.pop("COAX_NEWSTREAM", None)
+        # The egress endpoint this stream was tuned on. Kept for the whole life of the session: a provider's
+        # session, redirects and cached segments belong to the address the tune happened on, so a measurement
+        # never moves a playing stream (app/egress.py decides at tune time).
+        proxy = self.egress_socks
+        if proxy:
+            env["COAX_PROXY"] = proxy
+        else:
+            env.pop("COAX_PROXY", None)
         self.fresh = False
         self.spawns += 1
         self.spawned_at = time.monotonic()
@@ -838,6 +848,7 @@ class Hub:
         return session
 
     def _open(self, channel_cfg, cands, client_ip, user_agent):
+        egress_settings = self._config().get("egress") or {}
         for stream, provider in cands:
             if not provider.get("enabled", True):
                 continue
@@ -847,6 +858,14 @@ class Hub:
                         continue
                     # Reserve before building the URL so a concurrent tune cannot take it.
                     session = Session(self, channel_cfg, provider, line, stream, None, client_ip, user_agent)
+                    # The address this tune leaves by, decided per provider and then fixed for the session's
+                    # life (app/egress.py). Off or unanswered, this is direct, exactly as before.
+                    try:
+                        from app import egress as egressmod
+                        name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
+                        session.egress_name, session.egress_socks = name, socks
+                    except Exception:  # noqa: BLE001 - egress is a preference, never a reason a tune fails
+                        log.exception("[%s] egress lookup failed; using direct", channel_cfg.get("name"))
                     taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)}
                     session.instance = next(i for i in range(len(taken) + 1) if i not in taken)
                     self._hold_locked(session, (provider.get("id"), line.get("id")))
@@ -1200,6 +1219,7 @@ class Hub:
             out.append({
                 "channel_id": s.channel_id, "uuid": s.uuid, "instance": s.instance, "channel": s.name, "state": "running",
                 "provider_id": s.provider_id, "provider": s.provider_name,
+                "egress": getattr(s, "egress_name", "direct"),
                 "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
                 "bitrate_bps": int(s.bytes_out * 8 / up), "restarts": len(s.restarts),

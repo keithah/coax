@@ -151,6 +151,16 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - catalog calls then use the first line
             log.exception("could not tell the provider client which lines are streaming")
     app = servermod.App(store, hub)
+    # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
+    # started here so a switch happens without a restart. Switched off, every request is direct as before.
+    try:
+        egressmod = importlib.import_module("app.egress")
+        importlib.import_module("app.providers.net").EGRESS = store
+        app.egress = egressmod.prober(store, hub)
+        app.egress.start()
+    except Exception:  # noqa: BLE001 - coax streams without any egress choice
+        log.exception("egress endpoints failed to start; every request goes direct")
+        app.egress = None
     try:
         app.health = importlib.import_module("app.feedhealth").FeedHealth(store, os.path.dirname(os.path.abspath(path)))
         if hub is not None:

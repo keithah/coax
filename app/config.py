@@ -94,6 +94,10 @@ def default_config():
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "next_channel_id": 1,
         "next_provider_id": 1,
+        # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
+        # Off by default, so an upgrade changes nothing until it is switched on in Settings.
+        "egress": {"enabled": False, "active": "direct", "mode": "auto", "endpoints": [], "probe_url": "",
+                   "interval_minutes": 30, "last_run": 0.0, "last_error": ""},
     }
 
 
@@ -261,6 +265,10 @@ def migrate(cfg):
     if version > CURRENT_VERSION:
         log.warning("config.json is version %s, newer than this build (%s); loading it as is",
                     version, CURRENT_VERSION)
+    # The egress block arrived after version 1 shipped: an older file simply has it off.
+    if not isinstance(cfg.get("egress"), dict):
+        cfg["egress"] = {"enabled": False, "active": "direct", "mode": "auto", "endpoints": [], "probe_url": "",
+                         "interval_minutes": 30, "last_run": 0.0, "last_error": ""}
     return cfg
 
 
@@ -302,6 +310,44 @@ def _media_folders(settings, dest):
     folder = settings["folder"].rstrip("/")
     _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
              "%s.folder must not be coax's own data folder (%s)" % (dest, DATA_DIR))
+
+
+def _egress(cfg):
+    """The egress block: endpoints and the switches that decide whether any of them is used."""
+    from app import egress as egressmod
+
+    # A config written before this feature (or by a caller that omits the block) simply has it switched off:
+    # validate fills the defaults rather than rejecting a file that never mentioned egress.
+    block = cfg.get("egress")
+    if block is None:
+        cfg["egress"] = egressmod.default_settings()
+        block = cfg["egress"]
+    _require(isinstance(block, dict), "egress must be an object")
+    for key, value in egressmod.default_settings().items():
+        block.setdefault(key, value)
+    _require(isinstance(block.get("enabled"), bool), "egress.enabled must be true or false")
+    _require(block.get("mode") in ("auto", "fixed"), "egress.mode must be auto or fixed")
+    _url(block.get("probe_url", ""), "egress.probe_url")
+    endpoints = block.get("endpoints")
+    _require(isinstance(endpoints, list), "egress.endpoints must be a list")
+    _require(len(endpoints) <= 20, "egress supports at most 20 endpoints")
+    seen = set()
+    for endpoint in endpoints:
+        _require(isinstance(endpoint, dict), "each egress endpoint must be an object")
+        problem = egressmod.validate_endpoint(endpoint)
+        _require(problem is None, "egress endpoint %s: %s" % (endpoint.get("name") or endpoint.get("id") or "?", problem))
+        _require(ID_PATTERN.match(str(endpoint.get("id") or "")) is not None,
+                 "an egress endpoint needs a simple id")
+        _require(endpoint["id"] not in seen, "two egress endpoints share the id %s" % endpoint["id"])
+        seen.add(endpoint["id"])
+    assignments = block.get("assignments")
+    _require(isinstance(assignments, dict), "egress.assignments must be an object")
+    for provider_id, endpoint_id in assignments.items():
+        _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
+                 "egress.assignments[%s] must be direct or the id of one of the endpoints" % provider_id)
+        _require(endpoint_id != "" and isinstance(endpoint_id, str),
+                 "egress.assignments[%s] must name an endpoint" % provider_id)
+
 
 
 def validate(cfg):
@@ -353,6 +399,7 @@ def validate(cfg):
     if emby["enabled"]:
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
+    _egress(cfg)
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")

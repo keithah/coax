@@ -23,6 +23,33 @@ RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 52
 # Overridable by tests so retries do not actually wait.
 sleep = time.sleep
 
+# Where provider traffic leaves the house (app/egress.py). main.py points this at the config store; without it
+# every request goes direct, which is what coax did before the setting existed.
+EGRESS = None
+
+
+def proxies_for(provider_id=None, settings=None):
+    """requests proxies for the endpoint this provider should use now, or None for a direct connection.
+
+    Per provider, because the whole point of the setting is that one panel can be fast through one VPN and awful
+    through another. A download with no provider (a guide source, a logo) has no assignment of its own and goes
+    direct, which is also what every request did before this setting existed.
+    """
+    from app import egress as egressmod
+
+    if settings is None:
+        if EGRESS is None:
+            return None
+        try:
+            settings = (EGRESS.get() or {}).get("egress")
+        except Exception:  # noqa: BLE001 - a config read must never break a download
+            return None
+    if not provider_id:
+        return None
+    _, socks = egressmod.endpoint_for(settings, provider_id)
+    return egressmod.proxies_of(socks)
+
+
 
 class ProviderError(Exception):
     """A provider could not be reached or returned something unusable."""
@@ -75,11 +102,13 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
     """
     secrets = secrets_of(provider)
     headers = {"User-Agent": user_agent(provider)}
+    proxies = proxies_for((provider or {}).get("id"))
     last_error = "unknown error"
     for attempt in range(1, RETRIES + 1):
         timeout = _timeout(deadline, label)
         try:
-            resp = requests.get(url, params=params, headers=headers, timeout=timeout, stream=stream)
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout, stream=stream,
+                                proxies=proxies)
         except requests.RequestException as exc:
             last_error = "%s: %s" % (type(exc).__name__, exc)
         else:
