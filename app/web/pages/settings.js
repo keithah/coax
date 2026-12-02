@@ -22,7 +22,9 @@ let savedPlex = "";   // the Plex fields as saved: Connect works only from saved
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
 const WEIGHTS = { consistency: 0.45, first_byte: 0.25, headroom: 0.20, recovery: 0.10 };
 let egReport = null;   // the last measurement, shown under the endpoint list
-let egOne = {};        // {endpoint index: {text}} last per-endpoint test line
+let egProviders = [];  // [{id, name}] the providers a path can be chosen for
+let egOne = {};        // {endpoint id: {text}} last per-endpoint test line, keyed by id so reordering rows
+                       // cannot show one endpoint's result under another
 
 export async function mount(el) {
   root = el;
@@ -56,6 +58,7 @@ export async function mount(el) {
       default_endpoint: cfg.egress?.default_endpoint || "",
     },
   };
+  egProviders = (cfg.providers || []).map((p) => ({ id: p.id, name: p.name || p.id }));
   savedPlex = JSON.stringify(draft.plex);
   dirty = false;
   render();
@@ -170,6 +173,7 @@ function render() {
         </div>
         <div class="stack" id="egList" style="gap:10px">${egHtml()}</div>
         <button class="btn btn-sm" data-egadd>${icon("plus")}Add endpoint</button>
+        ${egAssignHtml()}
         <div id="egReport" class="stack" style="gap:8px"></div>
         <p class="faint small">A path is scored on four things, weighted: <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A playing stream keeps the address it was tuned on; a new pick applies to the next tune.</p></div></section>
 
@@ -179,6 +183,7 @@ function render() {
   <div id="saveSlot"></div>`;
   wire();
   wireExtra();
+  drawEgReport();      // after the markup is in place: the report container must exist before it is filled
   drawSave();
   loadPlexStatus();
   loadJellyfinStatus();
@@ -469,7 +474,7 @@ function egHtml() {
       ${e.kind === "gluetun" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
         <div class="field" style="flex:1;min-width:150px"><label>VPN provider in that container</label><input class="input input-sm mono" data-egf="vpn_provider" value="${esc(e.vpn_provider || "")}" placeholder="mullvad"><span class="hint">Only checked against the container, never sent: the provider cannot be changed from coax.</span></div>
         <button class="btn btn-sm" data-egapply="${i}">${icon("refresh")}Apply location now</button>
-        <span class="faint small" id="ega${i}" aria-live="polite"></span>
+        <span class="faint small" id="ega${i}" aria-live="polite">${esc((egOne[e.id + ":apply"] && egOne[e.id + ":apply"].text) || "")}</span>
       </div>` : ""}
       ${e.kind === "warp" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
         <div class="field" style="flex:1;min-width:200px"><label>WARP+ license key (optional)</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
@@ -477,9 +482,29 @@ function egHtml() {
       <div class="row row-wrap" style="gap:8px;align-items:center">
         <button class="btn btn-sm" data-egtest1="${i}">${icon("refresh")}Test this endpoint</button>
         <button class="btn btn-sm btn-ghost" data-egdel="${i}" title="Remove">${icon("trash")}Remove</button>
-        <span class="faint small" id="egr${i}" aria-live="polite">${esc((egOne[i] && egOne[i].text) || "")}</span>
+        <span class="faint small" id="egr${i}" aria-live="polite">${esc((egOne[e.id] && egOne[e.id].text) || "")}</span>
       </div>
     </div>`).join("");
+}
+
+function egAssignHtml() {
+  // Fixed mode without these was a dead end: the table showed the picked path but nothing could set one.
+  const providers = egProviders || [];
+  const endpoints = draft.egress.endpoints || [];
+  if (!providers.length) return "";
+  if (!endpoints.length) return `<p class="faint small">Add an endpoint above to choose a path per provider.</p>`;
+  const options = (current) => [
+    `<option value="" ${!current ? "selected" : ""}>Automatic</option>`,
+    `<option value="direct" ${current === "direct" ? "selected" : ""}>Direct, no VPN</option>`,
+    ...endpoints.map((e) => `<option value="${esc(e.id)}" ${current === e.id ? "selected" : ""}>${esc(e.name || e.id)}</option>`),
+  ].join("");
+  return `<div class="stack" style="gap:6px;padding-top:6px">
+    <div class="faint small">Path per provider (overrides the choice above; Automatic follows the measurement).</div>
+    ${providers.map((p) => `<div class="row row-wrap" style="gap:8px;align-items:center">
+      <span style="min-width:140px">${esc(p.name || p.id)}</span>
+      <select class="input input-sm" data-egp="${esc(p.id)}">${options((draft.egress.assignments || {})[p.id])}</select>
+    </div>`).join("")}
+  </div>`;
 }
 
 function egReportHtml() {
@@ -526,13 +551,13 @@ async function testOneEndpoint(i, btn) {
       const best = scored.length ? `, best path ${Math.min(...scored.map(([, v]) => v.score)).toFixed(3)}` : "";
       text = `${ip || res.note || "tunnel answered"}${best}${failed.length ? `, ${failed.length} provider(s) unreachable` : ""}`;
     }
-    egOne[i] = { text };
+    egOne[endpoint.id] = { text };
     const slot = $(`#egr${i}`, root);
     if (slot) slot.textContent = text;
     toast(res.error ? "Endpoint problem" : "Endpoint works", text, res.error ? "warn" : "ok");
   } catch (e) {
     const text = e?.message || "the test failed";
-    egOne[i] = { text };
+    egOne[endpoint.id] = { text };
     const slot = $(`#egr${i}`, root);
     if (slot) slot.textContent = text;
     toastError("Could not test the endpoint", e);
@@ -554,6 +579,7 @@ async function applyOneLocation(i, btn) {
     const wanted = [].concat(loc.countries || [], loc.cities || [], loc.hostnames || []).join(", ") || "auto";
     const text = res.status ? `${wanted}: ${res.status}` : `moved to ${wanted}`;
     if (slot) slot.textContent = text;
+    egOne[endpoint.id + ":apply"] = { text };
     toast("Location applied", `${wanted}. A stream already playing keeps the address it started on.`, "ok");
     // Read back what the container reports, so a location that silently did not take is visible here.
     const check = await api.egressTestEndpoint({ endpoint });
@@ -564,11 +590,13 @@ async function applyOneLocation(i, btn) {
       const note = confirmed.location_matches === false
         ? `the container reports ${actually}` : `connected to ${actually}`;
       if (slot) slot.textContent = note;
+      egOne[endpoint.id + ":apply"] = { text: note };
       if (confirmed.location_matches === false) toast("Location did not take", note, "warn");
     }
   } catch (e) {
     const text = e?.message || "the location change failed";
     if (slot) slot.textContent = text;
+    egOne[endpoint.id + ":apply"] = { text };
     toastError("Could not change the location", e);
   } finally {
     btn.disabled = false; btn.innerHTML = label;
@@ -578,14 +606,28 @@ async function applyOneLocation(i, btn) {
 async function testEgress(btn) {
   const label = btn.innerHTML;
   btn.disabled = true; btn.innerHTML = "Measuring...";
+  // The measurement runs against the SAVED config, so what comes back must not overwrite rows the user is in the
+  // middle of editing: only strikes and cooldowns are taken from it, matched by id.
+  const editing = dirty;
+  const before = JSON.parse(JSON.stringify(draft.egress));
   try {
     const r = await api.egressTest({});
     const egress = r.egress || {};
-    draft.egress.endpoints = JSON.parse(JSON.stringify(egress.endpoints || draft.egress.endpoints || []));
-    draft.egress.assignments = JSON.parse(JSON.stringify(egress.assignments || {}));
+    const health = {};
+    for (const e of egress.endpoints || []) {
+      health[e.id] = { strikes: e.strikes, cooldown_until: e.cooldown_until };
+    }
+    for (const e of draft.egress.endpoints || []) {
+      if (health[e.id]) Object.assign(e, health[e.id]);
+    }
+    if (!editing) {
+      draft.egress.assignments = JSON.parse(JSON.stringify(egress.assignments || {}));
+    }
     egReport = shapeReport(egress);
     render();
-    toast("Measured", "Each provider is on its best reachable path. A playing stream keeps its address.", "ok");
+    toast("Measured", editing
+      ? "Measured the saved settings; your unsaved edits are still here. Save and test again to include them."
+      : "Each provider is on its best reachable path. A playing stream keeps its address.", "ok");
   } catch (e) {
     toastError("Could not measure the paths", e);
   } finally {
@@ -640,6 +682,16 @@ function wire() {
       const i = Number(t.closest("[data-egi]").dataset.egi);
       const key = t.dataset.egf;
       draft.egress.endpoints[i][key] = t.type === "checkbox" ? t.checked : t.value;
+      // The fields differ per kind, and the value read back above comes from this row's index, so re-render only
+      // after it has been stored: a kind change then shows that kind's fields instead of the previous one's.
+      if (key === "kind") { render(); markDirty(); return; }
+    } else if (t.dataset.egp) {
+      const pid = t.dataset.egp;
+      const chosen = t.value;
+      if (!draft.egress.assignments) draft.egress.assignments = {};
+      if (chosen) draft.egress.assignments[pid] = chosen;
+      else delete draft.egress.assignments[pid];     // Automatic: let the measurement decide
+      markDirty();
     } else if (t.dataset.eg) {
       const key = t.dataset.eg;
       draft.egress[key] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
