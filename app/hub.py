@@ -675,7 +675,13 @@ class Hub:
         for session in self._sessions:
             if session.closed or not session.on_air:
                 continue
-            if str(session.provider_id) == provider_id:
+            # The provider a session is actually playing from, not the one it tuned on: after a failover onto
+            # another provider's stream, `cur_key` is where the traffic goes while `provider_id` still names the
+            # provider the tune started with. Reporting the latter would send that provider's guide and panel
+            # requests out of an exit it is no longer being played from, and never report one for the stream the
+            # viewer is actually watching.
+            current = session.cur_key[0] if session.cur_key else session.provider_id
+            if str(current) == provider_id:
                 return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
         return NO_LIVE
 
@@ -1203,8 +1209,17 @@ class Hub:
                 # Within one provider the address is still fixed for the session's life.
                 try:
                     from app import egress as egressmod
-                    name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
-                    s.egress_name, s.egress_socks = name, socks
+                    from app.providers.net import NO_LIVE
+                    # If that provider is already playing here, the switch joins its route rather than deciding a
+                    # fresh one: otherwise one panel is reached from two addresses at the same moment, which is the
+                    # split this setting exists to prevent and which the initial-tune path already avoids.
+                    _route = self._live_egress_locked(provider_id)
+                    if _route != NO_LIVE:
+                        s.egress_name = "direct" if not _route else "live"
+                        s.egress_socks = _route or None
+                    else:
+                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
+                        s.egress_name, s.egress_socks = name, socks
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
             s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key))

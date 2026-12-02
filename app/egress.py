@@ -785,8 +785,11 @@ class Prober:
             if choosing and best:
                 # Hysteresis: stay on the current path unless the candidate is better by more than the noise
                 # margin, so a provider's address does not flap between rounds on a reading that means nothing.
+                # Only for a current path that is still usable: holding on to a disabled or cooling endpoint would
+                # keep serving direct while a perfectly good one is available, which is worse than one switch.
                 current = (settings.get("automatic") or {}).get(pid)
-                if current and current != best and not _worth_switching(settings, pid, current, best):
+                if current and current != best and _endpoint_usable(settings, current) \
+                        and not _worth_switching(settings, pid, current, best):
                     best = current
                 # Recorded separately from `assignments`: that map is the user's decisions, and a round writing
                 # its own pick there would make the next round mistake it for one and stop choosing altogether.
@@ -828,6 +831,16 @@ class Prober:
                     self.run_once()
             except Exception:  # noqa: BLE001 - the prober never takes coax down
                 log.exception("egress: measurement round failed")
+
+
+def _endpoint_usable(settings, endpoint_id):
+    """Whether a named endpoint could carry traffic right now: it exists, is enabled, and is not cooling down."""
+    if not endpoint_id or endpoint_id == DIRECT:
+        return True
+    endpoint = endpoints_by_id(settings).get(endpoint_id)
+    if endpoint is None or not endpoint.get("enabled", True):
+        return False
+    return not (endpoint.get("cooldown_until") or 0) > time.time()
 
 
 def _worth_switching(settings, provider_id, previous, best):

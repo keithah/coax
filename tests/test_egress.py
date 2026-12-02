@@ -717,9 +717,11 @@ class HubLiveEgressTest(unittest.TestCase):
         fake = Fake()
         return Hub.live_egress, fake
 
-    def session(self, provider_id, socks, on_air=True, closed=False):
+    def session(self, provider_id, socks, on_air=True, closed=False, playing=None):
+        # `cur_key` is the provider/stream actually playing, which differs from `provider_id` after a failover.
         return type("S", (), {"provider_id": provider_id, "egress_socks": socks,
-                             "on_air": on_air, "closed": closed})()
+                              "on_air": on_air, "closed": closed,
+                              "cur_key": (playing or provider_id, "1")})()
 
     def test_an_on_air_stream_reports_its_route(self):
         from app.providers.net import NO_LIVE
@@ -1179,9 +1181,10 @@ class TuneRouteTest(unittest.TestCase):
 
         return Hub.live_egress, Hub._live_egress_locked, Fake()
 
-    def _session(self, provider_id, socks, on_air=True):
+    def _session(self, provider_id, socks, on_air=True, playing=None):
         return type("S", (), {"provider_id": provider_id, "egress_socks": socks,
-                              "on_air": on_air, "closed": False})()
+                              "on_air": on_air, "closed": False,
+                              "cur_key": (playing or provider_id, "1")})()
 
     def test_the_locked_lookup_does_not_deadlock(self):
         # The tuning path calls this while already holding `_lock`, which is a plain Lock. Routing that call
@@ -1417,3 +1420,112 @@ class SaveAfterMidRoundRemovalTest(unittest.TestCase):
         self._run(store, delete_on_measure="a")
         self.assertEqual(store.cfg["egress"]["automatic"], {"p1": "b"},
                          "the endpoint the round picked is still there, so the pick stands")
+
+class FailoverRouteTest(unittest.TestCase):
+    """After a failover, the route reported belongs to the provider actually playing."""
+
+    def _hub(self, sessions):
+        from app.hub import Hub
+
+        class Fake:
+            _sessions = sessions
+            _lock = threading.Lock()
+            live_egress = Hub.live_egress
+            _live_egress_locked = Hub._live_egress_locked
+
+        return Fake()
+
+    def _session(self, tuned_provider, playing_provider, socks):
+        return type("S", (), {"provider_id": tuned_provider, "egress_socks": socks,
+                              "on_air": True, "closed": False,
+                              "cur_key": (playing_provider, "7")})()
+
+    def test_the_provider_being_played_reports_the_route(self):
+        # Tuned on A, failed over onto B's stream: B is what the viewer is watching, so B needs the route and A no
+        # longer does. Reporting the tuned provider instead sent A's requests out an exit nothing was playing on.
+        hub = self._hub([self._session("A", "B", "socks-x:1080")])
+        from app.providers.net import NO_LIVE
+        self.assertEqual(hub.live_egress("B"), "socks-x:1080")
+        self.assertIs(hub.live_egress("A"), NO_LIVE)
+
+    def test_before_any_failover_the_tuned_provider_still_reports(self):
+        hub = self._hub([self._session("A", "A", "socks-x:1080")])
+        self.assertEqual(hub.live_egress("A"), "socks-x:1080")
+
+
+class HysteresisUsabilityTest(unittest.TestCase):
+    """Hysteresis must not keep a path that cannot carry traffic."""
+
+    def _settings(self, endpoints, current, scores):
+        return egressmod.default_settings() | {
+            "enabled": True, "mode": "auto", "endpoints": endpoints,
+            "automatic": {"p1": current}, "scores": {"p1": scores},
+        }
+
+    def _ep(self, i, enabled=True, cooldown=0.0):
+        return egressmod.default_endpoint() | {"id": i, "socks": "socks-%s:1080" % i,
+                                               "enabled": enabled, "cooldown_until": cooldown}
+
+    def test_a_target_that_is_still_usable_is_kept_despite_a_better_score(self):
+        # Inside the margin (a 4% gain against a 12% switch margin), so the current path stays: that is what the
+        # margin is for. Outside it, the switch is correct and `_worth_switching` says so.
+        settings = self._settings([self._ep("a"), self._ep("b")], "a", {"a": {"score": 0.25}, "b": {"score": 0.24}})
+        louder = self._settings([self._ep("a"), self._ep("b")], "a", {"a": {"score": 0.30}, "b": {"score": 0.10}})
+        self.assertTrue(egressmod._worth_switching(louder, "p1", "a", "b"),
+                        "a large gain must still win")
+        self.assertFalse(egressmod._worth_switching(settings, "p1", "a", "b"))
+        self.assertTrue(egressmod._endpoint_usable(settings, "a"))
+
+    def test_a_disabled_path_is_not_usable(self):
+        settings = self._settings([self._ep("a", enabled=False), self._ep("b")], "a", {"a": {"score": 0.1}})
+        self.assertFalse(egressmod._endpoint_usable(settings, "a"),
+                         "a disabled endpoint must not be retained by hysteresis")
+
+    def test_a_cooling_path_is_not_usable(self):
+        settings = self._settings([self._ep("a", cooldown=time.time() + 600), self._ep("b")], "a", {})
+        self.assertFalse(egressmod._endpoint_usable(settings, "a"),
+                         "an endpoint in cooldown must not be retained by hysteresis")
+
+    def test_direct_is_always_usable(self):
+        settings = self._settings([self._ep("a")], "direct", {})
+        self.assertTrue(egressmod._endpoint_usable(settings, egressmod.DIRECT))
+
+class HysteresisRoundTest(unittest.TestCase):
+    """A round must move off a path that is no longer usable, whatever hysteresis says."""
+
+    def _detail(self, score):
+        return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+
+    def _run(self, a_enabled):
+        # A fresh round reading a config where `a` may already be disabled, while `automatic` still names it. That
+        # is the state a user leaves behind by disabling the endpoint that is currently chosen.
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080",
+                                                              "enabled": a_enabled},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+                # `a` still scores better historically, so the margin alone would keep it.
+                "automatic": {"p1": "a"},
+                "scores": {"p1": {"a": {"score": 0.10, "history": [0.10]},
+                                  "b": {"score": 0.40, "history": [0.40]}}},
+            },
+        })
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure",
+                                  lambda *a, **k: self._detail(0.30)):
+            egressmod.Prober(store).run_once()
+        return store.cfg["egress"]
+
+    def test_a_disabled_current_path_is_left_even_inside_the_margin(self):
+        egress = self._run(a_enabled=False)
+        self.assertEqual(egress["automatic"]["p1"], "b",
+                         "a path that has been disabled cannot be retained by hysteresis")
+
+    def test_a_usable_current_path_is_still_held_inside_the_margin(self):
+        egress = self._run(a_enabled=True)
+        self.assertEqual(egress["automatic"]["p1"], "a",
+                         "the margin still holds a path that is merely a little worse")
