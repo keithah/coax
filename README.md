@@ -426,6 +426,14 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
+      # coax sends provider traffic through this SOCKS proxy (Settings > VPN and WARP). Loopback only: nothing on
+      # the LAN can use this exit, and it is not a way into the VPN. One Gluetun per VPN provider or location means
+      # one of these ports each (COAX_SOCKS_PORT).
+      - 127.0.0.1:${COAX_SOCKS_PORT:-1080}:1080
+      # Gluetun's control server: coax reads the tunnel status and the public IP from it, so "Test" proves the
+      # tunnel really carries traffic. Loopback only. OpenVPN and WireGuard are the only VPN types coax supports,
+      # so the control server does not need to touch them.
+      - 127.0.0.1:${COAX_CONTROL_PORT:-8001}:8000
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
@@ -459,6 +467,11 @@ services:
       - SERVER_CITIES=${SERVER_CITIES} # For example Amsterdam
       - SERVER_HOSTNAMES=${SERVER_HOSTNAMES} # One exact server, for example nl-ams-wg-001
       - TZ=${TZ:-Etc/UTC} # Your timezone, for Gluetun's log timestamps
+      # coax's SOCKS proxy (Settings > VPN and WARP points at the published port above) and its control server.
+      # The proxy binds inside the VPN network, so provider traffic leaves by the VPN's address.
+      - VPN_PORT_FORWARDING=off
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:-changeme}"}
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
     restart: unless-stopped
 
   coax:
@@ -885,6 +898,51 @@ Everything from the table above applies, plus:
 Everything else about Gluetun (options, health checks, troubleshooting) is in the
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki).
 
+## Choosing the path (VPN and WARP)
+
+coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
+can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider
+uses that provider's own endpoint, and every stream keeps the address it was tuned on.
+
+This is a setting, not a second compose file. Endpoints are sidecars you run; coax only talks to their SOCKS port,
+so adding a path never means changing how coax itself is deployed.
+
+1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
+   location, each with its own SOCKS and control port) and a WARP block. Every port binds to `127.0.0.1` only:
+   an open SOCKS proxy on your LAN is an open relay.
+2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address, and for Gluetun its control
+   server address plus the API key from your compose file. A WARP row needs only its SOCKS address.
+3. Press **Test this endpoint** on a row to check that one path: the tunnel state and exit IP from Gluetun's
+   control server (which is how a wrong credential shows up, rather than as an unrelated stream failure), then one
+   measurement per provider through that path.
+4. Press **Test paths** to measure everything, then choose *Automatic* or *Fixed*.
+
+### How a path is scored
+
+A path is not ranked by download speed. An IPTV panel publishes at 1.00x real time, so a stream breaks when the
+*fetch times wander*, not when bandwidth is low: a path averaging 40 Mbit/s that hitches every few seconds is worse
+than a steady 12 Mbit/s one. The score is therefore:
+
+| Part | Weight | What it measures |
+| --- | --- | --- |
+| Consistency | 45% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
+| First byte | 25% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
+| Headroom | 20% | A burst read judged against that provider's own stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". |
+| Recovery | 10% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |
+
+The four parts are shown with every score (hover a cell), so a ranking is explained rather than asserted. Two
+things the measurement never does: it probes each provider's panel, never its streams, so it cannot open a second
+connection on a line you are watching; and it exercises one endpoint at a time, so no provider is ever reached from
+two addresses at once.
+
+A failed path takes strikes and a doubling cooldown rather than being removed, endpoints that fail are skipped, and
+a provider with nothing reachable stays **direct** instead of being pinned to a path that has not answered.
+
+Gluetun's location is set by its own environment (`SERVER_COUNTRIES`, `SERVER_CITIES`, `SERVER_HOSTNAMES`) and
+cannot be changed at runtime, so coax shows those fields as the endpoint's label: to add a location, start another
+Gluetun. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its container). Switching a
+provider's path happens between tunes, never mid-stream.
+
 ## Run it without Compose
 
 Compose is the supported way to run coax. If you only have plain `docker`, these commands build exactly what the
@@ -1082,6 +1140,7 @@ The *Settings* page. Everything is saved in `data/config.json`.
 | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
 | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves its control server, its tunnel and its exit IP, and measures each provider through it. *Test paths* measures every provider against every endpoint, one at a time, and with *Automatic* each provider goes to its own best one; *Fixed* keeps the choice you make. A playing stream keeps the address it was tuned on; a new pick applies at the next tune. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |

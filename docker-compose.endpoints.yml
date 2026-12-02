@@ -1,0 +1,82 @@
+# Endpoints for coax's Settings > VPN and WARP page.
+#
+# coax never starts or stops these containers. It only talks to each one's SOCKS port (and, for Gluetun, its
+# control server), measures every provider against every endpoint, and keeps each provider on its own best path.
+# Bring them up here, then add one row per container in coax Settings with the matching port.
+#
+#   docker compose -f docker-compose.endpoints.yml up -d
+#
+# One Gluetun per VPN provider or location. Repeat the whole `gluetun-a` block as `gluetun-b`, `gluetun-c`, ...
+# with the next SOCKS port (1081, 1082, ...), the next control port (8002, 8003, ...) and that provider's
+# credentials. Each is a separate exit, so coax can keep one IPTV panel on Mullvad NL and another on WARP.
+#
+# Ports are bound to 127.0.0.1 on purpose: an open SOCKS proxy on the LAN is an open relay, and the control server
+# can read the VPN's settings.
+
+services:
+  # --- VPN endpoint A: any provider Gluetun supports ---------------------------------------------------
+  gluetun-a:
+    image: qmcgaw/gluetun:latest # Not pinned on purpose: this is your VPN and firewall, so take its security fixes
+    container_name: coax-gluetun-a
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 127.0.0.1:1080:1080   # SOCKS5 for coax
+      - 127.0.0.1:8001:8000   # control server (tunnel status and exit IP) for coax
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      # ---- the VPN itself ------------------------------------------------------------------------------
+      - VPN_SERVICE_PROVIDER=${VPN_A_PROVIDER:?set VPN_A_PROVIDER, for example mullvad}
+      - VPN_TYPE=${VPN_A_TYPE:-wireguard}      # wireguard (recommended) or openvpn
+      - WIREGUARD_PRIVATE_KEY=${VPN_A_WG_KEY}
+      - WIREGUARD_ADDRESSES=${VPN_A_WG_ADDRESS}
+      - OPENVPN_USER=${VPN_A_OVPN_USER}
+      - OPENVPN_PASSWORD=${VPN_A_OVPN_PASSWORD}
+      # ---- where it connects (this is the "country / city / server" coax shows) -------------------------
+      - SERVER_COUNTRIES=${VPN_A_COUNTRY:-Netherlands}
+      - SERVER_CITIES=${VPN_A_CITY:-}
+      - SERVER_HOSTNAMES=${VPN_A_SERVER:-}
+      # ---- coax's access --------------------------------------------------------------------------------
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      # The LAN, so coax can reach Channels DVR through this namespace. Required.
+      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS, for example 192.168.42.0/24}
+      # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback. Off.
+      - BLOCK_MALICIOUS=off
+      - BLOCK_SURVEILLANCE=off
+      - BLOCK_ADS=off
+    restart: unless-stopped
+
+  # --- A second VPN endpoint: copy the block above -----------------------------------------------------
+  # gluetun-b:
+  #   ... same, with 127.0.0.1:1081:1080, 127.0.0.1:8002:8000 and VPN_B_* variables
+
+  # --- Cloudflare WARP ----------------------------------------------------------------------------------
+  # Official Cloudflare client (MASQUE), exposing SOCKS5. No account needed; WARP_LICENSE_KEY is optional and
+  # only unlocks WARP+. It has no control server: coax measures its SOCKS path directly, and the path's own
+  # score is the evidence that it works.
+  warp:
+    image: caomingjun/warp:2026.6.880.0-2.12.0
+    container_name: coax-warp
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'      # the tun device, for runc versions that drop the rule
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 127.0.0.1:1082:1080  # SOCKS5 for coax
+    environment:
+      - WARP_SLEEP=2
+      - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}   # optional, WARP+ only
+      - GOST_ARGS=-L :1080
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again

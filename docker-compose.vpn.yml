@@ -12,6 +12,14 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
+      # coax sends provider traffic through this SOCKS proxy (Settings > VPN and WARP). Loopback only: nothing on
+      # the LAN can use this exit, and it is not a way into the VPN. One Gluetun per VPN provider or location means
+      # one of these ports each (COAX_SOCKS_PORT).
+      - 127.0.0.1:${COAX_SOCKS_PORT:-1080}:1080
+      # Gluetun's control server: coax reads the tunnel status and the public IP from it, so "Test" proves the
+      # tunnel really carries traffic. Loopback only. OpenVPN and WireGuard are the only VPN types coax supports,
+      # so the control server does not need to touch them.
+      - 127.0.0.1:${COAX_CONTROL_PORT:-8001}:8000
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
@@ -45,6 +53,11 @@ services:
       - SERVER_CITIES=${SERVER_CITIES} # For example Amsterdam
       - SERVER_HOSTNAMES=${SERVER_HOSTNAMES} # One exact server, for example nl-ams-wg-001
       - TZ=${TZ:-Etc/UTC} # Your timezone, for Gluetun's log timestamps
+      # coax's SOCKS proxy (Settings > VPN and WARP points at the published port above) and its control server.
+      # The proxy binds inside the VPN network, so provider traffic leaves by the VPN's address.
+      - VPN_PORT_FORWARDING=off
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:-changeme}"}
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
     restart: unless-stopped
 
   coax:
