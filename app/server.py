@@ -2205,7 +2205,11 @@ class Handler(BaseHTTPRequestHandler):
             report = prober.run_once(provider_ids)
         except Exception as exc:  # noqa: BLE001 - report the failure instead of a 500
             raise bad_request("the measurement failed: %s" % exc)
-        return {"ok": True, "report": report, "egress": self.app.store.get().get("egress") or {}}
+        # Masked like every other response a page can read: this carries the whole egress block, including every
+        # endpoint's control-server key and WARP+ licence, and pressing a button must not hand those to the browser.
+        stored = dict(self.app.store.get().get("egress") or {})
+        stored["endpoints"] = [configmod.mask_endpoint(e) for e in stored.get("endpoints") or []]
+        return {"ok": True, "report": report, "egress": stored}
 
     def h_egress_endpoint_test(self):
         """Test one endpoint: its Gluetun control server (credentials, tunnel, exit IP) and each provider's path.

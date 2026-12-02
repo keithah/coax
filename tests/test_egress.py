@@ -1264,3 +1264,96 @@ class EgressMaskingTest(unittest.TestCase):
         stored = {"id": "a", "api_key": "REAL"}
         configmod.mask_endpoint(stored)
         self.assertEqual(stored["api_key"], "REAL", "the stored config must not be touched by a read")
+
+class ConcurrentSettingsTest(unittest.TestCase):
+    """A round must not undo a Settings save made while it was measuring.
+
+    A round copies the egress block and then measures for seconds to minutes. It used to write that stale copy back
+    wholesale, so anything the user saved in the meantime - the mode, the enabled flag, the default endpoint, a
+    hand-made assignment, a removed endpoint - silently reverted.
+    """
+
+    def _detail(self, score):
+        return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+
+    def test_a_save_during_a_round_is_not_undone(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto", "interval_minutes": 30,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            },
+        })
+        prober = egressmod.Prober(store)
+
+        seen = {}
+
+        def measure(socks, *a, **k):
+            # The user saves Settings in the middle of the round.
+            if not seen:
+                seen["done"] = True
+                block = store.cfg["egress"]
+                block["mode"] = "fixed"
+                block["interval_minutes"] = 90
+                block["assignments"] = {"p1": "b"}
+                block["default_endpoint"] = "b"
+                block["enabled"] = True
+            return self._detail(0.2)
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", measure):
+            prober.run_once()
+
+        egress = store.cfg["egress"]
+        self.assertEqual(egress["mode"], "fixed", "the mode saved mid-round must survive")
+        self.assertEqual(egress["interval_minutes"], 90, "the interval saved mid-round must survive")
+        self.assertEqual(egress["assignments"], {"p1": "b"}, "the hand-made choice must survive")
+        self.assertEqual(egress["default_endpoint"], "b", "the default endpoint must survive")
+        # ...and the round's own results are still recorded.
+        self.assertIn("p1", egress["scores"])
+
+    def test_an_endpoint_removed_mid_round_is_not_resurrected(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            },
+        })
+        prober = egressmod.Prober(store)
+        seen = {}
+
+        def measure(socks, *a, **k):
+            if not seen:
+                seen["done"] = True
+                store.cfg["egress"]["endpoints"] = [
+                    e for e in store.cfg["egress"]["endpoints"] if e["id"] != "b"]
+            return self._detail(0.2)
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", measure):
+            prober.run_once()
+
+        ids = [e["id"] for e in store.cfg["egress"]["endpoints"]]
+        self.assertNotIn("b", ids, "an endpoint deleted mid-round must stay deleted")
+
+    def test_endpoint_health_still_round_trips(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "127.0.0.1:1"}],
+            },
+        })
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure",
+                                  side_effect=egressmod.PathError("the sidecar did not answer")):
+            egressmod.Prober(store).run_once()
+        self.assertEqual(store.cfg["egress"]["endpoints"][0]["strikes"], 1,
+                         "the round's own endpoint health must still be saved")

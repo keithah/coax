@@ -351,6 +351,12 @@ def proxies_of(socks) -> "dict[str, str] | None":
     return {"http": "socks5h://%s" % socks, "https": "socks5h://%s" % socks}
 
 
+def endpoints_of(settings):
+    """The endpoint rows of an egress block, as a list (never None)."""
+    rows = (settings or {}).get("endpoints")
+    return [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
+
+
 def endpoints_by_id(settings):
     return {e.get("id"): e for e in (settings or {}).get("endpoints") or [] if e.get("id")}
 
@@ -851,11 +857,37 @@ def _merged(block):
 
 
 def _save(store, settings, error=None):
+    """Write a round's results without undoing anything the user saved while it ran.
+
+    A round copies the egress block, then spends seconds to minutes measuring. Replacing the whole block on the way
+    out silently reverts a Settings save made meanwhile: the mode, the enabled flag, the default endpoint, a
+    hand-made assignment and a removed endpoint all snap back to what the round started with. So the fields the
+    round actually owns are written (scores, checks, automatic, the measurement timestamps, and strikes/cooldown on
+    the endpoints it measured), and everything the form owns is left as the store has it now.
+    """
     if error is not None:
         settings["last_error"] = error
 
     def mutate(cfg):
-        cfg["egress"] = settings
+        current = cfg.get("egress") if isinstance(cfg.get("egress"), dict) else {}
+        merged = default_settings()
+        merged.update(copy.deepcopy(current))
+        for key in ("scores", "checks", "automatic", "last_run", "last_error"):
+            if key in settings:
+                merged[key] = settings[key]
+        # Endpoint health only, matched by id: the form's own fields for those rows win, and an endpoint the user
+        # removed while the round ran is not resurrected.
+        health = {e.get("id"): e for e in endpoints_of(settings)}
+        rows = []
+        for endpoint in endpoints_of(merged):
+            fresh = health.get(endpoint.get("id"))
+            if fresh is not None:
+                endpoint = dict(endpoint)
+                for key in ("strikes", "cooldown_until"):
+                    endpoint[key] = fresh.get(key, endpoint.get(key))
+            rows.append(endpoint)
+        merged["endpoints"] = rows
+        cfg["egress"] = merged
 
     try:
         store.update(mutate)
