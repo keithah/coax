@@ -142,7 +142,8 @@ export const api = {
   testProvider: (id) => post(routes.providerTest(id), {}, { timeout: 60000 }),
   refreshProvider: (id) => post(routes.providerRefresh(id), { wait: true }, { timeout: 300000 }),
   getGroups: (id) => get(routes.providerGroups(id), { timeout: 120000 }),
-  setGroups: (id, groups) => put(routes.providerGroups(id), { groups }),
+  setGroups: (id, groups, eventGroups, { dryRun = false } = {}) =>
+    put(routes.providerGroups(id) + (dryRun ? '?dry_run=1' : ''), eventGroups === undefined ? { groups } : { groups, event_groups: eventGroups }),
   getVod: (id, refresh = false) => get(routes.providerVod(id, refresh), { timeout: 600000 }),
   setVod: (id, picks) => put(routes.providerVod(id), picks, { timeout: 600000 }),
   syncVod: (id) => post(routes.providerVodSync(id), {}),

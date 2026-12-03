@@ -469,7 +469,8 @@ class App:
                 ref = (provider_id, str(stream.get("stream_id")))
                 if ref in used:
                     continue
-                channel = configmod.new_channel(cfg, channel_fields_from_stream(provider_id, stream))
+                event = in_event_group(find_provider(cfg, provider_id), stream)
+                channel = configmod.new_channel(cfg, channel_fields_from_stream(provider_id, stream, event=event))
                 channel["enabled"] = False
                 channel["number"] = next_free_number(cfg)
                 cfg["channels"].append(channel)
@@ -578,9 +579,23 @@ def check_base_url(url):
     raise bad_request("%s answered, but it is not this coax" % url)
 
 
-def channel_fields_from_stream(provider_id, stream):
+def in_event_group(provider, stream):
+    """Whether the stream's group is tagged as an event group on the provider (config dict)."""
+    return bool((provider or {}).get("event_groups", {}).get(stream.get("group")))
+
+
+def channel_fields_from_stream(provider_id, stream, event=False):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
+    if event:   # an event group's channels take their guide from the provider's XMLTV
+        return {
+            "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
+            "group": clean_name(stream.get("group")),
+            "logo": stream.get("logo") or "",
+            "streams": [{"provider": provider_id, "stream_id": str(stream.get("stream_id"))}],
+            "guide": {"mode": "xmltv", "station_id": "", "xmltv_id": tvg_id,
+                      "xmltv_provider": provider_id if tvg_id else ""},
+        }
     return {
         "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
         "group": clean_name(stream.get("group")),
@@ -1292,14 +1307,16 @@ class Handler(BaseHTTPRequestHandler):
         provider = find_provider(self.app.store.get(), provider_id)
         entry = self.app.catalogs.get(provider_id)
         selected = set(provider["groups"])
+        tags = provider.get("event_groups") or {}
         if not entry:
-            groups = [{"name": g, "count": 0, "selected": True} for g in provider["groups"]]
+            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
         names += sorted(g for g in entry["group_counts"] if g not in seen)
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
-        groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected} for g in names]
+        groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
+                   "event": tags.get(g)} for g in names]
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
     def h_provider_groups_save(self, provider_id):
@@ -1308,12 +1325,40 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
             raise bad_request("groups must be a list of group names")
 
-        def mutate(cfg):
+        tagged = body.get("event_groups")
+        if tagged is not None and not isinstance(tagged, dict):
+            raise bad_request("event_groups must be an object of group name to tag")
+
+        def apply(cfg):
+            """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return
+            (tagged count, switched count, channels that lose a station)."""
+            from app.guide import events
             provider = find_provider(cfg, provider_id)
             provider["groups"] = list(dict.fromkeys(groups))
-        self.app.store.update(mutate)
-        log.info("provider %s: %d groups selected", provider_id, len(groups))
-        return self.h_provider_groups(provider_id)
+            if tagged is not None:
+                provider["event_groups"] = configmod.normalize_event_groups(tagged)
+            switched = lost = 0
+            for ch in cfg["channels"]:
+                if not events.event_group(cfg, ch):
+                    continue
+                guide = ch.setdefault("guide", {})
+                if guide.get("station_id"):
+                    lost += 1
+                if guide.get("mode") != "xmltv" or guide.get("station_id"):
+                    switched += 1
+                guide["mode"] = "xmltv"
+                configmod.one_guide(guide)
+            return len(provider.get("event_groups") or {}), switched, lost
+
+        if self.query.get("dry_run") in ("1", "true"):
+            lost = apply(copy.deepcopy(self.app.store.get()))[2]
+            return {"switch_to_xmltv": lost}
+        counts = self.app.store.update(apply)
+        log.info("provider %s: %d groups selected, %d event groups, %d channels switched to XMLTV",
+                 provider_id, len(groups), counts[0], counts[1])
+        out = self.h_provider_groups(provider_id)
+        out["switched_to_xmltv"] = counts[1]
+        return out
 
     def h_provider_vod(self, provider_id):
         """The provider's movie and series groups with counts and picks, and the state of its Channels DVR library.
@@ -2022,7 +2067,8 @@ class Handler(BaseHTTPRequestHandler):
                 stream = entry["by_id"].get(ref["stream_id"]) if entry else None
                 if stream is None:
                     stream = {"stream_id": ref["stream_id"], "name": body.get("name") or ""}
-                fields = channel_fields_from_stream(ref["provider"], stream)
+                fields = channel_fields_from_stream(
+                    ref["provider"], stream, event=in_event_group(find_provider(cfg, ref["provider"]), stream))
                 fields["enabled"] = enabled
                 if guide_mode is not None:
                     fields["guide"]["mode"] = guide_mode
