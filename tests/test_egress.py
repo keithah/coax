@@ -19,6 +19,24 @@ from app import config as configmod
 from app import egress as egressmod
 
 
+def _offline_ipinfo(path, proxies=None):
+    raise OSError("tests never reach ipinfo")
+
+
+_IPINFO_PATCH = mock.patch.object(egressmod, "_ipinfo", _offline_ipinfo)
+
+
+def setUpModule():
+    # A round now locates every exit and panel; the suite must stay offline, so location look-ups fail by default
+    # and the tests that are about them supply their own answers.
+    _IPINFO_PATCH.start()
+    egressmod._located.clear()
+
+
+def tearDownModule():
+    _IPINFO_PATCH.stop()
+
+
 class FakePanel(BaseHTTPRequestHandler):
     """Answers like a provider panel: a small body, and a slow mode for the consistency signal."""
 
@@ -2033,3 +2051,79 @@ class BackupRouteTest(unittest.TestCase):
             hub.backup_urls(1)
         self.assertEqual(hub._backup_routes.get("http://one.example/live/u1/11.ts"), "",
                          "\"\" is a real route (direct) and must not read as \"coax did not say\"")
+
+
+class LocationTest(unittest.TestCase):
+    """Where each panel is, and where each path leaves from."""
+
+    def setUp(self):
+        egressmod._located.clear()
+
+    @staticmethod
+    def answers(table):
+        def fake(path, proxies=None):
+            key = "via " + proxies["https"] if proxies else path
+            if key not in table:
+                raise OSError("unknown")
+            return dict(table[key], source="ipinfo")
+        return fake
+
+    def test_the_exit_is_located_through_the_endpoint_itself(self):
+        fake = self.answers({"via socks5h://gluetun-a:1080": {
+            "ip": "203.0.113.24", "city": "San Francisco", "region": "California", "country": "US",
+            "org": "AS1 Example", "anycast": False}})
+        endpoint = egressmod.default_endpoint() | {"id": "a", "kind": "gluetun", "socks": "gluetun-a:1080"}
+        check = {"gluetun": {"status": "running", "provider": "expressvpn", "vpn_type": "openvpn",
+                             "public_ip": "203.0.113.24", "country": "United States"}}
+        with mock.patch.object(egressmod, "_ipinfo", fake):
+            found = egressmod.locate_exit(endpoint, check)
+        self.assertEqual((found["city"], found["region"], found["country"]), ("San Francisco", "California", "US"))
+        self.assertEqual(found["gluetun"]["provider"], "expressvpn", "Gluetun's own view rides along")
+        self.assertEqual(found["gluetun"]["vpn_type"], "openvpn")
+
+    def test_gluetuns_own_lookup_is_the_fallback(self):
+        endpoint = egressmod.default_endpoint() | {"id": "a", "kind": "gluetun", "socks": "gluetun-a:1080"}
+        check = {"gluetun": {"status": "running", "public_ip": "198.51.100.7", "city": "London",
+                             "region": "England", "country": "United Kingdom", "org": "AS2 Example"}}
+        found = egressmod.locate_exit(endpoint, check)
+        self.assertEqual((found["ip"], found["city"], found["source"]), ("198.51.100.7", "London", "gluetun"))
+
+    def test_warp_reports_its_cloudflare_data_center(self):
+        endpoint = egressmod.default_endpoint() | {"id": "w", "kind": "warp", "socks": "coax-warp:1080"}
+        check = {"warp": "on", "public_ip": "104.28.1.1", "location": "US", "colo": "SJC"}
+        found = egressmod.locate_exit(endpoint, check)
+        self.assertEqual(found["warp"], {"state": "on", "colo": "SJC", "country": "US"})
+        self.assertEqual(found["country"], "US", "the trace's country is the last fallback")
+
+    def test_a_panel_is_resolved_and_located(self):
+        fake = self.answers({"/127.0.0.1/json": {
+            "ip": "127.0.0.1", "city": "Gravelines", "region": "Hauts-de-France", "country": "FR",
+            "org": "AS3 Example", "anycast": False}})
+        provider = {"id": "p1", "type": "xtream", "server": "http://127.0.0.1:9", "lines": []}
+        with mock.patch.object(egressmod, "_ipinfo", fake):
+            found = egressmod.locate_panel(provider)
+        self.assertEqual((found["host"], found["ip"], found["city"], found["country"]),
+                         ("127.0.0.1", "127.0.0.1", "Gravelines", "FR"))
+
+    def test_an_anycast_panel_is_flagged(self):
+        fake = self.answers({"/127.0.0.1/json": {"ip": "127.0.0.1", "city": "San Francisco",
+                                                 "region": "California", "country": "US",
+                                                 "org": "AS13335 Cloudflare, Inc.", "anycast": True}})
+        with mock.patch.object(egressmod, "_ipinfo", fake):
+            found = egressmod.locate_panel({"id": "p1", "server": "http://127.0.0.1:9", "lines": []})
+        self.assertTrue(found["anycast"])
+
+    def test_a_round_stores_panels_and_strikes_a_dead_tunnel(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "gluetun", "socks": "gluetun-a:1080",
+                                                              "control_url": "http://127.0.0.1:1"}],
+            },
+        })
+        egressmod.Prober(store).run_once()
+        egress = store.cfg["egress"]
+        self.assertIn("p1", egress["panels"], "the panel's location is kept with the round")
+        self.assertEqual(egress["panels"]["p1"]["host"], "127.0.0.1")

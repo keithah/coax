@@ -25,6 +25,9 @@ let egReport = null;   // the last measurement, shown under the endpoint list
 let egProviders = [];  // [{id, name}] the providers a path can be chosen for
 let egOne = {};        // {endpoint id: {text}} last per-endpoint test line, keyed by id so reordering rows
                        // cannot show one endpoint's result under another
+let egChecks = {};     // {endpoint id: check}: tunnel state and where the endpoint really leaves from (`exit`)
+let egPanels = {};     // {provider id: {host, ip, city, region, country, org, anycast}}: where each panel is
+let egDirect = null;   // where direct traffic leaves from: this host's own public IP (GET /api/network)
 
 export async function mount(el) {
   root = el;
@@ -59,6 +62,11 @@ export async function mount(el) {
     },
   };
   egProviders = (cfg.providers || []).map((p) => ({ id: p.id, name: p.name || p.id }));
+  egChecks = cfg.egress?.checks || {};
+  egPanels = cfg.egress?.panels || {};
+  // The last round's scores, so the table is there on load rather than only after pressing Test paths.
+  egReport = Object.keys(cfg.egress?.scores || {}).length ? shapeReport(cfg.egress) : null;
+  api.network().then((n) => { egDirect = n && !n.error ? n : null; drawEgReport(); }).catch(() => {});
   savedPlex = JSON.stringify(draft.plex);
   dirty = false;
   render();
@@ -484,7 +492,48 @@ function egHtml() {
         <button class="btn btn-sm btn-ghost" data-egdel="${i}" title="Remove">${icon("trash")}Remove</button>
         <span class="faint small" id="egr${i}" aria-live="polite">${esc((egOne[e.id] && egOne[e.id].text) || "")}</span>
       </div>
+      <div class="stack" id="egx${i}" style="gap:2px">${exitHtml(egChecks[e.id])}</div>
     </div>`).join("");
+}
+
+// A place as far as it resolved: city, then the state in the US (a region elsewhere says little), then the country.
+// `short` keeps the country as its code, for table headers.
+const REGION_NAMES = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();
+function countryName(code) {
+  if (!code) return "";
+  if (/^[A-Z]{2}$/.test(code) && REGION_NAMES) { try { return REGION_NAMES.of(code) || code; } catch { return code; } }
+  return code;
+}
+function isUS(loc) { return ["US", "United States"].includes(loc?.country); }
+function place(loc, short = false) {
+  if (!loc) return "";
+  const country = short && isUS(loc) ? "US" : (short ? (loc.country || "") : countryName(loc.country));
+  return [loc.city, isUS(loc) ? loc.region : null, country].filter(Boolean).join(", ");
+}
+function exitHtml(check) {
+  if (!check) return "";
+  if (check.error) return `<span class="small" style="color:var(--warn)">${esc(check.error)}</span>`;
+  const x = check.exit;
+  if (!x) return "";
+  const where = place(x) || "location unknown";
+  const lines = [`<span class="small">Leaves from <b>${esc(where)}</b>${x.ip ? ` <span class="faint mono">${esc(x.ip)}</span>` : ""}${x.org ? ` <span class="faint">${esc(x.org)}</span>` : ""}</span>`];
+  if (x.warp) {
+    lines.push(`<span class="faint small">Cloudflare data center <b class="mono">${esc(x.warp.colo || "?")}</b>, warp=${esc(x.warp.state || "?")}</span>`);
+  }
+  if (x.gluetun) {
+    const g = x.gluetun;
+    const asked = [].concat(g.connected_to?.countries || [], g.connected_to?.cities || [], g.connected_to?.hostnames || []).join(", ") || "auto";
+    lines.push(`<span class="faint small">Gluetun: ${esc(g.status || "?")}${g.provider ? `, ${esc(g.provider)}` : ""}${g.vpn_type ? ` (${esc(g.vpn_type)})` : ""}, server choice ${esc(asked)}</span>`);
+  }
+  if (x.source && x.source !== "ipinfo") lines.push(`<span class="faint small">Location from ${esc(x.source)}</span>`);
+  return lines.join("");
+}
+function panelHtml(panel) {
+  if (!panel) return `<span class="faint small">-</span>`;
+  if (!panel.city && !panel.country) return `<span class="faint small" title="${esc(panel.error || "")}">${esc(panel.host || "unknown")}</span>`;
+  const tip = [panel.host, (panel.ips || [panel.ip]).filter(Boolean).join(", "), panel.org].filter(Boolean).join(" · ");
+  const any = panel.anycast ? ` <span class="faint small" title="Anycast: the panel answers from whichever Cloudflare-style data center is nearest, so the city is only where this host is served from">anycast</span>` : "";
+  return `<span title="${esc(tip)}" style="white-space:nowrap">${esc(place(panel, true))}</span>${any}`;
 }
 
 function egAssignHtml() {
@@ -512,7 +561,11 @@ function egReportHtml() {
   const providers = egReport.providers || [];
   const rows = egReport.rows || [];
   if (!providers.length || !rows.length) return `<p class="faint small">${esc(egReport.note || "Nothing measured yet.")}</p>`;
-  const head = `<tr><th>Provider</th>${rows.map((r) => `<th>${esc(r.name)}</th>`).join("")}<th>Chosen</th></tr>`;
+  const exitOf = (id) => (id === "direct" ? egDirect : egChecks[id]?.exit) || null;
+  const head = `<tr><th>Provider</th><th>Panel</th>${rows.map((r) => {
+    const at = place(exitOf(r.id), true);
+    return `<th>${esc(r.name)}${at ? `<div class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(at)}</div>` : ""}</th>`;
+  }).join("")}<th>Chosen</th></tr>`;
   const body = providers.map((p) => {
     const cells = rows.map((r) => {
       const cell = p.cells?.[r.id] || {};
@@ -530,7 +583,8 @@ function egReportHtml() {
     }).join("");
     // The server's label already names where that provider will leave by, whatever mode produced it.
     const pick = p.chosen_label || p.chosen || "direct";
-    return `<tr><td>${esc(p.name || p.id)}</td>${cells}<td>${esc(pick)}</td></tr>`;
+    const at = place(exitOf(p.chosen || "direct"), true);
+    return `<tr><td>${esc(p.name || p.id)}</td><td>${panelHtml(egPanels[p.id])}</td>${cells}<td style="white-space:nowrap">${esc(pick)}${at ? `<div class="faint small">${esc(at)}</div>` : ""}</td></tr>`;
   }).join("");
   return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;
@@ -562,6 +616,10 @@ async function testOneEndpoint(i, btn) {
     egOne[endpoint.id] = { text };
     const slot = $(`#egr${i}`, root);
     if (slot) slot.textContent = text;
+    egChecks[endpoint.id] = res.error ? { error: res.error } : { ...res, exit: res.exit };
+    const where = $(`#egx${i}`, root);
+    if (where) where.innerHTML = exitHtml(egChecks[endpoint.id]);
+    drawEgReport();
     toast(res.error ? "Endpoint problem" : "Endpoint works", text, res.error ? "warn" : "ok");
   } catch (e) {
     const text = e?.message || "the test failed";
@@ -631,6 +689,8 @@ async function testEgress(btn) {
     if (!editing) {
       draft.egress.assignments = JSON.parse(JSON.stringify(egress.assignments || {}));
     }
+    egChecks = egress.checks || {};
+    egPanels = egress.panels || {};
     egReport = shapeReport(egress);
     render();
     toast("Measured", editing
@@ -661,9 +721,9 @@ function shapeReport(egress) {
     }
     for (const row of rows) if (cells[row.id] && cells[row.id].score === best) cells[row.id].best = true;
     // The effective pick, in the order the server resolves it: a per-provider choice, then the one path for
-    // everything, then direct. Showing only `assignments` reported "direct" for a provider that was leaving by
-    // the default endpoint.
-    const chosen = assignments[pid] || egress.default_endpoint || "direct";
+    // everything, then the automatic pick, then direct. Showing only `assignments` reported "direct" for a
+    // provider that was leaving by the default endpoint or by its automatic pick.
+    const chosen = assignments[pid] || egress.default_endpoint || (egress.mode !== "fixed" && (egress.automatic || {})[pid]) || "direct";
     const label = chosen === "direct" ? "Direct" : (rows.find((r) => r.id === chosen)?.name || chosen);
     const known = (egProviders || []).find((p) => p.id === pid);
     return { id: pid, name: known ? known.name : pid, cells, chosen, chosen_label: label };

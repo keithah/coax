@@ -104,7 +104,8 @@ def default_settings():
         "automatic": {},           # {provider_id: endpoint_id}  what the last automatic round picked
         "default_endpoint": "",    # endpoint every provider without its own assignment uses ("" = direct)
         "scores": {},              # {provider_id: {endpoint_id: {...detail, score}}}
-        "checks": {},              # {endpoint_id: {vpn, public_ip}} or {endpoint_id: {error}}
+        "checks": {},              # {endpoint_id: {vpn, public_ip, exit}} or {endpoint_id: {error}}
+        "panels": {},              # {provider_id: {host, ip, city, region, country, org, anycast}}
         "interval_minutes": 30,
         "last_run": 0.0,
         "last_error": "",
@@ -248,7 +249,30 @@ def probe_control(endpoint):
     status = (status_doc or {}).get("status")
     if status and status != "running":
         raise PathError("the tunnel is %s, not running yet" % status)
-    return {"vpn": status_doc, "public_ip": (ip_doc or {}).get("public_ip")}
+    ip_doc = ip_doc if isinstance(ip_doc, dict) else {}
+    out = {"vpn": status_doc, "public_ip": ip_doc.get("public_ip"),
+           # Gluetun's own look-up of its exit, kept as the fallback when the exit cannot be located directly.
+           "gluetun": {"status": status or "unknown", "public_ip": ip_doc.get("public_ip"),
+                       "city": ip_doc.get("city") or None, "region": ip_doc.get("region") or None,
+                       "country": ip_doc.get("country") or None, "org": ip_doc.get("organization") or None}}
+    try:
+        out["gluetun"].update(_gluetun_settings(endpoint))
+    except PathError as exc:
+        out["gluetun"]["settings_error"] = str(exc)
+    return out
+
+
+def _gluetun_settings(endpoint):
+    """What the container says it is: its VPN provider, tunnel type and the server selection it is running."""
+    doc = _control_get(endpoint, CONTROL_VPN_SETTINGS)
+    doc = doc if isinstance(doc, dict) else {}
+    provider_block = doc.get("provider") if isinstance(doc.get("provider"), dict) else {}
+    selection = provider_block.get("server_selection")
+    selection = selection if isinstance(selection, dict) else {}
+    return {"provider": provider_block.get("name") or None, "vpn_type": doc.get("type") or None,
+            "connected_to": {"countries": selection.get("countries") or [],
+                             "cities": selection.get("cities") or [],
+                             "hostnames": selection.get("hostnames") or []}}
 
 
 def location_of(endpoint):
@@ -756,25 +780,19 @@ def test_endpoint(endpoint, providers=None, current_settings=None, hub=None):
         return out                     # a tunnel that is not running cannot be measured honestly
     # What the sidecar says it is actually connected to, which is how a country that did not take shows up.
     if endpoint.get("kind") == "gluetun":
-        try:
-            settings_doc = _control_get(endpoint, CONTROL_VPN_SETTINGS)
-        except PathError as exc:
-            settings_doc = {"error": str(exc)}
-        if isinstance(settings_doc, dict):
-            provider_block = settings_doc.get("provider")
-            provider_block = provider_block if isinstance(provider_block, dict) else {}
-            selection = provider_block.get("server_selection")
-            selection = selection if isinstance(selection, dict) else {}
-            out["provider"] = provider_block.get("name")
-            out["vpn_type"] = settings_doc.get("type")
-            out["connected_to"] = {"countries": selection.get("countries") or [],
-                                   "cities": selection.get("cities") or [],
-                                   "hostnames": selection.get("hostnames") or []}
+        gluetun = out.get("gluetun") or {}
+        out["provider"] = gluetun.get("provider")
+        out["vpn_type"] = gluetun.get("vpn_type")
+        selection = gluetun.get("connected_to") or {}
+        if "connected_to" in gluetun:
+            out["connected_to"] = selection
             wanted = location_of(endpoint)
             out["location_matches"] = all(
                 sorted(x.lower() for x in (selection.get(k) or [])) ==
                 sorted(x.lower() for x in (wanted[k] or []))
                 for k in ("countries", "cities", "hostnames"))
+    # Where this path really leaves from, as close as it can be resolved.
+    out["exit"] = locate_exit(endpoint, out)
     out["providers"] = {}
     for provider in (providers or []):
         url = _probe_url(provider)
@@ -797,6 +815,117 @@ def test_endpoint(endpoint, providers=None, current_settings=None, hub=None):
             out["providers"][provider.get("id")] = {"error": str(exc)}
         finally:
             _release(probe)
+    return out
+
+
+# Where an address is. ipinfo is what the Status card's public IP already uses; no key, no account. It answers city,
+# region (the state in the US) and country, the network that owns the address, and whether it is anycast, which is
+# the case where a city means nothing: the panel is served from whichever data center is nearest to the asker.
+IPINFO_URL = "https://ipinfo.io"
+LOCATION_TTL = 24 * 3600.0
+_located = {}                 # {ip: (when, location)}: an address does not move between rounds
+_located_lock = threading.Lock()
+
+
+def _ipinfo(path, proxies=None):
+    import requests
+
+    resp = requests.get(IPINFO_URL + path, timeout=(6, 10), proxies=proxies,
+                        headers={"User-Agent": "coax", "Accept": "application/json"})
+    resp.raise_for_status()
+    info = resp.json()
+    if not isinstance(info, dict) or not info.get("ip") or info.get("bogon"):
+        raise ValueError("no location for that address")
+    return {"ip": info.get("ip"), "city": info.get("city") or None, "region": info.get("region") or None,
+            "country": info.get("country") or None, "org": info.get("org") or None,
+            "anycast": bool(info.get("anycast")), "source": "ipinfo"}
+
+
+def locate_ip(ip):
+    """City, region and country of one address, cached for a day. None when it cannot be resolved."""
+    now = time.time()
+    with _located_lock:
+        hit = _located.get(ip)
+        if hit and now - hit[0] < LOCATION_TTL:
+            return dict(hit[1])
+    try:
+        found = _ipinfo("/%s/json" % ip)
+    except Exception as exc:  # noqa: BLE001 - a location is a nicety; the measurement never depends on it
+        log.info("egress: could not locate %s (%s)", ip, type(exc).__name__)
+        return None
+    with _located_lock:
+        _located[ip] = (now, found)
+    return dict(found)
+
+
+def locate_exit(endpoint, check=None):
+    """Where traffic through this endpoint really leaves from.
+
+    Asked through the endpoint itself, so the answer is the address a provider sees, whatever the sidecar reports.
+    When that fails, the sidecar's own view is used: Gluetun's public-IP look-up, or WARP's trace (country only).
+    WARP adds the Cloudflare data center its tunnel lands in; Gluetun adds what the container says it is.
+    """
+    check = check or {}
+    found = None
+    try:
+        found = _ipinfo("/json", proxies=proxies_of(endpoint.get("socks")))
+    except Exception as exc:  # noqa: BLE001 - fall back to what the sidecar knows
+        log.info("egress: could not locate the exit of %s (%s)", endpoint.get("id"), type(exc).__name__)
+    gluetun = check.get("gluetun") or {}
+    if not found and gluetun.get("public_ip"):
+        found = {k: gluetun.get(k) for k in ("city", "region", "country", "org")}
+        found.update(ip=gluetun.get("public_ip"), anycast=False, source="gluetun")
+    if not found and check.get("public_ip"):
+        found = locate_ip(check["public_ip"]) or {"ip": check["public_ip"], "country": check.get("location"),
+                                                  "source": "warp trace"}
+    found = dict(found or {})
+    if endpoint.get("kind") == "warp" and (check.get("colo") or check.get("warp")):
+        found["warp"] = {"state": check.get("warp"), "colo": check.get("colo"),
+                         "country": check.get("location")}
+    if gluetun:
+        found["gluetun"] = {k: gluetun.get(k) for k in ("status", "provider", "vpn_type", "connected_to")
+                            if gluetun.get(k) is not None}
+    found["checked_at"] = time.time()
+    return found
+
+
+def _panel_host(provider):
+    """The host this provider's panel (or M3U) is reached at."""
+    import urllib.parse
+
+    url = _probe_url(provider)
+    return (urllib.parse.urlsplit(url).hostname or "") if url else ""
+
+
+def locate_panel(provider):
+    """Where a provider's panel is: its host, the address it resolves to here, and that address's location.
+
+    Resolved locally, so for a panel behind geo-DNS the address can differ from the one an exit far away is given;
+    an anycast address (Cloudflare and the like) is flagged, because its city is only the nearest data center.
+    """
+    import socket
+
+    host = _panel_host(provider)
+    if not host:
+        return {"error": "no panel or M3U address"}
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        return {"host": host, "error": "the panel's name did not resolve (%s)" % type(exc).__name__}
+    addresses = []
+    for info in infos:
+        address = info[4][0]
+        if address not in addresses:
+            addresses.append(address)
+    # IPv4 first: it is what the probes and streams use when both exist.
+    addresses.sort(key=lambda a: ":" in a)
+    out = {"host": host, "ips": addresses[:4], "checked_at": time.time()}
+    found = locate_ip(addresses[0]) if addresses else None
+    if found:
+        out.update({k: found.get(k) for k in ("ip", "city", "region", "country", "org", "anycast")})
+    else:
+        out["ip"] = addresses[0] if addresses else None
+        out["error"] = "could not look up where the panel is"
     return out
 
 
@@ -859,6 +988,14 @@ class Prober:
                 # A note is a gap in what can be read; an error means the path itself is not use.
                 checks[endpoint["id"]] = {"note": str(exc)} if getattr(exc, "no_strike", False) \
                     else {"error": str(exc)}
+            if not checks[endpoint["id"]].get("error"):
+                checks[endpoint["id"]]["exit"] = locate_exit(endpoint, checks[endpoint["id"]])
+        # Where each panel is, so a path's exit can be read against it. Cached per address, so this is one DNS
+        # look-up per provider in a normal round.
+        panels = dict(settings.get("panels") or {})
+        for provider in providers:
+            panels[provider.get("id")] = locate_panel(provider)
+        settings["panels"] = panels
 
         report = {}
         failed = set()          # endpoints that failed to answer at least one provider this round
@@ -1056,7 +1193,7 @@ def _save(store, settings, error=None):
         current = cfg.get("egress") if isinstance(cfg.get("egress"), dict) else {}
         merged = default_settings()
         merged.update(copy.deepcopy(current))
-        for key in ("scores", "checks", "automatic", "last_run", "last_error"):
+        for key in ("scores", "checks", "panels", "automatic", "last_run", "last_error"):
             if key in settings:
                 merged[key] = settings[key]
         # Endpoint health only, matched by id: the form's own fields for those rows win, and an endpoint the user

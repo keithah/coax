@@ -1123,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
                     # scores, their history and the last run, so saving Settings does not throw away evidence the
                     # next automatic decision depends on.
                     stored = merged.get("egress") if isinstance(merged.get("egress"), dict) else {}
-                    keep = {k: stored[k] for k in ("scores", "checks", "last_run", "last_error", "automatic")
+                    keep = {k: stored[k] for k in ("scores", "checks", "panels", "last_run", "last_error", "automatic")
                             if k in stored}
                     merged["egress"] = dict(value, **keep)
                     # An endpoint the user just removed may still be named by the prober's own `automatic` pick or
