@@ -806,17 +806,54 @@ def _hls_url(provider, line, stream_id):
     return _TS_LIVE.sub(r"\1.m3u8", url or "", count=1)
 
 
-def _playlist(session, url, proxies, ua, cancel):
+# A playlist is a few kilobytes. Reading more than this means the address answered with the video itself.
+PLAYLIST_MAX_BYTES = 1024 * 1024
+
+
+def _read_playlist(session, url, proxies, ua, cancel, on_response=None):
+    """(text, final URL) of one playlist, read with a byte cap and a wall-clock stop.
+
+    A provider with no HLS form can answer the .m3u8 address with the stream itself (one did: a redirect to an
+    endless video body). Reading that as text never ends, so the read stops at PLAYLIST_MAX_BYTES or
+    STREAM_SEGMENT_BUDGET, and as soon as the first bytes show it is not a playlist.
+    """
+    _check_cancel(cancel)
+    resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua}, proxies=proxies)
+    if on_response:
+        on_response(resp)
+    stopped = threading.Event()
+    watchdog = threading.Timer(STREAM_SEGMENT_BUDGET, _cut, args=(resp, stopped))
+    watchdog.daemon = True
+    watchdog.start()
+    body = b""
+    try:
+        if resp.status_code != 200:
+            _require_ok(resp.status_code)
+        for chunk in _chunks(resp, stopped):
+            body += chunk or b""
+            head = body.lstrip(b"\xef\xbb\xbf \r\n\t")
+            if head and not (head.startswith(b"#EXTM3U") or b"#EXTM3U".startswith(head)):
+                break                  # not a playlist: no need to read any further to know
+            if len(body) > PLAYLIST_MAX_BYTES or (cancel is not None and cancel.is_set()):
+                break
+    finally:
+        watchdog.cancel()
+        final = resp.url
+        resp.close()
+    _check_cancel(cancel)
+    text = body.decode("utf-8", "replace")
+    if not text.lstrip("\ufeff \r\n\t").startswith("#EXTM3U") or len(body) > PLAYLIST_MAX_BYTES:
+        raise PathError("this stream has no HLS form (its address answers with video, not a playlist), so its "
+                        "video was not sampled", no_strike=True)
+    return text, final
+
+
+def _playlist(session, url, proxies, ua, cancel, on_response=None):
     """(segments, final URL) of a media playlist, following one master-playlist hop to its first variant."""
     import urllib.parse
 
     for _ in range(2):
-        _check_cancel(cancel)
-        resp = session.get(url, timeout=PROBE_TIMEOUT, headers={"User-Agent": ua}, proxies=proxies)
-        _require_ok(resp.status_code)
-        text, url = resp.text or "", resp.url
-        if "#EXTM3U" not in text:
-            raise PathError("the stream address did not answer with an HLS playlist", no_strike=True)
+        text, url = _read_playlist(session, url, proxies, ua, cancel, on_response)
         if "#EXT-X-STREAM-INF" in text:
             variants = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
             if not variants:
@@ -853,7 +890,7 @@ def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
     ua = user_agent or USER_AGENT
     session, proxies = _session(socks)
     try:
-        segments, _ = _playlist(session, url, proxies, ua, cancel)
+        segments, _ = _playlist(session, url, proxies, ua, cancel, on_response)
         if not segments:
             raise PathError("the playlist has no segments yet", no_strike=True)
         picks = segments[-(STREAM_SEGMENTS + 1):-1] or segments[-1:]
@@ -913,6 +950,9 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     stream_id = _sample_stream(cfg, provider)
     if not stream_id:
         return {"error": "no channel uses this provider, so there is no stream to sample"}
+    if str(provider.get("format") or "hls").lower() == "ts":
+        # coax plays this provider as MPEG-TS, so HLS segments would measure something its streams never use.
+        return {"error": "this provider is played as MPEG-TS, so its video is not sampled"}
     current = {"resp": None}
     evicted = threading.Event()
 

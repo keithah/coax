@@ -2139,6 +2139,17 @@ class FakeCDN(BaseHTTPRequestHandler):
     master = False
 
     def do_GET(self):  # noqa: N802 - http.server's name
+        if self.path.startswith("/endless/"):
+            # A provider with no HLS form: its .m3u8 address answers with the video itself, forever.
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b"\x00\x1b\xec" * 5000)
+                    time.sleep(0.01)
+            except OSError:
+                return
         if self.path.endswith(".m3u8") and FakeCDN.master and "/live/" in self.path:
             body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\n/variant/index.m3u8\n"
         elif self.path.endswith(".m3u8"):
@@ -2224,6 +2235,22 @@ class StreamProbeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 3.0, "the line comes back at once, not after the segment")
         self.assertIn("viewer needed the line", found["error"])
         self.assertEqual(held, [], "the line is released")
+
+    def test_an_address_that_answers_with_video_is_not_read_forever(self):
+        endless = "http://127.0.0.1:%d/endless/7.m3u8" % self.cdn.server_address[1]
+        started = time.monotonic()
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.measure_stream(None, endless)
+        self.assertLess(time.monotonic() - started, 3.0, "the first bytes already show it is not a playlist")
+        self.assertTrue(caught.exception.no_strike)
+        self.assertIn("no HLS form", str(caught.exception))
+
+    def test_a_provider_played_as_mpeg_ts_is_not_sampled(self):
+        hub = type("Hub", (), {"vod_hold": lambda self, *a: self.fail_if_called()})()
+        provider = {"id": "p2", "format": "ts", "lines": []}
+        cfg = {"channels": [{"id": 1, "streams": [{"provider": "p2", "stream_id": "7"}]}]}
+        self.assertIn("MPEG-TS", egressmod.probe_stream(hub, cfg, provider, None)["error"],
+                      "no line is taken for a sample that would measure the wrong thing")
 
     def test_no_free_line_means_no_sample(self):
         hub = type("Hub", (), {"vod_hold": lambda self, *a: None})()
