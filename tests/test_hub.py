@@ -260,6 +260,21 @@ class HubTests(unittest.TestCase):
         other.close()
 
 
+    def test_a_backup_on_a_provider_playing_through_another_exit_is_left_out(self):
+        # The engine reaches backups through its own route, so p2 (on air through gluetun-b) would be seen from
+        # two addresses at once if this direct session failed over to it.
+        cfg = config([provider("p1", 2), provider("p2", 2)],
+                     [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")                          # p1, direct
+        t = h.open("uuid-2", "ip", "ua")                          # p2
+        t.egress_socks = "gluetun-b:1080"
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        t.egress_socks = None                                     # p2 on the same (direct) route: a backup again
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p2/l1/b"])
+        t.close()
+        s.close()
+
     def test_backup_slot_respects_line_limit_and_is_released_once(self):
         cfg = config([provider("p1", 1), provider("p2", 1)],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])

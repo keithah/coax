@@ -1047,10 +1047,18 @@ class Hub:
                 playing = own.cur_key
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
                                            self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            from app.providers.net import NO_LIVE
+            own_route = own.egress_socks or ""
             for stream, provider in cands:
                 if not provider.get("enabled", True):
                     continue
                 pid = provider.get("id")
+                # The engine reaches every backup through this session's own route. A provider already playing
+                # through another exit would then be reached from two addresses at once, so its streams are no
+                # backup for this session; a provider on this route, or on none, still is.
+                live = self._live_egress_locked(pid)
+                if live is not NO_LIVE and live != own_route:
+                    continue
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
                 if pid == own.provider_id:
                     line = next((l for l in lines if l.get("id") == own.line_id), None)
