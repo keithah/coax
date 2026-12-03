@@ -41,6 +41,9 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 
 export async function mount(el) {
   root = el;
+  // A link to #/settings/<section> (from Channels, Lineups, On demand) opens that section; plain #/settings, the last one.
+  const asked = location.hash.replace(/^#\/?/, "").split(/[/?]/)[1];
+  if (TABS.some(([t]) => t === asked)) tab = asked;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
     <div class="stack">${'<div class="card card-pad"><span class="skel" style="width:30%;height:16px"></span><span class="skel" style="margin-top:16px;height:38px"></span><span class="skel" style="margin-top:12px;height:38px"></span></div>'.repeat(2)}</div>`;
   try { cfg = await api.getConfig(); } catch (e) { toastError("Could not load settings", e); cfg = {}; }
@@ -96,6 +99,8 @@ function goTab(id) {
   if (!TABS.some(([t]) => t === id)) return;
   tab = id;
   try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
+  // The address follows, so a reload stays here. replaceState fires no hashchange, so the page (and unsaved edits) stay.
+  try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
