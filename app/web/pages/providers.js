@@ -62,6 +62,12 @@ function cardHtml(p) {
     : cat.fetched_at ? `<span class="badge badge-ok"><span class="dot"></span>Catalog ready</span>`
     : `<span class="badge badge-warn"><span class="dot"></span>Not fetched</span>`;
   const host = p.type === "m3u" ? p.m3u_url : p.server;
+  const fc = p.type === "fastchannels";
+  const typeLabel = fc ? "FastChannels" : p.type === "m3u" ? "M3U" : "Xtream";
+  // FastChannels: the last sync problem as a warning, else how many channels coax has turned on there.
+  const fcLine = !fc || !p.fc_sync ? ""
+    : p.fc_sync.error ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(p.fc_sync.error)}</div>`
+    : `<div class="faint small" style="margin-top:6px">${fmtInt(p.fc_sync.owned || 0)} channel${Number(p.fc_sync.owned) === 1 ? "" : "s"} turned on in FastChannels</div>`;
   const on = p.enabled !== false;
   // Xtream plan expiry, when the panel reports one: warns in the last week, red once it has passed.
   const exp = Number(cat.expires) > 0 ? new Date(Number(cat.expires) * 1000) : null;
@@ -72,9 +78,10 @@ function cardHtml(p) {
       <div class="provider-glyph ${p.type === "m3u" ? "m3u" : ""}">${icon(p.type === "m3u" ? "lineups" : "signal")}</div>
       <div style="flex:1;min-width:0">
         <div class="row row-wrap" style="gap:8px"><span class="provider-title">${esc(p.name)}</span>
-          <span class="badge">${p.type === "m3u" ? "M3U" : "Xtream"}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
+          <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
+        ${fcLine}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
       <div class="row" style="flex:none">
@@ -82,7 +89,7 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="test">${icon("plug")}Test</button>
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
-        <button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>
+        ${fc ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
         <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
@@ -184,26 +191,31 @@ function editModal(p) {
     body: `<form id="pForm" class="stack" novalidate>
       <div class="row row-wrap"><div class="seg" role="group" aria-label="Type">
         <button type="button" class="seg-accent" data-type="xtream" aria-pressed="${d.type === "xtream"}">Xtream Codes</button>
-        <button type="button" class="seg-accent" data-type="m3u" aria-pressed="${d.type === "m3u"}">M3U playlist</button></div></div>
+        <button type="button" class="seg-accent" data-type="m3u" aria-pressed="${d.type === "m3u"}">M3U playlist</button>
+        <button type="button" class="seg-accent" data-type="fastchannels" aria-pressed="${d.type === "fastchannels"}">FastChannels</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-x><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="http://host:80"></div>
+        <div class="field" data-xf><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${d.type === "fastchannels" ? "http://host:5523" : "http://host:80"}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span></div>
         <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
-        <div class="field"><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
-        <div class="field"><label for="fFormat">Stream format</label><select class="input" id="fFormat"><option value="hls" ${d.format !== "ts" ? "selected" : ""}>HLS (recommended)</option><option value="ts" ${d.format === "ts" ? "selected" : ""}>MPEG-TS</option></select><span class="hint">Use HLS if your provider supports it: segments can be retried and caught up, so stalls and drops recover far better than with a single MPEG-TS connection.</span></div>
-        <div class="field"><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
+        <div class="field" data-nofc><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
+        <div class="field" data-nofc><label for="fFormat">Stream format</label><select class="input" id="fFormat"><option value="hls" ${d.format !== "ts" ? "selected" : ""}>HLS (recommended)</option><option value="ts" ${d.format === "ts" ? "selected" : ""}>MPEG-TS</option></select><span class="hint">Use HLS if your provider supports it: segments can be retried and caught up, so stalls and drops recover far better than with a single MPEG-TS connection.</span></div>
+        <div class="field" data-nofc><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
         <div class="field"><label for="fRefresh">Refresh every (hours)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fRefresh" type="number" min="0" max="720" value="${esc(d.refresh_hours ?? 24)}"><span class="hint">0 means refresh only when you press Refresh.</span></div>
         <div class="field full">${switchHtml("", d.auto_add, "Automatically add new streams in selected groups as disabled channels", 'id="fAuto"')}</div>
       </div>
-      <hr class="divider" style="margin:4px 0">
-      <div class="row"><div><div style="font-weight:620">Lines</div><div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline>${icon("plus")}Add line</button></div>
-      <div class="lines-list" id="fLines"></div>
+      <hr class="divider" style="margin:4px 0" data-lines>
+      <div class="row" data-lines><div><div style="font-weight:620">Lines</div><div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline>${icon("plus")}Add line</button></div>
+      <div class="lines-list" id="fLines" data-lines></div>
     </form>`,
     foot: `<button class="btn" data-test style="margin-right:auto">${icon("plug")}Test connection</button><button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${p ? "Save" : "Add provider"}</button>`,
   });
   const el = m.el;
   const syncType = () => {
     $$("[data-x]", el).forEach((x) => (x.style.display = d.type === "xtream" ? "" : "none"));
+    $$("[data-xf]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "none" : ""));
+    $$("[data-fc]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "" : "none"));
+    $$("[data-nofc], [data-lines]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "none" : ""));
+    $("#fServer", el).placeholder = d.type === "fastchannels" ? "http://host:5523" : "http://host:80";
     $$("[data-m]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "" : "none"));
     $$("[data-type]", el).forEach((b) => b.setAttribute("aria-pressed", b.dataset.type === d.type));
     drawLines();
@@ -243,12 +255,13 @@ function editModal(p) {
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked,
-      lines: d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
+      // FastChannels has one implicit line with no limit: coax makes it, so a new one sends none.
+      lines: d.type === "fastchannels" && p?.type !== "fastchannels" ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
     };
   };
   const validate = (b) => {
     if (!b.name) return "Give the provider a name.";
-    if (b.type === "xtream" && !/^https?:\/\//.test(b.server)) return "Server URL must start with http:// or https://";
+    if (b.type !== "m3u" && !/^https?:\/\//.test(b.server)) return "Server URL must start with http:// or https://";
     if (b.type === "m3u" && !/^https?:\/\//.test(b.m3u_url)) return "M3U URL must start with http:// or https://";
     if (b.type === "xtream" && b.lines.some((l) => !l.username || !l.password)) return "Every line needs a username and password.";
     return null;

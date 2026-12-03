@@ -1940,6 +1940,7 @@ class Handler(BaseHTTPRequestHandler):
             "provider": pid, "stream_id": str(s.get("stream_id")), "name": s.get("name", ""),
             "group": s.get("group", ""), "logo": s.get("logo", ""), "tvg_id": s.get("tvg_id", ""),
             "channels": used.get((pid, str(s.get("stream_id"))), []),
+            "fc_state": s.get("fc_state") or "",
         } for pid, s in page]
         return {"total": len(matches), "offset": offset, "limit": limit, "items": items}
 
@@ -1956,6 +1957,7 @@ class Handler(BaseHTTPRequestHandler):
             ref["missing"] = bool(entry) and stream is None
             ref["name"] = stream.get("name", "") if stream else ""
             ref["group"] = stream.get("group", "") if stream else ""
+            ref["fc_state"] = (stream.get("fc_state") or "") if stream else ""
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])
