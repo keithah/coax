@@ -365,7 +365,9 @@ class FcFirstTests(unittest.TestCase):
         self.assertIn("is paused until", note["text"])
         self.assertIn("the backup plays meanwhile", note["text"])
         self.assertNotIn("is now the main stream", note["text"])
-        self.assertTrue(note["text"].startswith("Stream 1 (FC) had trouble"))
+        self.assertTrue(note["text"].startswith("Stream 1 (FC) is paused until"))
+        self.assertIn(" because it stopped working 3 times in 6 hours while another stream was working; the backup "
+                      "plays meanwhile. coax goes back to it after that.", note["text"])
         self.assertEqual(note["kind"], "blocked")
         # Undo still lifts the block (the order never changed)
         h.undo(note["id"])

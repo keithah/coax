@@ -414,8 +414,8 @@ class FeedHealth:
             why = "its audio was %s" % detail.replace("its picture", "the video")
         main_old, main_new = done["main_old"], done["main_new"]
         if done["fc"] is not None and bad == done["fc"]:
-            text = ("%s had trouble and is paused until %s; the backup plays meanwhile. coax goes back to it after "
-                    "that." % (_cap(_name(self.store, bad)), _when(now + dur)))
+            text = ("%s is paused until %s because %s; the backup plays meanwhile. coax goes back to it after "
+                    "that." % (_cap(_name(self.store, bad)), _when(now + dur), why))
         else:
             text = "Blocked %s for %s because %s." % (_name(self.store, bad), _hours(dur), why)
             text = text[0].upper() + text[1:]
