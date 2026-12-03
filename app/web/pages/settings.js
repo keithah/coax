@@ -465,7 +465,7 @@ function egHtml() {
         <label class="switch"><input type="checkbox" data-egf="enabled" ${e.enabled !== false ? "checked" : ""}><span class="track"></span><span>On</span></label>
       </div>
       <div class="row row-wrap" style="gap:8px;align-items:end">
-        <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://127.0.0.1:8001"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
+        <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://gluetun-a:8000"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
         <div class="field" style="flex:1;min-width:130px"><label>API key</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
         <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:130px"><span class="hint">ISO or name, comma-separated. Auto leaves it to Gluetun.</span></div>
         <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:120px"></div>

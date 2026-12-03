@@ -43,8 +43,9 @@ services:
       # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      # Only coax may use it. Set this to coax's container subnet, or leave the LAN ranges below.
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8}
+      # Who may use this exit: the coax-egress network's own subnet (see the bottom of this file). Not the private
+      # ranges: any other container on a Docker bridge would match those and get a free VPN exit.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.31.250.0/24}
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # The LAN, so coax can reach Channels DVR through this namespace. Required.
@@ -74,7 +75,7 @@ services:
     devices:
       - /dev/net/tun:/dev/net/tun
     ports:
-      - 127.0.0.1:1082:1080  # SOCKS5 for coax, on the host loopback only
+      - 127.0.0.1:1082:1080  # SOCKS5 on the host loopback, only for a coax running on the host (not in Docker)
     environment:
       - WARP_SLEEP=2
       - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}   # optional, WARP+ only
@@ -93,7 +94,12 @@ services:
 
 networks:
   # One shared network, so coax (in its own compose project) can reach the sidecars by service name.
-  # Create it once: docker network create coax-egress
+  # Create it once, with the subnet SOCKS5_ALLOWED_CIDRS expects:
+  #
+  #   docker network create --subnet 172.31.250.0/24 coax-egress
+  #
+  # Every container on this network can use these exits (WARP's proxy has no allow list at all), so put only coax
+  # and its endpoints on it. If that subnet is taken on your host, pick another and set SOCKS5_ALLOWED_CIDRS to match.
   #
   # coax must join it too, or these names do not resolve inside its container. In coax's own compose file:
   #

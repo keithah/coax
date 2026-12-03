@@ -116,9 +116,9 @@ def default_endpoint():
 
     socks:       the SOCKS5 listener coax sends provider traffic through (gluetun-a:1080 by container name on a
                  shared Docker network, or 127.0.0.1:1080 when coax runs on the host).
-    control_url: Gluetun's HTTP control server (docker-compose.vpn.yml publishes 127.0.0.1:8001:8000). Optional:
-                 with it, coax can read the VPN status and the public IP, which is how "test" proves the tunnel
-                 is really carrying traffic. Without it coax still measures the SOCKS path itself.
+    control_url: Gluetun's HTTP control server (http://gluetun-a:8000, or http://127.0.0.1:8000 from inside its
+                 network). Optional: with it, coax can read the VPN status and the public IP, which is how "test"
+                 proves the tunnel is really carrying traffic. Without it coax still measures the SOCKS path itself.
     country/city/servers: where this container should connect. The environment sets the starting point
                  (SERVER_COUNTRIES, SERVER_CITIES, SERVER_HOSTNAMES) and **Apply location now** changes it at
                  runtime through the control server; empty means Gluetun's own auto choice.

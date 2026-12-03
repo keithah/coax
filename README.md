@@ -426,13 +426,8 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
-      # coax sends provider traffic through this SOCKS proxy (Settings > VPN and WARP). Loopback only: nothing on
-      # the LAN can use this exit, and it is not a way into the VPN. One Gluetun per VPN provider or location means
-      # one of these ports each (COAX_SOCKS_PORT).
-      - 127.0.0.1:${COAX_SOCKS_PORT:-1080}:1080
-      # Gluetun's control server: coax reads the tunnel status and the public IP from it, so "Test" proves the
-      # tunnel really carries traffic. Loopback only. OpenVPN and WireGuard are the only VPN types coax supports,
-      # so the control server does not need to touch them.
+      # Gluetun's control server, for tools on the Docker host only (loopback). coax itself shares Gluetun's network
+      # and reaches it at http://127.0.0.1:8000, not at this published port.
       - 127.0.0.1:${COAX_CONTROL_PORT:-8001}:8000
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
@@ -467,12 +462,13 @@ services:
       - SERVER_CITIES=${SERVER_CITIES} # For example Amsterdam
       - SERVER_HOSTNAMES=${SERVER_HOSTNAMES} # One exact server, for example nl-ams-wg-001
       - TZ=${TZ:-Etc/UTC} # Your timezone, for Gluetun's log timestamps
-      # coax's SOCKS proxy (Settings > VPN and WARP points at the published port above) and its control server.
-      # The proxy binds inside the VPN network, so provider traffic leaves by the VPN's address. Gluetun's SOCKS
-      # server is off unless it is switched on here, so publishing the port is not enough on its own.
+      # coax's SOCKS proxy and control server. coax shares this container's network, so in Settings > VPN and WARP
+      # use the container ports: SOCKS 127.0.0.1:1080, control server http://127.0.0.1:8000. All of coax's traffic
+      # already leaves through this VPN, so this endpoint is the same exit as direct; it is here for the tunnel
+      # status and Apply location. Only coax, on the loopback, may use the proxy.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8}
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-127.0.0.0/8,::1/128}
       - VPN_PORT_FORWARDING=off
       # No default key: a known key on a published port is worse than a failed start. `:?` makes compose refuse
       # to start until it is set, which is the right failure.
@@ -908,7 +904,9 @@ Everything else about Gluetun (options, health checks, troubleshooting) is in th
 
 > `docker-compose.vpn.yml` refuses to start until `COAX_CONTROL_KEY` is set, because it publishes Gluetun's
 > control server on the host's loopback and a known default key there is worse than a failed start. Generate one:
-> `openssl rand -hex 16`.
+> `openssl rand -hex 16`. In that setup coax shares Gluetun's network, so its row in Settings uses the container
+> ports (`127.0.0.1:1080`, `http://127.0.0.1:8000`), and because all of coax's traffic already leaves through that
+> VPN, the row is the same exit as direct: it is there for the tunnel status and **Apply location now**.
 
 coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
 can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider
@@ -918,11 +916,13 @@ This is a setting, not a second compose file. Endpoints are sidecars you run; co
 so adding a path never means changing how coax itself is deployed.
 
 1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
-   location, each with its own provider credentials) and a WARP block. They share one Docker network with coax and
-   publish no ports at all, so coax reaches them as `gluetun-a:1080` and `coax-warp:1080`. A SOCKS proxy on the LAN
-   would be an open relay, so nothing is exposed. Gluetun's SOCKS server is off by default and the file switches it
-   on (`SOCKS5_ENABLED=on`) and limits who may use it (`SOCKS5_ALLOWED_CIDRS`, which defaults to loopback, the
-   private ranges and Docker's ULA so that coax itself can reach the sidecar).
+   location, each with its own provider credentials) and a WARP block. They share one Docker network with coax,
+   `coax-egress`, created once with a fixed subnet (`docker network create --subnet 172.31.250.0/24 coax-egress`),
+   and coax reaches them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
+   proxy there would be an open relay; WARP's port is published on the host loopback only, for a coax that runs on
+   the host. Gluetun's SOCKS server is off by default; the file switches it on (`SOCKS5_ENABLED=on`) and limits it to
+   that subnet (`SOCKS5_ALLOWED_CIDRS`). Every container on `coax-egress` can use the exits, so keep only coax and
+   its endpoints on it.
 2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
    Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
    needs only its SOCKS address, because WARP has no control server.
