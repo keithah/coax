@@ -591,7 +591,7 @@ def in_event_group(provider, stream):
 def channel_fields_from_stream(provider_id, stream, event=False):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
-    if event:   # an event group's channels take their guide from the provider's XMLTV
+    if event:   # XMLTV mode, but the guide is coax's event entries, never the provider's XMLTV (build_plan skips it)
         return {
             "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
             "group": clean_name(stream.get("group")),
