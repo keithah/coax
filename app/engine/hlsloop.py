@@ -956,6 +956,12 @@ def handoff(why, depth=None, fl=None):
     # failover onto a direct route went on leaving by the VPN.
     if ROUTES.get(nxt) is not None and ROUTES.get(nxt) != RT[0]:
         socks = ROUTES.get(nxt)
+        if socks:
+            # As at startup: an inherited HTTP(S)_PROXY/ALL_PROXY is merged in per request and would win over the
+            # session's proxies, so a session tuned direct would fetch this backup by that proxy, not its route.
+            for _var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                         "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+                os.environ.pop(_var, None)
         s.proxies = via(socks)
         RT[0] = socks
         log("switching route to %s for this stream" % (socks or "direct"))

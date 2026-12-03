@@ -1145,8 +1145,16 @@ class Handler(BaseHTTPRequestHandler):
                             # The traffic goes somewhere else: nothing measured on the old listener applies.
                             moved.add(e.get("id"))
                             e["strikes"], e["cooldown_until"] = 0, 0.0
-                        elif control_now != control_was:
-                            recheck.add(e.get("id"))     # same path, another status server: only the check is stale
+                        else:
+                            # Strikes and cooldown are the prober's: the page posts them as they were when it loaded,
+                            # so a save would otherwise lift a cooldown a round set since and route tunes into a dead
+                            # tunnel. Same path, so the stored values stand.
+                            was = next((x for x in stored.get("endpoints") or []
+                                        if isinstance(x, dict) and x.get("id") == e.get("id")), {})
+                            e["strikes"] = was.get("strikes", 0)
+                            e["cooldown_until"] = was.get("cooldown_until", 0.0)
+                            if control_now != control_was:
+                                recheck.add(e.get("id"))     # another status server: only the check is stale
                     if moved or recheck:
                         block["checks"] = {k: v for k, v in (block.get("checks") or {}).items()
                                            if k not in moved | recheck}

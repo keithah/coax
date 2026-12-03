@@ -96,8 +96,7 @@ def default_config():
         "next_provider_id": 1,
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
-        "egress": {"enabled": False, "active": "direct", "mode": "auto", "endpoints": [], "probe_url": "",
-                   "interval_minutes": 30, "last_run": 0.0, "last_error": ""},
+        "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
     }
 
 
@@ -267,8 +266,8 @@ def migrate(cfg):
                     version, CURRENT_VERSION)
     # The egress block arrived after version 1 shipped: an older file simply has it off.
     if not isinstance(cfg.get("egress"), dict):
-        cfg["egress"] = {"enabled": False, "active": "direct", "mode": "auto", "endpoints": [], "probe_url": "",
-                         "interval_minutes": 30, "last_run": 0.0, "last_error": ""}
+        from app import egress as egressmod
+        cfg["egress"] = egressmod.default_settings()
     return cfg
 
 
@@ -331,7 +330,6 @@ def _egress(cfg):
     # and silently stops measuring; a number keeps the loop alive.
     _int_in(block.get("interval_minutes"), 5, 1440,
             "egress.interval_minutes (minutes between measurements, 5 to 1440)")
-    _url(block.get("probe_url", ""), "egress.probe_url")
     endpoints = block.get("endpoints")
     _require(isinstance(endpoints, list), "egress.endpoints must be a list")
     _require(len(endpoints) <= 20, "egress supports at most 20 endpoints")

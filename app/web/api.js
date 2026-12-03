@@ -225,7 +225,8 @@ export const api = {
   status: () => get(routes.status(), { timeout: 8000 }),
   getEgress: () => get(routes.egress()),
   // A measurement walks every provider against every endpoint, one at a time: give it room.
-  egressTest: (body) => post(routes.egressTest(), body || {}, { timeout: 300000 }),
+  // A round also samples video through every path, so it can run well past five minutes with several endpoints.
+  egressTest: (body) => post(routes.egressTest(), body || {}, { timeout: 1200000 }),
   egressTestEndpoint: (body) => post(routes.egressEndpointTest(), body || {}, { timeout: 180000 }),
   egressApply: (body) => post(routes.egressApply(), body || {}, { timeout: 60000 }),
   // {ip, country, region, city, checked_at, error}

@@ -591,6 +591,7 @@ class Hub:
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
         self._backup_routes = {}        # channel id -> {backup stream URL: the SOCKS address it leaves by ("" = direct)}
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
+        self._ts_skips = set()          # (channel id, provider id) already logged as left out for an MPEG-TS session
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
@@ -1154,7 +1155,13 @@ class Hub:
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
                 if route is None:
-                    continue        # an MPEG-TS session cannot reach this provider by its own live route
+                    # An MPEG-TS session cannot reach this provider by its own route while that provider plays
+                    # elsewhere by another one; said once per tune so a thin failover list is explained.
+                    if (own.channel_id, pid) not in self._ts_skips:
+                        self._ts_skips.add((own.channel_id, pid))
+                        log.info("[%s] backups on %s left out: it is playing by another route and this MPEG-TS "
+                                 "stream cannot change route", own.name, provider.get("name") or pid)
+                    continue
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
                 if pid == own.provider_id:
                     line = next((l for l in lines if l.get("id") == own.line_id), None)

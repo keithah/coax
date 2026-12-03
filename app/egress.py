@@ -1,6 +1,7 @@
 """Egress: which VPN path each provider's traffic leaves by.
 
-An endpoint is a SOCKS5 listener on the loopback address: Gluetun's own proxy (one Gluetun container per VPN
+An endpoint is a SOCKS5 listener coax reaches privately, by container name on a shared Docker network or on the
+loopback when coax runs on the host: Gluetun's own proxy (one Gluetun container per VPN
 provider or exit location, so `gluetun-mullvad-nl` and `gluetun-proton-us` are two endpoints) or the Cloudflare
 WARP sidecar. Endpoints are user-managed containers; coax only talks to their SOCKS port, so nothing here starts
 or stops anything.
@@ -1115,15 +1116,19 @@ def _ipinfo(path, proxies=None):
             "anycast": bool(info.get("anycast")), "source": "ipinfo"}
 
 
-def locate_ip(ip):
-    """City, region and country of one address, cached for a day. None when it cannot be resolved."""
+def locate_ip(ip, proxies=None):
+    """City, region and country of one address, cached for a day. None when it cannot be resolved.
+
+    `proxies` sends the look-up by a route: a panel's address is asked about through that provider's own path,
+    so the panel and this host are not tied together at a third party from the home address.
+    """
     now = time.time()
     with _located_lock:
         hit = _located.get(ip)
         if hit and now - hit[0] < LOCATION_TTL:
             return dict(hit[1])
     try:
-        found = _ipinfo("/%s/json" % ip)
+        found = _ipinfo("/%s/json" % ip, proxies=proxies)
     except Exception as exc:  # noqa: BLE001 - a location is a nicety; the measurement never depends on it
         log.info("egress: could not locate %s (%s)", ip, type(exc).__name__)
         return None
@@ -1194,7 +1199,12 @@ def locate_panel(provider):
     # IPv4 first: it is what the probes and streams use when both exist.
     addresses.sort(key=lambda a: ":" in a)
     out = {"host": host, "ips": addresses[:4], "checked_at": time.time()}
-    found = locate_ip(addresses[0]) if addresses else None
+    try:
+        from app.providers import net
+        route = net.proxies_for(provider.get("id"))
+    except Exception:  # noqa: BLE001 - no route known: the look-up goes direct, as before
+        route = None
+    found = locate_ip(addresses[0], proxies=route) if addresses else None
     if found:
         out.update({k: found.get(k) for k in ("ip", "city", "region", "country", "org", "anycast")})
     else:
