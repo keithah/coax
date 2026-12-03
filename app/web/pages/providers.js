@@ -278,6 +278,19 @@ function editModal(p) {
 }
 
 // ---------- Group picker ----------
+// Zones a slot group can run on, in the order shown; the first is the default.
+const SLOT_ZONES = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Los_Angeles", "Pacific"], ["Europe/London", "UK"], ["Europe/Berlin", "Central Europe"], ["UTC", "UTC"]];
+const SLOT_HINT = "Event names update when the provider refreshes; every 4 hours or less keeps slots current.";
+
+function eventHtml(g, tag, p) {
+  if (tag && tag.kind !== "slots") return `<div class="gevent"><span class="badge">Event: ${esc(tag.kind === "teams" ? "Teams" : tag.kind)}</span></div>`;
+  const slots = !!tag;
+  const stale = p.refresh_hours != null && (p.refresh_hours === 0 || p.refresh_hours > 4);
+  return `<div class="gevent">${switchHtml("", slots, "Event slots", `data-ev="${esc(g.name)}"`)}`
+    + (slots ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
+    + (slots && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "") + `</div>`;
+}
+
 async function groupsModal(p) {
   const m = openModal({
     title: `Groups · ${p.name}`,
@@ -292,8 +305,11 @@ async function groupsModal(p) {
   });
   const el = m.el;
   let groups = [], sel = new Set();
+  const tags = new Map();   // group name -> event tag; kept when a group is deselected, sent only for selected ones
   try {
-    ({ groups, selected: sel } = normalizeGroups(await api.getGroups(p.id), p));
+    const data = await api.getGroups(p.id);
+    ({ groups, selected: sel } = normalizeGroups(data, p));
+    for (const g of (data && data.groups) || []) if (g && g.event) tags.set(g.name, g.event);
   } catch (err) {
     $("#gList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p><p class="small faint">Refresh the provider to download its categories.</p></div>`;
     return;
@@ -301,19 +317,39 @@ async function groupsModal(p) {
   const filtered = () => { const q = $("#gQ", el).value.trim().toLowerCase(); return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups; };
   const draw = () => {
     const list = filtered();
+    const keep = $("#gList", el).scrollTop;
     $("#gCount", el).textContent = `${sel.size} of ${groups.length} selected`;
-    $("#gList", el).innerHTML = list.length ? list.map((g) => `<label class="group-item">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>`).join("")
+    $("#gList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item group-row"><label class="gpick">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>${sel.has(g.name) ? eventHtml(g, tags.get(g.name), p) : ""}</div>`).join("")
       : `<div class="empty" style="padding:28px"><p>${groups.length ? "No groups match." : "No groups yet. Refresh the provider first."}</p></div>`;
+    $("#gList", el).scrollTop = keep;
   };
   draw();
   $("#gQ", el).addEventListener("input", debounce(draw, 80));
-  $("#gList", el).addEventListener("change", (e) => { const g = e.target.dataset.g; if (g == null) return; e.target.checked ? sel.add(g) : sel.delete(g); $("#gCount", el).textContent = `${sel.size} of ${groups.length} selected`; });
+  $("#gList", el).addEventListener("change", (e) => {
+    const d = e.target.dataset;
+    if (d.ev != null) {
+      if (e.target.checked) tags.set(d.ev, { kind: "slots", zone: SLOT_ZONES[0][0] }); else tags.delete(d.ev);
+      return draw();
+    }
+    if (d.zone != null) { tags.set(d.zone, { kind: "slots", zone: e.target.value }); return; }
+    const g = d.g;
+    if (g == null) return;
+    e.target.checked ? sel.add(g) : sel.delete(g);
+    draw();
+  });
   $("[data-all]", el).onclick = () => { filtered().forEach((g) => sel.add(g.name)); draw(); };
   $("[data-none]", el).onclick = () => { filtered().forEach((g) => sel.delete(g.name)); draw(); };
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
-      await api.setGroups(p.id, ordered);
+      const eventGroups = {};
+      for (const n of ordered) if (tags.has(n)) eventGroups[n] = tags.get(n);
+      if (Object.values(eventGroups).some((t) => t.kind === "slots")) {
+        const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
+        const n = (dry && dry.switch_to_xmltv) || 0;
+        if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;
+      }
+      await api.setGroups(p.id, ordered, eventGroups);
       invalidate("providers");
       toast("Groups saved", `${ordered.length} group${ordered.length === 1 ? "" : "s"} selected`, "ok");
       m.close();

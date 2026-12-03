@@ -86,6 +86,93 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev)]))
         self.assertEqual(got[:2], [False, True])
         self.assertIn("XMLTV · event", got[2])
 
+    GROUPS_HARNESS = """
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const icon = () => ""; const fmtInt = (n) => String(n); const debounce = (f) => f;
+const switchHtml = (n, c, label, attrs) => `<label class="switch"><input type="checkbox" ${c ? "checked" : ""} ${attrs}>${label}</label>`;
+const checkHtml = (c, attrs) => `<span class="check"><input type="checkbox" ${c ? "checked" : ""} ${attrs}></span>`;
+const calls = [], toasts = [], confirms = [];
+let dryResult = { switch_to_xmltv: 0 }, answer = true;
+const api = {
+  getGroups: async () => (GROUPS),
+  setGroups: async (id, g, ev, opts) => { calls.push({ g, ev, dry: !!(opts && opts.dryRun) }); return opts && opts.dryRun ? dryResult : {}; },
+};
+const normalizeGroups = (d, p) => ({ groups: d.groups.map((x) => ({ name: x.name, count: x.count })), selected: new Set(d.groups.filter((x) => x.selected).map((x) => x.name)) });
+const confirmDialog = async (o) => { confirms.push(o); return answer; };
+const toast = (...a) => toasts.push(a); const toastError = (...a) => toasts.push(["ERR", String(a[1])]);
+const invalidate = () => {}; const busy = (b, fn) => fn(); const load = async () => {};
+const els = {};
+const mk = (id) => (els[id] = els[id] || { innerHTML: "", textContent: "", value: "", scrollTop: 0, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+const m = { el: { }, close() {} };
+m.el.querySelector = null;
+const $ = (sel) => mk(sel);
+const openModal = () => m;
+"""
+
+    def groups_script(self, groups, provider, steps):
+        src = source("providers.js")
+        body = re.search(r"^const SLOT_ZONES = .*?(?=^// ---------- Video on demand)", src, re.S | re.M).group(0)
+        return (self.GROUPS_HARNESS.replace("GROUPS", json.dumps({"groups": groups}))
+                + body + "(async () => { const p = %s;\nawait groupsModal(p);\n%s return out; })().then((out) => console.log(JSON.stringify(out)));"
+                % (json.dumps(provider), steps))
+
+    def test_groups_dialog_sends_event_groups(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": None},
+                  {"name": "News", "count": 9, "selected": True, "event": None},
+                  {"name": "Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+        steps = """
+const list = els["#gList"];
+list.listeners.change({ target: { dataset: { ev: "PPV" }, checked: true } });
+const html = list.innerHTML;
+list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, html };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
+        self.assertEqual(got["calls"][1]["g"], ["PPV", "News", "Teams"])
+        self.assertEqual(got["calls"][1]["ev"], {"PPV": {"kind": "slots", "zone": "America/Denver"},
+                                                 "Teams": {"kind": "teams", "league": "nfl"}})
+        for label in ("Eastern", "Central", "Mountain", "Pacific", "UK", "Central Europe", "UTC"):
+            self.assertIn(">%s<" % label, got["html"])
+        self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint
+
+    def test_groups_dialog_hints_when_provider_refreshes_slowly(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
+        steps = "const out = { html: els['#gList'].innerHTML };"
+        for hours, hinted in ((24, True), (0, True), (4, False)):
+            got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": hours}, steps))
+            self.assertEqual("Event names update when the provider refreshes; every 4 hours or less keeps slots current."
+                             in got["html"], hinted, hours)
+
+    def test_groups_dialog_confirms_station_loss(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
+        steps = """
+dryResult = { switch_to_xmltv: 3 }; answer = false;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const declined = calls.length;
+answer = true;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { declined, calls, msg: confirms[0].message };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["declined"], 1)           # only the dry run; nothing saved
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, True, False])
+        self.assertEqual(got["msg"], "3 channels will switch to XMLTV and lose their Gracenote station.")
+
+    def test_event_control_hidden_for_unselected_group(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}},
+                  {"name": "News", "count": 9, "selected": False, "event": None}]
+        steps = """
+const list = els["#gList"];
+const shown = list.innerHTML;
+list.listeners.change({ target: { dataset: { g: "PPV" }, checked: false } });
+const hidden = list.innerHTML;
+list.listeners.change({ target: { dataset: { g: "PPV" }, checked: true } });
+const out = { shown, hidden, back: list.innerHTML };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["shown"].count('data-ev="'), 1)
+        self.assertNotIn("data-ev=", got["hidden"])
+        self.assertIn('<option value="UTC" selected>', got["back"])    # the tag survived the deselect
+
 
 if __name__ == "__main__":
     unittest.main()
