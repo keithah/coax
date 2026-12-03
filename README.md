@@ -113,8 +113,8 @@ Channel names, providers and logos below are made up for the demo.
   stream limit, numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
   downloads the guide when it changes, so you never press *Refresh* in Channels DVR.
 - **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
-  its channels, adding and removing them as the group changes. coax never touches a channel you put in a
-  collection yourself.
+  its channels, adding and removing them as the group changes. coax never removes a channel you put in a
+  collection yourself; switching a group off deletes a collection coax made, with everything in it.
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **Guide data for event channels**: the numbered sports and PPV channels whose name changes with each game
