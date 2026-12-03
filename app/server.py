@@ -1167,7 +1167,7 @@ class Handler(BaseHTTPRequestHandler):
                     allowed = live | {_DIRECT}
                     block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items()
                                           if e in allowed}
-                    block["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live}
+                    block["scores"] = {p: {e: d for e, d in (row or {}).items() if e in allowed}
                                        for p, row in (block.get("scores") or {}).items()}
                     # A hand-made choice naming a removed endpoint is the user's mistake, not the prober's: it
                     # still fails validation so the message can say which provider needs attention.

@@ -493,11 +493,20 @@ def _remember(previous, score):
 
 
 def _best_for(settings, provider_id):
-    """The highest-scoring reachable endpoint for this provider, or None."""
+    """The path this provider should use: direct, unless a VPN or WARP endpoint is clearly better. None if unknown.
+
+    Direct is measured like every endpoint, and it is the default: an endpoint is only worth its extra hop (and an
+    address that is not the household's) when it beats direct by more than the noise margin. With direct unmeasured
+    or starving the stream, the best endpoint wins on its own.
+    """
     scored = ((settings.get("scores") or {}).get(provider_id) or {})
+    direct = scored.get(DIRECT) or {}
+    direct_score = direct.get("score") if direct.get("keeps_up") is not False else None
     found = endpoints_by_id(settings)
     best, best_score = None, None
     for name, detail in scored.items():
+        if name == DIRECT:
+            continue
         endpoint = found.get(name)
         if endpoint is None or not endpoint.get("enabled", True):
             continue
@@ -510,6 +519,8 @@ def _best_for(settings, provider_id):
             continue        # its video arrives too slowly to keep a stream fed: never picked, direct is better
         if best_score is None or score < best_score:
             best, best_score = name, score
+    if direct_score is not None and (best_score is None or best_score >= direct_score * (1.0 - SWITCH_MARGIN)):
+        return DIRECT
     return best
 
 
@@ -1374,12 +1385,14 @@ class Prober:
             # already using is exercised; the others are scored again once it is off air.
             probe = _claim(pid)
             try:
-                for endpoint in endpoints:
+                # Direct is measured like any endpoint (it is the default an endpoint has to beat); it is never
+                # struck or cooled down, since it is what everything falls back to anyway.
+                for endpoint in _round_paths(endpoints):
                     # Claimed before the live check, and checked again for every endpoint: a tune that starts after
                     # this point either shows up as live here or finds the claim and cancels the probe (yield_to).
                     _aim(probe, endpoint.get("socks"))
                     live = _live_socks(self.hub, pid)
-                    if live is not None and endpoint.get("socks") != live:
+                    if live is not None and (endpoint.get("socks") or "") != live:
                         row.setdefault(endpoint["id"], dict(row.get(endpoint["id"]) or {}))
                         # Not measured this round, but its last result still stands: the stream on air says
                         # nothing about this path, and blanking it left the next tune with nothing but direct.
@@ -1411,7 +1424,8 @@ class Prober:
                         # Counted once per round, not once per provider: the endpoint is a shared path, so three
                         # providers failing through one dead exit in a single round is one piece of evidence, and
                         # charging it three times put the endpoint into cooldown after one bad round.
-                        failed.add(endpoint["id"])
+                        if endpoint["id"] != DIRECT:
+                            failed.add(endpoint["id"])
                         row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
                         log.warning("egress %s for provider %s: %s", endpoint["id"], pid, exc)
                         continue
@@ -1491,7 +1505,9 @@ class Prober:
                 current = (settings.get("automatic") or {}).get(pid)
                 current_slow = (((settings.get("scores") or {}).get(pid) or {}).get(current) or {}).get(
                     "keeps_up") is False
-                if current and current != best and _endpoint_usable(settings, current) and not current_slow \
+                # Moving back to direct needs no margin: _best_for already says no endpoint is clearly better.
+                if current and current != best and best != DIRECT and _endpoint_usable(settings, current) \
+                        and not current_slow \
                         and not _worth_switching(settings, pid, current, best):
                     best = current
                 # Recorded separately from `assignments`: that map is the user's decisions, and a round writing
@@ -1534,6 +1550,11 @@ class Prober:
                     self.run_once()
             except Exception:  # noqa: BLE001 - the prober never takes coax down
                 log.exception("egress: measurement round failed")
+
+
+def _round_paths(endpoints):
+    """What a round measures for each provider: direct first, then every enabled endpoint."""
+    return [{"id": DIRECT, "socks": None, "kind": DIRECT}] + list(endpoints)
 
 
 def _endpoint_usable(settings, endpoint_id):
@@ -1624,7 +1645,7 @@ def _save(store, settings, error=None):
             merged["checks"] = {e: c for e, c in (merged.get("checks") or {}).items() if e not in edited}
         merged["automatic"] = {p: e for p, e in (merged.get("automatic") or {}).items()
                                if e in live or e == DIRECT}
-        merged["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live or e in edited}
+        merged["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live or e in edited or e == DIRECT}
                             for p, row in (merged.get("scores") or {}).items()}
         cfg["egress"] = merged
 

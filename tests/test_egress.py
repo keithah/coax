@@ -274,7 +274,10 @@ class RoundTest(unittest.TestCase):
         cfg = self.store.get()
         # The pick goes to `automatic`, not `assignments`: the latter records what the user chose, and writing an
         # automatic pick there made the next round treat it as a choice and stop choosing.
-        self.assertEqual(cfg["egress"]["automatic"]["p1"], "warp")
+        # Direct is measured too; this "warp" row is really another direct path, so it cannot beat direct by the
+        # margin and the provider stays direct, which is the rule: an endpoint has to be clearly better.
+        self.assertEqual(cfg["egress"]["automatic"]["p1"], "direct")
+        self.assertIsNotNone(cfg["egress"]["scores"]["p1"]["direct"]["score"])
         self.assertEqual(cfg["egress"]["assignments"], {})
         self.assertIsNotNone(cfg["egress"]["scores"]["p1"]["warp"]["score"])
 
@@ -1016,6 +1019,12 @@ class AutomaticRoundTest(unittest.TestCase):
     user made by hand, so the next round saw it there and skipped that provider for good. Automatic mode worked
     exactly once.
     """
+    def setUp(self):
+        # These tests are about choosing between endpoints; direct, measured in every real round, is left out here.
+        patcher = mock.patch.object(egressmod, "_round_paths", lambda endpoints: list(endpoints))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
     def _store(self):
         return FakeStore({
@@ -1398,6 +1407,12 @@ class SaveAfterMidRoundRemovalTest(unittest.TestCase):
     while the round measured, the pick names an id that no longer exists; validation then rejects the whole save,
     so the round's results are lost and - worse - every later save fails the same way.
     """
+    def setUp(self):
+        # These tests are about choosing between endpoints; direct, measured in every real round, is left out here.
+        patcher = mock.patch.object(egressmod, "_round_paths", lambda endpoints: list(endpoints))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
     def _detail(self, score):
         return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
@@ -1522,6 +1537,12 @@ class HysteresisUsabilityTest(unittest.TestCase):
 
 class HysteresisRoundTest(unittest.TestCase):
     """A round must move off a path that is no longer usable, whatever hysteresis says."""
+    def setUp(self):
+        # These tests are about choosing between endpoints; direct, measured in every real round, is left out here.
+        patcher = mock.patch.object(egressmod, "_round_paths", lambda endpoints: list(endpoints))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
     def _detail(self, score):
         return {"score": score, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
@@ -1680,12 +1701,12 @@ class LiveProviderNotMeasuredElsewhereTest(unittest.TestCase):
     def test_every_endpoint_is_exercised_when_the_provider_is_off_air(self):
         from app.providers.net import NO_LIVE
         measured, _ = self._round(live=NO_LIVE)
-        self.assertEqual(sorted(measured), ["socks-a:1080", "socks-b:1080"],
-                         "with nothing on air, every endpoint is still scored")
+        self.assertEqual(sorted(measured, key=str), [None, "socks-a:1080", "socks-b:1080"],
+                         "with nothing on air, direct and every endpoint are scored")
 
     def test_a_direct_stream_does_not_exercise_any_endpoint(self):
         measured, _ = self._round(live="")
-        self.assertEqual(measured, [], "a direct stream is on no endpoint, so none may be probed")
+        self.assertEqual(measured, [None], "a direct stream: only direct is measured, no endpoint is probed")
 
 
 class ProbeRouteTest(unittest.TestCase):
@@ -1854,6 +1875,12 @@ class EndpointSecretBindingTest(unittest.TestCase):
 
 class EditedMidRoundTest(unittest.TestCase):
     """A row edited while a round runs is a new path; the old listener's results must not land on it."""
+    def setUp(self):
+        # These tests are about choosing between endpoints; direct, measured in every real round, is left out here.
+        patcher = mock.patch.object(egressmod, "_round_paths", lambda endpoints: list(endpoints))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
     def store(self):
         return FakeStore({
@@ -2314,7 +2341,8 @@ class StreamScoreTest(unittest.TestCase):
         panel = {"score": 0.3, "parts": {"consistency": 0.8, "first_byte": 0.8, "recovery": 0.8}, "ttfb_ms": 100,
                  "jitter_ms": 5, "mbps": None, "recovery_ms": 100}
         speed = {"chi:1080": 0.8, "warp:1080": 6.7}
-        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+        with mock.patch.object(egressmod, "_round_paths", lambda endpoints: list(endpoints)), \
+                mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
                 mock.patch.object(egressmod, "measure", lambda *a, **k: dict(panel)), \
                 mock.patch.object(egressmod, "probe_stream", lambda hub, cfg, p, socks, cancel=None:
                                   {"ratio": speed[socks]}):
@@ -2399,7 +2427,8 @@ class ReviewRoundTwoTest(unittest.TestCase):
                 egressmod.Prober(store).run_once()
         cell = store.cfg["egress"]["scores"]["p1"]["chi"]
         self.assertIs(cell["keeps_up"], False, "a panel-only round is no evidence the video got faster")
-        self.assertNotIn("p1", store.cfg["egress"]["automatic"], "and a starving path is never picked: direct wins")
+        self.assertEqual(store.cfg["egress"]["automatic"].get("p1"), "direct",
+                         "and a starving path is never picked: direct wins")
         self.assertEqual(egressmod.endpoint_for(store.cfg["egress"], "p1"), ("direct", None))
 
     def test_a_direct_probe_ignores_all_proxy_too(self):
@@ -2626,3 +2655,39 @@ class SecondGeoServiceTest(unittest.TestCase):
             found = egressmod.locate_ip("192.0.2.77", proxies={"http": "socks5h://warp:1080"})
         self.assertEqual((found["city"], found["source"]), ("Hillsboro", "ip-api"))
         self.assertEqual(asked, [{"http": "socks5h://warp:1080"}], "asked through the provider's route, not direct")
+
+
+class DirectIsMeasuredTest(unittest.TestCase):
+    """Direct is a measured path, and an endpoint is only used when it clearly beats it."""
+
+    def _store(self):
+        return FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "warp", "kind": "direct", "socks": "warp:1080"}],
+            },
+        })
+
+    def _round(self, scores):
+        store = self._store()
+        detail = lambda score: {"score": score, "parts": {}, "ttfb_ms": 1, "jitter_ms": 1, "mbps": None,
+                                "recovery_ms": 1}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda socks, *a, **k: detail(scores[socks])):
+            egressmod.Prober(store).run_once()
+        return store.cfg["egress"]
+
+    def test_direct_stays_when_an_endpoint_is_only_a_little_better(self):
+        egress = self._round({None: 0.30, "warp:1080": 0.28})
+        self.assertEqual(egress["automatic"]["p1"], "direct")
+        self.assertEqual(egressmod.endpoint_for(egress, "p1"), ("direct", None))
+
+    def test_an_endpoint_clearly_better_than_direct_is_used(self):
+        egress = self._round({None: 0.50, "warp:1080": 0.10})
+        self.assertEqual(egress["automatic"]["p1"], "warp")
+
+    def test_direct_starving_the_stream_lets_an_endpoint_win(self):
+        egress = self._round({None: 0.30, "warp:1080": 0.40})
+        egress["scores"]["p1"]["direct"]["keeps_up"] = False
+        self.assertEqual(egressmod._best_for(egress, "p1"), "warp")

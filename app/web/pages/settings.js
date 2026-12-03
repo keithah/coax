@@ -728,7 +728,8 @@ function shapeReport(egress) {
   const assignments = egress.assignments || {};
   const ids = Object.keys(scores);
   if (!ids.length) return { rows: [], providers: [], note: egress.last_error || "Nothing measured yet." };
-  const rows = endpoints.map((e) => ({ id: e.id, name: e.name || e.id }));
+  // Direct is measured like every endpoint, and an endpoint is only used when it clearly beats it.
+  const rows = [{ id: "direct", name: "Direct" }, ...endpoints.map((e) => ({ id: e.id, name: e.name || e.id }))];
   const providers = ids.map((pid) => {
     const cells = {};
     let best = null;
