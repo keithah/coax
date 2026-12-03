@@ -440,13 +440,16 @@ def _best_for(settings, provider_id):
 
 
 def _session(socks):
+    """A probe session and the proxies every one of its requests must pass.
+
+    The proxies go on each request, not on `session.proxies`: requests ranks an inherited HTTP(S)_PROXY above the
+    session's own proxies, so a container with HTTPS_PROXY set would score that proxy under every endpoint's name.
+    A request-level entry beats the environment, and an explicit None for direct keeps the environment out too.
+    `trust_env` stays on, so REQUESTS_CA_BUNDLE still applies.
+    """
     import requests
 
-    session = requests.Session()
-    proxies = proxies_of(socks)
-    if proxies:
-        session.proxies.update(proxies)
-    return session
+    return requests.Session(), proxies_of(socks) or {"http": None, "https": None}
 
 
 def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
@@ -465,7 +468,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
 
     ua = user_agent or USER_AGENT
     need = float(bitrate_mbps or ASSUMED_BITRATE_MBPS)
-    session = _session(socks)
+    session, proxies = _session(socks)
     fetches = []
     try:
         # 1. Paced small requests: the consistency signal. Spacing mimics a segment cadence, so a path that
@@ -474,7 +477,8 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
             if index:
                 time.sleep(PROBE_SPACING)
             started = time.monotonic()
-            resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
+            resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+                               proxies=proxies)
             first = time.monotonic() - started
             code = resp.status_code
             resp.close()
@@ -487,7 +491,8 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         ttfb = [f["ttfb"] for f in fetches]
         # 2. One burst read: can the path fill coax's reserve at all, and how fast. Read from the playlist when
         #    coax has one, because a panel root answers with a 20-byte error that says nothing about speed.
-        resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
+        resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+                           proxies=proxies)
         # `read` is everything received; only bytes after the warm-up are timed. `warm` is how much was discarded
         # before the clock started, so a body that runs out during warm-up is still recognised as too small to
         # judge rather than reported as a zero-speed path. The warm-up ends on bytes, or on time measured from the
@@ -526,14 +531,16 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         # 3. Recovery: abort one request mid-flight, then see how fast the next answer arrives. A path that
         #    hesitates here is the one that drains the reserve after a provider hiccup.
         try:
-            broken = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
+            broken = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+                                 proxies=proxies)
             iterator = broken.iter_content(1024)
             next(iterator, None)
             broken.close()
         except Exception:  # noqa: BLE001 - the abort is the point; the timing below is what matters
             pass
         started = time.monotonic()
-        resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua})
+        resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+                           proxies=proxies)
         recovery = time.monotonic() - started
         resp.close()
     except PathError:

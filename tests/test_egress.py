@@ -839,7 +839,7 @@ class HighFindingRegressionTest(unittest.TestCase):
 
             proxies = {}
 
-        with mock.patch.object(egressmod, "_session", lambda socks: Failing()):
+        with mock.patch.object(egressmod, "_session", lambda socks: (Failing(), None)):
             egressmod.Prober(store).run_once()
 
         endpoint = store.cfg["egress"]["endpoints"][0]
@@ -1657,3 +1657,31 @@ class LiveProviderNotMeasuredElsewhereTest(unittest.TestCase):
     def test_a_direct_stream_does_not_exercise_any_endpoint(self):
         measured, _ = self._round(live="")
         self.assertEqual(measured, [], "a direct stream is on no endpoint, so none may be probed")
+
+
+class ProbeRouteTest(unittest.TestCase):
+    """A probe must go out through the SOCKS endpoint it is scoring, even with a proxy in the environment."""
+
+    def setUp(self):
+        FakePanel.delay = 0.0
+        FakePanel.fail = False
+        FakePanel.size = 4 * 1024 * 1024
+        self.httpd, self.url = _server()
+        self.socks = Socks5Server()
+        self.socks.start()
+
+    def tearDown(self):
+        self.socks.close()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def test_an_inherited_https_proxy_does_not_replace_the_endpoint(self):
+        # requests ranks HTTP(S)_PROXY above session.proxies, so a probe that only set the session's proxies was
+        # sent to this dead proxy (and failed) instead of through the endpoint it was scoring.
+        dead = "http://127.0.0.1:1"
+        env = {"HTTP_PROXY": dead, "HTTPS_PROXY": dead, "http_proxy": dead, "https_proxy": dead,
+               "NO_PROXY": "", "no_proxy": ""}
+        with mock.patch.dict(os.environ, env):
+            detail = egressmod.measure("127.0.0.1:%d" % self.socks.port, self.url)
+        self.assertIn("score", detail)
+        self.assertTrue(self.socks.relayed, "every probe request goes through the endpoint's SOCKS port")
