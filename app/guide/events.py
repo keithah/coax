@@ -40,7 +40,8 @@ Credits list them all):
   * A "start: ... stop: ..." window states no zone (epg3r found one provider's five hours off the others' for
     the same games) and its stop is the provider's block length, not the game's end, so it is never read. coax
     goes one step further: no time that names no zone ("19:30", "2026-10-30 13:00:00") is read as a date,
-    because a guessed zone puts the airing, and its recording, hours off.
+    because a guessed zone puts the airing, and its recording, hours off. The exception is a slot event group,
+    whose user names the zone its slots are on: there such times, and a window's start, are read in it (parse).
   * League airing titles like Gracenote's, each league's Gracenote series, and game lengths per league (NFL
     3 h 30 min, NBA 3 h, ...), from epg3r's league table (the only data taken from epg3r; its team roster is
     not used). An airing read from a name starts 15 minutes early.
@@ -160,7 +161,8 @@ PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|
                          r"offline|off ?air|not scheduled|no schedule|tba|tbd|to be announced|coming soon|"
                          r"stand ?by|(?:channel |event |stream )?will be updated.*)\.?$", re.I)
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
-WINDOW = re.compile(r"\bstart:\s*\d{4}[ -]\d{2}[ -]\d{2}\b", re.I)
+WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
+                    r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?)?", re.I)
 _DATE = (r"(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<m1>%(mon)s)|(?P<m2>%(mon)s)\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?"
          r"|(?P<y3>\d{4})[ -](?P<m3>\d{2})[ -](?P<d3>\d{2})|(?P<m4>\d{1,2})[./-](?P<d4>\d{1,2})"
          r"(?:[./-](?P<y4>\d{2,4}))?)(?:,?\s+(?P<y>\d{4}))?") % {"mon": _MON}
@@ -213,13 +215,16 @@ def _year(month, day, today):
     return best
 
 
-def _when(m, now):
+def _when(m, now, group_zone=None):
     """The kickoff a SCHEDULE match names, as an aware datetime, or None when it states no zone or is not a real
-    date."""
+    date. In an event group a time with no zone is on the group's clock (group_zone)."""
     g = m.groupdict()
-    if not g.get("tz"):
+    if g.get("tz"):
+        tz = zoneinfo.ZoneInfo(ZONES[g["tz"].upper()])
+    elif group_zone is not None:
+        tz = group_zone
+    else:
         return None   # the numbers alone do not say which clock they are on; a guessed zone misses the game
-    tz = zoneinfo.ZoneInfo(ZONES[g["tz"].upper()])
     today = now.astimezone(tz).date()
     try:
         if g["m1"] or g["m2"]:
@@ -281,7 +286,7 @@ def _sides(body):
     return [part.strip() for part in parts] if len(parts) == 2 and all(p.strip() for p in parts) else []
 
 
-def parse(name, zone, now):
+def parse(name, zone, now, group_zone=None, day=None):
     """What a stream's name says is on.
 
     Returns None for a name that is not an event channel's, {"kind": "idle", ...} for one that says nothing is
@@ -289,6 +294,12 @@ def parse(name, zone, now):
     a date, a time and a zone, or {"kind": "undated", ..., "clock": (hour, minute), "tz"} for a matchup with a time
     of day and no date (it gets an airing only when Channels DVR's guide places it). Any other slot name returns
     None: it gets no airing.
+
+    group_zone (a ZoneInfo) is given only for a slot event group, whose user said which clock its names are on.
+    Then a time that names no zone is read in it: a time of day alone is an event on day (a datetime.date, default
+    now's date in group_zone), a date and time is that moment, a "start: ... stop:" window starts at its start (its
+    stop is ignored). A name's own zone still wins. A slot name that is not idle and has no time to read is
+    {"kind": "untimed", "label", "slot", "league", "event", "notes"}: something is on, when is unknown.
     """
     name = _clean(name)
     m = SLOT.match(name)
@@ -305,8 +316,9 @@ def parse(name, zone, now):
     base = {"label": label, "slot": slot, "league": _league(label)}
     if not rest or PLACEHOLDER.match(rest) or SENTINEL.match(rest):
         return dict(base, kind="idle")
-    if WINDOW.search(rest):
-        return None
+    w = WINDOW.search(rest)
+    if w:
+        return _window(base, rest, w, zone, now, group_zone) if group_zone is not None else None
     notes = []
     s = SCHEDULE.match(rest)
     while not s and len(notes) < 3:
@@ -318,8 +330,10 @@ def parse(name, zone, now):
         rest = rest[:p.start()].strip()
         s = SCHEDULE.match(rest)
     if not s:
+        if group_zone is not None:
+            return _bare(base, rest, notes, zone, now, group_zone, day)
         return _undated(base, rest, notes)
-    start = _when(s, now)
+    start = _when(s, now, group_zone)
     if start is None:
         return None
     body = _LEAD_DATE.sub("", _peel_notes(s.group("body").strip(" -|:@"), notes)).strip()
@@ -327,6 +341,47 @@ def parse(name, zone, now):
         return None
     return dict(base, kind="event", event=body, sides=_sides(body), notes=notes, start=start,
                 key=_identity(base["league"], label, start.astimezone(zone).date(), body, notes))
+
+
+def _event(base, body, notes, start, zone):
+    return dict(base, kind="event", event=body, sides=_sides(body), notes=notes, start=start,
+                key=_identity(base["league"], base["label"], start.astimezone(zone).date(), body, notes))
+
+
+def _untimed(base, rest, notes):
+    body = _peel_notes(rest.strip(" -|:@"), notes)
+    return dict(base, kind="untimed", event=body, notes=notes) if body else None
+
+
+def _window(base, rest, w, zone, now, group_zone):
+    """A "start: ... stop: ..." name in an event group: the start, on the group's clock."""
+    notes = []
+    body = _LEAD_DATE.sub("", _peel_notes(rest[:w.start()].strip(" -|:@"), notes)).strip()
+    if w.group("h") is None:
+        return _untimed(base, body, notes)
+    try:
+        start = datetime.datetime(int(w.group("y")), int(w.group("mo")), int(w.group("d")),
+                                  int(w.group("h")), int(w.group("mi")), tzinfo=group_zone)
+    except ValueError:
+        return None
+    if not body or abs((start.date() - now.astimezone(group_zone).date()).days) > FAR_DAYS:
+        return None
+    return _event(base, body, notes, start, zone)
+
+
+def _bare(base, rest, notes, zone, now, group_zone, day):
+    """A name with no date in an event group: a time of day is an event on day, on the name's own clock if it
+    names one, else the group's. No time at all is "untimed". An ambiguous or skipped local time (a DST change)
+    takes fold 0."""
+    m = CLOCK_FIRST.match(rest) or CLOCK_LAST.match(rest)
+    if not m or int(m.group("h")) > 12:
+        return _untimed(base, rest, notes)
+    body = _peel_notes(m.group("body").strip(" -|:@"), notes)
+    tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if m.group("tz") else group_zone
+    day = day or now.astimezone(group_zone).date()
+    hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "p" else 0)
+    start = datetime.datetime.combine(day, datetime.time(hour, int(m.group("mi") or 0)), tz)
+    return _event(base, body, notes, start, zone)
 
 
 def _undated(base, rest, notes):
