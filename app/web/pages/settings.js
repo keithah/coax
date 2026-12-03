@@ -245,10 +245,11 @@ function render() {
   showTab();
   drawRail();
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
-  // The menu's badges follow the form as it is edited (after each field's own handler has updated the draft).
-  for (const ev of ["input", "change", "click"]) $("#sForm", root).addEventListener(ev, () => drawRail());
   wire();
   wireExtra();
+  // The menu's badges follow the form as it is edited. Added after wire() and wireExtra() on the same element, so
+  // it runs after their handlers have updated the draft (listeners on one element run in the order they were added).
+  for (const ev of ["input", "change", "click"]) $("#sForm", root).addEventListener(ev, () => drawRail());
   drawEgReport();      // after the markup is in place: the report container must exist before it is filled
   drawSave();
   loadPlexStatus();
