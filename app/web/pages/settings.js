@@ -1,4 +1,4 @@
-// Settings: server addresses, transcode preset (help text from the engine settings block), timings, XMLTV sources.
+// Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
 import { api } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -14,6 +14,15 @@ const PRESETS = [
   ["720p50", "720p50", "50 Hz countries"],
   ["720p25", "720p25", "50 Hz countries"],
 ];
+
+// Settings tabs. Every card stays in the page (one form, one save bar); a tab only shows its own cards.
+const TABS = [
+  ["general", "General", "Addresses, region, XMLTV sources, backups"],
+  ["transcode", "Transcode", "Format, Dolby, audio language"],
+  ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
+  ["vpn", "VPN", "VPN and WARP for provider traffic"],
+];
+let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
@@ -32,6 +41,8 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 
 export async function mount(el) {
   root = el;
+  const asked = askedTab();
+  if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
     <div class="stack">${'<div class="card card-pad"><span class="skel" style="width:30%;height:16px"></span><span class="skel" style="margin-top:16px;height:38px"></span><span class="skel" style="margin-top:12px;height:38px"></span></div>'.repeat(2)}</div>`;
   try { cfg = await api.getConfig(); } catch (e) { toastError("Could not load settings", e); cfg = {}; }
@@ -78,18 +89,83 @@ export function unmount() {
   jfc = null;
 }
 
+function showTab() {
+  $$("[data-stab]", root).forEach((b) => {
+    const on = b.dataset.stab === tab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;   // one tab stop for the menu; arrow keys move within it
+  });
+  $("#sForm", root)?.setAttribute("aria-labelledby", `sTab-${tab}`);
+  $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
+}
+// The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
+function askedTab() {
+  const t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
+  return TABS.some(([id]) => id === t) ? t : null;
+}
+// The open section, remembered for this browser session (plain #/settings opens it again).
+function setTab(id) {
+  tab = id;
+  try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
+}
+// The router calls this when the address changes while Settings is open (the sidebar's Settings link, a link to a
+// section). With unsaved edits, follow it here: a remount would drop them. Without, return false and let the router
+// remount, so the page loads the config again (after a failed load, or a change made elsewhere).
+export function reroute() {
+  if (!dirty) return false;
+  goTab(askedTab() || tab);
+}
+// Show one section.
+function goTab(id) {
+  if (!TABS.some(([t]) => t === id)) return;
+  const changed = id !== tab;
+  setTab(id);
+  // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
+  try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
+  showTab();
+  // A warning in the open section must not scroll its field away: only a section change scrolls.
+  if (!changed) return;
+  // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
+  const top = $(".set-layout", root);
+  if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+}
+// A Save check that fails names a field that may be in another section: show that section with the warning.
+function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
+
+// Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
+function railBadges() {
+  const d = draft;
+  const vod = [cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
+  return {
+    transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
+    vod: vod.length ? ["badge-ok", vod.join(", ")] : ["", "Off"],
+    vpn: d.egress.enabled ? ["badge-ok", `On · ${n}`] : ["", "Off"],
+  };
+}
+function drawRail() {
+  const b = railBadges();
+  $$("[data-sbadge]", root).forEach((el) => {
+    const [cls, text] = b[el.dataset.sbadge] || ["", ""];
+    const html = text ? `<span class="badge ${cls}">${esc(text)}</span>` : "";
+    if (el.innerHTML !== html) el.innerHTML = html;
+  });
+}
+
 function render() {
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
-  <div class="stack" id="sForm">
-    <section class="card"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
+  <div class="set-layout">
+  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
+  <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
+    <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
       <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
       <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
 
-    <section class="card"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
+    <section class="card" data-tab="transcode"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
       <div><div class="preset-grid">${PRESETS.map(([v, n, desc]) => `<label class="preset"><input type="radio" name="tc" value="${v}" ${d.transcode === v ? "checked" : ""}><span class="p-name">${n}</span><span class="p-desc">${desc}</span></label>`).join("")}</div>
         <div class="stack" style="gap:12px;margin-top:18px">
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
@@ -108,7 +184,7 @@ function render() {
       </div></div></section>
 
 
-    ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="vod"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
@@ -128,7 +204,7 @@ function render() {
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
 
-    <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
@@ -142,7 +218,7 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <div class="form-grid">
@@ -155,10 +231,13 @@ function render() {
         <div class="small" id="emStatus"><span class="faint">Checking Emby…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
       <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
+      <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
+
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
       <div class="card-body stack" style="gap:12px">
         <div class="row row-wrap" style="gap:16px;align-items:end">
           <label class="switch"><input type="checkbox" data-bk="enabled" ${d.backups.enabled ? "checked" : ""}><span class="track"></span><span>Daily backup</span></label>
@@ -167,7 +246,7 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.vpn.yml</code> first.</p></div>
+    <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.vpn.yml</code> first.</p></div>
       <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
       <div class="card-body stack" style="gap:14px">
         <div class="row row-wrap" style="gap:16px;align-items:center">
@@ -186,12 +265,30 @@ function render() {
         <div id="egReport" class="stack" style="gap:8px"></div>
         <p class="faint small">A path is scored on five things, weighted: <b>video</b> ${Math.round(WEIGHTS.stream * 100)}% (how many times faster than real time the provider's own video segments arrive through it; under ${STREAM_MIN_RATIO}x it can never be picked), <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A playing stream keeps the address it was tuned on; a new pick applies to the next tune.</p></div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
-      <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
+  </div>
   </div>
   <div id="saveSlot"></div>`;
+  showTab();
+  drawRail();
+  $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
+  // The tab pattern: arrow keys (either axis: the menu is a column or a grid), Home and End open a section.
+  $(".set-rail", root).addEventListener("keydown", (e) => {
+    // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;
+    if (!next) return;
+    e.preventDefault();      // a menu key never scrolls the page, held or not
+    if (e.repeat) return;    // a held key is one press, not a run of sections (and address updates)
+    goTab(next);
+    $(`#sTab-${next}`, root)?.focus();
+  });
   wire();
   wireExtra();
+  // The menu's badges follow the form as it is edited. Added after wire() and wireExtra() on the same element, so
+  // it runs after their handlers have updated the draft (listeners on one element run in the order they were added).
+  for (const ev of ["input", "change", "click"]) $("#sForm", root).addEventListener(ev, () => drawRail());
   drawEgReport();      // after the markup is in place: the report container must exist before it is filled
   drawSave();
   loadPlexStatus();
@@ -378,6 +475,7 @@ async function disconnectJellyfin() {
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VOD badge follows here
   invalidate("config");
   jfc = null;
   drawJfConnect();
@@ -860,25 +958,25 @@ const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return toast("Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780", "warn");
-  if (!urlOk(d.base_url)) return toast("Base URL looks wrong", "Use http://IP:PORT", "warn");
-  if (!urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");
+  if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
+  if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
+  if (!urlOk(d.dvr)) return warnAt("general", "DVR server URL looks wrong", "Use http://IP:8089");
+  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
-  if (d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
+  if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
-    if (!urlOk(d.plex.identity_url)) return toast("Plex identity server URL looks wrong", "Use http://IP:33400", "warn");
-    if (d.plex.enabled && !d.plex.identity_url) return toast("Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400", "warn");
-    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return toast("Check the Plex port", "A port from 1 to 65535, not coax's own port.", "warn");
+    if (!urlOk(d.plex.identity_url)) return warnAt("vod", "Plex identity server URL looks wrong", "Use http://IP:33400");
+    if (d.plex.enabled && !d.plex.identity_url) return warnAt("vod", "Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("vod", "Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
-  if (!urlOk(jf.url)) return toast("Jellyfin URL looks wrong", "Use http://IP:8096", "warn");
-  if (jf.enabled && !jf.url) return toast("Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return toast("Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.", "warn");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return toast("Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.", "warn");
+  if (!urlOk(jf.url)) return warnAt("vod", "Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("vod", "Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("vod", "Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
@@ -888,10 +986,10 @@ async function save() {
   const em = d.emby;
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
-  if (!urlOk(em.url)) return toast("Emby URL looks wrong", "Use http://IP:8096", "warn");
-  if (em.enabled && !em.url) return toast("Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (em.enabled && !em.api_key && !keySaved("emby")) return toast("Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.", "warn");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return toast("Check the Emby folders", "Both are full paths, like /emby and /media/coax.", "warn");
+  if (!urlOk(em.url)) return warnAt("vod", "Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("vod", "Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("vod", "Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
