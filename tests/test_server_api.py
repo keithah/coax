@@ -14,6 +14,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 
 from app import config as configmod
 from app import server as servermod
@@ -329,6 +330,36 @@ class ConfigRoutes(ApiTestCase):
         self.assertIn("transcode", err["error"])
         status, err, _ = self.request("PUT", "/api/config", {"server": {"port": "x"}})
         self.assertEqual(status, 400)
+
+
+class EventLeagueRoutes(ApiTestCase):
+    def test_event_leagues_lists_tsdb_with_key(self):
+        from app.guide import schedule
+        status, leagues, _ = self.request("GET", "/api/event-leagues")
+        self.assertEqual(status, 200)
+        self.assertIn({"id": "soccer/eng.1", "name": "Premier League", "source": "espn"}, leagues)
+        self.assertFalse([x for x in leagues if x["source"] != "espn"])
+        self.store.update(lambda cfg: cfg.update(thesportsdb_key="k3y-Secret-77"))
+        seen = []
+
+        def fake(key, get_json=None):
+            seen.append(key)
+            return {"4331": "German Bundesliga", "4328": "English Premier League"}
+        with unittest.mock.patch.object(schedule, "sportsdb_leagues", fake):
+            status, leagues, _ = self.request("GET", "/api/event-leagues")
+        self.assertEqual(seen, ["k3y-Secret-77"])
+        self.assertEqual([x for x in leagues if x["source"] == "thesportsdb"], [
+            {"id": "tsdb:4328", "name": "English Premier League", "source": "thesportsdb"},
+            {"id": "tsdb:4331", "name": "German Bundesliga", "source": "thesportsdb"}])
+        self.assertNotIn("k3y-Secret-77", json.dumps(leagues))
+
+    def test_key_is_masked_and_kept_on_save(self):
+        self.request("PUT", "/api/config", {"thesportsdb_key": "k3y-Secret-77"})
+        self.assertEqual(self.store.get()["thesportsdb_key"], "k3y-Secret-77")
+        status, cfg, _ = self.request("GET", "/api/config")
+        self.assertEqual(cfg["thesportsdb_key"], "********")
+        self.request("PUT", "/api/config", {"thesportsdb_key": "********", "transcode": "720p30"})
+        self.assertEqual(self.store.get()["thesportsdb_key"], "k3y-Secret-77")
 
 
 class ProviderRoutes(ApiTestCase):

@@ -8,7 +8,9 @@ from unittest import mock
 from app import guide
 from app.guide import events, schedule
 
-BOARDS = os.path.join(os.path.dirname(__file__), "fixtures", "guide", "espn-scoreboards.json")
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "guide")
+BOARDS = os.path.join(FIXTURES, "espn-scoreboards.json")
+KEY = "k3y-Secret-77"
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 12, 3, 15, 0, tzinfo=UTC)
 
@@ -24,6 +26,23 @@ def board_source(fail=False):
             raise OSError("ESPN not reachable")
         path = url.split("/sports/", 1)[1].split("/scoreboard", 1)[0]
         return data.get(path, {"events": []})
+    return get_json, calls
+
+
+def tsdb_source(fail=False):
+    """A fake TheSportsDB (and ESPN: ESPN's answers are fail-able separately) over the recorded answers."""
+    def load(name):
+        with open(os.path.join(FIXTURES, name), encoding="utf-8") as f:
+            return json.load(f)
+    answers = {"all_leagues.php": load("thesportsdb-leagues.json"), "eventsday.php": load("thesportsdb-eventsday.json"),
+               "search_all_teams.php": load("thesportsdb-teams.json")}
+    calls = []
+
+    def get_json(url):
+        calls.append(url)
+        if fail:
+            raise OSError("TheSportsDB not reachable: " + url)
+        return answers[url.split("/json/", 1)[1].split("/", 1)[1].split("?", 1)[0]]
     return get_json, calls
 
 
@@ -179,6 +198,135 @@ class ScheduleTests(unittest.TestCase):
         g = events.Espn(get_json=get_json).game(t.parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))
         self.assertEqual((g["league"], g["name"], g["genre"]), ("NCAA Men's Soccer", "Georgia Southern at Kentucky", "Soccer"))
         self.assertEqual(g["teams"], [("Kentucky", ""), ("Georgia Southern", "")])
+
+    TSDB_CFG = {"thesportsdb_key": KEY, "providers": [{"id": "p1", "groups": ["EPL", "X"], "event_groups": {
+        "EPL": {"kind": "teams", "league": "soccer/eng.1"}, "X": {"kind": "teams", "league": "tsdb:4328"}}}]}
+
+    def test_sportsdb_games_parsed(self):
+        get_json, calls = tsdb_source()
+        games = schedule.sportsdb_games(KEY, "4328", "20261206", get_json=get_json)
+        self.assertEqual(calls, ["https://www.thesportsdb.com/api/v1/json/%s/eventsday.php?d=2026-12-06&l=4328" % KEY])
+        self.assertEqual(games, [{
+            "id": "tsdb-2494131", "league": "English Premier League", "name": "Sunderland at Newcastle United",
+            "start": datetime.datetime(2026, 12, 6, 14, 0, tzinfo=UTC), "stop": None,
+            "teams": ["Sunderland", "Newcastle United"],
+            "home_logo": "https://r2.thesportsdb.com/images/media/team/badge/kwaz8w1793219401.png",
+            "place": "St James Park", "source": "thesportsdb"}])
+        self.assertEqual(schedule.cached_games("tsdb:4328", "20261206"), games)
+        schedule.sportsdb_games(KEY, "4328", "20261206", get_json=get_json)
+        self.assertEqual(len(calls), 1)    # fresh in the cache
+
+    def test_sportsdb_leagues_cached_seven_days(self):
+        get_json, calls = tsdb_source()
+        leagues = schedule.sportsdb_leagues(KEY, get_json=get_json)
+        self.assertEqual(leagues["4328"], "English Premier League")
+        self.now = NOW + datetime.timedelta(days=6)
+        schedule.sportsdb_leagues(KEY, get_json=get_json)
+        self.assertEqual(len(calls), 1)
+        self.now = NOW + datetime.timedelta(days=8)
+        schedule.sportsdb_leagues(KEY, get_json=get_json)
+        self.assertEqual(len(calls), 2)
+        self.now = NOW + datetime.timedelta(days=20)
+        down, _ = tsdb_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            self.assertEqual(schedule.sportsdb_leagues(KEY, get_json=down), leagues)    # the old copy
+
+    def test_refresh_fetches_tsdb_league_games_and_teams(self):
+        get_json, calls = tsdb_source()
+        espn, _ = board_source()
+        cfg = {"thesportsdb_key": KEY, "providers": [{"id": "p1", "groups": ["X"], "event_groups": {
+            "X": {"kind": "teams", "league": "tsdb:4328"}}}]}
+        schedule.refresh(cfg, get_json=lambda url: get_json(url) if "thesportsdb" in url else espn(url))
+        self.assertEqual(sorted(c.split("d=")[1][:10] for c in calls if "eventsday" in c),
+                         ["2026-12-02", "2026-12-03", "2026-12-04"])
+        self.assertEqual(schedule.cached_teams("tsdb:4328"), [{"name": "Arsenal", "abbreviation": "ARS",
+            "logo": "https://r2.thesportsdb.com/images/media/team/badge/uyhbfe1612467038.png"}])
+        self.assertEqual(schedule.cached_games("tsdb:4328", "20261203")[0]["source"], "thesportsdb")
+        n = len(calls)
+        schedule.refresh(cfg, get_json=lambda url: get_json(url))     # everything fresh: nothing asked
+        self.assertEqual(len(calls), n)
+
+    def test_fallback_only_with_key(self):
+        down, _ = board_source(fail=True)
+        tsdb, calls = tsdb_source()
+        cfg = {"providers": [{"id": "p1", "groups": ["EPL"], "event_groups": {
+            "EPL": {"kind": "teams", "league": "soccer/eng.1"}}}]}
+        fetch = lambda url: tsdb(url) if "thesportsdb" in url else down(url)    # noqa: E731
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=fetch)
+        self.assertEqual(calls, [])
+        self.assertIsNone(schedule.cached_games("soccer/eng.1", "20261203"))
+        schedule._failed.clear()
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(dict(cfg, thesportsdb_key=KEY), get_json=fetch)
+        games = schedule.cached_games("soccer/eng.1", "20261203")
+        self.assertEqual(games[0]["source"], "thesportsdb")
+        self.assertTrue(any("eventsday" in c and "l=4328" in c for c in calls))    # "Premier League" -> 4328
+
+    def test_fallback_keeps_asking_espn(self):
+        down, _ = board_source(fail=True)
+        tsdb, _ = tsdb_source()
+        cfg = dict(self.TSDB_CFG, providers=[self.TSDB_CFG["providers"][0]])
+        cfg["providers"][0] = dict(cfg["providers"][0], groups=["EPL"])
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=lambda url: tsdb(url) if "thesportsdb" in url else down(url))
+        self.now = NOW + datetime.timedelta(minutes=11)    # ESPN's backoff is over and the filled copy is stale
+        up, calls = board_source()
+        schedule.refresh(cfg, get_json=lambda url: tsdb(url) if "thesportsdb" in url else up(url))
+        self.assertEqual(schedule.cached_games("soccer/eng.1", "20261203")[0]["source"], "espn")
+
+    def test_sportsdb_match(self):
+        leagues = {"1": "English Premier League", "2": "Scottish Premier League", "3": "NFL"}
+        self.assertEqual(schedule.sportsdb_match("Premier League", leagues), "1")    # by alias
+        self.assertEqual(schedule.sportsdb_match("NFL", leagues), "3")
+        self.assertIsNone(schedule.sportsdb_match("Premier Division", leagues))
+        self.assertIsNone(schedule.sportsdb_match("Premier League", {"2": "Scottish Premier League",
+                                                                    "4": "Welsh Premier League"}))    # ambiguous
+
+    def test_tsdb_down_does_not_block_espn_and_stops_once(self):
+        espn, calls = board_source()
+        tsdb, tcalls = tsdb_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING") as logs:
+            schedule.refresh(self.TSDB_CFG, get_json=lambda url: tsdb(url) if "thesportsdb" in url else espn(url))
+        self.assertEqual(len(calls), 4)     # three scoreboards and the team list
+        self.assertEqual(len(tcalls), 1)
+        self.assertEqual(len([r for r in logs.records if "skipped" in r.getMessage()]), 1)
+
+    def test_team_games_dispatches_tsdb_only_with_key(self):
+        tsdb, _ = tsdb_source()
+        with mock.patch.object(events, "_espn_json", lambda url, timeout=20: tsdb(url)):
+            self.assertIsNone(schedule.team_games({}, "tsdb:4328", "20261206"))
+            self.assertEqual(len(schedule.team_games({"thesportsdb_key": KEY}, "tsdb:4328", "20261206")), 1)
+
+    def test_key_never_logged(self):
+        down, _ = tsdb_source(fail=True)
+        espn_down, _ = board_source(fail=True)
+        import logging
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage() + " " + (logging.Formatter().formatException(record.exc_info)
+                                                           if record.exc_info else ""))
+        handler = Grab()
+        logging.getLogger("coax").addHandler(handler)
+        self.addCleanup(logging.getLogger("coax").removeHandler, handler)
+        logging.getLogger("coax").setLevel(logging.DEBUG)
+        schedule.sportsdb_leagues(KEY, get_json=down)
+        schedule.sportsdb_games(KEY, "4328", "20261206", get_json=down)
+        schedule.refresh(self.TSDB_CFG, get_json=lambda url: down(url) if "thesportsdb" in url else espn_down(url))
+        self.assertTrue(records)
+        self.assertFalse([r for r in records if KEY in r], records)
+
+    def test_hub_redacts_the_key(self):
+        from app import hub
+        cfg = {"thesportsdb_key": KEY, "providers": []}
+        hub._SECRETS_FROM[0] = None
+        hub._learn_secrets(cfg)
+        self.addCleanup(lambda: (hub._SECRETS.clear(), hub._SECRETS_FROM.__setitem__(0, None)))
+        text = hub._redact("GET https://www.thesportsdb.com/api/v1/json/%s/all_leagues.php failed; key %s" % (KEY, KEY))
+        self.assertNotIn(KEY, text)
+        self.assertNotIn(KEY, hub._redact("https://www.thesportsdb.com/api/v1/json/abc/eventsday.php"))
 
 
 if __name__ == "__main__":

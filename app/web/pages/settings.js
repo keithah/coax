@@ -38,6 +38,7 @@ export async function mount(el) {
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
     plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
+    thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
   };
@@ -100,6 +101,10 @@ function render() {
         </div>
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
+
+    <section class="card"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
+      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Leave empty to keep the saved key." : ""}</span></div>
+    </div></section>
 
     <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
@@ -489,6 +494,7 @@ async function save() {
     if (d.plex.enabled && !d.plex.identity_url) return toast("Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400", "warn");
     if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return toast("Check the Plex port", "A port from 1 to 65535, not coax's own port.", "warn");
   }
+  const tsdbKey = String(d.thesportsdb_key || "").trim();
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
@@ -529,11 +535,16 @@ async function save() {
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
+      // A new key replaces the saved one; without one the field is left out and the server keeps the stored key.
+      ...(tsdbKey ? { thesportsdb_key: tsdbKey } : {}),
     });
     invalidate("config");
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
     savedPlex = JSON.stringify(d.plex);
-    // The key field empties again: the saved key is never shown back.
+    // The key fields empty again: a saved key is never shown back.
+    d.thesportsdb_key = "";
+    const tkey = $("#sTsdb", root);
+    if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional"; }
     d.jellyfin.api_key = "";
     const key = $("#sJfKey", root);
     if (key) { key.value = ""; key.placeholder = keyHint("jellyfin"); }

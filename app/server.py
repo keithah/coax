@@ -672,6 +672,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
         ("GET", r"/api/config", "h_config_get"),
         ("PUT", r"/api/config", "h_config_put"),
+        ("GET", r"/api/event-leagues", "h_event_leagues"),
         ("GET", r"/api/providers", "h_providers_list"),
         ("POST", r"/api/providers", "h_providers_create"),
         ("POST", r"/api/providers/test", "h_providers_test_unsaved"),
@@ -1077,6 +1078,18 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError:
             pass
         return cfg
+
+    def h_event_leagues(self):
+        """The leagues a team group can follow: ESPN's, and TheSportsDB's when its key is set (the key never
+        leaves the server). The league list is cached; a first ask waits at most a few seconds for TheSportsDB."""
+        schedule = lazy("app.guide.schedule")
+        out = [{"id": league, "name": name, "source": "espn"} for league, name in schedule.ESPN_LEAGUES.items()]
+        key = str(self.app.store.get().get("thesportsdb_key") or "").strip()
+        if key:
+            found = schedule.sportsdb_leagues(key)
+            out += [{"id": "tsdb:%s" % lid, "name": name, "source": "thesportsdb"}
+                    for lid, name in sorted(found.items(), key=lambda kv: (kv[1].lower(), kv[0]))]
+        return out
 
     def h_config_put(self):
         body = self._body_object()

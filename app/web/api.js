@@ -15,6 +15,7 @@ function qs(params) {
 
 export const routes = {
   config: () => "/api/config",
+  eventLeagues: () => "/api/event-leagues",
   providers: () => "/api/providers",
   provider: (id, force) => `/api/providers/${enc(id)}${qs({ force: force ? 1 : "" })}`,
   providerTestDraft: () => "/api/providers/test",
@@ -132,6 +133,7 @@ export function list(data, key) {
 
 export const api = {
   getConfig: () => get(routes.config()),
+  eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),
 
   listProviders: async () => list(await get(routes.providers()), "providers"),

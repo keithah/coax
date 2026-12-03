@@ -753,7 +753,7 @@ class Espn:
 def teams_cache_path(path):
     """Where ESPN's team list for a scoreboard path is kept."""
     from app import guide
-    return os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-"))
+    return os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-").replace(":", "-"))
 
 
 def _time_now():

@@ -108,6 +108,8 @@ _REDACT = [
     # The short Xtream form http://host:port/<user>/<pass>/<id>.ts that M3U playlists often use.
     (re.compile(r"(https?://[^/\s]+/)(?!(?:dvr|api|devices|providers|internal|stream|output|tms)/)[^/\s?]+/[^/\s?]+/"
                 r"(\d+(?:\.(?:ts|m3u8))?)(?=[\s?'\")]|$)"), r"\1********/********/\2"),
+    # TheSportsDB v1 carries the API key in the URL path.
+    (re.compile(r"(thesportsdb\.com/api/v1/json/)[^/\s]+/"), r"\1********/"),
     (re.compile(r"((?:username|user|password|pass|pwd|token)=)[^&\s'\")]+", re.I), r"\1********"),
     # Signed session tokens inside URL paths (/play/hls/eyJ.../...): they carry the line id and client IP.
     # Also after = or # (any query key, a fragment); whatever follows it (/index.m3u8, .m3u8, a colon or comma in
@@ -131,6 +133,9 @@ def _learn_secrets(cfg):
                 value = str((line or {}).get(key) or "")
                 if len(value) >= 6:   # shorter values would mask ordinary numbers and words
                     found.add(value)
+    value = str(cfg.get("thesportsdb_key") or "")
+    if len(value) >= 4:
+        found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg
 
