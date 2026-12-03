@@ -395,6 +395,10 @@ class App:
             if server is not None:
                 server.request()          # new on-demand titles get their files (written in that server's thread)
         try:
+            lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
+        except Exception:  # noqa: BLE001 - never break a refresh
+            log.exception("could not record slot names for provider %s", provider.get("id"))
+        try:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))

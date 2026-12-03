@@ -51,8 +51,11 @@ Credits list them all):
 import datetime
 import difflib
 import hashlib
+import json
 import logging
+import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -849,6 +852,99 @@ def event_group(config, ch):
     if not group or group not in tags or group not in (provider.get("groups") or []):
         return None
     return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}
+
+
+_NAMES_LOCK = threading.Lock()
+
+
+def _names_path():
+    from app import guide
+    return os.path.join(guide.cache_dir(), "event-names.json")
+
+
+def _read_names():
+    """{"<provider>/<stream_id>": {"name", "day"}}; a missing or damaged file is an empty one."""
+    try:
+        with open(_names_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+        raise ValueError("not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning("could not read the slot names file (%s); starting fresh", exc)
+        return {}
+
+
+def _today(zone):
+    return clock().astimezone(zoneinfo.ZoneInfo(zone)).date()
+
+
+def _note(names, provider_id, stream_id, name, zone):
+    """Record today for a name that is new on its stream (in names); return the day it was first seen."""
+    key = "%s/%s" % (provider_id, stream_id)
+    entry = names.get(key)
+    if isinstance(entry, dict) and entry.get("name") == name:
+        try:
+            return datetime.date.fromisoformat(entry.get("day"))
+        except (TypeError, ValueError):
+            pass
+    day = _today(zone)
+    names[key] = {"name": name, "day": day.isoformat()}
+    return day
+
+
+def _write_names(names):
+    from app.providers import catalog
+    catalog.atomic_write_json(_names_path(), names)
+
+
+def seen_day(provider_id, stream_id, name, zone):
+    """The day (a date in zone) this exact name was first seen on the stream. A slot's name carries a time and
+    no date, and providers leave yesterday's name up, so the day is when the name appeared, not today. An unseen
+    or changed name records today."""
+    key = "%s/%s" % (provider_id, stream_id)
+    with _NAMES_LOCK:
+        names = _read_names()
+        before = dict(names.get(key) or {})
+        day = _note(names, provider_id, stream_id, name, zone)
+        if names.get(key) != before:
+            try:
+                _write_names(names)
+            except OSError as exc:
+                log.warning("could not keep the slot names: %s", exc)
+        return day
+
+
+def record_names(config, provider_id):
+    """After a catalog refresh: note the name of every stream in the provider's selected slot groups, so the
+    day a name first appeared is the refresh that brought it. One file write. Never raises."""
+    try:
+        provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
+        tags = (provider or {}).get("event_groups") or {}
+        selected = set((provider or {}).get("groups") or [])
+        zones = {g: t.get("zone") for g, t in tags.items()
+                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected and t.get("zone")}
+        if not zones:
+            return
+        from app.providers import catalog
+        streams = (catalog.load(provider_id) or {}).get("streams") or []
+        with _NAMES_LOCK:
+            names = _read_names()
+            changed = False
+            for stream in streams:
+                zone = zones.get(stream.get("group"))
+                if zone is None or stream.get("stream_id") is None:
+                    continue
+                key = "%s/%s" % (provider_id, stream.get("stream_id"))
+                before = dict(names.get(key) or {})
+                _note(names, provider_id, stream.get("stream_id"), stream.get("name") or "", zone)
+                changed = changed or names.get(key) != before
+            if changed:
+                _write_names(names)
+    except Exception:  # noqa: BLE001 - never break a refresh
+        log.exception("could not record slot names for provider %s", provider_id)
 
 
 def lineup_events(config, lineup_id, now=None, covered=None):
