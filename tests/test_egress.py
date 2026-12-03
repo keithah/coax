@@ -2539,3 +2539,20 @@ class RevEngineRoundTest(unittest.TestCase):
                 mock.patch.object(net, "proxies_for", lambda pid: {"https": "socks5h://sf:1080"}):
             xmltv.download("http://panel.example/xmltv.php", folder + "/g.xml", provider={"id": "p1"})
         self.assertEqual(captured["proxies"], {"https": "socks5h://sf:1080"})
+
+
+class PanelLocationKeptTest(unittest.TestCase):
+    def test_a_refused_lookup_keeps_the_last_known_place(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "panels": {"p1": {"host": "127.0.0.1", "ip": "127.0.0.1", "city": "Gravelines", "country": "FR"}},
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "direct", "socks": "a:1080"}],
+            },
+        })
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: (_ for _ in ()).throw(
+                    egressmod.PathError("x", no_strike=True))):
+            egressmod.Prober(store).run_once()          # ipinfo is offline in this suite: the look-up fails
+        self.assertEqual(store.cfg["egress"]["panels"]["p1"]["city"], "Gravelines")

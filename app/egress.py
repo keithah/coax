@@ -1279,7 +1279,13 @@ class Prober:
         known = {p.get("id") for p in cfg.get("providers") or []}
         panels = {pid: v for pid, v in (settings.get("panels") or {}).items() if pid in known}
         for provider in providers:
-            panels[provider.get("id")] = locate_panel(provider)
+            found = locate_panel(provider)
+            before = panels.get(provider.get("id")) or {}
+            if not found.get("country") and before.get("country") and before.get("host") == found.get("host"):
+                # The look-up goes by the provider's own route, and ipinfo rate-limits shared VPN and WARP exits:
+                # a refused look-up keeps the last known place rather than blanking it (or asking directly).
+                found = dict(before, ips=found.get("ips") or before.get("ips"), checked_at=before.get("checked_at"))
+            panels[provider.get("id")] = found
         settings["panels"] = panels
 
         report = {}
