@@ -32,9 +32,11 @@ async function route() {
   renderNav(page.id);
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
   // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.
+  // reroute() returns false when a fresh load is better (nothing unsaved), and then the page remounts as before.
   if (current && current.id === page.id && current.mod.reroute) {
-    try { current.mod.reroute(); } catch (e) { console.error(e); }
-    return;
+    let kept = false;
+    try { kept = current.mod.reroute() !== false; } catch (e) { console.error(e); }
+    if (kept) return;
   }
   if (current && current.mod.unmount) {
     try { current.mod.unmount(); } catch (e) { console.error(e); }

@@ -109,8 +109,12 @@ function setTab(id) {
   try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
 }
 // The router calls this when the address changes while Settings is open (the sidebar's Settings link, a link to a
-// section): follow it here, as a remount would drop unsaved edits.
-export function reroute() { goTab(askedTab() || tab); }
+// section). With unsaved edits, follow it here: a remount would drop them. Without, return false and let the router
+// remount, so the page loads the config again (after a failed load, or a change made elsewhere).
+export function reroute() {
+  if (!dirty) return false;
+  goTab(askedTab() || tab);
+}
 // Show one section.
 function goTab(id) {
   if (!TABS.some(([t]) => t === id)) return;
