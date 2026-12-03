@@ -1246,7 +1246,7 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") == "m3u" and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         lines = provider.get("lines")
         if not isinstance(lines, list):
@@ -1284,6 +1284,9 @@ class Handler(BaseHTTPRequestHandler):
             provider["id"] = "p%d" % n
             cfg["next_provider_id"] = n + 1
             cfg["providers"].append(provider)
+            if provider.get("type") == "fastchannels":
+                # FastChannels is a local aggregator: it never goes through a proxy unless the user assigns one.
+                cfg.setdefault("egress", {}).setdefault("assignments", {})[provider["id"]] = "direct"
             return provider
         provider = self.app.store.update(mutate)
         log.info("provider %s added", provider["name"])

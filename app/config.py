@@ -26,7 +26,7 @@ DEFAULT_PATH = "/data/config.json"
 DATA_DIR = "/data"
 
 TRANSCODE_VALUES = ("off", "1080p60", "1080p30", "720p60", "720p30", "1080p50", "1080p25", "720p50", "720p25")
-PROVIDER_TYPES = ("xtream", "m3u")
+PROVIDER_TYPES = ("xtream", "m3u", "fastchannels")
 STREAM_FORMATS = ("hls", "ts")
 GUIDE_MODES = ("gracenote", "xmltv", "none")  # a channel's guide is one source, never both
 LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
@@ -426,9 +426,9 @@ def validate(cfg):
         label = "provider %s" % (provider.get("name") or pid)
         _str(provider.get("name"), label + ": name")
         _require(provider["name"].strip() != "", label + ": name is required")
-        _require(provider.get("type") in PROVIDER_TYPES, label + ": type must be xtream or m3u")
+        _require(provider.get("type") in PROVIDER_TYPES, label + ": type must be xtream, m3u or fastchannels")
         _require(provider.get("format") in STREAM_FORMATS, label + ": format must be hls or ts")
-        if provider["type"] == "xtream":
+        if provider["type"] in ("xtream", "fastchannels"):
             _url(provider.get("server", ""), label + ": server", required=True)
         else:
             _url(provider.get("m3u_url", ""), label + ": M3U URL", required=True)
