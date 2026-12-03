@@ -1422,11 +1422,11 @@ with a Gracenote station, or an XMLTV id the provider has programs for, keeps th
 
 Some providers put all their event slots in one group (`NFL Game Pass`, `ESPN+ PPV`), and their names often
 give only a time: `NFL Game Pass 01: 10:30am Ravens at Bills`, or `19:30 Arsenal vs Chelsea`, with no day and no
-time zone. In **Providers > Groups**, each selected group has an **Event slots** switch and a time zone
-(Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices). Turn it on
-for a group of slots and set the zone the provider's names are written in.
+time zone. In **Providers > Groups**, each selected group has an event type: **Off**, **Slots** or **Teams**
+(below). Choose **Slots** for a group of slots and set the time zone the provider's names are written in
+(Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices).
 
-- **Every channel stays Gracenote or XMLTV.** Turning the switch on moves the group's channels to XMLTV, which
+- **Every channel stays Gracenote or XMLTV.** Choosing Slots moves the group's channels to XMLTV, which
   drops their Gracenote station, so coax asks first when any channel would lose one. A channel added later from
   an event group starts as XMLTV.
 - **Names are read on the group's clock.** A bare time (`10:30am`, `19:30`), a date and time with no zone, and
@@ -1456,23 +1456,25 @@ for a group of slots and set the zone the provider's names are written in.
 
 Some providers give each team its own channel (`Buffalo Bills`, `Arsenal`) that only has something on when the
 team plays. For such a group, choose **Teams** instead of **Slots** in **Providers > Groups** and pick the
-league. The league list comes from ESPN's public scoreboards; with a TheSportsDB key (below) it also has the
-leagues ESPN does not cover.
+league. The leagues offered are the ones ESPN's public scoreboards cover; with a TheSportsDB key (below) the
+list also has TheSportsDB's leagues.
 
 - **Shown on game days.** The channel is in the M3U on days its team plays (today in coax's time zone) and while
   a game is on. It is left out otherwise, and keeps its channel number so the others never shift. It keeps its
   own name.
-- **Matched by name.** The channel's name is matched against the league's team list. A name that matches no
-  team, or more than one, is shown without a guide, so you can see something is off. So is a channel whose
-  league has no schedule saved yet.
+- **Matched by name.** The channel's name is matched against the league's team list (before that list is
+  saved, against the teams in the saved games). A name that matches no team, or more than one, is listed with
+  its own name in the guide for 3 hours, then *No game today*, so you can see something is off. So is a channel
+  whose league has no schedule saved yet.
 - **Schedules come from ESPN.** coax reads ESPN's public scoreboards for yesterday, today and tomorrow. They
   are unofficial and can change or go away; when ESPN does not answer, the last copy coax saved is used. The
-  schedules are fetched with the guide, which refreshes at most every 12 hours (sooner when an XMLTV source asks)
-  and after each refresh of the provider's channel list, so a team's schedule is as fresh as the last full
-  guide refresh. Nothing else asks ESPN.
+  schedules are fetched only with the full guide refresh: every 12 hours (sooner when an XMLTV source asks),
+  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, and when a lineup in
+  Channels DVR needs its whole guide again (its channels or guide settings changed). The M3U and the 5-minute
+  check only read the saved copies.
 - **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
-  cover, and to fill in a league and day that ESPN has nothing for. The key is saved in the config, is never
-  shown again (the field only says one is saved) and is never written to the logs.
+  cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. The key is saved in
+  the config, is never shown again (the field only says one is saved) and is never written to the logs.
 - The Slots notes above about the Gracenote station and the confirmation apply to teams too.
 
 A lineup that has event slots in it needs XMLTV. The setup that works:
