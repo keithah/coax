@@ -2232,7 +2232,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True)]
         try:
-            return {"ok": True, "result": egressmod.test_endpoint(endpoint, providers)}
+            return {"ok": True, "result": prober.test(endpoint, providers)}
+        except egressmod.PathError as exc:
+            raise bad_request(str(exc))
         except Exception as exc:  # noqa: BLE001 - report, do not 500
             raise bad_request("the test failed: %s" % exc)
 

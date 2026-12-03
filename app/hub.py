@@ -911,6 +911,9 @@ class Hub:
                         else:
                             name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
                             session.egress_name, session.egress_socks = name, socks
+                        # A probe of this provider on another exit stops now, so the panel is not reached from
+                        # two addresses while the stream starts.
+                        egressmod.yield_to(provider.get("id"), session.egress_socks)
                     except Exception:  # noqa: BLE001 - egress is a preference, never a reason a tune fails
                         log.exception("[%s] egress lookup failed; using direct", channel_cfg.get("name"))
                     taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)}
@@ -1220,6 +1223,7 @@ class Hub:
                     else:
                         name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
                         s.egress_name, s.egress_socks = name, socks
+                    egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
             s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key))

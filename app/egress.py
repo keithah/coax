@@ -470,7 +470,7 @@ def _session(socks):
     return requests.Session(), proxies_of(socks) or {"http": None, "https": None}
 
 
-def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
+def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None, cancel=None):
     """Probe one (provider, endpoint) path and return its detail dict, `score` included (lower is better).
 
     The four parts are normalized to 0..1 (1 is best) before weighting, so the UI can show both the raw numbers
@@ -494,6 +494,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         for index in range(PROBE_REQUESTS):
             if index:
                 time.sleep(PROBE_SPACING)
+            _check_cancel(cancel)
             started = time.monotonic()
             resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
                                proxies=proxies)
@@ -505,6 +506,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
             fetches.append({"ttfb": first, "status": code})
 
         ttfb = [f["ttfb"] for f in fetches]
+        _check_cancel(cancel)
         # 2. One burst read: can the path fill coax's reserve at all, and how fast. Read from the playlist when
         #    coax has one, because a panel root answers with a 20-byte error that says nothing about speed.
         resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
@@ -527,6 +529,8 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         watchdog.start()
         try:
             for chunk in _chunks(resp, stopped):
+                if cancel is not None and cancel.is_set():
+                    break
                 if not chunk:
                     continue
                 now = time.monotonic()
@@ -551,6 +555,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         # Too small to judge: a login page, an error body or an empty playlist is not evidence of a slow path.
         measurable = timed_bytes >= MIN_BURST_BYTES
         mbps = (timed_bytes / burst_seconds / 1024.0 / 1024.0) * 8.0 if measurable else None
+        _check_cancel(cancel)
 
         # 3. Recovery: abort one request mid-flight, then see how fast the next answer arrives. A path that
         #    hesitates here is the one that drains the reserve after a provider hiccup.
@@ -562,6 +567,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
             broken.close()
         except Exception:  # noqa: BLE001 - the abort is the point; the timing below is what matters
             pass
+        _check_cancel(cancel)
         started = time.monotonic()
         resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
                            proxies=proxies)
@@ -615,6 +621,61 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         "recovery_ms": round(1000.0 * recovery),
         "requests": len(fetches),
     }
+
+
+class _Probe:
+    """One provider being probed: the route it is being reached on now, and a way for a tune to stop it."""
+
+    def __init__(self, provider_id):
+        self.provider_id = provider_id
+        self.socks = None
+        self.cancel = threading.Event()
+
+
+# Providers being probed right now, so a tune can stop a probe that is reaching the same provider by another exit.
+_probes = {}
+_probes_lock = threading.Lock()
+
+
+def _claim(provider_id):
+    probe = _Probe(str(provider_id or ""))
+    with _probes_lock:
+        _probes.setdefault(probe.provider_id, []).append(probe)
+    return probe
+
+
+def _aim(probe, socks):
+    """The probe moves to the next endpoint: a cancel meant for the last route does not stop this one."""
+    with _probes_lock:
+        probe.socks = socks or ""
+        probe.cancel.clear()
+
+
+def _release(probe):
+    with _probes_lock:
+        rows = _probes.get(probe.provider_id) or []
+        if probe in rows:
+            rows.remove(probe)
+        if not rows:
+            _probes.pop(probe.provider_id, None)
+
+
+def yield_to(provider_id, socks):
+    """A stream of this provider is starting on `socks` (None or "" is direct): stop any probe of it on another route.
+
+    The hub calls this at tune and at a switch, under its own lock, right after it fixes the route. The probe stops
+    before its next request (or its next burst chunk), so at most the request already in flight overlaps the stream.
+    """
+    route = socks or ""
+    with _probes_lock:
+        for probe in _probes.get(str(provider_id or "")) or []:
+            if probe.socks is not None and probe.socks != route:
+                probe.cancel.set()
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise PathError("a stream of this provider started on another path, so the probe stopped", no_strike=True)
 
 
 def _cut(resp, stopped):
@@ -676,7 +737,7 @@ def _explain(exc):
     return "%s: %s" % (name, text[:160])
 
 
-def test_endpoint(endpoint, providers=None, current_settings=None):
+def test_endpoint(endpoint, providers=None, current_settings=None, hub=None):
     """Test one endpoint on its own: its status and exit IP, the location it is really on, and, for each
     provider, whether that path actually works against that provider's own address.
 
@@ -720,12 +781,22 @@ def test_endpoint(endpoint, providers=None, current_settings=None):
         if not url:
             out["providers"][provider.get("id")] = {"error": "no panel or M3U address to probe"}
             continue
+        # The same rule as a round: a provider on air through another route is not reached through this one.
+        probe = _claim(provider.get("id"))
         try:
+            _aim(probe, endpoint.get("socks"))
+            live = _live_socks(hub, provider.get("id"))
+            if live is not None and (endpoint.get("socks") or "") != live:
+                out["providers"][provider.get("id")] = {"error": "a stream of this provider is on air through "
+                                                                 "another path, so it is not probed through this one"}
+                continue
             out["providers"][provider.get("id")] = measure(
                 endpoint.get("socks"), url, user_agent=provider.get("user_agent") or None,
-                burst_url=_burst_url(provider))
+                burst_url=_burst_url(provider), cancel=probe.cancel)
         except PathError as exc:
             out["providers"][provider.get("id")] = {"error": str(exc)}
+        finally:
+            _release(probe)
     return out
 
 
@@ -750,6 +821,15 @@ class Prober:
             return {"skipped": "a measurement is already running"}
         try:
             return self._round(provider_ids)
+        finally:
+            self._lock.release()
+
+    def test(self, endpoint, providers):
+        """`test_endpoint` under the round's lock, so a Test press and a timer round never probe at the same time."""
+        if not self._lock.acquire(timeout=0):
+            raise PathError("a measurement is already running; test this endpoint again when it finishes")
+        try:
+            return test_endpoint(endpoint, providers, hub=self.hub)
         finally:
             self._lock.release()
 
@@ -794,51 +874,58 @@ class Prober:
             # line flagged - and nothing measured that way would be a path the stream could take anyway, since a
             # live stream keeps its route for its whole life. So while a provider is playing, only the route it is
             # already using is exercised; the others are scored again once it is off air.
-            live = _live_socks(self.hub, pid)
-            for endpoint in endpoints:
-                if live is not None and endpoint.get("socks") != live:
-                    row.setdefault(endpoint["id"], dict(row.get(endpoint["id"]) or {}))
-                    row[endpoint["id"]].update(error="a stream of this provider is on air", score=None)
-                    continue
-                if endpoint.get("cooldown_until", 0) > time.time():
-                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error="cooling down", score=None)
-                    continue
-                check = checks.get(endpoint["id"]) or {}
-                if check.get("error"):
-                    # The tunnel is down, so the measurement would only time out; keep the reason instead.
-                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=check["error"], score=None)
-                    continue
-                try:
-                    detail = measure(endpoint.get("socks"), url,
-                                     bitrate_mbps=_bitrate(cfg, pid, self.hub),
-                                     user_agent=provider.get("user_agent") or None,
-                                     burst_url=_burst_url(provider))
-                except PathError as exc:
-                    if getattr(exc, "no_strike", False):
-                        # Keep whatever history this pair already has: one bad round must not erase the evidence
-                        # the next automatic decision is based on, it only marks this round as unanswered.
-                        row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
-                        log.info("egress %s for provider %s: %s", endpoint["id"], pid, exc)
+            probe = _claim(pid)
+            try:
+                for endpoint in endpoints:
+                    # Claimed before the live check, and checked again for every endpoint: a tune that starts after
+                    # this point either shows up as live here or finds the claim and cancels the probe (yield_to).
+                    _aim(probe, endpoint.get("socks"))
+                    live = _live_socks(self.hub, pid)
+                    if live is not None and endpoint.get("socks") != live:
+                        row.setdefault(endpoint["id"], dict(row.get(endpoint["id"]) or {}))
+                        row[endpoint["id"]].update(error="a stream of this provider is on air", score=None)
                         continue
-                    # Counted once per round, not once per provider: the endpoint is a shared path, so three
-                    # providers failing through one dead exit in a single round is one piece of evidence, and
-                    # charging it three times put the endpoint into cooldown after one bad round.
-                    failed.add(endpoint["id"])
-                    row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
-                    log.warning("egress %s for provider %s: %s", endpoint["id"], pid, exc)
-                    continue
-                endpoint["strikes"] = 0
-                endpoint["cooldown_until"] = 0.0
-                failed.discard(endpoint["id"])
-                median, history = _remember(row.get(endpoint["id"]), detail["score"])
-                detail = dict(detail, score=median, history=history, sample=detail["score"])
-                row[endpoint["id"]] = detail
-                report.setdefault(pid, {})[endpoint["id"]] = detail
-                log.info("egress %s for provider %s scored %.3f (ttfb %d ms, jitter %d ms, %s, "
-                         "recovery %d ms)", endpoint["id"], pid, detail["score"], detail["ttfb_ms"],
-                         detail["jitter_ms"],
-                         "throughput unknown" if detail["mbps"] is None
-                         else "%.1f Mbit/s" % detail["mbps"], detail["recovery_ms"])
+                    if endpoint.get("cooldown_until", 0) > time.time():
+                        row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error="cooling down", score=None)
+                        continue
+                    check = checks.get(endpoint["id"]) or {}
+                    if check.get("error"):
+                        # The tunnel is down, so the measurement would only time out; keep the reason instead.
+                        row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=check["error"], score=None)
+                        continue
+                    try:
+                        detail = measure(endpoint.get("socks"), url,
+                                         bitrate_mbps=_bitrate(cfg, pid, self.hub),
+                                         user_agent=provider.get("user_agent") or None,
+                                         burst_url=_burst_url(provider), cancel=probe.cancel)
+                    except PathError as exc:
+                        if getattr(exc, "no_strike", False):
+                            # Keep whatever history this pair already has: one bad round must not erase the evidence
+                            # the next automatic decision is based on, it only marks this round as unanswered.
+                            row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
+                            log.info("egress %s for provider %s: %s", endpoint["id"], pid, exc)
+                            continue
+                        # Counted once per round, not once per provider: the endpoint is a shared path, so three
+                        # providers failing through one dead exit in a single round is one piece of evidence, and
+                        # charging it three times put the endpoint into cooldown after one bad round.
+                        failed.add(endpoint["id"])
+                        row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=str(exc), score=None)
+                        log.warning("egress %s for provider %s: %s", endpoint["id"], pid, exc)
+                        continue
+                    endpoint["strikes"] = 0
+                    endpoint["cooldown_until"] = 0.0
+                    failed.discard(endpoint["id"])
+                    median, history = _remember(row.get(endpoint["id"]), detail["score"])
+                    detail = dict(detail, score=median, history=history, sample=detail["score"])
+                    row[endpoint["id"]] = detail
+                    report.setdefault(pid, {})[endpoint["id"]] = detail
+                    log.info("egress %s for provider %s scored %.3f (ttfb %d ms, jitter %d ms, %s, "
+                             "recovery %d ms)", endpoint["id"], pid, detail["score"], detail["ttfb_ms"],
+                             detail["jitter_ms"],
+                             "throughput unknown" if detail["mbps"] is None
+                             else "%.1f Mbit/s" % detail["mbps"], detail["recovery_ms"])
+            finally:
+                _release(probe)
 
         # One strike per endpoint per round, however many providers failed through it, and the cooldown doubles
         # across consecutive rounds that keep failing. It only resets once the endpoint answers again, so a path

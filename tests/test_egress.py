@@ -1871,3 +1871,42 @@ class EditedMidRoundTest(unittest.TestCase):
         egress = self.run_round(self.store(), lambda: dict(detail))
         self.assertNotIn("a", egress["scores"].get("p1") or {})
         self.assertNotIn("p1", egress["automatic"])
+
+
+class ProbeYieldTest(unittest.TestCase):
+    """A tune of a provider stops a probe of that provider through another exit."""
+
+    def test_a_tune_on_another_route_cancels_the_probe(self):
+        probe = egressmod._claim("p1")
+        try:
+            egressmod._aim(probe, "socks-b:1080")
+            egressmod.yield_to("p1", "socks-a:1080")
+            self.assertTrue(probe.cancel.is_set())
+            with self.assertRaises(egressmod.PathError) as caught:
+                egressmod.measure("socks-b:1080", "http://127.0.0.1:9/", cancel=probe.cancel)
+            self.assertTrue(caught.exception.no_strike, "a stream starting is not the path's fault")
+        finally:
+            egressmod._release(probe)
+
+    def test_a_tune_on_the_same_route_leaves_the_probe_alone(self):
+        probe = egressmod._claim("p1")
+        try:
+            egressmod._aim(probe, "socks-a:1080")
+            egressmod.yield_to("p1", "socks-a:1080")
+            egressmod.yield_to("p2", "socks-b:1080")
+            self.assertFalse(probe.cancel.is_set())
+        finally:
+            egressmod._release(probe)
+
+    def test_the_endpoint_test_skips_a_provider_on_air_elsewhere(self):
+        class Hub:
+            def live_egress(self, provider_id):
+                return "socks-a:1080"
+
+        measured = []
+        endpoint = egressmod.default_endpoint() | {"id": "b", "kind": "direct", "socks": "socks-b:1080"}
+        providers = [{"id": "p1", "server": "http://127.0.0.1:9/", "lines": []}]
+        with mock.patch.object(egressmod, "measure", lambda *a, **k: measured.append(a) or {}):
+            out = egressmod.test_endpoint(endpoint, providers, hub=Hub())
+        self.assertEqual(measured, [])
+        self.assertIn("on air", out["providers"]["p1"]["error"])
