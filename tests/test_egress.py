@@ -2127,3 +2127,5 @@ class LocationTest(unittest.TestCase):
         egress = store.cfg["egress"]
         self.assertIn("p1", egress["panels"], "the panel's location is kept with the round")
         self.assertEqual(egress["panels"]["p1"]["host"], "127.0.0.1")
+        self.assertEqual(egress["endpoints"][0]["strikes"], 1,
+                         "a tunnel that is down counts against the endpoint, so it can cool down")

@@ -1027,7 +1027,10 @@ class Prober:
                         continue
                     check = checks.get(endpoint["id"]) or {}
                     if check.get("error"):
-                        # The tunnel is down, so the measurement would only time out; keep the reason instead.
+                        # The tunnel is down, so the measurement would only time out; keep the reason instead. It
+                        # counts as a failed round for the endpoint: otherwise a dead tunnel never cools down and
+                        # every new tune keeps being sent into it instead of falling back to direct.
+                        failed.add(endpoint["id"])
                         row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error=check["error"], score=None)
                         continue
                     try:
