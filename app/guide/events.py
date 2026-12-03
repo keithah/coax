@@ -739,6 +739,42 @@ def _stream_name(ref):
     return (stream or {}).get("name") or ""
 
 
+# ----------------------------------------------------------------------
+# Event groups
+# ----------------------------------------------------------------------
+
+def main_ref(config, ch):
+    """The channel's main stream ref: the first one not disabled and not on a provider switched off, or None."""
+    from app.guide import output
+    off = output.off_providers(config)
+    return next((r for r in ch.get("streams") or []
+                 if not r.get("disabled") and str(r.get("provider")) not in off), None)
+
+
+def event_group(config, ch):
+    """The event group the channel's main stream is in: the normalized tag (kind and zone or league) plus
+    "provider" and "stream_id", or None. A group counts when the provider tags it and has it selected, and the
+    stream's catalog group still has the tag's name (a provider that renames a group makes them ordinary channels).
+    A missing catalog gives None."""
+    ref = main_ref(config, ch)
+    if ref is None:
+        return None
+    provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(ref.get("provider"))), None)
+    tags = (provider or {}).get("event_groups") or {}
+    if not tags:
+        return None
+    try:
+        from app.providers import catalog
+        stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
+    except Exception:  # noqa: BLE001 - no catalog means an ordinary channel
+        log.exception("could not read the catalog for an event group")
+        return None
+    group = (stream or {}).get("group")
+    if not group or group not in tags or group not in (provider.get("groups") or []):
+        return None
+    return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}
+
+
 def lineup_events(config, lineup_id, now=None, covered=None):
     """[(channel, parsed)] for the lineup's channels with no guide whose main stream's name is an event or says
     nothing is on. A channel whose guide is an XMLTV id counts as having none when its provider's XMLTV gave it no
@@ -761,8 +797,7 @@ def lineup_events(config, lineup_id, now=None, covered=None):
         source = guide_source(lineup.get("guide") or "per-channel", ch.get("guide") or {})
         if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
             continue
-        ref = next((r for r in ch.get("streams") or []
-                    if not r.get("disabled") and str(r.get("provider")) not in off), None)
+        ref = main_ref(config, ch)
         parsed = parse(_stream_name(ref), zone, now) if ref else None
         if parsed:
             out.append((ch, parsed))
