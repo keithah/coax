@@ -1829,3 +1829,45 @@ class EndpointSecretBindingTest(unittest.TestCase):
             self.assertIsNotNone(egressmod.validate_endpoint(base | {"control_url": bad}), bad)
         for good in ("http://gluetun-a:8000", "http://127.0.0.1:8000", "http://[::1]:8000"):
             self.assertIsNone(egressmod.validate_endpoint(base | {"control_url": good}), good)
+
+
+class EditedMidRoundTest(unittest.TestCase):
+    """A row edited while a round runs is a new path; the old listener's results must not land on it."""
+
+    def store(self):
+        return FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "old-a:1080", "strikes": 2}],
+            },
+        })
+
+    def run_round(self, store, outcome):
+        def measure(socks, *a, **k):
+            # The user saves a new SOCKS address for the same row while this probe is in flight.
+            store.cfg["egress"]["endpoints"][0]["socks"] = "new-a:1080"
+            return outcome()
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", measure):
+            egressmod.Prober(store).run_once()
+        return store.cfg["egress"]
+
+    def test_an_old_listeners_failure_does_not_cool_down_the_new_one(self):
+        def fail():
+            raise egressmod.PathError("the sidecar did not answer on its SOCKS address")
+
+        egress = self.run_round(self.store(), fail)
+        endpoint = egress["endpoints"][0]
+        self.assertEqual(endpoint["socks"], "new-a:1080")
+        self.assertEqual(endpoint["strikes"], 2, "the strike belonged to the old address")
+        self.assertFalse(endpoint.get("cooldown_until"))
+
+    def test_an_old_listeners_score_is_not_picked_for_the_new_one(self):
+        detail = {"score": 0.2, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                  "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+        egress = self.run_round(self.store(), lambda: dict(detail))
+        self.assertNotIn("a", egress["scores"].get("p1") or {})
+        self.assertNotIn("p1", egress["automatic"])

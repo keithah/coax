@@ -975,10 +975,14 @@ def _save(store, settings, error=None):
         # Endpoint health only, matched by id: the form's own fields for those rows win, and an endpoint the user
         # removed while the round ran is not resurrected.
         health = {e.get("id"): e for e in endpoints_of(settings)}
+        # A row whose address was edited while the round ran keeps its id but is a different path: what the round
+        # measured belongs to the old listener, so none of it (strikes, scores, checks, picks) is attached to the new.
+        edited = {e.get("id") for e in endpoints_of(merged)
+                  if e.get("id") in health and _path_of(e) != _path_of(health[e.get("id")])}
         rows = []
         for endpoint in endpoints_of(merged):
             fresh = health.get(endpoint.get("id"))
-            if fresh is not None:
+            if fresh is not None and endpoint.get("id") not in edited:
                 endpoint = dict(endpoint)
                 for key in ("strikes", "cooldown_until"):
                     endpoint[key] = fresh.get(key, endpoint.get(key))
@@ -987,10 +991,20 @@ def _save(store, settings, error=None):
         # The round may have picked an endpoint the user deleted while it was measuring. A dangling reference fails
         # validation, which would reject this save entirely and lose the whole round, so drop it here as well as in
         # the Settings merge; the next round picks from what is left.
-        live = {e.get("id") for e in rows}
+        live = {e.get("id") for e in rows} - edited
+        if edited:
+            stored_scores = (current.get("scores") or {}) if isinstance(current, dict) else {}
+            for provider_id, row in (merged.get("scores") or {}).items():
+                for endpoint_id in edited & set(row or {}):
+                    previous = (stored_scores.get(provider_id) or {}).get(endpoint_id)
+                    if previous is None:
+                        row.pop(endpoint_id, None)
+                    else:
+                        row[endpoint_id] = previous
+            merged["checks"] = {e: c for e, c in (merged.get("checks") or {}).items() if e not in edited}
         merged["automatic"] = {p: e for p, e in (merged.get("automatic") or {}).items()
                                if e in live or e == DIRECT}
-        merged["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live}
+        merged["scores"] = {p: {e: d for e, d in (row or {}).items() if e in live or e in edited}
                             for p, row in (merged.get("scores") or {}).items()}
         cfg["egress"] = merged
 
@@ -998,6 +1012,12 @@ def _save(store, settings, error=None):
         store.update(mutate)
     except Exception:  # noqa: BLE001 - a failed save must never kill the prober
         log.exception("egress: could not save the measurement result")
+
+
+def _path_of(endpoint):
+    """What makes two rows with one id the same path: where the traffic goes, and which server reports on it."""
+    return (str(endpoint.get("socks") or "").strip().lower(),
+            str(endpoint.get("control_url") or "").strip().rstrip("/").lower())
 
 
 def _live_socks(hub, provider_id):
