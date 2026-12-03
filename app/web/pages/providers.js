@@ -320,7 +320,7 @@ async function groupsModal(p) {
   const el = m.el;
   let groups = [], sel = new Set();
   const ls = { list: null, error: "", started: false };   // league list for team groups, loaded when first needed
-  const tags = new Map();   // group name -> event tag; kept when a group is deselected, sent only for selected ones
+  const tags = new Map();   // group name -> event tag; sent for every group, so a deselected group keeps its tag
   try {
     const data = await api.getGroups(p.id);
     ({ groups, selected: sel } = normalizeGroups(data, p));
@@ -369,11 +369,11 @@ async function groupsModal(p) {
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
-      const eventGroups = {};
-      for (const n of ordered) if (tags.has(n)) eventGroups[n] = tags.get(n);
-      const noLeague = Object.entries(eventGroups).filter(([, t]) => t.kind === "teams" && !t.league).map(([n]) => n);
+      // Every tag, selected or not: a tag on a group that is not selected is kept but has no effect.
+      const eventGroups = Object.fromEntries(tags);
+      const noLeague = ordered.filter((n) => tags.has(n) && tags.get(n).kind === "teams" && !tags.get(n).league);
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
-      if (Object.keys(eventGroups).length) {
+      if (ordered.some((n) => tags.has(n))) {
         const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
         const n = (dry && dry.switch_to_xmltv) || 0;
         if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;

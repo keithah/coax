@@ -127,19 +127,25 @@ const openModal = () => m;
     def test_groups_dialog_sends_event_groups(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": None},
                   {"name": "News", "count": 9, "selected": True, "event": None},
-                  {"name": "Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+                  {"name": "Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}},
+                  {"name": "Old", "count": 3, "selected": False, "event": {"kind": "slots", "zone": "UTC"}},
+                  {"name": "Gone", "count": 4, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
         steps = """
 const list = els["#gList"];
 list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
 const html = list.innerHTML;
 list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
+list.listeners.change({ target: { dataset: { g: "Gone" }, checked: false } });
 await els["[data-save]"].onclick({ currentTarget: {} });
 const out = { calls, html };"""
         got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
         self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
         self.assertEqual(got["calls"][1]["g"], ["PPV", "News", "Teams"])
+        # A tag on a group that is not selected is kept (the server gives it no effect).
         self.assertEqual(got["calls"][1]["ev"], {"PPV": {"kind": "slots", "zone": "America/Denver"},
-                                                 "Teams": {"kind": "teams", "league": "nfl"}})
+                                                 "Teams": {"kind": "teams", "league": "nfl"},
+                                                 "Old": {"kind": "slots", "zone": "UTC"},
+                                                 "Gone": {"kind": "slots", "zone": "UTC"}})
         for label in ("Eastern", "Central", "Mountain", "Pacific", "UK", "Central Europe", "UTC"):
             self.assertIn(">%s<" % label, got["html"])
         self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint

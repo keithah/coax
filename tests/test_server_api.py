@@ -237,6 +237,14 @@ class EventGroupRoutes(ApiTestCase):
         self.assertEqual((status, out), (200, {"switch_to_xmltv": 2}))
         self.assertEqual(self.store.get(), before)
 
+    def test_tag_on_unselected_group_kept_without_effect(self):
+        status, out, _ = self.put_groups(groups=("US| SPORTS",), tags=self.TAG, query="?dry_run=1")
+        self.assertEqual((status, out), (200, {"switch_to_xmltv": 0}))
+        status, out, _ = self.put_groups(groups=("US| SPORTS",), tags=self.TAG)
+        self.assertEqual((status, out["switched_to_xmltv"]), (200, 0))
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"], self.TAG)
+        self.assertEqual(self.guides(), [("gracenote", "101"), ("gracenote", "102")])
+
     def test_save_switches_channels_to_xmltv(self):
         status, out, _ = self.put_groups(tags=self.TAG)
         self.assertEqual(status, 200, out)
