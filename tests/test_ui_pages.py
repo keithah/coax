@@ -94,6 +94,23 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertIn("In Channels DVR", html)
         self.assertEqual(got[1], "")     # not loaded yet: nothing
 
+    def test_collections_load_error_shows_with_retry(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = () => ''; const openCols = new Set();")
+        got = run(stubs + "const cols = {main: {error: 'Channels DVR answered 500'}};" + self.lineups_fn("collectionsBlock")
+                  + "console.log(JSON.stringify(collectionsBlock({id: 'main'})))")
+        self.assertIn("Channels DVR answered 500", got)
+        self.assertIn("data-cols-retry", got)
+
+    def test_status_is_refreshed_until_the_sync_is_done(self):
+        script = """
+const cols = {}; let reads = 0;
+const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 3 }; };
+const setTimeout = (f) => { f(); };
+%s
+watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % self.lineups_fn("watchCols")
+        self.assertEqual(run(script), 3)
+
     def test_switch_posts_group_and_on(self):
         script = """
 const sent = [];

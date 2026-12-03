@@ -331,6 +331,8 @@ class Syncer:
         self._due = None
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
+        self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
+        self._running = False
         self.results = {}                    # lineup id -> last sync result for the UI
         try:
             self._mark_all(store.get())
@@ -388,6 +390,13 @@ class Syncer:
 
     def sync_all(self):
         """Compare every DVR lineup with its last synced state and push what changed. Never raises."""
+        self._running = True
+        try:
+            self._sync_all()
+        finally:
+            self._running = False
+
+    def _sync_all(self):
         try:
             cfg = self.store.get()
             lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
@@ -411,10 +420,19 @@ class Syncer:
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 log.exception("Channel collections sync failed")
                 outcome = {"ok": False, "error": str(exc)}
+            error = "" if outcome.get("ok") else outcome.get("error") or "failed"
             for lineup_id in lineups:
-                result = self.results.setdefault(lineup_id, {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                                                             "ok": True, "error": ""})
-                result["collections_error"] = "" if outcome.get("ok") else outcome.get("error") or "failed"
+                self.collection_errors[lineup_id] = error
+                if lineup_id in self.results:      # never make a "last synced" time of the source from this pass
+                    self.results[lineup_id]["collections_error"] = error
+
+    def collections_error(self, lineup_id):
+        return self.collection_errors.get(lineup_id, "")
+
+    def busy(self):
+        """True while a sync is due or running, so the UI knows a result is still coming."""
+        with self._state_lock:
+            return self._due is not None or self._running
 
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away. Returns the result dict."""

@@ -419,6 +419,20 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.store.get()["channels"][0]["name"], "CNN HD")
 
 
+class CollectionStatusTests(DvrTestCase):
+    def test_collection_error_makes_no_source_sync_time(self):
+        syncer = dvr.Syncer(self.store, start=False, collections_sync=lambda store: {"ok": False, "error": "boom"})
+        syncer._collections(["cable"])
+        self.assertIsNone(syncer.last_result("cable"))       # no "Last synced" time from a collections pass
+        self.assertEqual(syncer.collections_error("cable"), "boom")
+
+    def test_busy_while_a_sync_is_due(self):
+        syncer = dvr.Syncer(self.store, start=False)
+        self.assertFalse(syncer.busy())
+        syncer.on_change(None, None)
+        self.assertTrue(syncer.busy())
+
+
 class RouteTests(DvrTestCase):
     def setUp(self):
         super().setUp()
@@ -475,6 +489,7 @@ class RouteTests(DvrTestCase):
         self.store.update(renamed)
         status, out = self.call("GET", "/api/lineups/cable/collections")
         self.assertEqual(status, 200, out)
+        self.assertIs(out["syncing"], False)
         self.assertEqual([(g["name"], g["count"], g["on"], g["mode"]) for g in out["groups"]],
                          [("News", 1, False, None), ("Old name", 0, True, "mine"), ("Sports", 1, False, None)])
 

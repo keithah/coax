@@ -73,6 +73,11 @@ function paintCols(l) {
 
 function collectionsBlock(l) {
   const c = cols[l.id];
+  if (c && c.error && !c.groups) {
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px">
+      <p class="small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Channel collections could not load: ${esc(String(c.error).split("\n")[0].slice(0, 160))}</p>
+      <button class="btn btn-ghost btn-sm" data-cols-retry>${icon("refresh")}Retry</button></div>`;
+  }
   if (!c || !c.in_dvr || !c.groups) return "";
   const on = c.groups.filter((g) => g.on).length;
   const rows = c.groups.map((g) => {
@@ -137,7 +142,15 @@ async function onColSwitch(e) {
     }
   } catch (err) { toastError("Could not change the Channel collection", err); }
   paintCols(l);
-  setTimeout(() => loadCols(l), 6000);   // the sync runs a few seconds after the change
+  watchCols(l);
+}
+
+// Read the status again every 2 s while a sync is due or running (it starts a few seconds after a change), for
+// at most 2 minutes, so the outcome of the change shows when it is known.
+async function watchCols(l, tries = 60) {
+  await new Promise((done) => setTimeout(done, 2000));
+  await loadCols(l);
+  if (cols[l.id]?.syncing && tries > 1) await watchCols(l, tries - 1);
 }
 
 function dvrBlock(l) {
@@ -205,7 +218,13 @@ async function onClick(e) {
       try { await api.setCollectionMode({ group: modeBtn.dataset.group, mode: modeBtn.dataset.colMode }); toast("Channel collection moved", `${modeBtn.dataset.group} now has its own collection.`, "ok"); }
       catch (err) { toastError("Could not move the Channel collection", err); }
     });
-    if (ml) setTimeout(() => loadCols(ml), 6000);
+    if (ml) watchCols(ml);
+    return;
+  }
+  const retry = e.target.closest("[data-cols-retry]");
+  if (retry) {
+    const rl = lineups.find((x) => x.id === retry.closest("[data-id]")?.dataset.id);
+    if (rl) await busy(retry, () => loadCols(rl));
     return;
   }
   const a = e.target.closest("[data-act]");

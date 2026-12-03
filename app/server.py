@@ -2753,8 +2753,8 @@ class Handler(BaseHTTPRequestHandler):
                 target = "%s (coax)" % name if rec.get("separate") else name
             groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
                            "mode": rec.get("mode") if rec else None, "target": target})
-        last = syncer.last_result(lineup_id) or {}
-        return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": last.get("collections_error", "")}
+        return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
+                "syncing": syncer.busy()}
 
     def h_lineup_collection_set(self, lineup_id):
         body = self._body_object()
