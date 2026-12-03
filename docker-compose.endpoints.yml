@@ -7,8 +7,9 @@
 #   docker compose -f docker-compose.endpoints.yml up -d
 #
 # One Gluetun per VPN provider or location. Repeat the whole `gluetun-a` block as `gluetun-b`, `gluetun-c`, ...
-# with the next SOCKS port (1081, 1082, ...), the next control port (8002, 8003, ...) and that provider's
-# credentials. Each is a separate exit, so coax can keep one IPTV panel on Mullvad NL and another on WARP.
+# with that provider's credentials. Every copy keeps SOCKS on 1080 and control on 8000 inside its own container;
+# coax tells them apart by name (gluetun-a:1080, gluetun-b:1080). Each is a separate exit, so coax can keep one
+# IPTV panel on Mullvad NL and another on WARP.
 #
 # Ports are bound to 0.0.0.0 inside this file's network, NOT published to the LAN: coax reaches them by service
 # name (gluetun-a:1080), although its container is in another compose project. Publish one on the host's loopback
@@ -48,8 +49,9 @@ services:
       - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.31.250.0/24}
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
-      # The LAN, so coax can reach Channels DVR through this namespace. Required.
-      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS, for example 192.168.42.0/24}
+      # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
+      # nothing here needs the LAN; set it only if something in this namespace must reach a LAN address.
+      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:-}
       # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback. Off.
       - BLOCK_MALICIOUS=off
       - BLOCK_SURVEILLANCE=off
@@ -112,8 +114,8 @@ networks:
   #
   # then `docker compose up -d` in coax's directory to recreate it on both networks.
   #
-  # That recipe is for the regular docker-compose.yml. With docker-compose.vpn.yml, coax has no networks of its
-  # own (network_mode: service:gluetun) and Compose refuses both together: put the `gluetun` service of that file
-  # on coax-egress instead, which brings coax along inside its namespace.
+  # That recipe is for the regular docker-compose.yml. docker-compose.vpn.yml already sends all of coax's traffic
+  # through its own Gluetun, so it has no use for these endpoints (and Compose refuses `networks` next to its
+  # network_mode: service:gluetun).
   coax-egress:
     external: true

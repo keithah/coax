@@ -426,9 +426,6 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
-      # Gluetun's control server, for tools on the Docker host only (loopback). coax itself shares Gluetun's network
-      # and reaches it at http://127.0.0.1:8000, not at this published port.
-      - 127.0.0.1:${COAX_CONTROL_PORT:-8001}:8000
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
@@ -462,18 +459,6 @@ services:
       - SERVER_CITIES=${SERVER_CITIES} # For example Amsterdam
       - SERVER_HOSTNAMES=${SERVER_HOSTNAMES} # One exact server, for example nl-ams-wg-001
       - TZ=${TZ:-Etc/UTC} # Your timezone, for Gluetun's log timestamps
-      # coax's SOCKS proxy and control server. coax shares this container's network, so in Settings > VPN and WARP
-      # use the container ports: SOCKS 127.0.0.1:1080, control server http://127.0.0.1:8000. All of coax's traffic
-      # already leaves through this VPN, so this endpoint is the same exit as direct; it is here for the tunnel
-      # status and Apply location. Only coax, on the loopback, may use the proxy.
-      - SOCKS5_ENABLED=on
-      - SOCKS5_LISTENING_ADDRESS=:1080
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-127.0.0.0/8,::1/128}
-      - VPN_PORT_FORWARDING=off
-      # No default key: a known key on a published port is worse than a failed start. `:?` makes compose refuse
-      # to start until it is set, which is the right failure.
-      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY to a random value, for example the output of openssl rand -hex 16}"}
-      - HTTP_CONTROL_SERVER_ADDRESS=:8000
     restart: unless-stopped
 
   coax:
@@ -902,11 +887,9 @@ Everything else about Gluetun (options, health checks, troubleshooting) is in th
 
 ## Choosing the path (VPN and WARP)
 
-> `docker-compose.vpn.yml` refuses to start until `COAX_CONTROL_KEY` is set, because it publishes Gluetun's
-> control server on the host's loopback and a known default key there is worse than a failed start. Generate one:
-> `openssl rand -hex 16`. In that setup coax shares Gluetun's network, so its row in Settings uses the container
-> ports (`127.0.0.1:1080`, `http://127.0.0.1:8000`), and because all of coax's traffic already leaves through that
-> VPN, the row is the same exit as direct: it is there for the tunnel status and **Apply location now**.
+> With `docker-compose.vpn.yml`, all of coax's traffic already leaves through that one Gluetun, so there is
+> nothing to choose and nothing to add here. Choosing a path per provider is for the regular `docker-compose.yml`
+> with the endpoints below.
 
 coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
 can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider
