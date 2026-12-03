@@ -1791,3 +1791,41 @@ class StaleAutomaticPickTest(unittest.TestCase):
         settings = self.settings()
         settings["assignments"] = {"p1": "direct"}
         self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))
+
+
+class EndpointSecretBindingTest(unittest.TestCase):
+    """A stored secret goes only to the address it was saved for."""
+
+    def stored(self):
+        return {"egress": {"endpoints": [{"id": "gt", "kind": "gluetun", "socks": "gluetun-a:1080",
+                                          "control_url": "http://gluetun-a:8000", "api_key": "real-key",
+                                          "license_key": "real-licence"}]}}
+
+    def row(self, **changes):
+        row = {"id": "gt", "kind": "gluetun", "socks": "gluetun-a:1080", "control_url": "http://gluetun-a:8000",
+               "api_key": configmod.MASK, "license_key": configmod.MASK}
+        row.update(changes)
+        return row
+
+    def test_an_unchanged_row_gets_its_key_back(self):
+        out = configmod.unmasked_endpoint(self.row(), self.stored())
+        self.assertEqual(out["api_key"], "real-key")
+        self.assertEqual(out["license_key"], "real-licence")
+
+    def test_a_row_pointed_at_another_control_server_does_not_get_the_old_key(self):
+        out = configmod.unmasked_endpoint(self.row(control_url="http://gluetun-b:8000"), self.stored())
+        self.assertEqual(out["api_key"], "", "the stored key must not be sent to a different server")
+
+    def test_a_save_that_moves_the_control_server_drops_the_old_key(self):
+        new = {"egress": {"endpoints": [self.row(control_url="http://gluetun-b:8000")]}}
+        configmod.unmask(new, self.stored())
+        self.assertEqual(new["egress"]["endpoints"][0]["api_key"], "")
+        self.assertEqual(new["egress"]["endpoints"][0]["license_key"], "real-licence")
+
+    def test_the_control_url_must_be_a_private_sidecar(self):
+        base = {"kind": "gluetun", "socks": "gluetun-a:1080"}
+        for bad in ("http://attacker.example:80", "http://169.254.169.254", "http://gluetun-a:8000/x?",
+                    "http://user:pw@gluetun-a:8000"):
+            self.assertIsNotNone(egressmod.validate_endpoint(base | {"control_url": bad}), bad)
+        for good in ("http://gluetun-a:8000", "http://127.0.0.1:8000", "http://[::1]:8000"):
+            self.assertIsNone(egressmod.validate_endpoint(base | {"control_url": good}), good)

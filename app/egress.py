@@ -150,8 +150,20 @@ def validate_endpoint(endpoint):
         return ("a %s endpoint must be a sidecar coax can reach privately: 127.0.0.1:port when coax runs on the "
                 "host, or a container name such as gluetun-a:1080 when it runs in Docker (not %s)" % (kind, host))
     control = str(endpoint.get("control_url") or "").strip()
-    if control and not control.startswith(("http://", "https://")):
-        return "the control URL must start with http:// or https:// (for example http://127.0.0.1:8001)"
+    if control:
+        import urllib.parse
+
+        if not control.startswith(("http://", "https://")):
+            return "the control URL must start with http:// or https:// (for example http://127.0.0.1:8000)"
+        parsed = urllib.parse.urlsplit(control)
+        # The control server gets the stored API key and its answers are shown on the page, so it is held to the same
+        # rule as the SOCKS address: a sidecar, never an arbitrary host. coax appends its own paths, so a query or a
+        # fragment (which would swallow them) or embedded credentials are refused too.
+        if parsed.query or parsed.fragment or parsed.username or parsed.password or "?" in control:
+            return "the control URL is the server's address only, for example http://gluetun-a:8000"
+        if not parsed.hostname or not _local_sidecar_host(parsed.hostname):
+            return ("the control URL must be a sidecar coax can reach privately: http://127.0.0.1:port or a "
+                    "container name such as http://gluetun-a:8000 (not %s)" % (parsed.hostname or control))
     return None
 
 

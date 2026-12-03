@@ -637,11 +637,29 @@ def unmasked_endpoint(endpoint, stored_cfg):
     out = dict(endpoint)
     previous = {e.get("id"): e for e in ((stored_cfg.get("egress") or {}).get("endpoints") or [])
                 if isinstance(e, dict)}
-    prior = previous.get(out.get("id")) or {}
-    for key in ("api_key", "license_key"):
-        if out.get(key) == MASK:
-            out[key] = prior.get(key, "")
+    _restore_endpoint_secrets(out, previous.get(out.get("id")) or {})
     return out
+
+
+# Each stored secret belongs to the address it was saved for: the control key to the control server, the WARP+
+# licence to the SOCKS listener. A row whose address was edited gets the mask back as empty, never the old secret,
+# or pressing Test after pointing a saved row somewhere else would send the stored key to the new host.
+_SECRET_BOUND_TO = {"api_key": "control_url", "license_key": "socks"}
+
+
+def _same_address(a, b):
+    return str(a or "").strip().rstrip("/").lower() == str(b or "").strip().rstrip("/").lower()
+
+
+def _restore_endpoint_secrets(endpoint, prior):
+    """Replace MASK secrets in `endpoint` (in place) with `prior`'s, only where the bound address is unchanged."""
+    for key, address in _SECRET_BOUND_TO.items():
+        if endpoint.get(key) != MASK:
+            continue
+        if prior and _same_address(endpoint.get(address), prior.get(address)):
+            endpoint[key] = prior.get(key, "")
+        else:
+            endpoint[key] = ""
 
 
 def unmask(new_cfg, old_cfg):
@@ -667,10 +685,7 @@ def unmask(new_cfg, old_cfg):
     for endpoint in ((new_cfg.get("egress") or {}).get("endpoints") or []):
         if not isinstance(endpoint, dict):
             continue
-        prior = previous.get(endpoint.get("id")) or {}
-        for key in ("api_key", "license_key"):
-            if endpoint.get(key) == MASK:
-                endpoint[key] = prior.get(key, "")
+        _restore_endpoint_secrets(endpoint, previous.get(endpoint.get("id")) or {})
     return new_cfg
 
 
