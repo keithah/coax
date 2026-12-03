@@ -69,6 +69,23 @@ const vals = [1, 2, 3];
 console.log(JSON.stringify(toChannels));""" % line
         self.assertEqual(run(script), 3)
 
+    def test_an_event_channel_is_not_counted_as_unmatched(self):
+        src = source("channels.js")
+        grab = lambda pat: re.search(pat, src, re.S | re.M).group(0)
+        pieces = "".join([grab(r"^const leftAsIs = .*?;$"), grab(r"^function guideNeed\(.*?^}\n"),
+                          grab(r"^const hasGuide = .*?^};\n"), grab(r"^const unmatched = .*?;$"),
+                          grab(r"^function currentGuide\(.*?^}\n")])
+        script = """
+const S = { lineups: [], pending: new Map() };
+const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
+%s
+const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };
+const plain = { id: 2, name: "CNN", guide: { mode: "xmltv", xmltv_id: "" } };
+console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev)]));""" % pieces
+        got = run(script)
+        self.assertEqual(got[:2], [False, True])
+        self.assertIn("XMLTV · event", got[2])
+
 
 if __name__ == "__main__":
     unittest.main()

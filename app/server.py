@@ -1938,8 +1938,12 @@ class Handler(BaseHTTPRequestHandler):
     def h_channels_list(self):
         cfg = self.app.store.get()
         lineup_map = self._lineup_map(cfg)
-        return {"channels": [self._channel_view(c, cfg, lineup_map) for c in cfg["channels"]],
-                "next_id": cfg["next_channel_id"]}
+        event = self._event_ids(cfg, cfg["channels"])
+        views = [self._channel_view(c, cfg, lineup_map) for c in cfg["channels"]]
+        for view in views:
+            if view["id"] in event:
+                view["event"] = True
+        return {"channels": views, "next_id": cfg["next_channel_id"]}
 
     def h_channel_get(self, channel_id):
         cfg = self.app.store.get()
@@ -2545,10 +2549,30 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         return self._automatch_compute(body, self._ids(body), None)
 
+    def _event_ids(self, cfg, channels):
+        """Ids of the channels in an event group, each looked up once. A lookup that raises makes that channel an
+        ordinary one (logged once)."""
+        events = lazy("app.guide.events")
+        found, failed = set(), False
+        for c in channels:
+            try:
+                if events.event_group(cfg, c):
+                    found.add(c["id"])
+            except Exception:  # noqa: BLE001 - an unreadable lookup means an ordinary channel
+                if not failed:
+                    log.exception("event group lookup failed")
+                    failed = True
+        return found
+
     def _automatch_compute(self, body, ids, job):
         cfg = self.app.store.get()
         channels = [find_channel(cfg, cid) for cid in ids]
         out = {str(c["id"]): {"guide": [], "backups": []} for c in channels}
+        # Event channels (slots and teams) carry an XMLTV guide coax writes itself: no station, no backups.
+        event_ids = self._event_ids(cfg, channels)
+        for cid in event_ids:
+            out[str(cid)].update(guide_status="event")
+        channels_all, channels = channels, [c for c in channels if c["id"] not in event_ids]
 
         # Gracenote suggestions (one batch; Channels DVR URL optional so backups still work without it).
         cdvr = (cfg["channels_dvr"].get("url") or "").strip().rstrip("/")
@@ -2571,8 +2595,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 - guide problems never block backup matching
             message = exc.message if isinstance(exc, ApiError) else str(exc)
             log.warning("automatch: gracenote suggestions failed: %s", message)
-            for item in out.values():
-                item["guide_error"] = message
+            for cid, item in out.items():
+                if int(cid) not in event_ids:
+                    item["guide_error"] = message
 
         # Backup stream suggestions across every provider's catalog.
         try:
@@ -2598,10 +2623,12 @@ class Handler(BaseHTTPRequestHandler):
                                                      if (s.get("group") or "") in selected])
                     catalogs[provider["id"]] = catalog
             if job:
-                job["phase"], job["done"] = "backups", len(channels)
-            for n, channel in enumerate(channels, 1):
+                job["phase"], job["done"] = "backups", len(channels_all)
+            for n, channel in enumerate(channels_all, 1):
                 if job:
-                    job["done"] = len(channels) + n
+                    job["done"] = len(channels_all) + n
+                if channel["id"] in event_ids:
+                    continue
                 try:
                     out[str(channel["id"])]["backups"] = list(
                         suggest(copy.deepcopy(channel), catalogs) or [])

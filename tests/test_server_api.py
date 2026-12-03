@@ -609,6 +609,61 @@ class OneScreenSetup(ApiTestCase):
         self.assertEqual(result["1"]["backups"][0]["stream_id"], "3")
         self.assertEqual(seen["providers"], ["p1"])
 
+    def _event_one(self):
+        """Channel 1 counts as an event channel; channel 2 is ordinary."""
+        from unittest import mock
+        from app.guide import events
+        return mock.patch.object(events, "event_group", lambda cfg, ch: {"kind": "slots"} if ch["id"] == 1 else None)
+
+    def test_automatch_skips_event_channels(self):
+        from unittest import mock
+        backups = types.ModuleType("app.backups")
+        suggested = []
+        backups.suggest = lambda channel, catalogs: suggested.append(channel["id"]) or [
+            {"provider": "p1", "stream_id": "3", "name": "ESPN", "score": 0.5, "reason": "t"}]
+        sys.modules["app.backups"] = backups
+        gracenote = sys.modules["app.guide.gracenote"]
+        real, sent = gracenote.bulk_suggest, []
+
+        def spy(channels, cdvr_url="", countries=None):
+            sent.extend(c["id"] for c in channels)
+            return real(channels, cdvr_url=cdvr_url, countries=countries)
+        with self._event_one(), mock.patch.object(gracenote, "bulk_suggest", spy):
+            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1, 2]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(sent, [2])
+        self.assertEqual(suggested, [2])
+        self.assertEqual((result["1"]["guide"], result["1"]["guide_status"], result["1"]["backups"]), ([], "event", []))
+        self.assertEqual(result["2"]["guide"][0]["station_id"], "10149")
+        self.assertEqual(result["2"]["backups"][0]["stream_id"], "3")
+
+    def test_automatch_job_completes_with_event_channels(self):
+        with self._event_one():
+            status, job, _ = self.request("POST", "/api/automatch/start", {"ids": [1, 2]})
+            for _ in range(100):
+                status, job, _ = self.request("GET", "/api/automatch/job?result=1")
+                if job["state"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["state"], job["done"], job["total"]), ("done", 4, 4))
+        self.assertEqual(job["result"]["1"]["guide_status"], "event")
+
+    def test_automatch_event_lookup_failure_is_ordinary(self):
+        from unittest import mock
+        from app.guide import events
+        with mock.patch.object(events, "event_group", side_effect=RuntimeError("boom")):
+            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["1"]["guide"][0]["station_id"], "10149")
+
+    def test_channel_list_marks_event(self):
+        with self._event_one():
+            status, listing, _ = self.request("GET", "/api/channels")
+        self.assertEqual(status, 200, listing)
+        by_id = {c["id"]: c for c in listing["channels"]}
+        self.assertIs(by_id[1].get("event"), True)
+        self.assertNotIn("event", by_id[2])
+
     def test_unsaved_suggestions_are_kept_not_applied(self):
         status, d, _ = self.request("GET", "/api/suggestions")
         self.assertEqual((status, d["rev"], d["pending"]), (200, 0, {}))
