@@ -24,17 +24,20 @@ def _offline_ipinfo(path, proxies=None):
 
 
 _IPINFO_PATCH = mock.patch.object(egressmod, "_ipinfo", _offline_ipinfo)
+_IPAPI_PATCH = mock.patch.object(egressmod, "_ip_api", lambda ip, proxies=None: _offline_ipinfo(ip))
 
 
 def setUpModule():
     # A round now locates every exit and panel; the suite must stay offline, so location look-ups fail by default
     # and the tests that are about them supply their own answers.
     _IPINFO_PATCH.start()
+    _IPAPI_PATCH.start()
     egressmod._located.clear()
 
 
 def tearDownModule():
     _IPINFO_PATCH.stop()
+    _IPAPI_PATCH.stop()
 
 
 class FakePanel(BaseHTTPRequestHandler):
@@ -2607,3 +2610,19 @@ class CdnLocationTest(unittest.TestCase):
         a = egressmod.with_stream(fast_panel, {"ratio": 2.0})      # keeps up, barely
         b = egressmod.with_stream(slow_panel, {"ratio": 10.0})     # video far ahead
         self.assertLess(b["score"], a["score"])
+
+
+class SecondGeoServiceTest(unittest.TestCase):
+    def test_a_refused_ipinfo_lookup_falls_back_to_ip_api_by_the_same_route(self):
+        egressmod._located.clear()
+        asked = []
+
+        def ip_api(ip, proxies=None):
+            asked.append(proxies)
+            return {"ip": ip, "city": "Hillsboro", "region": "Oregon", "country": "US", "org": "AS16276 OVH SAS",
+                    "anycast": False, "source": "ip-api"}
+
+        with mock.patch.object(egressmod, "_ip_api", ip_api):
+            found = egressmod.locate_ip("192.0.2.77", proxies={"http": "socks5h://warp:1080"})
+        self.assertEqual((found["city"], found["source"]), ("Hillsboro", "ip-api"))
+        self.assertEqual(asked, [{"http": "socks5h://warp:1080"}], "asked through the provider's route, not direct")

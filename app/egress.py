@@ -1153,6 +1153,23 @@ def _ipinfo(path, proxies=None):
             "anycast": bool(info.get("anycast")), "source": "ipinfo"}
 
 
+IP_API_URL = "http://ip-api.com/json/%s?fields=status,message,countryCode,regionName,city,as,query"
+
+
+def _ip_api(ip, proxies=None):
+    """ip-api.com's answer for one address, in ipinfo's shape (no key; plain HTTP is all its free tier serves)."""
+    import requests
+
+    resp = requests.get(IP_API_URL % ip, timeout=(6, 10), proxies=proxies, headers={"User-Agent": "coax"})
+    resp.raise_for_status()
+    info = resp.json()
+    if not isinstance(info, dict) or info.get("status") != "success":
+        raise ValueError("no location for that address")
+    return {"ip": info.get("query") or ip, "city": info.get("city") or None, "region": info.get("regionName") or None,
+            "country": info.get("countryCode") or None, "org": info.get("as") or None, "anycast": False,
+            "source": "ip-api"}
+
+
 def locate_ip(ip, proxies=None):
     """City, region and country of one address, cached for a day. None when it cannot be resolved.
 
@@ -1167,8 +1184,12 @@ def locate_ip(ip, proxies=None):
     try:
         found = _ipinfo("/%s/json" % ip, proxies=proxies)
     except Exception as exc:  # noqa: BLE001 - a location is a nicety; the measurement never depends on it
-        log.info("egress: could not locate %s (%s)", ip, type(exc).__name__)
-        return None
+        # ipinfo refuses shared VPN and WARP exits (429) often; a second service, asked by the same route, fills in.
+        try:
+            found = _ip_api(ip, proxies=proxies)
+        except Exception as exc2:  # noqa: BLE001
+            log.info("egress: could not locate %s (%s, then %s)", ip, type(exc).__name__, type(exc2).__name__)
+            return None
     with _located_lock:
         _located[ip] = (now, found)
     return dict(found)
