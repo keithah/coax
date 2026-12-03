@@ -835,23 +835,84 @@ def event_group(config, ch):
     "provider" and "stream_id", or None. A group counts when the provider tags it and has it selected, and the
     stream's catalog group still has the tag's name (a provider that renames a group makes them ordinary channels).
     A missing catalog gives None."""
+    return _event_stream(config, ch)[0]
+
+
+def _event_stream(config, ch):
+    """(event_group's answer, the main stream's catalog entry), with one catalog read; (None, None) for an
+    ordinary channel."""
     ref = main_ref(config, ch)
     if ref is None:
-        return None
+        return None, None
     provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(ref.get("provider"))), None)
     tags = (provider or {}).get("event_groups") or {}
     if not tags:
-        return None
+        return None, None
     try:
         from app.providers import catalog
         stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
     except Exception:  # noqa: BLE001 - no catalog means an ordinary channel
         log.exception("could not read the catalog for an event group")
-        return None
+        return None, None
     group = (stream or {}).get("group")
     if not group or group not in tags or group not in (provider.get("groups") or []):
+        return None, None
+    return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}, stream
+
+
+DEFAULT_SLOT_ZONE = "America/New_York"
+
+
+def slot_state(config, ch, now=None):
+    """Whether a slot channel is listed in the M3U right now, and its M3U name. None for a channel that is not
+    in a slot event group (ordinary and team channels).
+
+    {"visible", "label", "parsed", "end"}: label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
+    channel's own name; parsed is parse's answer (None for no name or a name it rejects); end is an event's end.
+    Listed: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
+    parser rejects. Not listed: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
+    tag, stream = _event_stream(config, ch)
+    if tag is None or tag.get("kind") != "slots":
         return None
-    return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}
+    now = now or clock()
+    state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None}
+    name = (stream or {}).get("name") or ""
+    if not name.strip():
+        return state      # the stream is gone or nameless: nothing to show
+    zone_name = tag.get("zone") or DEFAULT_SLOT_ZONE
+    try:
+        group_zone = zoneinfo.ZoneInfo(zone_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
+    try:
+        day = seen_day(tag["provider"], tag["stream_id"], name, zone_name)
+    except Exception:  # noqa: BLE001 - a damaged names file must not take the playlist down
+        log.exception("could not read the day a slot name was first seen")
+        day = None
+    zone = _zone(config)
+    parsed = parse(name, zone, now, group_zone=group_zone, day=day)
+    state["parsed"] = parsed
+    if parsed and parsed.get("label") and parsed.get("slot"):
+        state["label"] = "%s %s" % (parsed["label"], parsed["slot"])
+    kind = (parsed or {}).get("kind")
+    if kind == "idle":
+        return state
+    if kind == "event":
+        hours = LEAGUES[parsed["league"]][2] if parsed.get("league") in LEAGUES else GENERIC_HOURS
+        start = parsed["start"]
+        end = start + datetime.timedelta(hours=hours)
+        state["end"] = end
+        today = start.astimezone(zone).date() == now.astimezone(zone).date()
+        state["visible"] = now < end and (start <= now or today)
+        return state
+    state["visible"] = True   # untimed, or a name the parser rejects (undated cannot occur with a group zone)
+    return state
+
+
+def visible(config, ch, now=None):
+    """Whether the channel goes into the M3U as far as events go: always for an ordinary channel."""
+    state = slot_state(config, ch, now)
+    return True if state is None else state["visible"]
 
 
 _NAMES_LOCK = threading.Lock()

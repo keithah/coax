@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-from app.guide import xmltv
+from app.guide import events, xmltv
 
 STATION_ID_MODES = ("gracenote", "both")
 
@@ -101,6 +101,8 @@ def m3u(config, lineup_id):
       {base_url}/stream/{uuid}.ts
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
+    An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
+    named by its slot label ("NFL Game Pass 01").
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
@@ -120,14 +122,20 @@ def m3u(config, lineup_id):
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     position = 0
+    now = events.clock()
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
-        position += 1
-        coax_id = f"coax-{ch['id']}"
+        position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
         name = ch.get("name") or ""
+        slot = events.slot_state(config, ch, now)
+        if slot is not None:
+            if not slot["visible"]:
+                continue
+            name = slot["label"] or name
+        coax_id = f"coax-{ch['id']}"
         attrs = [
             ("channel-id", coax_id),
             ("tvg-id", coax_id),
