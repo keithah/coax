@@ -27,11 +27,15 @@ class DesiredTests(unittest.TestCase):
         cfg = {"channels": [
             channel(1, ("p9", COOKING, {}), ("p1", "55", {})),
             channel(2, ("p9", AETV, {"disabled": True})),
-            channel(3, ("p9", LOCAL, {}), enabled=False),   # a switched-off channel still has its streams
+            channel(3, ("p9", LOCAL, {}), enabled=False),   # switched off (an auto-added channel): not used
         ]}
-        self.assertEqual(fcsync.desired(cfg, "p9"), {COOKING, LOCAL})
+        self.assertEqual(fcsync.desired(cfg, "p9"), {COOKING})
         self.assertEqual(fcsync.desired(cfg, "p1"), {"55"})
         self.assertEqual(fcsync.desired({"channels": []}, "p9"), set())
+
+    def test_auto_added_switched_off_channel_is_not_desired(self):
+        auto = dict(channel(4, ("p9", LOCAL, {})), enabled=False, auto_added=True)
+        self.assertEqual(fcsync.desired({"channels": [auto]}, "p9"), set())
 
 
 class PlanTests(unittest.TestCase):

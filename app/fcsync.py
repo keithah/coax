@@ -20,10 +20,12 @@ PERIOD = 6 * 3600   # reconcile every 6 hours even without a change (FC may have
 
 
 def desired(cfg, provider_id):
-    """FC ids of the switched-on stream refs on this provider, in any channel (a switched-off channel included:
-    its streams are still configured)."""
+    """FC ids of the switched-on stream refs on this provider, in switched-on channels only: a switched-off channel
+    (auto-added channels start that way) plays nothing, so it turns nothing on in FC."""
     wanted = set()
     for channel in cfg.get("channels") or []:
+        if channel.get("enabled") is False:
+            continue
         for ref in channel.get("streams") or []:
             if ref.get("provider") == provider_id and not ref.get("disabled") and ref.get("stream_id") is not None:
                 wanted.add(str(ref["stream_id"]))
