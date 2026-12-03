@@ -289,7 +289,8 @@ def _snapshot(cfg, lineup_id, m3u_func):
     visible = set(members)
     try:
         from app.guide import events
-        visible = {cid for cid in members if events.visible(cfg, by_id.get(cid) or {})}
+        memo = {}   # team schedules, asked once per league and day
+        visible = {cid for cid in members if events.visible(cfg, by_id.get(cid) or {}, memo=memo)}
     except Exception:  # noqa: BLE001 - visibility never stops the syncer
         global _visible_warned
         if not _visible_warned:

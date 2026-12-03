@@ -450,5 +450,162 @@ class SlotGuideTests(unittest.TestCase):
         self.assertNotEqual(on, off)
 
 
+UTC = datetime.timezone.utc
+
+
+def game(gid, away, home, start, place="", logo="", league="Premier League"):
+    return {"id": gid, "league": league, "name": "%s at %s" % (away, home), "start": start, "stop": None,
+            "teams": [away, home], "home_logo": logo, "place": place, "source": "espn"}
+
+
+# ESPN's games per (league, Eastern day): Arsenal and Chelsea play at 15:00 New York today (Dec 3), Liverpool
+# tomorrow; a Lakers game started 22:30 New York yesterday.
+BOARDS = {
+    ("soccer/eng.1", "20261203"): [game("g1", "Chelsea", "Arsenal", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC),
+                                        "Emirates Stadium, London", "https://logo.test/ars.png")],
+    ("soccer/eng.1", "20261204"): [game("g2", "Liverpool", "Everton", datetime.datetime(2026, 12, 4, 20, tzinfo=UTC))],
+    ("basketball/nba", "20261202"): [game("n1", "Boston Celtics", "Los Angeles Lakers",
+                                          datetime.datetime(2026, 12, 3, 3, 30, tzinfo=UTC), league="NBA")],
+}
+
+
+def boards(down=False):
+    def fake(config, league, day):
+        return None if down else list(BOARDS.get((league, day), []))
+    from app.guide import schedule
+    return mock.patch.object(schedule, "team_games", side_effect=fake)
+
+
+def team_config(names, league="soccer/eng.1"):
+    """slot_config with the group tagged as teams and channels 1..n named for the teams."""
+    cfg, streams = slot_config(["EPL: " + n for n in names])
+    cfg["providers"][0]["event_groups"] = {"PPV": {"kind": "teams", "league": league}}
+    for i, n in enumerate(names, 1):
+        by_id(cfg, i)["name"] = n
+    return cfg, streams
+
+
+class TeamTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(events, "_espn_json", side_effect=OSError("no network in tests"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def state(self, name, hour=12, day=3, league="soccer/eng.1", down=False):
+        cfg, streams = team_config([name], league)
+        with finder(streams), at_ny(day, hour), boards(down):
+            return events.team_state(cfg, by_id(cfg, 1))
+
+    def m3u(self, names, hour=12, streams=None):
+        from app.guide import output
+        cfg, found = team_config(names)
+        with finder(found if streams is None else streams), at_ny(3, hour), boards():
+            return output.m3u(cfg, "L")
+
+    def entries(self, names, hour=12, down=False):
+        cfg, streams = team_config(names)
+        with finder(streams), at_ny(3, hour), boards(down):
+            return events.entries(cfg, "L")
+
+    @staticmethod
+    def of(programs, cid):
+        return [p for p in programs if p.get("channel") == "coax-%d" % cid]
+
+    def test_team_plays_today_shown(self):
+        state = self.state("Arsenal")
+        self.assertEqual((state["visible"], state["status"], state["game"]["id"]), (True, "game", "g1"))
+        text = self.m3u(["Arsenal"])
+        self.assertIn('channel-id="coax-1" tvg-id="coax-1" tvg-name="Arsenal"', text)
+        self.assertIn(",Arsenal\n", text)
+        _chans, progs = self.entries(["Arsenal"])
+        [airing] = [p for p in self.of(progs, 1) if p.find("episode-num") is not None]
+        self.assertEqual(airing.findtext("title"), "Premier League")
+        self.assertEqual(airing.findtext("sub-title"), "Chelsea at Arsenal")
+        self.assertIn("Emirates Stadium, London", airing.findtext("desc"))
+        self.assertEqual(airing.find("icon").get("src"), "https://logo.test/ars.png")
+        self.assertIsNotNone(airing.find("live"))
+        self.assertIsNotNone(airing.find("new"))
+        self.assertEqual([c.text for c in airing.findall("category")], ["Soccer", "Sports event", "Sports"])
+        # Kickoff 20:00 UTC with the pregame pad; soccer runs 2 h.
+        self.assertEqual((airing.get("start"), airing.get("stop")), ("20261203194500 +0000", "20261203220000 +0000"))
+        self.assertEqual(self.of(progs, 1)[-1].findtext("title"), "No game today")
+
+    def test_team_idle_hidden(self):
+        state = self.state("Liverpool")     # plays tomorrow
+        self.assertEqual((state["visible"], state["status"], state["game"]), (False, "none", None))
+        self.assertNotIn('channel-id="coax-1"', self.m3u(["Liverpool"]))
+        self.assertIn('channel-id="coax-99"', self.m3u(["Liverpool"]))
+        chans, progs = self.entries(["Liverpool"])
+        self.assertIn("coax-1", {c.get("id") for c in chans})
+        self.assertEqual([p.findtext("title") for p in self.of(progs, 1)], ["No game today"])
+
+    def test_team_game_ended_hidden(self):
+        self.assertTrue(self.state("Arsenal", hour=16)["visible"])     # 21:00 UTC, on until 22:00
+        self.assertFalse(self.state("Arsenal", hour=18)["visible"])    # 23:00 UTC, over
+        self.assertEqual(self.state("Arsenal", hour=18)["status"], "none")
+
+    def test_team_airing_past_midnight_shown(self):
+        # Yesterday's (Eastern) 22:30 NBA game runs 3 h: still on at 00:30, over at 02:00.
+        self.assertTrue(self.state("Lakers", day=3, hour=0, league="basketball/nba")["visible"])
+        self.assertFalse(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
+
+    def test_unknown_team_shown_no_guide(self):
+        state = self.state("Wrexham")
+        self.assertEqual((state["visible"], state["status"], state["game"]), (True, "unknown_team", None))
+        self.assertIn('tvg-name="Wrexham"', self.m3u(["Wrexham"]))
+        _chans, progs = self.entries(["Wrexham"])
+        one = self.of(progs, 1)
+        self.assertEqual([p.findtext("title") for p in one], ["Wrexham", "No game today"])
+        self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
+                         [("20261203170000 +0000", "20261203200000 +0000"),
+                          ("20261203200000 +0000", "20261204170000 +0000")])
+
+    def test_source_down_shown(self):
+        state = self.state("Arsenal", down=True)
+        self.assertEqual((state["visible"], state["status"], state["game"]), (True, "source_down", None))
+        _chans, progs = self.entries(["Arsenal"], down=True)
+        self.assertEqual([p.findtext("title") for p in self.of(progs, 1)], ["Arsenal", "No game today"])
+
+    def test_home_and_away_share_episode_id(self):
+        _chans, progs = self.entries(["Arsenal", "Chelsea"])
+        ids = [p.findtext("episode-num") for cid in (1, 2) for p in self.of(progs, cid)
+               if p.find("episode-num") is not None]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(ids[0], ids[1])
+
+    def test_missing_catalog_team_shown(self):
+        # No catalog (fresh install, failed first refresh): listed under the channel's own name, nothing raises.
+        text = self.m3u(["Liverpool"], streams={})
+        self.assertIn('channel-id="coax-1" tvg-id="coax-1" tvg-name="Liverpool"', text)
+
+    def test_womens_team_not_matched_to_mens_board(self):
+        self.assertEqual(self.state("Arsenal Women")["status"], "unknown_team")
+
+    def test_team_check_failure_lists_channel(self):
+        from app.guide import output
+        cfg, streams = team_config(["Liverpool"])
+        with finder(streams), at_ny(3), mock.patch.object(events, "_team", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "WARNING"):
+            text = output.m3u(cfg, "L")
+        self.assertIn('tvg-name="Liverpool"', text)
+
+    def test_one_schedule_read_per_league_and_day(self):
+        from app.guide import output
+        cfg, streams = team_config(["Arsenal", "Chelsea", "Liverpool"])
+        with finder(streams), at_ny(3), boards() as fake:
+            output.m3u(cfg, "L")
+        self.assertEqual(fake.call_count, 3)    # yesterday, today and tomorrow, once each
+
+    def test_fingerprint_follows_team_visibility(self):
+        cfg, streams = team_config(["Arsenal"])
+        with finder(streams), boards():
+            with at_ny(3, 12):
+                on = events.fingerprint(cfg, "L")
+            with at_ny(3, 18):
+                off = events.fingerprint(cfg, "L")
+        self.assertNotEqual(on, off)
+        self.assertIn("g1", on[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,7 +105,8 @@ def m3u(config, lineup_id):
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
     An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
-    named by its slot label ("NFL Game Pass 01").
+    named by its slot label ("NFL Game Pass 01"). A team channel (events.team_state) is left out the same way
+    while its team has no game today, and keeps its own name.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
@@ -127,6 +128,7 @@ def m3u(config, lineup_id):
     position = 0
     now = events.clock()
     failed = False     # the event code failed once already in this call (logged once)
+    memo = {}          # team schedules, asked once per league and day for this playlist
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
@@ -136,14 +138,17 @@ def m3u(config, lineup_id):
         name = ch.get("name") or ""
         try:
             slot = events.slot_state(config, ch, now)
+            team = events.team_state(config, ch, now, memo) if slot is None else None
         except Exception as exc:  # noqa: BLE001 - a bug in the event code must not empty the playlist
             if not failed:
                 log.warning("event slot check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
-            failed, slot = True, None
+            failed, slot, team = True, None, None
         if slot is not None:
             if not slot["visible"]:
                 continue
             name = slot["label"] or name
+        if team is not None and not team["visible"]:
+            continue     # a team channel keeps its own name; hidden with no game today
         coax_id = f"coax-{ch['id']}"
         attrs = [
             ("channel-id", coax_id),
