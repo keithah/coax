@@ -70,5 +70,68 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertEqual(run(script), 3)
 
 
+    # -- Lineups page: Channel collections
+    def lineups_fn(self, name):
+        return re.search(r"^(async )?function %s\(.*?^}\n" % name, source("lineups.js"), re.S | re.M).group(0)
+
+    def test_collections_list_renders_switches(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = (n, on, l, attrs) => `<sw ${on ? 'on' : 'off'} ${attrs}>`;"
+                 "const openCols = new Set();")
+        cols = {"main": {"in_dvr": True, "error": "", "groups": [
+            {"name": "News", "count": 3, "on": True, "mode": "shared", "target": "News"},
+            {"name": "Sports \u26bd", "count": 2, "on": True, "mode": "mine", "target": "Sports \u26bd"},
+            {"name": "Kids", "count": 5, "on": False, "mode": None, "target": None}]}}
+        got = run(stubs + "const cols = %s;" % json.dumps(cols) + self.lineups_fn("collectionsBlock")
+                  + "console.log(JSON.stringify([collectionsBlock({id: 'main'}), collectionsBlock({id: 'x'}),"
+                    "collectionsBlock({id: 'off'})]))".replace("collectionsBlock({id: 'off'})", "''"))
+        html = got[0]
+        self.assertIn("2 groups in Channels DVR", html)
+        self.assertEqual(html.count("<sw on"), 2)
+        self.assertEqual(html.count("<sw off"), 1)
+        self.assertIn('data-col="Kids"', html)
+        self.assertIn("Added to your collection", html)
+        self.assertIn("In Channels DVR", html)
+        self.assertEqual(got[1], "")     # not loaded yet: nothing
+
+    def test_switch_posts_group_and_on(self):
+        script = """
+const sent = [];
+const api = { setLineupCollection: async (id, body) => { sent.push([id, body]); return { groups: [] }; } };
+const cols = {}; const askClash = async () => 'shared';
+%s
+setCollection({id: 'main'}, 'News', true).then((ok) => console.log(JSON.stringify([ok, sent])));""" % self.lineups_fn("setCollection")
+        self.assertEqual(run(script), [True, [["main", {"group": "News", "on": True}]]])
+
+    def test_clash_answer_is_sent_again(self):
+        script = """
+const sent = [];
+const api = { setLineupCollection: async (id, body) => {
+  sent.push(body);
+  if (!body.clash) { const e = new Error('clash'); e.status = 409; e.body = { clash: { name: 'news', items: 4 } }; throw e; }
+  return { groups: [] }; } };
+const cols = {}; const askClash = async (group, clash) => (clash.items === 4 ? 'shared' : null);
+%s
+setCollection({id: 'main'}, 'News', true).then((ok) => console.log(JSON.stringify([ok, sent])));""" % self.lineups_fn("setCollection")
+        self.assertEqual(run(script), [True, [{"group": "News", "on": True},
+                                              {"group": "News", "on": True, "clash": "shared"}]])
+
+    def test_clash_dialog_defaults_to_add(self):
+        script = """
+const esc = (s) => String(s); let opened;
+const openModal = (o) => { opened = o; const btns = {};
+  const el = { querySelector: (sel) => (btns[sel] = btns[sel] || { sel, focus() { opened.focused = sel; } }) };
+  return { el, close: () => o.onClose && o.onClose() }; };
+const setTimeout = (f) => f();
+%s
+askClash('Sports', { name: 'sports', items: 12 });
+console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % self.lineups_fn("askClash")
+        title, foot, focused = run(script)
+        self.assertIn("sports", title)
+        self.assertIn("Add to your collection", foot)
+        self.assertIn("Make a separate one", foot)
+        self.assertLess(foot.index("Make a separate one"), foot.index("Add to your collection"))
+        self.assertEqual(focused, "[data-shared]")
+
 if __name__ == "__main__":
     unittest.main()
