@@ -617,6 +617,13 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.state("Arsenal", teams=False)["status"], "game")
         self.assertEqual(self.state("Tottenham Hotspur", teams=False)["status"], "unknown_team")
 
+    def test_listed_team_matches_sides_exactly(self):
+        # The team list resolves "Manchester United"; a board side that only contains the name is another team.
+        youth = game("y1", "Manchester United U21", "Chelsea", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC))
+        with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [youth]}):
+            self.assertEqual(self.state("Manchester United")["status"], "none")
+            self.assertEqual(self.state("Manchester United", teams=False)["status"], "game")   # no list: looser levels
+
     def test_derby_kept_and_ambiguous_name_shown(self):
         derby = game("d1", "Manchester City", "Manchester United", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC))
         with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [derby]}):

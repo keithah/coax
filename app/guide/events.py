@@ -1024,8 +1024,12 @@ def _team(config, ch, tag, stream, now, memo):
     for day_games in days.values():
         for g in day_games or []:
             games.setdefault(g["id"], g)
-    sides = _hits(lambda level: {side for g in games.values() for side in g.get("teams") or []
-                                 if side and _women(side) == women and _same_team(team, side, level)}) if team else set()
+    def match(level):
+        return {side for g in games.values() for side in g.get("teams") or []
+                if side and _women(side) == women and _same_team(team, side, level)}
+    # A team from the list is matched to the boards' sides exactly (the two are ESPN's own names); with no list,
+    # the channel's name is matched as loosely as it needs.
+    sides = (match(0) if teams is not None else _hits(match)) if team else set()
     if teams is None and len(sides) != 1:
         return unknown(sides)    # no team list: the window's games decide which team it is
     # Every game the team plays in, a derby (both sides match) included.

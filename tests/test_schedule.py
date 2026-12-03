@@ -117,6 +117,52 @@ class ScheduleTests(unittest.TestCase):
         self.assertTrue(all("soccer/eng.1/" in c for c in calls))
         self.assertEqual(schedule.cached_teams("soccer/eng.1")[0]["name"], "Arsenal")
 
+    TWO_LEAGUES = {"providers": [{"id": "p1", "groups": ["EPL", "NBA"], "event_groups": {
+        "EPL": {"kind": "teams", "league": "soccer/eng.1"}, "NBA": {"kind": "teams", "league": "basketball/nba"}}}]}
+
+    def test_refresh_stops_after_first_connection_error(self):
+        down, calls = board_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING") as logs:
+            schedule.refresh(self.TWO_LEAGUES, get_json=down)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len([r for r in logs.records if "skipped" in r.getMessage()]), 1)
+
+    def test_refresh_stops_at_the_deadline(self):
+        get_json, calls = board_source()
+        clock = [0.0]
+
+        def slow(url):
+            clock[0] += 25     # each answer takes 25 s
+            return get_json(url)
+        fake_time = mock.Mock(monotonic=lambda: clock[0])
+        with mock.patch.object(schedule, "time", fake_time), \
+                self.assertLogs("coax.guide.schedule", "WARNING") as logs:
+            schedule.refresh(self.TWO_LEAGUES, get_json=slow)
+        self.assertEqual(len(calls), 3)     # 0 s, 25 s, 50 s; the fourth would start at 75 s, past 60 s
+        self.assertEqual(len([r for r in logs.records if "skipped" in r.getMessage()]), 1)
+
+    def test_team_list_failure_backs_off(self):
+        get_json, _ = board_source()
+        team_calls = []
+
+        def teams_down(url):
+            if "/teams" in url:
+                team_calls.append(url)
+                raise OSError("ESPN not reachable")
+            return get_json(url)
+        cfg = {"providers": [{"id": "p1", "groups": ["EPL"],
+                              "event_groups": {"EPL": {"kind": "teams", "league": "soccer/eng.1"}}}]}
+        with self.assertLogs("coax.guide", "WARNING"):
+            schedule.refresh(cfg, get_json=teams_down)
+        self.assertEqual(len(team_calls), 1)
+        self.now = NOW + datetime.timedelta(minutes=9)
+        schedule.refresh(cfg, get_json=teams_down)
+        self.assertEqual(len(team_calls), 1)
+        self.now = NOW + datetime.timedelta(minutes=11)
+        with self.assertLogs("coax.guide", "WARNING"):
+            schedule.refresh(cfg, get_json=teams_down)
+        self.assertEqual(len(team_calls), 2)
+
     def test_leagues_and_dispatch(self):
         self.assertEqual(set(schedule.ESPN_LEAGUES), set(events.ESPN_BOARDS))
         self.assertEqual(schedule.ESPN_LEAGUES["soccer/eng.1"], "Premier League")
