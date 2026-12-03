@@ -1529,3 +1529,28 @@ class HysteresisRoundTest(unittest.TestCase):
         egress = self._run(a_enabled=True)
         self.assertEqual(egress["automatic"]["p1"], "a",
                          "the margin still holds a path that is merely a little worse")
+
+    def test_the_margin_itself_holds_a_usable_path(self):
+        # The other two tests in this class only prove a disabled path is left. This one proves the margin exists at
+        # all: `b` scores better and both are usable, so with hysteresis working the provider stays on `a`, and with
+        # hysteresis removed it moves to `b`. Verified by deleting the whole `_worth_switching` branch: this fails.
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+                "automatic": {"p1": "a"},
+                # `a` is a little worse than `b` but inside the margin, and both are perfectly usable.
+                "scores": {"p1": {"a": {"score": 0.25, "history": [0.25]},
+                                  "b": {"score": 0.24, "history": [0.24]}}},
+            },
+        })
+        detail = {"score": 0.25, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                  "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: detail):
+            egressmod.Prober(store).run_once()
+        self.assertEqual(store.cfg["egress"]["automatic"]["p1"], "a",
+                         "a 4% difference against a 12% margin must not move the provider")
