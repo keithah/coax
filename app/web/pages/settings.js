@@ -113,7 +113,7 @@ function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); 
 function railBadges() {
   const d = draft;
   const vod = [cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
-  const n = (d.egress.endpoints || []).length;
+  const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
     vod: vod.length ? ["badge-ok", vod.join(", ")] : ["", "Off"],
