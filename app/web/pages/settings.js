@@ -41,9 +41,8 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 
 export async function mount(el) {
   root = el;
-  // A link to #/settings/<section> (from Channels, Lineups, On demand) opens that section; plain #/settings, the last one.
-  const asked = location.hash.replace(/^#\/?/, "").split(/[/?]/)[1];
-  if (TABS.some(([t]) => t === asked)) tab = asked;
+  const asked = askedTab();
+  if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
     <div class="stack">${'<div class="card card-pad"><span class="skel" style="width:30%;height:16px"></span><span class="skel" style="margin-top:16px;height:38px"></span><span class="skel" style="margin-top:12px;height:38px"></span></div>'.repeat(2)}</div>`;
   try { cfg = await api.getConfig(); } catch (e) { toastError("Could not load settings", e); cfg = {}; }
@@ -99,12 +98,24 @@ function showTab() {
   $("#sForm", root)?.setAttribute("aria-labelledby", `sTab-${tab}`);
   $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
 }
-// Show one section, and remember it for this browser session.
-function goTab(id) {
-  if (!TABS.some(([t]) => t === id)) return;
+// The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
+function askedTab() {
+  const t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
+  return TABS.some(([id]) => id === t) ? t : null;
+}
+// The open section, remembered for this browser session (plain #/settings opens it again).
+function setTab(id) {
   tab = id;
   try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
-  // The address follows, so a reload stays here. replaceState fires no hashchange, so the page (and unsaved edits) stay.
+}
+// The router calls this when the address changes while Settings is open (the sidebar's Settings link, a link to a
+// section): follow it here, as a remount would drop unsaved edits.
+export function reroute() { goTab(askedTab() || tab); }
+// Show one section.
+function goTab(id) {
+  if (!TABS.some(([t]) => t === id)) return;
+  setTab(id);
+  // The address follows, so a reload stays here. replaceState fires no hashchange (and the router reroutes anyway).
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.

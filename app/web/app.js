@@ -29,6 +29,12 @@ async function route() {
   if (id === "guide") id = "channels"; // the guide lives on the channel screen now
   const page = PAGES.find((p) => p.id === id) || PAGES[0];
   renderNav(page.id);
+  // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
+  // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.
+  if (current && current.id === page.id && current.mod.reroute) {
+    try { current.mod.reroute(); } catch (e) { console.error(e); }
+    return;
+  }
   if (current && current.mod.unmount) {
     try { current.mod.unmount(); } catch (e) { console.error(e); }
   }
