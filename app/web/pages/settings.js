@@ -425,6 +425,7 @@ async function disconnectJellyfin() {
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VoD badge follows here
   invalidate("config");
   jfc = null;
   drawJfConnect();
