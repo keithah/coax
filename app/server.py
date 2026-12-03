@@ -72,10 +72,11 @@ def _expiry(value):
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, data=None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.data = data or {}     # extra fields for the JSON error body (a 409's details)
 
 
 def bad_request(message):
@@ -710,6 +711,9 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set"),
+        ("POST", r"/api/collections/mode", "h_collection_mode"),
         ("GET", r"/api/status", "h_status"),
         ("GET", r"/api/network", "h_network"),
         ("GET", r"/api/version", "h_version"),
@@ -805,7 +809,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_static(path, head_only=(method == "HEAD"))
             raise ApiError(405, "method not allowed")
         except ApiError as exc:
-            self._send_error(exc.status, exc.message, is_api)
+            if exc.data and is_api:
+                self._send_json(exc.status, dict(exc.data, error=exc.message))
+            else:
+                self._send_error(exc.status, exc.message, is_api)
         except configmod.ConfigError as exc:
             self._send_error(400, str(exc), is_api)
         except DISCONNECT_ERRORS:
@@ -2725,6 +2732,79 @@ class Handler(BaseHTTPRequestHandler):
         _module, syncer = self._dvr()
         find_lineup(self.app.store.get(), lineup_id)
         return self._dvr_call(syncer.add, lineup_id, body)
+
+    # ------------------------------------------------------------ Channel collections (app/dvr_collections.py)
+    def h_lineup_collections(self, lineup_id):
+        """The lineup's groups (from its playlist, plus any switched on that has no channels now) with counts, whether
+        each is switched on, and the collection coax writes it to."""
+        _module, syncer = self._dvr()
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        output = lazy("app.guide.output")
+        counts = collections.Counter(ch.get("group") or "" for ch in output.listed_channels(cfg, lineup_id))
+        counts.pop("", None)
+        on = set(lineup.get("collections") or [])
+        records = cfg.get("dvr_collections") or {}
+        groups = []
+        for name in sorted(set(counts) | on, key=lambda n: n.casefold()):
+            rec = records.get(name)
+            target = None
+            if rec:
+                target = "%s (coax)" % name if rec.get("separate") else name
+            groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
+                           "mode": rec.get("mode") if rec else None, "target": target})
+        last = syncer.last_result(lineup_id) or {}
+        return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": last.get("collections_error", "")}
+
+    def h_lineup_collection_set(self, lineup_id):
+        body = self._body_object()
+        name, on, clash = body.get("group"), body.get("on"), body.get("clash")
+        if not isinstance(name, str) or not name.strip():
+            raise bad_request("group must be a group name")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        if clash not in (None, "shared", "mine"):
+            raise bad_request("clash must be shared or mine")
+        module, _syncer = self._dvr()
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        if on and not lineup.get("dvr"):
+            raise bad_request("add the lineup to Channels DVR first")
+        rec = None
+        if on and name not in (cfg.get("dvr_collections") or {}):
+            colls = lazy("app.dvr_collections")
+            self._dvr_call(module.dvr_url, cfg)
+            try:
+                rec = self._dvr_call(colls.new_record, cfg, name, clash)
+            except colls.Clash as exc:
+                theirs = exc.collection
+                raise ApiError(409, str(exc), {"clash": {"name": theirs.get("name") or name,
+                                                         "items": len(theirs.get("items") or [])}})
+
+        def mutate(c):
+            target = find_lineup(c, lineup_id)
+            groups = [g for g in target.get("collections") or [] if g != name]
+            if on:
+                groups.append(name)
+            target["collections"] = groups
+            if rec is not None:
+                c.setdefault("dvr_collections", {})[name] = rec
+        self.app.store.update(mutate)
+        return self.h_lineup_collections(lineup_id)
+
+    def h_collection_mode(self):
+        body = self._body_object()
+        name, mode = body.get("group"), body.get("mode")
+        if mode not in ("shared", "mine"):
+            raise bad_request("mode must be shared or mine")
+        module, _syncer = self._dvr()
+        cfg = self.app.store.get()
+        if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
+            raise not_found("no Channel collection for group %r" % (name,))
+        colls = lazy("app.dvr_collections")
+        self._dvr_call(module.dvr_url, cfg)
+        rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
+        return {"group": name, "record": rec}
 
     def h_lineup_dvr_sync(self, lineup_id):
         module, syncer = self._dvr()

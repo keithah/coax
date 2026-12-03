@@ -16,6 +16,7 @@ DVR endpoints (probed 2026-12-03; PUT merges, so coax sends {"items": [...]} onl
 
 import json
 import logging
+import os
 
 from app import channels_dvr
 from app import config as configmod
@@ -183,3 +184,74 @@ def sync(cfg, store, state_path, call=None):
         result.update(ok=False, error=str(exc))
         log.exception("Channel collections sync failed")
     return result
+
+
+# ------------------------------------------------------------ switching a group on, and changing the answer
+
+class Clash(Exception):
+    """A group is switched on for the first time and the user already has a collection with its name."""
+
+    def __init__(self, collection):
+        super().__init__("Channels DVR already has a collection named %s" % collection.get("name"))
+        self.collection = collection
+
+
+def state_path(store):
+    return os.path.join(os.path.dirname(store.path), STATE_FILE)
+
+
+def _create(cfg, call, label):
+    made = call(cfg, "POST", PATH + "/new", {"name": label, "items": []}) or {}
+    slug = str(made.get("slug") or "")
+    if not slug:
+        raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
+    log.info("Channel collection %r created in Channels DVR", label)
+    return slug
+
+
+def new_record(cfg, name, clash=None, call=None, skip_slug=None):
+    """The dvr_collections record for a group switched on with no record yet. A collection of the user's with the
+    same name raises Clash unless `clash` answers it: "shared" adds to theirs, "mine" makes "<name> (coax)".
+    Without a clash, coax makes a collection named after the group. Items come with the next sync."""
+    call = call or channels_dvr._call
+    theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) != skip_slug], name)
+    if theirs is not None:
+        if clash == "shared":
+            return {"mode": "shared", "slug": str(theirs.get("slug"))}
+        if clash != "mine":
+            raise Clash(theirs)
+        return {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
+    return {"mode": "mine", "slug": _create(cfg, call, name)}
+
+
+def change_mode(cfg, store, path, name, mode, call=None):
+    """Move a group from the user's collection to coax's own, or back: take coax's entries out of the old one
+    (delete it when it was coax's), then record the new one. Returns the new record."""
+    call = call or channels_dvr._call
+    rec = (cfg.get("dvr_collections") or {}).get(name)
+    if rec is None or rec.get("mode") == mode:
+        return rec
+    slug = rec.get("slug") or ""
+    if mode == "shared":
+        new = new_record(cfg, name, clash="shared", call=call, skip_slug=slug)
+        if new.get("mode") != "shared":      # no collection of the user's by that name: nothing to add to
+            call(cfg, "DELETE", "%s/%s" % (PATH, new["slug"]), missing_ok=True)
+            raise channels_dvr.DvrError("Channels DVR has no collection of yours named %s" % name, 400)
+    else:
+        new = {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
+    state = load_state(path)
+    if slug:
+        if rec.get("mode") == "mine":
+            call(cfg, "DELETE", "%s/%s" % (PATH, slug), missing_ok=True)
+        else:
+            cur = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
+            if isinstance(cur, dict):
+                added = state.get(slug, [])
+                items = [e for e in cur.get("items") or [] if e not in added]
+                if items != (cur.get("items") or []):
+                    call(cfg, "PUT", "%s/%s" % (PATH, slug), {"items": items})
+        if slug in state:
+            state.pop(slug)
+            _save_state(path, state)
+    _set_record(store, name, new)
+    return new

@@ -19,7 +19,6 @@ After each pass the Syncer also brings the Channel collections in line (app/dvr_
 
 import copy
 import logging
-import os
 import re
 import threading
 import time
@@ -314,8 +313,7 @@ def _default_xmltv_refresh(cfg):
 
 def _default_collections_sync(cfg, store):
     from app import dvr_collections
-    path = os.path.join(os.path.dirname(store.path), dvr_collections.STATE_FILE)
-    return dvr_collections.sync(cfg, store, path)
+    return dvr_collections.sync(cfg, store, dvr_collections.state_path(store))
 
 
 class Syncer:
