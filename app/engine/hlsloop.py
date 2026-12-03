@@ -808,11 +808,20 @@ bt = threading.Thread(target=beat, daemon=True)
 bt.start()
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
+ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
+
 def feeds():
     if not chid.isdigit():
         return [src]
     try:
-        urls = [hsu(u) for u in (x.get("url") for x in iapi("/internal/channels/%d/streams" % int(chid))) if u]
+        rows = iapi("/internal/channels/%d/streams" % int(chid)) or []
+        urls = [hsu(x.get("url")) for x in rows if isinstance(x, dict) and x.get("url")]
+        # The exit each backup must leave by, decided by coax per provider: failing over onto another provider's
+        # stream also changes the address, because the route that suits the provider being played is not the one
+        # this session tuned on. A row without the key means "keep the route this engine already runs on".
+        for x in rows:
+            if isinstance(x, dict) and x.get("url") and "socks" in x:
+                ROUTES[hsu(x.get("url"))] = x.get("socks") or ""
     except Exception as x:
         log("could not read backup streams (%s)" % x)
         return [src]
@@ -850,10 +859,18 @@ def mark(u):
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
 
-def probe(u):
+def probe(u, socks=None):
     BZ[0] = 0
     try:
-        r = s.get(u, timeout=(2, 3), stream=True)
+        # Through the route this backup will actually use, not the one the current stream is on: a stream that is
+        # unreachable from its own exit must not look healthy, and one only reachable from its exit must not look
+        # dead. `socks` is "" for direct, None when coax did not say (keep the engine's own route).
+        if socks is None:
+            r = s.get(u, timeout=(2, 3), stream=True)
+        else:
+            r = requests.get(u, timeout=(2, 3), stream=True, proxies=({"http": "socks5h://%s" % socks,
+                                                                      "https": "socks5h://%s" % socks}
+                                                                     if socks else {}))
         t = grab(r, 6, 2000000).decode("utf-8", "replace")
         if "#EXTM3U" not in t:
             return False
@@ -895,7 +912,7 @@ def handoff(why, depth=None, fl=None):
     for u in cand:
         if mono() - pt > 6:
             break
-        if probe(u):
+        if probe(u, ROUTES.get(u)):
             nxt = u
             BZN.pop(u, None)
             break
@@ -920,6 +937,13 @@ def handoff(why, depth=None, fl=None):
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
     was = stalled
+    # A backup on another provider leaves by that provider's own route. Re-point here, before any fetch of the new
+    # stream: the old stream is being abandoned in this same moment, so this never puts one provider on two
+    # addresses at once, and it is the change that makes failing over actually reach the backup.
+    if ROUTES.get(nxt) is not None and ROUTES.get(nxt) != ROUTES.get(cur):
+        socks = ROUTES.get(nxt)
+        s.proxies.update({"http": "socks5h://%s" % socks, "https": "socks5h://%s" % socks} if socks else {})
+        log("switching route to %s for this stream" % (socks or "direct"))
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
     media = None

@@ -1046,7 +1046,19 @@ class Handler(BaseHTTPRequestHandler):
             urls = hub.backup_urls(channel_id)
         if urls is None:
             urls = fallback_stream_urls(cfg, channel)
-        return [{"url": u} for u in urls if u]
+        # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
+        # also a change of address, because the route that suits the provider being played is not the one the
+        # session tuned on. Absent means "the session's own route", which the engine already has.
+        routes = getattr(hub, "_backup_routes", None) or {}
+        out = []
+        for u in urls:
+            if not u:
+                continue
+            row = {"url": u}
+            if u in routes:
+                row["socks"] = routes[u]          # "" is direct, a real route the engine must honour
+            out.append(row)
+        return out
 
     def h_internal_channel(self, channel_id):
         channel = find_channel(self.app.store.get(), int(channel_id))

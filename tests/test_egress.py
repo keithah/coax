@@ -1938,3 +1938,98 @@ class ProbeLineTest(unittest.TestCase):
         with mock.patch.object(xtream, "BUSY_LINES", [lambda pid: {"l1"}]):
             self.assertIn("idle-user", egressmod._probe_url(provider))
             self.assertIn("idle-user", egressmod._burst_url(provider))
+
+
+class BackupRouteTest(unittest.TestCase):
+    """A failover onto another provider's stream leaves by that provider's own route."""
+
+    def _hub(self, own_provider, own_socks, scores, endpoints):
+        from app.hub import Hub
+
+        cfg = {
+            "providers": [
+                {"id": "p1", "name": "One", "enabled": True, "type": "xtream", "server": "http://one.example",
+                 "lines": [{"id": "l1", "enabled": True, "username": "u1", "password": "pw1"}]},
+                {"id": "p2", "name": "Two", "enabled": True, "type": "xtream", "server": "http://two.example",
+                 "lines": [{"id": "l2", "enabled": True, "username": "u2", "password": "pw2"}]},
+            ],
+            "channels": [{"id": 1, "channels": [], "streams": [
+                {"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "22"}]}],
+            "egress": egressmod.default_settings() | {"enabled": True, "mode": "auto",
+                                                     "endpoints": endpoints, "scores": scores},
+        }
+
+        class Fake(Hub):
+            def __init__(self):
+                self._sessions = []
+                self._lock = threading.Lock()
+                self._refs = {}
+                self._bad = {}
+                self._backup_routes = {}
+                self.health = None
+
+            def _config(self):
+                return cfg
+
+            def _providers(self, c):
+                return {p["id"]: p for p in c["providers"]}
+
+            def _candidates(self, channel, providers):
+                out = []
+                for ref in channel["streams"]:
+                    p = providers.get(ref["provider"])
+                    if p:
+                        out.append(({"stream_id": ref["stream_id"]}, p))
+                return out
+
+            def _blocked(self, channel_id, sp):
+                return False
+
+            def _is_bad(self, pid, sid):
+                return False
+
+            def _rank(self, channel_id, sp):
+                return 0
+
+            def _lines(self, provider):
+                return [l for l in provider["lines"] if l.get("enabled", True)]
+
+            def _free_locked(self, provider, line):
+                return True
+
+            def _stream_url(self, provider, line, stream_id):
+                return "http://%s/live/%s/%s.ts" % (provider["server"].split("//")[1], line["username"], stream_id)
+
+        # `closed` and `on_air` are read by `_live_egress_locked`, which `backup_urls` consults to keep a provider
+        # off two exits at once; a session this test builds is live by definition.
+        own = type("S", (), {"channel_id": 1, "provider_id": own_provider, "line_id": "l1",
+                             "egress_socks": own_socks, "extra_slots": [], "closed": False, "on_air": True,
+                             "cur_key": (own_provider, "11"), "encoder": True})()
+        hub = Fake()
+        hub._sessions = [own]
+        return hub
+
+    def _endpoints(self):
+        return [egressmod.default_endpoint() | {"id": "warp", "socks": "coax-warp:1080"},
+                egressmod.default_endpoint() | {"id": "sf", "socks": "sf:1080"}]
+
+    def test_a_backup_on_another_provider_carries_its_own_route(self):
+        # Playing p1 over warp; p2's own best route is sf. Failing over to p2 must leave by sf, not stay on warp.
+        scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
+                  "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
+        hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
+        hub.backup_urls(1)
+        self.assertEqual(hub._backup_routes.get("http://one.example/live/u1/11.ts"), "coax-warp:1080",
+                         "a backup on the provider being played keeps the session's own address")
+        self.assertEqual(hub._backup_routes.get("http://two.example/live/u2/22.ts"), "sf:1080",
+                         "a backup on another provider must leave by that provider's own best route")
+
+    def test_a_direct_backup_says_direct_rather_than_being_omitted(self):
+        scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
+                  "p2": {"warp": {"score": 0.50, "history": [0.50]}, "sf": {"score": 0.05, "history": [0.05]}}}
+        hub = self._hub("p2", None, scores, self._endpoints())
+        from app import egress as e
+        with mock.patch.object(e, "endpoint_for", lambda settings, pid=None: ("direct", None)):
+            hub.backup_urls(1)
+        self.assertEqual(hub._backup_routes.get("http://one.example/live/u1/11.ts"), "",
+                         "\"\" is a real route (direct) and must not read as \"coax did not say\"")

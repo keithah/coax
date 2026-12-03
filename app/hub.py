@@ -583,6 +583,7 @@ class Hub:
         self.port = None                # the port coax listens on; main may set it (else config)
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
+        self._backup_routes = {}        # backup stream URL -> the SOCKS address it must leave by (None = direct)
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
@@ -1016,6 +1017,7 @@ class Hub:
         the provider answers busy and the engine moves on. Disabled providers and lines are
         skipped. Returns [] unless exactly one session runs the channel."""
         cfg = self._config()
+        self._backup_routes = {}
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
         if channel_cfg is None:
             return []
@@ -1028,6 +1030,7 @@ class Hub:
                 # one (two DVR connections on one channel): the request does not say which
                 # engine asks, so any URL could land on the other session's line. Each engine
                 # then stays on its own stream.
+                self._backup_routes = {}
                 return []
             own = mine[0]
             cands = sorted(self._candidates(channel_cfg, providers),
@@ -1069,6 +1072,7 @@ class Hub:
                 if line is not None:
                     plan.append((provider, line, str(stream.get("stream_id"))))
         urls = []
+        routes = {}
         for provider, line, stream_id in plan:
             try:
                 url = self._stream_url(provider, line, stream_id)
@@ -1078,6 +1082,24 @@ class Hub:
             if url:
                 self._remember(url, provider.get("id"), line.get("id"), stream_id)
                 urls.append(url)
+                # The exit THIS stream would leave by, decided per provider. A failover onto another provider's
+                # stream therefore changes the address as well as the stream: the route chosen for the provider
+                # being played, not the one the session tuned on. Same-provider backups keep the session's own
+                # address, so a provider is never seen from two at once.
+                socks = own.egress_socks if str(provider.get("id")) == str(own.provider_id) else None
+                if socks is None and str(provider.get("id")) != str(own.provider_id):
+                    try:
+                        from app import egress as egressmod
+                        # `endpoint_for` answers (DIRECT, None) for the direct route, which must be recorded as
+                        # "" - a real route - rather than None, which the engine reads as "coax did not say, keep
+                        # the current one" and would leave this backup on the wrong exit.
+                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider.get("id"))
+                        socks = "" if name == egressmod.DIRECT else socks
+                    except Exception:  # noqa: BLE001 - a route lookup must never cost a backup stream
+                        log.exception("backup route lookup failed for stream %s; it will use direct", stream_id)
+                        socks = None
+                routes[url] = socks
+        self._backup_routes = routes
         return urls
 
     @staticmethod
