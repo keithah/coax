@@ -72,6 +72,9 @@ STREAM_FULL_RATIO = 4.0
 # play leave no room for a provider's own hiccups. Its score is floored at STREAM_SLOW_FLOOR.
 STREAM_MIN_RATIO = 1.5
 STREAM_SLOW_FLOOR = 0.9
+# How much better an endpoint's video part (0..1, full at STREAM_FULL_RATIO) must be than direct's before a provider
+# leaves direct for it: 0.1 is 0.3x real time, above the round-to-round noise of a segment timing.
+STREAM_VIDEO_MARGIN = 0.1
 # One segment may take at most this long, so a starved path is measured as starved rather than waited on.
 STREAM_SEGMENT_BUDGET = 12.0
 # Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits VOD_STOP_WAIT
@@ -519,6 +522,15 @@ def _best_for(settings, provider_id):
             continue        # its video arrives too slowly to keep a stream fed: never picked, direct is better
         if best_score is None or score < best_score:
             best, best_score = name, score
+    direct_video = (direct.get("parts") or {}).get("stream")
+    if direct_score is not None and direct_video is not None:
+        # The video decides: with direct's own video measured, an endpoint is only worth it when its video is clearly
+        # faster. The panel's timings must not move a provider off direct when direct already feeds the stream
+        # well; both at full marks (4x real time or better) means direct.
+        best_video = ((scored.get(best) or {}).get("parts") or {}).get("stream") if best else None
+        if best_video is None or best_video <= direct_video + STREAM_VIDEO_MARGIN:
+            return DIRECT
+        return best
     if direct_score is not None and (best_score is None or best_score >= direct_score * (1.0 - SWITCH_MARGIN)):
         return DIRECT
     return best

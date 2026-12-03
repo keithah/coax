@@ -2691,3 +2691,27 @@ class DirectIsMeasuredTest(unittest.TestCase):
         egress = self._round({None: 0.30, "warp:1080": 0.40})
         egress["scores"]["p1"]["direct"]["keeps_up"] = False
         self.assertEqual(egressmod._best_for(egress, "p1"), "warp")
+
+
+class VideoDecidesAgainstDirectTest(unittest.TestCase):
+    def _settings(self, direct, warp):
+        return egressmod.default_settings() | {
+            "enabled": True,
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "warp:1080"}],
+            "scores": {"p1": {"direct": direct, "warp": warp}},
+        }
+
+    def test_direct_feeding_the_stream_stays_even_with_a_faster_panel_elsewhere(self):
+        # Production: both at full video marks; WARP only won on the panel's timings.
+        settings = self._settings({"score": 0.156, "keeps_up": True, "parts": {"stream": 1.0}},
+                                  {"score": 0.016, "keeps_up": True, "parts": {"stream": 1.0}})
+        self.assertEqual(egressmod._best_for(settings, "p1"), "direct")
+
+    def test_an_endpoint_with_clearly_faster_video_wins(self):
+        settings = self._settings({"score": 0.5, "keeps_up": True, "parts": {"stream": 0.3}},
+                                  {"score": 0.2, "keeps_up": True, "parts": {"stream": 0.9}})
+        self.assertEqual(egressmod._best_for(settings, "p1"), "warp")
+
+    def test_without_video_the_panel_score_decides_with_the_margin(self):
+        settings = self._settings({"score": 0.70}, {"score": 0.36})        # MPEG-TS: no video part anywhere
+        self.assertEqual(egressmod._best_for(settings, "p1"), "warp")
