@@ -1298,7 +1298,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg["next_provider_id"] = n + 1
             cfg["providers"].append(provider)
             if provider.get("type") == "fastchannels":
-                # FastChannels is a local aggregator: it never goes through a proxy unless the user assigns one.
+                # FastChannels is a local aggregator: it never goes through a proxy (egress.direct_only enforces it).
                 cfg.setdefault("egress", {}).setdefault("assignments", {})[provider["id"]] = "direct"
             return provider
         provider = self.app.store.update(mutate)

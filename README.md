@@ -1671,7 +1671,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and suggests the FastChannels stream first. Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
 
-**The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so a new FastChannels provider is set to the *direct* route in Settings rather than through a VPN or proxy. Some of those servers only answer from the country they serve. You can change the route on Settings like any other provider's.
+**The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy: those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
 
 **Moving to coax from FastChannels' own source in Channels DVR.**
 
