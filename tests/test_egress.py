@@ -1926,3 +1926,15 @@ class StreamsOnRouteTest(unittest.TestCase):
             session("gluetun-b:1080"), session(None)]})()
         self.assertEqual(Hub.streams_on_route(fake, "gluetun-a:1080"), 1)
         self.assertEqual(Hub.streams_on_route(fake, ""), 0, "direct is never an endpoint to re-point")
+
+
+class ProbeLineTest(unittest.TestCase):
+    def test_the_probe_logs_in_with_an_idle_line(self):
+        from app.providers import xtream
+
+        provider = {"id": "p1", "type": "xtream", "server": "http://panel.example",
+                    "lines": [{"id": "l1", "username": "busy-user", "password": "x"},
+                              {"id": "l2", "username": "idle-user", "password": "y"}]}
+        with mock.patch.object(xtream, "BUSY_LINES", [lambda pid: {"l1"}]):
+            self.assertIn("idle-user", egressmod._probe_url(provider))
+            self.assertIn("idle-user", egressmod._burst_url(provider))

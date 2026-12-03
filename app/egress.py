@@ -1133,6 +1133,18 @@ def _server_for(provider, line):
     return ((line or {}).get("server") or "").strip() or (provider.get("server") or "").strip()
 
 
+def _probe_line(provider):
+    """The line a probe logs in with: the same idle enabled line catalog and guide calls use, so a probe never
+    takes the login of a line a viewer is watching when another is free."""
+    from app.providers.xtream import first_line
+    from app.providers.net import ProviderError
+
+    try:
+        return first_line(provider)
+    except ProviderError:
+        return {}
+
+
 def _probe_url(provider):
     """The address that decides whether that provider's streams will play: its panel, else its M3U.
 
@@ -1140,7 +1152,7 @@ def _probe_url(provider):
     would measure a path by how fast it serves an error. So the login is included when coax has it.
     """
     lines = provider.get("lines") or []
-    line = lines[0] if lines else {}
+    line = _probe_line(provider)
     # The line's own server when it has one: a provider can put a line on a different host, and measuring the
     # provider's host instead would judge a path by an address this line's traffic never reaches.
     server = _server_for(provider, line)
@@ -1169,7 +1181,7 @@ def _burst_url(provider):
     PROBE_BURST_BYTES or PROBE_BURST_SECONDS, whichever comes first.
     """
     lines = provider.get("lines") or []
-    line = lines[0] if lines else {}
+    line = _probe_line(provider)
     server = _server_for(provider, line)
     if server and provider.get("type") == "xtream" and lines:
         if line.get("username") and line.get("password"):
