@@ -282,13 +282,27 @@ function editModal(p) {
 const SLOT_ZONES = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Los_Angeles", "Pacific"], ["Europe/London", "UK"], ["Europe/Berlin", "Central Europe"], ["UTC", "UTC"]];
 const SLOT_HINT = "Event names update when the provider refreshes; every 4 hours or less keeps slots current.";
 
-function eventHtml(g, tag, p) {
-  if (tag && tag.kind !== "slots") return `<div class="gevent"><span class="badge">Event: ${esc(tag.kind === "teams" ? "Teams" : tag.kind)}</span></div>`;
-  const slots = !!tag;
+// The league list for team groups, loaded once per dialog open: {list, error}. `ls` is that state.
+function leagueSelectHtml(g, tag, ls) {
+  const list = ls.list || [];
+  const known = list.some((l) => l.id === tag.league);
+  const opts = (tag.league ? "" : `<option value="" selected>Choose a league</option>`)
+    + (tag.league && !known ? `<option value="${esc(tag.league)}" selected>${esc(tag.league)}</option>` : "")
+    + list.map((l) => `<option value="${esc(l.id)}"${l.id === tag.league ? " selected" : ""}>${esc(l.name)}</option>`).join("");
+  const note = ls.error ? `Could not load leagues: ${esc(ls.error)}` : (!ls.list ? "Loading leagues..." : "");
+  return `<select class="input input-sm" data-league="${esc(g.name)}" aria-label="League for ${esc(g.name)}"${ls.list || tag.league ? "" : " disabled"}>${opts}</select>`
+    + (note ? `<div class="ghint small" style="color:${ls.error ? "var(--bad)" : "var(--muted)"}">${note}</div>` : "")
+    + (!tag.league ? `<div class="ghint small" style="color:var(--bad)">Choose a league to save this group.</div>` : "");
+}
+
+function eventHtml(g, tag, p, ls) {
+  const kind = tag ? tag.kind : "off";
   const stale = p.refresh_hours != null && (p.refresh_hours === 0 || p.refresh_hours > 4);
-  return `<div class="gevent">${switchHtml("", slots, "Event slots", `data-ev="${esc(g.name)}"`)}`
-    + (slots ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
-    + (slots && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "") + `</div>`;
+  const kinds = [["off", "Off"], ["slots", "Slots"], ["teams", "Teams"]];
+  return `<div class="gevent"><select class="input input-sm" data-ev="${esc(g.name)}" aria-label="Event type for ${esc(g.name)}">${kinds.map(([k, l]) => `<option value="${k}"${k === kind ? " selected" : ""}>${l}</option>`).join("")}</select>`
+    + (kind === "slots" ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
+    + (kind === "teams" ? leagueSelectHtml(g, tag, ls) : "")
+    + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "") + `</div>`;
 }
 
 async function groupsModal(p) {
@@ -305,6 +319,7 @@ async function groupsModal(p) {
   });
   const el = m.el;
   let groups = [], sel = new Set();
+  const ls = { list: null, error: "", started: false };   // league list for team groups, loaded when first needed
   const tags = new Map();   // group name -> event tag; kept when a group is deselected, sent only for selected ones
   try {
     const data = await api.getGroups(p.id);
@@ -319,18 +334,30 @@ async function groupsModal(p) {
     const list = filtered();
     const keep = $("#gList", el).scrollTop;
     $("#gCount", el).textContent = `${sel.size} of ${groups.length} selected`;
-    $("#gList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item group-row"><label class="gpick">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>${sel.has(g.name) ? eventHtml(g, tags.get(g.name), p) : ""}</div>`).join("")
+    $("#gList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item group-row"><label class="gpick">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>${sel.has(g.name) ? eventHtml(g, tags.get(g.name), p, ls) : ""}</div>`).join("")
       : `<div class="empty" style="padding:28px"><p>${groups.length ? "No groups match." : "No groups yet. Refresh the provider first."}</p></div>`;
     $("#gList", el).scrollTop = keep;
   };
+  const needLeagues = async () => {
+    if (ls.started) return;
+    ls.started = true;
+    try { ls.list = (await api.eventLeagues()) || []; ls.error = ""; }
+    catch (err) { ls.error = (err && err.message) || "request failed"; }
+    draw();
+  };
   draw();
+  if ([...tags.values()].some((t) => t.kind === "teams")) needLeagues();
   $("#gQ", el).addEventListener("input", debounce(draw, 80));
   $("#gList", el).addEventListener("change", (e) => {
     const d = e.target.dataset;
     if (d.ev != null) {
-      if (e.target.checked) tags.set(d.ev, { kind: "slots", zone: SLOT_ZONES[0][0] }); else tags.delete(d.ev);
+      const k = e.target.value, was = tags.get(d.ev);
+      if (k === "slots") tags.set(d.ev, { kind: "slots", zone: SLOT_ZONES[0][0] });
+      else if (k === "teams") { tags.set(d.ev, { kind: "teams", league: was && was.kind === "teams" ? was.league : "" }); needLeagues(); }
+      else tags.delete(d.ev);
       return draw();
     }
+    if (d.league != null) { tags.set(d.league, { kind: "teams", league: e.target.value }); return draw(); }
     if (d.zone != null) { tags.set(d.zone, { kind: "slots", zone: e.target.value }); return; }
     const g = d.g;
     if (g == null) return;
@@ -344,7 +371,9 @@ async function groupsModal(p) {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
       const eventGroups = {};
       for (const n of ordered) if (tags.has(n)) eventGroups[n] = tags.get(n);
-      if (Object.values(eventGroups).some((t) => t.kind === "slots")) {
+      const noLeague = Object.entries(eventGroups).filter(([, t]) => t.kind === "teams" && !t.league).map(([n]) => n);
+      if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
+      if (Object.keys(eventGroups).length) {
         const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
         const n = (dry && dry.switch_to_xmltv) || 0;
         if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;

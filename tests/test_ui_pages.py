@@ -98,9 +98,11 @@ const icon = () => ""; const fmtInt = (n) => String(n); const debounce = (f) => 
 const switchHtml = (n, c, label, attrs) => `<label class="switch"><input type="checkbox" ${c ? "checked" : ""} ${attrs}>${label}</label>`;
 const checkHtml = (c, attrs) => `<span class="check"><input type="checkbox" ${c ? "checked" : ""} ${attrs}></span>`;
 const calls = [], toasts = [], confirms = [];
-let dryResult = { switch_to_xmltv: 0 }, answer = true;
+let dryResult = { switch_to_xmltv: 0 }, answer = true, leagueCalls = 0, leaguesFail = false;
+const LEAGUES = [{ id: "nfl", name: "NFL", source: "espn" }, { id: "tsdb:4328", name: \"English <Premier> League\", source: "tsdb" }];
 const api = {
   getGroups: async () => (GROUPS),
+  eventLeagues: async () => { leagueCalls++; if (leaguesFail) throw new Error("boom"); return LEAGUES; },
   setGroups: async (id, g, ev, opts) => { calls.push({ g, ev, dry: !!(opts && opts.dryRun) }); return opts && opts.dryRun ? dryResult : {}; },
 };
 const normalizeGroups = (d, p) => ({ groups: d.groups.map((x) => ({ name: x.name, count: x.count })), selected: new Set(d.groups.filter((x) => x.selected).map((x) => x.name)) });
@@ -128,7 +130,7 @@ const openModal = () => m;
                   {"name": "Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
         steps = """
 const list = els["#gList"];
-list.listeners.change({ target: { dataset: { ev: "PPV" }, checked: true } });
+list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
 const html = list.innerHTML;
 list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
 await els["[data-save]"].onclick({ currentTarget: {} });
@@ -163,6 +165,57 @@ const out = { declined, calls, msg: confirms[0].message };"""
         self.assertEqual(got["declined"], 1)           # only the dry run; nothing saved
         self.assertEqual([c["dry"] for c in got["calls"]], [True, True, False])
         self.assertEqual(got["msg"], "3 channels will switch to XMLTV and lose their Gracenote station.")
+
+    def test_teams_kind_sends_league(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": None}]
+        steps = """
+const list = els["#gList"];
+list.listeners.change({ target: { dataset: { ev: "NFL Teams" }, value: "teams" } });
+await Promise.resolve(); await Promise.resolve();
+const html = list.innerHTML;
+list.listeners.change({ target: { dataset: { league: "NFL Teams" }, value: "tsdb:4328" } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, html, leagueCalls };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 24}, steps))
+        self.assertEqual(got["calls"][-1]["ev"], {"NFL Teams": {"kind": "teams", "league": "tsdb:4328"}})
+        self.assertEqual(got["leagueCalls"], 1)                  # loaded once
+        self.assertIn(">NFL<", got["html"])
+        self.assertIn("English &lt;Premier> League", got["html"])    # league names are escaped
+        self.assertNotIn("Event names update", got["html"])          # the refresh hint is for slots only
+
+    def test_teams_requires_league(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": ""}},
+                  {"name": "News", "count": 9, "selected": True, "event": None}]
+        steps = """
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, toasts, html: els["#gList"].innerHTML };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["calls"], [])                           # nothing sent, not even the dry run
+        self.assertIn("Choose a league", got["toasts"][0][1])
+        self.assertIn("Choose a league to save this group.", got["html"])
+
+    def test_teams_league_load_failure_blocks_only_that_row(self):
+        groups = [{"name": "A", "count": 2, "selected": True, "event": {"kind": "teams", "league": ""}},
+                  {"name": "B", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+        steps = """
+await Promise.resolve(); await Promise.resolve();
+const html = els["#gList"].innerHTML;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const blocked = calls.length;
+const out = { html, blocked };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps).replace("leaguesFail = false", "leaguesFail = true", 1))
+        self.assertIn("Could not load leagues: boom", got["html"])
+        self.assertEqual(got["blocked"], 0)
+
+    def test_dry_run_runs_for_a_teams_tag_only(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+        steps = """
+dryResult = { switch_to_xmltv: 2 };
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, msg: confirms[0] && confirms[0].message };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
+        self.assertIn("2 channels will switch to XMLTV", got["msg"])
 
     def test_event_control_hidden_for_unselected_group(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}},
