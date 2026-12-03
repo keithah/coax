@@ -716,7 +716,17 @@ class Prober:
                 report[pid] = {"error": "this provider has no panel or M3U address to probe"}
                 continue
             row = settings["scores"].setdefault(pid, {})
+            # A provider with a stream on air already talks to its panel from one address. Measuring it through the
+            # others in the same round would show the account at several exit IPs at once, which is what gets a
+            # line flagged - and nothing measured that way would be a path the stream could take anyway, since a
+            # live stream keeps its route for its whole life. So while a provider is playing, only the route it is
+            # already using is exercised; the others are scored again once it is off air.
+            live = _live_socks(self.hub, pid)
             for endpoint in endpoints:
+                if live is not None and endpoint.get("socks") != live:
+                    row.setdefault(endpoint["id"], dict(row.get(endpoint["id"]) or {}))
+                    row[endpoint["id"]].update(error="a stream of this provider is on air", score=None)
+                    continue
                 if endpoint.get("cooldown_until", 0) > time.time():
                     row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error="cooling down", score=None)
                     continue
@@ -915,6 +925,27 @@ def _save(store, settings, error=None):
         store.update(mutate)
     except Exception:  # noqa: BLE001 - a failed save must never kill the prober
         log.exception("egress: could not save the measurement result")
+
+
+def _live_socks(hub, provider_id):
+    """The SOCKS address a provider's playing stream is using, or None when it has none.
+
+    Mirrors `net.proxies_for`, and must agree with it on what "direct" looks like: `Hub.live_egress` answers
+    `NO_LIVE` (a sentinel) when nothing of that provider is on air, `""` when the stream is going out directly,
+    and otherwise the SOCKS address. A round must not measure a provider that is on air from a second exit, so
+    the caller compares this against each endpoint's own address.
+    """
+    if hub is None:
+        return None
+    from app.providers.net import NO_LIVE
+
+    try:
+        route = hub.live_egress(provider_id)
+    except Exception:  # noqa: BLE001 - a prober runs without a hub, and a hub error must not stop a round
+        return None
+    if route is NO_LIVE:
+        return None
+    return route or ""      # "" is direct, and must stay distinguishable from "no live stream"
 
 
 def _server_for(provider, line):

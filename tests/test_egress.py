@@ -1607,3 +1607,53 @@ class ProxyEnvScrubTest(unittest.TestCase):
                              "%s must not disable the environment, which carries the CA bundle" % name)
             self.assertIn('os.environ.pop(_var, None)', text,
                           "%s must still scrub inherited proxies" % name)
+
+
+class LiveProviderNotMeasuredElsewhereTest(unittest.TestCase):
+    """A provider with a stream on air is never probed from a second exit."""
+
+    def _round(self, live):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True,
+                           "lines": [{"id": "l1", "username": "u", "password": "p"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "mode": "auto",
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "socks-a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "socks": "socks-b:1080"}],
+            },
+        })
+        measured = []
+
+        class Hub:
+            def live_egress(self, provider_id):
+                return live
+
+        detail = {"score": 0.30, "parts": {}, "ttfb_ms": 10, "jitter_ms": 1, "mbps": 100.0,
+                  "headroom_known": True, "needed_mbps": 6.0, "recovery_ms": 20, "requests": 6}
+
+        def measure(socks, *a, **k):
+            measured.append(socks)
+            return detail
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", measure):
+            egressmod.Prober(store, Hub()).run_once()
+        return measured, store.cfg["egress"]
+
+    def test_only_the_live_route_is_exercised_while_a_stream_is_on_air(self):
+        measured, egress = self._round(live="socks-b:1080")
+        self.assertEqual(measured, ["socks-b:1080"],
+                         "the provider is on air through b, so a must not be probed")
+        self.assertEqual(egress["scores"]["p1"]["a"].get("error"),
+                         "a stream of this provider is on air",
+                         "a is left unmeasured with a reason, not silently scored")
+
+    def test_every_endpoint_is_exercised_when_the_provider_is_off_air(self):
+        from app.providers.net import NO_LIVE
+        measured, _ = self._round(live=NO_LIVE)
+        self.assertEqual(sorted(measured), ["socks-a:1080", "socks-b:1080"],
+                         "with nothing on air, every endpoint is still scored")
+
+    def test_a_direct_stream_does_not_exercise_any_endpoint(self):
+        measured, _ = self._round(live="")
+        self.assertEqual(measured, [], "a direct stream is on no endpoint, so none may be probed")
