@@ -606,6 +606,34 @@ class Guide:
         return known
 
 
+def board_games(path, data):
+    """The games on one ESPN scoreboard response (`path` is the scoreboard path, e.g. "soccer/eng.1"), as dicts:
+    id, league (the board's own name), name, start (UTC), teams (name, "") in ESPN's order, sides ([away, home]
+    names), logo (home team's), place, genre. Shared by Espn and schedule.espn_games."""
+    league = ((data.get("leagues") or [{}])[0].get("name")) or ""
+    sport = path.split("/")[0]
+    games = []
+    for event in data.get("events") or []:
+        comp = (event.get("competitions") or [{}])[0]
+        competitors = comp.get("competitors") or []
+        teams = [c.get("team") or {} for c in competitors]
+        home = next((c.get("team") or {} for c in competitors if c.get("homeAway") == "home"), {})
+        away = next((c.get("team") or {} for c in competitors if c.get("homeAway") == "away"), {})
+        try:
+            start = datetime.datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        venue = comp.get("venue") or {}
+        place = ", ".join(x for x in [venue.get("fullName"), (venue.get("address") or {}).get("city"),
+                                      (venue.get("address") or {}).get("state")] if x)
+        games.append({"id": str(event.get("id")), "league": league, "name": event.get("name") or "",
+                      "start": start, "teams": [(t.get("displayName") or "", "") for t in teams],
+                      "sides": [away.get("displayName") or "", home.get("displayName") or ""],
+                      "logo": home.get("logo") or "", "place": place,
+                      "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
+    return games
+
+
 class Espn:
     """ESPN's public team list per league (site.api.espn.com), for a game's team logo. Read only when a game needs a
     logo, kept on disk for ESPN_DAYS (cache/espn-teams-<league>.json), the old copy used when ESPN does not answer."""
@@ -653,24 +681,7 @@ class Espn:
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
                 self._down = True
                 break
-            league = ((data.get("leagues") or [{}])[0].get("name")) or ""
-            sport = path.split("/")[0]
-            for event in data.get("events") or []:
-                comp = (event.get("competitions") or [{}])[0]
-                teams = [c.get("team") or {} for c in comp.get("competitors") or []]
-                home = next((c.get("team") or {} for c in comp.get("competitors") or []
-                             if c.get("homeAway") == "home"), {})
-                try:
-                    start = datetime.datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                venue = comp.get("venue") or {}
-                place = ", ".join(x for x in [venue.get("fullName"), (venue.get("address") or {}).get("city"),
-                                              (venue.get("address") or {}).get("state")] if x)
-                games.append({"id": str(event.get("id")), "league": league, "name": event.get("name") or "",
-                              "start": start, "teams": [(t.get("displayName") or "", "") for t in teams],
-                              "logo": home.get("logo") or "", "place": place,
-                              "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
+            games.extend(board_games(path, data))
         self._days[day] = games
         return games
 

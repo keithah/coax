@@ -1,0 +1,100 @@
+import datetime
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import guide
+from app.guide import events, schedule
+
+BOARDS = os.path.join(os.path.dirname(__file__), "fixtures", "guide", "espn-scoreboards.json")
+UTC = datetime.timezone.utc
+NOW = datetime.datetime(2026, 12, 3, 15, 0, tzinfo=UTC)
+
+
+def board_source(fail=False):
+    with open(BOARDS, encoding="utf-8") as f:
+        data = json.load(f)
+    calls = []
+
+    def get_json(url):
+        calls.append(url)
+        if fail:
+            raise OSError("ESPN not reachable")
+        path = url.split("/sports/", 1)[1].split("/scoreboard", 1)[0]
+        return data.get(path, {"events": []})
+    return get_json, calls
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.object(guide, "CACHE_DIR", self.tmp.name),
+                      mock.patch.object(events, "clock", lambda: self.now)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.now = NOW
+
+    def test_espn_games_parsed(self):
+        get_json, calls = board_source()
+        games = schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("soccer/eng.1/scoreboard?dates=20261203", calls[0])
+        first = games[0]
+        self.assertEqual(first, {
+            "id": "740001", "league": "Premier League", "name": "Arsenal at Chelsea",
+            "start": datetime.datetime(2026, 12, 3, 19, 30, tzinfo=UTC), "stop": None,
+            "teams": ["Arsenal", "Chelsea"], "home_logo": "https://a.espncdn.com/i/teamlogos/soccer/500/740001.png",
+            "place": "Stamford Bridge, London", "source": "espn"})
+        self.assertEqual(len(games), 2)
+
+    def test_cached_within_hour_no_request(self):
+        get_json, calls = board_source()
+        schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "espn-board-soccer-eng.1-20261203.json")))
+        self.now = NOW + datetime.timedelta(minutes=59)
+        again = schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(again[0]["start"], datetime.datetime(2026, 12, 3, 19, 30, tzinfo=UTC))
+        self.now = NOW + datetime.timedelta(hours=1, minutes=1)
+        schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.assertEqual(len(calls), 2)
+
+    def test_espn_down_uses_cache(self):
+        get_json, _ = board_source()
+        schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.now = NOW + datetime.timedelta(days=2)
+        down, calls = board_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING") as logs:
+            games = schedule.espn_games("soccer/eng.1", "20261203", get_json=down)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([g["id"] for g in games], ["740001", "740002"])
+        self.assertEqual(len(logs.records), 1)
+
+    def test_espn_down_no_cache_is_none(self):
+        down, _ = board_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            self.assertIsNone(schedule.espn_games("soccer/eng.1", "20261203", get_json=down))
+
+    def test_leagues_and_dispatch(self):
+        self.assertEqual(set(schedule.ESPN_LEAGUES), set(events.ESPN_BOARDS))
+        self.assertEqual(schedule.ESPN_LEAGUES["soccer/eng.1"], "Premier League")
+        self.assertEqual(schedule.ESPN_LEAGUES["football/nfl"], "NFL")
+        self.assertIsNone(schedule.team_games({}, "curling/nowhere", "20261203"))
+        get_json, _ = board_source()
+        with mock.patch.object(events, "_espn_json", get_json):
+            self.assertEqual(len(schedule.team_games({}, "soccer/eng.1", "20261203")), 2)
+
+    def test_existing_espn_game_lookup_unchanged(self):
+        from tests import test_guide_events as t
+        get_json, _ = t.fake_boards()
+        self.now = t.NOW.astimezone(UTC)
+        g = events.Espn(get_json=get_json).game(t.parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))
+        self.assertEqual((g["league"], g["name"], g["genre"]), ("NCAA Men's Soccer", "Georgia Southern at Kentucky", "Soccer"))
+        self.assertEqual(g["teams"], [("Kentucky", ""), ("Georgia Southern", "")])
+
+
+if __name__ == "__main__":
+    unittest.main()

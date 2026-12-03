@@ -1,0 +1,108 @@
+"""Team schedules for event groups of kind "teams": which games a league has on a day.
+
+A game is a dict: id, league (readable name), name, start (UTC), stop (UTC or None: ESPN gives no end), teams
+[away, home], home_logo, place, source ("espn" or "thesportsdb").
+
+ESPN's scoreboards are asked one league and one day at a time, kept in cache/espn-board-<league>-<day>.json and
+refreshed at most hourly. When ESPN does not answer, the cached copy is used whatever its age.
+"""
+
+import datetime
+import json
+import logging
+import os
+
+from app.providers.catalog import atomic_write_json
+
+from . import events
+
+log = logging.getLogger("coax.guide.schedule")
+
+REFRESH_SECONDS = 3600
+
+ESPN_LEAGUES = {
+    "football/college-football": "College Football",
+    "basketball/mens-college-basketball": "Men's College Basketball",
+    "basketball/womens-college-basketball": "Women's College Basketball",
+    "volleyball/womens-college-volleyball": "Women's College Volleyball",
+    "soccer/usa.ncaa.m.1": "Men's College Soccer",
+    "soccer/usa.ncaa.w.1": "Women's College Soccer",
+    "hockey/mens-college-hockey": "Men's College Hockey",
+    "hockey/womens-college-hockey": "Women's College Hockey",
+    "field-hockey/womens-college-field-hockey": "Women's College Field Hockey",
+    "baseball/college-baseball": "College Baseball",
+    "baseball/college-softball": "College Softball",
+    "lacrosse/mens-college-lacrosse": "Men's College Lacrosse",
+    "lacrosse/womens-college-lacrosse": "Women's College Lacrosse",
+    "football/nfl": "NFL",
+    "basketball/nba": "NBA",
+    "basketball/wnba": "WNBA",
+    "hockey/nhl": "NHL",
+    "baseball/mlb": "MLB",
+    "soccer/usa.1": "MLS",
+    "soccer/usa.nwsl": "NWSL",
+    "soccer/usa.usl.1": "USL Championship",
+    "soccer/eng.1": "Premier League",
+    "soccer/eng.2": "EFL Championship",
+    "soccer/esp.1": "La Liga",
+    "soccer/ger.1": "Bundesliga",
+    "soccer/ger.2": "2. Bundesliga",
+    "soccer/ita.1": "Serie A",
+    "soccer/fra.1": "Ligue 1",
+    "soccer/mex.1": "Liga MX",
+    "soccer/aus.1": "A-League Men",
+    "soccer/uefa.champions": "UEFA Champions League",
+    "soccer/uefa.europa": "UEFA Europa League",
+    "soccer/uefa.europa.conf": "UEFA Conference League",
+    "mma/ufc": "UFC",
+}
+
+
+def _cache_path(league, day):
+    from app import guide
+    return os.path.join(guide.cache_dir(), "espn-board-%s-%s.json" % (league.replace("/", "-"), day))
+
+
+def _read(path):
+    """The cached {"fetched_at", "games"} with start times parsed, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)
+        fetched = datetime.datetime.fromisoformat(stored["fetched_at"])
+        games = [dict(g, start=datetime.datetime.fromisoformat(g["start"])) for g in stored["games"]]
+        return fetched, games
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def espn_games(league, day, get_json=None):
+    """ESPN's games for a scoreboard path (`soccer/eng.1`) on a day (`YYYYMMDD`, Eastern), or None when ESPN does
+    not answer and nothing is cached."""
+    path = _cache_path(league, day)
+    cached = _read(path)
+    now = events.clock()
+    if cached and (now - cached[0]).total_seconds() < REFRESH_SECONDS:
+        return cached[1]
+    try:
+        data = (get_json or events._espn_json)(events.ESPN_SCOREBOARD % (league, day)) or {}
+        games = [{"id": g["id"], "league": ESPN_LEAGUES.get(league) or g["league"], "name": g["name"],
+                  "start": g["start"], "stop": None, "teams": g["sides"], "home_logo": g["logo"],
+                  "place": g["place"], "source": "espn"} for g in events.board_games(league, data)]
+    except Exception as exc:  # noqa: BLE001 - an old copy beats no schedule
+        log.warning("ESPN scoreboard %s for %s not read (%s)%s", league, day, type(exc).__name__,
+                    "; using the cached copy" if cached else "")
+        return cached[1] if cached else None
+    try:
+        atomic_write_json(path, {"fetched_at": now.isoformat(),
+                                 "games": [dict(g, start=g["start"].isoformat()) for g in games]})
+    except OSError as exc:
+        log.warning("could not keep the ESPN scoreboard for %s: %s", league, exc)
+    return games
+
+
+def team_games(config, league, day):
+    """The league's games on `day`, from the source that covers it (ESPN for now), or None when the league is
+    unknown or its source does not answer."""
+    if league in ESPN_LEAGUES:
+        return espn_games(league, day)
+    return None
