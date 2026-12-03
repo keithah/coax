@@ -1984,6 +1984,7 @@ class BackupRouteTest(unittest.TestCase):
                 self._refs = {}
                 self._bad = {}
                 self._backup_routes = {}
+                self._ref_routes = {}
                 self.health = None
 
             def _config(self):
@@ -2021,8 +2022,8 @@ class BackupRouteTest(unittest.TestCase):
         # `closed` and `on_air` are read by `_live_egress_locked`, which `backup_urls` consults to keep a provider
         # off two exits at once; a session this test builds is live by definition.
         own = type("S", (), {"channel_id": 1, "provider_id": own_provider, "line_id": "l1",
-                             "egress_socks": own_socks, "extra_slots": [], "closed": False, "on_air": True,
-                             "cur_key": (own_provider, "11"), "encoder": True})()
+                             "egress_socks": own_socks, "home_socks": own_socks, "extra_slots": [],
+                             "closed": False, "on_air": True, "cur_key": (own_provider, "11"), "encoder": True})()
         hub = Fake()
         hub._sessions = [own]
         return hub
@@ -2303,3 +2304,40 @@ class StreamScoreTest(unittest.TestCase):
         egress = store.cfg["egress"]
         self.assertEqual(egress["automatic"]["p1"], "warp")
         self.assertGreaterEqual(egress["scores"]["p1"]["chi"]["score"], egressmod.STREAM_SLOW_FLOOR)
+
+
+class BackupRouteLiveTest(BackupRouteTest):
+    """The route of a backup on a provider that is already playing somewhere is that stream's route."""
+
+    def test_a_provider_playing_elsewhere_is_reached_by_its_live_route_not_its_config(self):
+        # p2's config now says sf, but a stream of p2 is already playing through warp: a failover onto p2 must
+        # use warp too, or p2 sees two addresses at once.
+        scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}},
+                  "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
+        hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
+        other = type("S", (), {"channel_id": 2, "provider_id": "p2", "egress_socks": "coax-warp:1080",
+                               "closed": False, "on_air": True, "cur_key": ("p2", "99")})()
+        hub._sessions.append(other)
+        urls = hub.backup_urls(1)
+        self.assertIn("http://two.example/live/u2/22.ts", urls, "the backup is kept, not dropped")
+        self.assertEqual(hub._backup_routes["http://two.example/live/u2/22.ts"], "coax-warp:1080")
+
+    def test_the_hub_follows_a_failover_onto_another_route(self):
+        scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
+                  "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
+        hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
+        hub.backup_urls(1)
+        from app.hub import url_refs
+        url = "http://two.example/live/u2/22.ts"
+        for ref in url_refs(url):
+            hub._refs[ref] = ("p2", "l2", "22")
+        own = hub._sessions[0]
+        own.stream_no = 1
+        with mock.patch.object(type(hub), "_health", lambda *a, **k: None, create=True), \
+                mock.patch.object(type(hub), "_drop_locked", lambda *a, **k: None), \
+                mock.patch.object(type(hub), "_hold_locked", lambda *a, **k: None):
+            hub._follow(own, next(iter(url_refs(url))))
+        self.assertEqual(own.egress_socks, "sf:1080", "the session now plays p2 through p2's route")
+        self.assertEqual(hub._live_egress_locked("p2"), "sf:1080", "so p2's other requests follow it there")
+        self.assertEqual(own.home_socks, "coax-warp:1080", "and a failover back to p1 still uses p1's route")
+        self.assertEqual(hub._backup_route_locked(own, {"id": "p1"}, hub._config()), "coax-warp:1080")

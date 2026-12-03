@@ -236,7 +236,10 @@ class Session:
         self.proc = None
         self.closed = False
         self.reading = False       # a thread is inside os.read on proc.stdout
-        self.egress_socks = None   # SOCKS address this session was tuned on (None = direct), fixed for its life
+        self.egress_socks = None   # SOCKS address the playing stream leaves by (None = direct)
+        # The route decided for `provider_id` at the tune or the last hand switch. `egress_socks` follows an engine
+        # failover onto another provider's stream; this stays, so a failover back to this provider uses its own.
+        self.home_socks = None
         self.egress_name = "direct"
         self.on_air = False        # True between the tune and the end of the session: a live stream on this route
         self._lock = threading.Lock()  # guards proc and closed
@@ -583,7 +586,8 @@ class Hub:
         self.port = None                # the port coax listens on; main may set it (else config)
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
-        self._backup_routes = {}        # backup stream URL -> the SOCKS address it must leave by (None = direct)
+        self._backup_routes = {}        # backup stream URL -> the SOCKS address it must leave by ("" = direct)
+        self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
@@ -776,6 +780,12 @@ class Hub:
         pid, lid, sid = hit
         self._health("switched", session.channel_id, session.cur_key, (pid, sid))
         session.cur_key = (pid, sid)
+        # The engine re-pointed itself to this stream's route when it switched (it was handed the route with the
+        # URL), so the hub follows: live_egress must report where this provider is really reached from now.
+        route = self._ref_routes.get(ref)
+        if route is not None:
+            session.egress_socks = route or None
+            session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
         with self._lock:
             self._bad.pop((pid, sid), None)
             for key in list(session.extra_slots):
@@ -919,6 +929,7 @@ class Hub:
                         else:
                             name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
                             session.egress_name, session.egress_socks = name, socks
+                        session.home_socks = session.egress_socks
                         # A probe of this provider on another exit stops now, so the panel is not reached from
                         # two addresses while the stream starts.
                         egressmod.yield_to(provider.get("id"), session.egress_socks)
@@ -1007,6 +1018,28 @@ class Hub:
 
     # -- queries --------------------------------------------------------------------
 
+    def _backup_route_locked(self, own, provider, cfg):
+        """The SOCKS address a failover onto this provider's stream must leave by ("" = direct). Holds `_lock`.
+
+        The session's own provider: the route it was tuned on. A provider already playing somewhere: that stream's
+        route, so it is never reached from a second address. Otherwise the route configured for that provider now.
+        """
+        from app.providers.net import NO_LIVE
+
+        pid = provider.get("id")
+        if str(pid) == str(own.provider_id):
+            return own.home_socks or ""
+        live = self._live_egress_locked(pid)
+        if live is not NO_LIVE:
+            return live or ""
+        try:
+            from app import egress as egressmod
+            name, socks = egressmod.endpoint_for(cfg.get("egress"), pid)
+            return "" if name == egressmod.DIRECT else (socks or "")
+        except Exception:  # noqa: BLE001 - a route lookup must never cost a backup stream
+            log.exception("backup route lookup failed for provider %s; it will use direct", pid)
+            return ""
+
     def backup_urls(self, channel_id):
         """Every usable stream of the channel, in order, for the engine's failover.
 
@@ -1050,18 +1083,11 @@ class Hub:
                 playing = own.cur_key
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
                                            self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-            from app.providers.net import NO_LIVE
-            own_route = own.egress_socks or ""
             for stream, provider in cands:
                 if not provider.get("enabled", True):
                     continue
                 pid = provider.get("id")
-                # The engine reaches every backup through this session's own route. A provider already playing
-                # through another exit would then be reached from two addresses at once, so its streams are no
-                # backup for this session; a provider on this route, or on none, still is.
-                live = self._live_egress_locked(pid)
-                if live is not NO_LIVE and live != own_route:
-                    continue
+                route = self._backup_route_locked(own, provider, cfg)
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
                 if pid == own.provider_id:
                     line = next((l for l in lines if l.get("id") == own.line_id), None)
@@ -1070,10 +1096,10 @@ class Hub:
                     line = next((l for l in lines if l.get("id") in held), None) or \
                         next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
                 if line is not None:
-                    plan.append((provider, line, str(stream.get("stream_id"))))
+                    plan.append((provider, line, str(stream.get("stream_id")), route))
         urls = []
         routes = {}
-        for provider, line, stream_id in plan:
+        for provider, line, stream_id, route in plan:
             try:
                 url = self._stream_url(provider, line, stream_id)
             except Exception as exc:  # noqa: BLE001
@@ -1082,23 +1108,14 @@ class Hub:
             if url:
                 self._remember(url, provider.get("id"), line.get("id"), stream_id)
                 urls.append(url)
-                # The exit THIS stream would leave by, decided per provider. A failover onto another provider's
-                # stream therefore changes the address as well as the stream: the route chosen for the provider
-                # being played, not the one the session tuned on. Same-provider backups keep the session's own
-                # address, so a provider is never seen from two at once.
-                socks = own.egress_socks if str(provider.get("id")) == str(own.provider_id) else None
-                if socks is None and str(provider.get("id")) != str(own.provider_id):
-                    try:
-                        from app import egress as egressmod
-                        # `endpoint_for` answers (DIRECT, None) for the direct route, which must be recorded as
-                        # "" - a real route - rather than None, which the engine reads as "coax did not say, keep
-                        # the current one" and would leave this backup on the wrong exit.
-                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider.get("id"))
-                        socks = "" if name == egressmod.DIRECT else socks
-                    except Exception:  # noqa: BLE001 - a route lookup must never cost a backup stream
-                        log.exception("backup route lookup failed for stream %s; it will use direct", stream_id)
-                        socks = None
-                routes[url] = socks
+                # The exit THIS stream would leave by (decided under the lock above), sent with every URL: an
+                # absent route would leave the engine on whatever route it last used, which after a failover can
+                # be another provider's.
+                routes[url] = route
+                for ref in url_refs(url):
+                    if len(self._ref_routes) > 5000:
+                        self._ref_routes.clear()
+                    self._ref_routes[ref] = route
         self._backup_routes = routes
         return urls
 
@@ -1260,6 +1277,7 @@ class Hub:
                     else:
                         name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
                         s.egress_name, s.egress_socks = name, socks
+                    s.home_socks = s.egress_socks
                     egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
