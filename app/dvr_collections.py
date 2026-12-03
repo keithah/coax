@@ -62,6 +62,14 @@ def find_clash(dvr_cols, name):
     return None
 
 
+def merge(current, added, want):
+    """(items, entries coax owns afterwards) for one collection. Entries coax did not add stay; coax's own stay while
+    wanted; wanted ones missing go at the end. Order is kept, so an unchanged group never rewrites the collection."""
+    appended = [e for e in want if e not in current]
+    items = [e for e in current if e not in added or e in want] + appended
+    return items, [e for e in added if e in want and e in current] + appended
+
+
 def plan(cfg, dvr_cols, state):
     """The DVR calls that bring every recorded collection in line with the config, and the state after them.
 
@@ -83,9 +91,10 @@ def plan(cfg, dvr_cols, state):
                 if mine:
                     ops.append({"op": "delete", "slug": slug})
                 else:
-                    items = [e for e in cur.get("items") or [] if e not in added]
+                    items, _ = merge(cur.get("items") or [], added, [])
                     if items != (cur.get("items") or []):
-                        ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": None})
+                        ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": None,
+                                    "prev": list(added), "want": []})
             new_state.pop(slug, None)
             ops.append({"op": "forget", "name": name})
             continue
@@ -98,13 +107,10 @@ def plan(cfg, dvr_cols, state):
                 ops.append({"op": "forget", "name": name})
             continue
         current = list(cur.get("items") or [])
-        # Entries coax did not add stay, in either mode; coax's own stay while wanted; new ones go at the end.
-        # Order is kept, so an unchanged group never rewrites the collection.
-        appended = [e for e in want[name] if e not in current]
-        items = [e for e in current if e not in added or e in want[name]] + appended
-        new_add = [e for e in added if e in want[name] and e in current] + appended
+        items, new_add = merge(current, added, want[name])
         if items != current:
-            ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": new_add})
+            ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": new_add,
+                        "prev": list(added), "want": list(want[name])})
         new_state[slug] = new_add
     return ops, new_state
 
@@ -168,11 +174,26 @@ def sync(store, state_path, call=None):
                 log.info("Channel collection %r created in Channels DVR (%d channels)", op["body"]["name"],
                          len(op["body"]["items"]))
             elif kind == "put":
-                call(cfg, "PUT", "%s/%s" % (PATH, op["slug"]), op["body"])
+                slug = op["slug"]
+                # Merge against the collection as it is now, not as the pass read it, so an entry added by hand
+                # meanwhile stays. The DVR has no conditional write; this narrows the window to one request.
+                fresh = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
+                if not isinstance(fresh, dict):
+                    continue                    # deleted meanwhile: the next pass sees it gone
+                current = list(fresh.get("items") or [])
+                items, owned = merge(current, op["prev"], op["want"])
+                if items != current:
+                    # Claim what coax is about to add before writing it: a write that lands but whose answer is
+                    # lost still leaves coax's entries recorded as coax's (never one that was already there).
+                    state[slug] = list(dict.fromkeys(list(op["prev"]) + [e for e in items if e not in current]))
+                    _save_state(state_path, state)
+                    call(cfg, "PUT", "%s/%s" % (PATH, slug), {"items": items})
                 if op["added"] is None:
-                    state.pop(op["slug"], None)
+                    state.pop(slug, None)
+                    final.pop(slug, None)
                 else:
-                    state[op["slug"]] = op["added"]
+                    state[slug] = owned
+                    final[slug] = owned
             elif kind == "delete":
                 call(cfg, "DELETE", "%s/%s" % (PATH, op["slug"]), missing_ok=True)
                 state.pop(op["slug"], None)
@@ -243,13 +264,15 @@ def change_mode(cfg, store, path, name, mode, call=None):
     if rec is None or rec.get("mode") == mode:
         return rec
     slug = rec.get("slug") or ""
+    new = None
     if mode == "shared":
-        new = new_record(cfg, name, clash="shared", call=call, skip_slug=slug)
-        if new.get("mode") != "shared":      # no collection of the user's by that name: nothing to add to
-            call(cfg, "DELETE", "%s/%s" % (PATH, new["slug"]), missing_ok=True)
+        ours = {str(r.get("slug")) for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")}
+        theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) not in ours], name)
+        if theirs is None:                    # no collection of the user's by that name: nothing to add to
             raise channels_dvr.DvrError("Channels DVR has no collection of yours named %s" % name, 400)
-    else:
-        new = {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
+        new = {"mode": "shared", "slug": str(theirs.get("slug"))}
+    # The old collection is cleaned up before anything new is made, so a failure here leaves no orphan: the record
+    # stays as it was and the next sync puts coax's entries back where they were.
     state = load_state(path)
     if slug:
         if rec.get("mode") == "mine":
@@ -264,5 +287,7 @@ def change_mode(cfg, store, path, name, mode, call=None):
         if slug in state:
             state.pop(slug)
             _save_state(path, state)
+    if new is None:
+        new = {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
     _set_record(store, name, new)
     return new

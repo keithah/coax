@@ -112,7 +112,8 @@ class PlanTest(unittest.TestCase):
     def test_mine_items_put(self):
         cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}})
         ops, state = dc.plan(cfg, [col("9", "News", ["coax-5"])], {"9": ["coax-5"]})
-        self.assertEqual(ops, [{"op": "put", "slug": "9", "body": {"items": ["coax-1"]}, "added": ["coax-1"]}])
+        self.assertEqual(ops, [{"op": "put", "slug": "9", "body": {"items": ["coax-1"]}, "added": ["coax-1"],
+                                "prev": ["coax-5"], "want": ["coax-1"]}])
         self.assertEqual(state, {"9": ["coax-1"]})
 
     def test_shared_keeps_hand_entries(self):
@@ -126,7 +127,8 @@ class PlanTest(unittest.TestCase):
     def test_shared_off_removes_only_added(self):
         cfg = with_groups(base_config(), [], {"News": {"mode": "shared", "slug": "2"}})
         ops, state = dc.plan(cfg, [col("2", "News", ["amc", "coax-1", "coax-2"])], {"2": ["coax-2"]})
-        self.assertEqual(ops[0], {"op": "put", "slug": "2", "body": {"items": ["amc", "coax-1"]}, "added": None})
+        self.assertEqual(ops[0], {"op": "put", "slug": "2", "body": {"items": ["amc", "coax-1"]}, "added": None,
+                                  "prev": ["coax-2"], "want": []})
         self.assertEqual(ops[-1], {"op": "forget", "name": "News"})
         self.assertEqual(state, {})
 
@@ -204,6 +206,23 @@ class NewRecordTest(unittest.TestCase):
             configmod.validate(cfg)
 
 
+class ChangeModeTest(unittest.TestCase):
+    def test_failed_cleanup_leaves_no_orphan(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            store = configmod.ConfigStore(os.path.join(tmp, "config.json"))
+            cfg = with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}})
+            configmod.atomic_write(store.path, json.dumps(cfg).encode())
+            store.load()
+            call = FakeCall([col("2", "News", ["amc", "coax-1"])], fail=lambda m, p: m == "GET" and p.endswith("/2"))
+            with self.assertRaises(channels_dvr.DvrError):
+                dc.change_mode(store.get(), store, os.path.join(tmp, dc.STATE_FILE), "News", "mine", call=call)
+            self.assertFalse([c for c in call.calls if c[0] == "POST"])
+            self.assertEqual(store.get()["dvr_collections"]["News"], {"mode": "shared", "slug": "2"})
+        finally:
+            shutil.rmtree(tmp)
+
+
 class FakeCall:
     def __init__(self, cols, fail=None):
         self.cols = cols
@@ -214,8 +233,14 @@ class FakeCall:
         self.calls.append((method, path, body))
         if self.fail and self.fail(method, path):
             raise channels_dvr.DvrError("Channels DVR is down")
-        if method == "GET":
+        if method == "GET" and path == dc.PATH:
             return self.cols
+        if method == "GET":
+            slug = path.rsplit("/", 1)[1]
+            fresh = self.fresh.get(slug) if hasattr(self, "fresh") else None
+            if fresh is not None:
+                return fresh
+            return next((c for c in self.cols if c["slug"] == slug), None)
         if method == "POST":
             return dict(body, slug="77", created_at=2)
         return True
@@ -251,8 +276,8 @@ class SyncTest(unittest.TestCase):
         result = dc.sync(self.store, self.state_path, call=call)
         self.assertFalse(result["ok"])
         self.assertIn("down", result["error"])
-        with open(self.state_path) as f:
-            self.assertEqual(json.load(f), {"2": ["coax-9"]})
+        with open(self.state_path) as f:   # coax's earlier entry, plus what it was adding (claimed before the write)
+            self.assertEqual(json.load(f), {"2": ["coax-9", "coax-1", "coax-5"]})
 
     def test_nothing_switched_on_makes_no_calls(self):
         self.save(base_config())
@@ -270,6 +295,39 @@ class SyncTest(unittest.TestCase):
             return real(c, method, path, body, **kw)
         dc.sync(self.store, self.state_path, call=during_create)
         self.assertEqual(self.store.get()["dvr_collections"]["News"], {"mode": "shared", "slug": "2"})
+
+    def test_entry_added_by_hand_during_the_pass_is_kept(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        call = FakeCall([col("2", "News", ["amc"])])
+        call.fresh = {"2": col("2", "News", ["amc", "manual-x"])}   # added in the DVR after the list was read
+        dc.sync(self.store, self.state_path, call=call)
+        puts = [c[2] for c in call.calls if c[0] == "PUT"]
+        self.assertEqual(puts, [{"items": ["amc", "manual-x", "coax-1", "coax-5"]}])
+
+    def test_write_that_fails_after_landing_still_claims_coax_entries(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        call = FakeCall([col("2", "News", ["amc"])], fail=lambda m, p: m == "PUT")   # landed, but the answer was lost
+        self.assertFalse(dc.sync(self.store, self.state_path, call=call)["ok"])
+        with open(self.state_path) as f:
+            self.assertEqual(json.load(f), {"2": ["coax-1", "coax-5"]})
+        # switched off later: coax takes out exactly its own entries, the user's stay
+        self.store.update(lambda c: c["lineups"][0].update(collections=[]))
+        call = FakeCall([col("2", "News", ["amc", "coax-1", "coax-5"])])
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual([c[2] for c in call.calls if c[0] == "PUT"], [{"items": ["amc"]}])
+
+    def test_collection_deleted_during_the_pass_is_not_written(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        call = FakeCall([col("2", "News", ["amc"])])
+        call.fresh = {"2": False}
+        orig = call.__call__
+        def gone(c, method, path, body=None, **kw):
+            if method == "GET" and path.endswith("/2"):
+                call.calls.append((method, path, body))
+                return None
+            return orig(c, method, path, body, **kw)
+        dc.sync(self.store, self.state_path, call=gone)
+        self.assertFalse([c for c in call.calls if c[0] == "PUT"])
 
     def test_unicode_names(self):
         cfg = base_config()
