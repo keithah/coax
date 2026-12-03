@@ -321,7 +321,7 @@ class SlotM3uTests(unittest.TestCase):
                 self.assertNotIn("2", numbers)
                 self.assertEqual((numbers["1"], numbers["3"], numbers["4"]), ("8300", "8302", "8303"))
 
-    def test_missing_catalog_hides_slot_and_does_not_raise(self):
+    def test_nameless_slot_hidden_and_unreadable_catalog_does_not_raise(self):
         # The stream is still in its tagged group but has no name: hidden.
         cfg, streams = slot_config(["PPV 01: 8pm Fight A", ""])
         text = self.m3u(cfg, streams)
@@ -333,6 +333,16 @@ class SlotM3uTests(unittest.TestCase):
                 self.assertLogs("coax.guide.events", "ERROR"):
             text = output.m3u(cfg, "L")
         self.assertIn('channel-id="coax-2"', text)
+
+    def test_event_code_failure_lists_every_channel(self):
+        # A bug in the event code must not take the playlist down: every channel gets its normal line, one warning.
+        cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
+        with mock.patch.object(events, "parse", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "WARNING") as logs:
+            text = self.m3u(cfg, streams)
+        for cid, name in ((1, "Slot 1"), (2, "Slot 2"), (99, "Wildlife")):
+            self.assertIn('channel-id="coax-%d" tvg-id="coax-%d" tvg-name="%s"' % (cid, cid, name), text)
+        self.assertEqual(len(logs.records), 1)
 
     def test_catalog_gone_lists_channel(self):
         # No catalog file at all (fresh install, failed first refresh): the group is unknown, so the channel is

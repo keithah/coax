@@ -1,9 +1,12 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
+import logging
 import re
 import unicodedata
 
 from app.guide import events, xmltv
+
+log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
 
@@ -123,6 +126,7 @@ def m3u(config, lineup_id):
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     position = 0
     now = events.clock()
+    failed = False     # the event code failed once already in this call (logged once)
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
@@ -130,7 +134,12 @@ def m3u(config, lineup_id):
         seen.add(str(cid))
         position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
         name = ch.get("name") or ""
-        slot = events.slot_state(config, ch, now)
+        try:
+            slot = events.slot_state(config, ch, now)
+        except Exception as exc:  # noqa: BLE001 - a bug in the event code must not empty the playlist
+            if not failed:
+                log.warning("event slot check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
+            failed, slot = True, None
         if slot is not None:
             if not slot["visible"]:
                 continue

@@ -905,7 +905,15 @@ def slot_state(config, ch, now=None):
         today = start.astimezone(zone).date() == now.astimezone(zone).date()
         state["visible"] = now < end and (start <= now or today)
         return state
-    state["visible"] = True   # untimed, or a name the parser rejects (undated cannot occur with a group zone)
+    if parsed is None or kind == "untimed":
+        state["visible"] = True   # a slot name that does not say NO EVENT: something is on
+        return state
+    if kind == "undated":
+        # parse gives "undated" only without a group zone, so a slot never gets it; if it did, it is a matchup at
+        # a time with no day, so something is on: shown, like untimed.
+        state["visible"] = True
+        return state
+    state["visible"] = True       # a kind parse does not return today: never hide what cannot be read
     return state
 
 
