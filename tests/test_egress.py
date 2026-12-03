@@ -1767,3 +1767,27 @@ class BurstDeadlineTest(unittest.TestCase):
             detail = egressmod.measure(None, self.url, burst_url=burst)
         self.assertLess(time.monotonic() - started, 8.0, "the burst stops at its wall-clock budget")
         self.assertIsNone(detail["mbps"], "a few bytes are too little to judge, not a speed")
+
+
+class StaleAutomaticPickTest(unittest.TestCase):
+    def settings(self):
+        return egressmod.default_settings() | {
+            "enabled": True,
+            "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "127.0.0.1:1080"},
+                          egressmod.default_endpoint() | {"id": "b", "socks": "127.0.0.1:1081"}],
+            "automatic": {"p1": "a"},
+            "scores": {"p1": {"a": {"score": 0.1}, "b": {"score": 0.3}}},
+        }
+
+    def test_a_disabled_pick_falls_through_to_the_next_measured_endpoint(self):
+        settings = self.settings()
+        settings["endpoints"][0]["enabled"] = False
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("b", "127.0.0.1:1081"))
+
+    def test_a_usable_pick_is_kept(self):
+        self.assertEqual(egressmod.endpoint_for(self.settings(), "p1"), ("a", "127.0.0.1:1080"))
+
+    def test_a_hand_set_direct_stays_direct(self):
+        settings = self.settings()
+        settings["assignments"] = {"p1": "direct"}
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))

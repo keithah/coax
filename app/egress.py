@@ -387,8 +387,10 @@ def endpoint_for(settings, provider_id):
     # The last path automatic picked, unless a fresher score is available. Reading this rather than the scores
     # fresh is what keeps a provider on one address between rounds and between tunes: a new tune must reuse the
     # route the provider is already on, not re-derive a different one from a noisy reading.
+    # A pick that has since been disabled, removed or put in cooldown is no route at all: fall through to the best
+    # endpoint still usable rather than sending the provider direct while a measured alternative is there.
     chosen = (settings.get("automatic") or {}).get(provider_id)
-    if chosen:
+    if chosen and _endpoint_usable(settings, chosen):
         return _usable(settings, chosen)
     best = _best_for(settings, provider_id)
     return _usable(settings, best or "")
