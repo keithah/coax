@@ -111,8 +111,15 @@ s = requests.Session()
 # The endpoint this stream started on (COAX_PROXY, set by the hub at tune time from app/egress.py). A live
 # stream keeps its address for its whole life: the provider's session and its TS connection belong to it.
 if os.environ.get("COAX_PROXY"):
+    # The chosen route, and only it: an inherited HTTP(S)_PROXY/ALL_PROXY in the container would otherwise be
+    # merged in and could win for one scheme, sending this stream out by an address coax never measured and
+    # never records - which is exactly the split the egress setting exists to prevent.
+    for _var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        os.environ.pop(_var, None)
     s.proxies.update({"http": "socks5h://%s" % os.environ["COAX_PROXY"],
                       "https": "socks5h://%s" % os.environ["COAX_PROXY"]})
+    s.trust_env = False
 s.headers["User-Agent"] = ua
 PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Required (a line-wide hiccup, not one stream)
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)

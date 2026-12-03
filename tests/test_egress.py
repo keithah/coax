@@ -1554,3 +1554,23 @@ class HysteresisRoundTest(unittest.TestCase):
             egressmod.Prober(store).run_once()
         self.assertEqual(store.cfg["egress"]["automatic"]["p1"], "a",
                          "a 4% difference against a 12% margin must not move the provider")
+
+
+class LineServerTest(unittest.TestCase):
+    """A probe measures the host that line's traffic actually reaches."""
+
+    def _provider(self, line_server):
+        return {"id": "p1", "type": "xtream", "server": "http://main.example",
+                "lines": [{"id": "l1", "username": "u", "password": "p", "server": line_server}]}
+
+    def test_the_lines_own_server_is_probed_when_it_has_one(self):
+        url = egressmod._probe_url(self._provider("http://line2.example"))
+        self.assertTrue(url.startswith("http://line2.example/"), url)
+
+    def test_the_providers_server_is_used_when_the_line_has_none(self):
+        url = egressmod._probe_url(self._provider(""))
+        self.assertTrue(url.startswith("http://main.example/"), url)
+
+    def test_the_burst_uses_the_lines_own_server_too(self):
+        url = egressmod._burst_url(self._provider("http://line2.example"))
+        self.assertTrue(url.startswith("http://line2.example/"), url)

@@ -917,20 +917,27 @@ def _save(store, settings, error=None):
         log.exception("egress: could not save the measurement result")
 
 
+def _server_for(provider, line):
+    """The address this line is actually served from: its own server when set, else the provider's."""
+    return ((line or {}).get("server") or "").strip() or (provider.get("server") or "").strip()
+
+
 def _probe_url(provider):
     """The address that decides whether that provider's streams will play: its panel, else its M3U.
 
     An Xtream panel only answers usefully when authenticated: the bare root is a 404 on a real provider, which
     would measure a path by how fast it serves an error. So the login is included when coax has it.
     """
-    server = (provider.get("server") or "").strip()
+    lines = provider.get("lines") or []
+    line = lines[0] if lines else {}
+    # The line's own server when it has one: a provider can put a line on a different host, and measuring the
+    # provider's host instead would judge a path by an address this line's traffic never reaches.
+    server = _server_for(provider, line)
     if server:
         if not server.startswith(("http://", "https://")):
             server = "http://" + server
         base = server.rstrip("/")
-        lines = provider.get("lines") or []
         if provider.get("type") == "xtream" and lines:
-            line = lines[0]
             if line.get("username") and line.get("password"):
                 import urllib.parse
 
@@ -950,10 +957,10 @@ def _burst_url(provider):
     to leave slow start behind. A panel's root is neither, so the playlist is used and the read stops at
     PROBE_BURST_BYTES or PROBE_BURST_SECONDS, whichever comes first.
     """
-    server = (provider.get("server") or "").strip()
     lines = provider.get("lines") or []
+    line = lines[0] if lines else {}
+    server = _server_for(provider, line)
     if server and provider.get("type") == "xtream" and lines:
-        line = lines[0]
         if line.get("username") and line.get("password"):
             if not server.startswith(("http://", "https://")):
                 server = "http://" + server
