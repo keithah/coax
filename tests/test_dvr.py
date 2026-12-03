@@ -249,7 +249,9 @@ class SyncerTests(DvrTestCase):
     def setUp(self):
         super().setUp()
         self.xmltv_calls = []
-        self.syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append).register()
+        self.events_calls = []
+        self.syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append).register()
         self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.fake.requests.clear()
 
@@ -320,7 +322,8 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
-        self.assertEqual(len(self.xmltv_calls), 1)   # one rebuild for both lineups
+        self.assertEqual(len(self.events_calls), 1)  # one events-only rebuild for both lineups
+        self.assertEqual(self.xmltv_calls, [])
 
     def test_unrelated_change_does_nothing(self):
         def unrelated(cfg):
@@ -358,6 +361,96 @@ class SyncerTests(DvrTestCase):
             cfg["channels"][0]["name"] = "CNN HD"
         self.store.update(rename)
         self.assertEqual(self.store.get()["channels"][0]["name"], "CNN HD")
+
+
+class TickTests(DvrTestCase):
+    """Event slots come and go with the clock: the tick pushes that with an events-only guide rebuild."""
+
+    REFRESH = ("POST", "/providers/m3u/sources/coaxcable/refresh")
+
+    def setUp(self):
+        super().setUp()
+        self.hidden = set()       # channel ids the fake visibility hides
+        self.xmltv_calls, self.events_calls = [], []
+
+        def add_slot(cfg):
+            cfg["lineups"][0]["channels"].append(2)
+            cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1, 2]})
+        self.store.update(add_slot)
+        self.patches = [
+            mock.patch.object(events, "visible", lambda cfg, ch, now=None: ch.get("id") not in self.hidden),
+            mock.patch.object(events, "fingerprint", lambda cfg, lid: [(2, "event", "k", "", 2 not in self.hidden)]),
+        ]
+        for p in self.patches:
+            p.start()
+        self.syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        self.fake.requests.clear()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        super().tearDown()
+
+    def test_tick_pushes_when_event_ends(self):
+        self.hidden.add(2)
+        self.syncer.sync_all()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
+
+    def test_tick_quiet_when_nothing_changed(self):
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls(), [])
+        self.assertEqual(self.events_calls + self.xmltv_calls, [])
+
+    def test_visibility_change_uses_events_refresh_not_full(self):
+        self.hidden.add(2)
+        self.syncer.sync_all()
+        self.assertEqual(self.xmltv_calls, [])
+        self.assertEqual(len(self.events_calls), 1)
+
+    def test_guide_field_change_still_full_refresh(self):
+        def new_station(cfg):
+            cfg["channels"][0]["guide"].update(mode="xmltv", xmltv_id="cnn2.us")
+        self.store.update(new_station)
+        self.syncer.sync_all()
+        self.assertEqual(len(self.xmltv_calls), 1)
+        self.assertEqual(self.events_calls, [])
+
+    def test_full_refresh_also_covers_events_only_lineup(self):
+        self.hidden.add(2)
+        self.syncer.baseline["cable"]["guide_fields"] = []     # cable looks like a guide change, sports does not
+        self.syncer.sync_all()
+        self.assertEqual(len(self.xmltv_calls), 1)
+        self.assertEqual(self.events_calls, [])
+
+    def test_two_lineups_one_events_rebuild(self):
+        self.hidden.add(2)
+        self.syncer.sync_all()
+        calls = self.fake.calls()
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
+        self.assertEqual(len(self.events_calls), 1)
+
+    def test_visibility_failure_does_not_raise(self):
+        with mock.patch.object(events, "visible", side_effect=ZeroDivisionError):
+            self.syncer.sync_all()    # no exception; members count as visible
+
+    def test_run_ticks_without_a_wake(self):
+        self.hidden.add(2)
+        with mock.patch.object(dvr, "TICK_SECONDS", 0.05):
+            syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append,
+                                events_refresh=self.events_calls.append, start=False)
+            syncer.baseline = self.syncer.baseline
+            thread = threading.Thread(target=syncer._run, daemon=True)
+            thread.start()
+            time.sleep(0.5)
+            syncer.stop()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertIn(self.REFRESH, self.fake.calls())
 
 
 class RouteTests(DvrTestCase):
