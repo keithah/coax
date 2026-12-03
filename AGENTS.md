@@ -372,8 +372,29 @@ lists every channel as usual if the event code raises (one warning). XMLTV: even
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
 or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no
 event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
-the old file). Team groups (`kind: teams`) are not built yet. Recommended lineups: main on Both, Events on Both or
+the old file). Recommended lineups: main on Both, Events on Both or
 XMLTV numbered high.
+
+### Event groups, teams (app/guide/schedule.py, events.team_state)
+
+A tag `{"kind": "teams", "league": id}` (league is an ESPN path such as `football/nfl`, or `tsdb:<idLeague>`; the
+config drops a teams tag with no league) makes each channel in the group a team channel. `GET /api/event-leagues`
+lists the choices (ESPN always, `tsdb:` ones only with `thesportsdb_key`); the Groups dialog loads it once per
+open and the Event select is Off / Slots / Teams. `events.team_state(config, ch, now, memo)`: the channel's own
+name (else its stream's) is matched to exactly one team of the league's cached team list; no list means the one
+team whose side appears in the window's games. Listed: a game today in coax's zone that has not ended, a game
+airing now, an unknown or ambiguous team (`unknown_team`), a league with no cached schedule for today
+(`source_down`). Hidden: a known team with no game today. `output.m3u` hides it like a slot (position kept) but
+keeps the channel's name.
+
+`schedule.py` holds the sources. ESPN scoreboards are cached per league and day in `cache/espn-board-<league>-<day>.json`
+(Eastern days: yesterday, today, tomorrow), team lists in `cache/espn-teams-*.json` (TheSportsDB's too, under
+`tsdb:<id>`); a cached copy is used whatever its age when the source fails, and a failed league/day is not asked again
+for `FAIL_SECONDS`. TheSportsDB fills a league/day ESPN cannot answer and supplies `tsdb:` leagues. Only
+`schedule.refresh`, called from `xmltv._refresh` (the full guide refresh: every `GUIDE_REFRESH_HOURS` = 12, or after a
+provider refresh), reaches the network. The M3U, the 5 minute sync tick and `xmltv.refresh_events` use
+`schedule.cached_games` / `cached_teams` only. The key is never logged. Not done: asking TheSportsDB when ESPN
+answers but lacks a team.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 

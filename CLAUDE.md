@@ -596,7 +596,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 ## 8. Open items
 
-- Event groups: stage 1 (slots) is built; team groups (`kind: teams`, with TheSportsDB) are not, so a `teams` tag has no UI yet.
+- Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Auto-match does not search by a call sign that is only in parentheses in the name (out-of-market locals such
   as KSHB): name cleanup strips it.

@@ -1452,6 +1452,29 @@ for a group of slots and set the zone the provider's names are written in.
 - **Auto-match leaves them alone.** Event channels get no station and no backups, and the Channels page shows
   *XMLTV · event* and does not count them as unmatched.
 
+#### Team groups
+
+Some providers give each team its own channel (`Buffalo Bills`, `Arsenal`) that only has something on when the
+team plays. For such a group, choose **Teams** instead of **Slots** in **Providers > Groups** and pick the
+league. The league list comes from ESPN's public scoreboards; with a TheSportsDB key (below) it also has the
+leagues ESPN does not cover.
+
+- **Shown on game days.** The channel is in the M3U on days its team plays (today in coax's time zone) and while
+  a game is on. It is left out otherwise, and keeps its channel number so the others never shift. It keeps its
+  own name, and its guide shows the game while one is on.
+- **Matched by name.** The channel's name is matched against the league's team list. A name that matches no
+  team, or more than one, is shown without a guide, so you can see something is off. So is a channel whose
+  league has no schedule saved yet.
+- **Schedules come from ESPN.** coax reads ESPN's public scoreboards for yesterday, today and tomorrow. They
+  are unofficial and can change or go away; when ESPN does not answer, the last copy coax saved is used. The
+  schedules are fetched with the guide, which refreshes at most every 12 hours (sooner when an XMLTV source asks)
+  and after each refresh of the provider's channel list, so a team's schedule is as fresh as the last full
+  guide refresh. Nothing else asks ESPN.
+- **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
+  cover, and to fill in a league and day that ESPN has nothing for. The key is saved in the config, is never
+  shown again (the field only says one is saved) and is never written to the logs.
+- The Slots notes above about the Gracenote station and the confirmation apply to teams too.
+
 A lineup that has event slots in it needs XMLTV. The setup that works:
 
 1. Your main lineup with *Guide source* set to **Both**. Its ordinary channels keep their Gracenote stations.
