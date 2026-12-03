@@ -237,6 +237,20 @@ class GroupZoneParseTests(unittest.TestCase):
         p = self.gparse("LIVE EVENT 01 - 2:30am X", day=datetime.date(2026, 3, 8))
         self.assertEqual(p["kind"], "event")
 
+    def test_bare_24_hour_time(self):
+        p = self.gparse("LIVE EVENT 01 - 19:30 Snowball Derby", day=self.DAY)
+        self.assertEqual((p["kind"], p["event"]), ("event", "Snowball Derby"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 30, tzinfo=NY))
+        p = self.gparse("LIVE EVENT 02 - Snowball Derby 07:05 PT", day=self.DAY)
+        self.assertEqual((p["kind"], p["event"]), ("event", "Snowball Derby"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 7, 5, tzinfo=self.LA))
+        self.assertEqual(self.gparse("LIVE EVENT 03 - 25:30 Snowball Derby")["kind"], "untimed")
+        self.assertIsNone(events.parse("LIVE EVENT 01 - 19:30 Snowball Derby", NY, self.NOW))
+
+    def test_bare_time_with_no_name(self):
+        self.assertIsNone(self.gparse("LIVE EVENT 01 - 10:30am -"))
+        self.assertIsNone(self.gparse("LIVE EVENT 01 - 19:30 -"))
+
     def test_no_group_zone_unchanged(self):
         self.assertIsNone(events.parse("LIVE EVENT 01 - 10:30am Snowball Derby Five Flags", NY, self.NOW))
         self.assertIsNone(events.parse("NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show", NY, self.NOW))

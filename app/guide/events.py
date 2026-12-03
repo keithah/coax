@@ -185,6 +185,11 @@ _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<t
 _NIGHT = r"(?:(?:snf|mnf|tnf|sunday night|monday night|thursday night)\s+)?"
 CLOCK_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK, _NIGHT), re.I)
 CLOCK_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK, re.I)
+# The same on a 24-hour clock, read only in an event group: "19:30 Snowball Derby", "Snowball Derby 07:05 PT".
+_CLOCK24 = r"(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
+CLOCK24_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK24, _NIGHT), re.I)
+CLOCK24_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK24, re.I)
+_CLOCK_ONLY = (re.compile(r"^%s$" % _CLOCK, re.I), re.compile(r"^%s$" % _CLOCK24, re.I))
 _ALT_CAST = re.compile(r"\b(?:alt(?:ernate)?\s*cast|simulcast|megacast|manningcast|prime vision)\b", re.I)
 _LEAD_DATE = re.compile(r"^(?:%s\s+)?\d{1,2}/\d{1,2}\s+-\s+" % _WDAY, re.I)
 _SIDES = re.compile(r"\s+(?:vs\.?|v\.?|versus|x|at|@)\s+", re.I)
@@ -370,17 +375,33 @@ def _window(base, rest, w, zone, now, group_zone):
 
 
 def _bare(base, rest, notes, zone, now, group_zone, day):
-    """A name with no date in an event group: a time of day is an event on day, on the name's own clock if it
-    names one, else the group's. No time at all is "untimed". An ambiguous or skipped local time (a DST change)
+    """A name with no date in an event group: a time of day (12- or 24-hour) is an event on day, on the name's own
+    clock if it names one, else the group's. A time with no name is None. No time at all is "untimed". An ambiguous or skipped local time (a DST change)
     takes fold 0."""
-    m = CLOCK_FIRST.match(rest) or CLOCK_LAST.match(rest)
-    if not m or int(m.group("h")) > 12:
+    if any(c.match(rest) for c in _CLOCK_ONLY):
+        return None    # a time and no name
+    m = None
+    for first, last in ((CLOCK_FIRST, CLOCK_LAST), (CLOCK24_FIRST, CLOCK24_LAST)):
+        m = first.match(rest) or last.match(rest)
+        if m and m.re is last and rest[m.start("h") - 1].isdigit():
+            m = None   # "Game 110:30am" is not a time of 0:30
+        if m:
+            break
+    if m is None:
+        return _untimed(base, rest, notes)
+    hour, minute = int(m.group("h")), int(m.group("mi") or 0)
+    if "ap" in m.re.groupindex:
+        if hour > 12:
+            return _untimed(base, rest, notes)
+        hour = hour % 12 + (12 if m.group("ap").lower() == "p" else 0)
+    if hour > 23 or minute > 59:
         return _untimed(base, rest, notes)
     body = _peel_notes(m.group("body").strip(" -|:@"), notes)
+    if not body:
+        return None
     tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if m.group("tz") else group_zone
     day = day or now.astimezone(group_zone).date()
-    hour = int(m.group("h")) % 12 + (12 if m.group("ap").lower() == "p" else 0)
-    start = datetime.datetime.combine(day, datetime.time(hour, int(m.group("mi") or 0)), tz)
+    start = datetime.datetime.combine(day, datetime.time(hour, minute), tz)
     return _event(base, body, notes, start, zone)
 
 
