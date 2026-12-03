@@ -91,7 +91,12 @@ export function unmount() {
 }
 
 function showTab() {
-  $$("[data-stab]", root).forEach((b) => b.setAttribute("aria-selected", String(b.dataset.stab === tab)));
+  $$("[data-stab]", root).forEach((b) => {
+    const on = b.dataset.stab === tab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;   // one tab stop for the menu; arrow keys move within it
+  });
+  $("#sForm", root)?.setAttribute("aria-labelledby", `sTab-${tab}`);
   $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
 }
 // Show one section, and remember it for this browser session.
@@ -133,8 +138,8 @@ function render() {
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
   <div class="set-layout">
-  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" data-stab="${id}" aria-selected="${id === tab}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
-  <div class="stack" id="sForm">
+  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
+  <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
     <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
       <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
@@ -248,6 +253,16 @@ function render() {
   showTab();
   drawRail();
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
+  // The tab pattern: arrow keys (either axis: the menu is a column or a grid), Home and End open a section.
+  $(".set-rail", root).addEventListener("keydown", (e) => {
+    const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;
+    if (!next) return;
+    e.preventDefault();
+    goTab(next);
+    $(`#sTab-${next}`, root)?.focus();
+  });
   wire();
   wireExtra();
   // The menu's badges follow the form as it is edited. Added after wire() and wireExtra() on the same element, so
