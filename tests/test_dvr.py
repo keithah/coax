@@ -30,6 +30,8 @@ class FakeDvr:
         self.sources = {}
         self.lineups = {}
         self.fail = None          # status code to answer every request with
+        self.collections = []     # Channel collections
+        self.collections_fail = None
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,6 +56,9 @@ class FakeDvr:
 
             def do_POST(self):
                 self._handle("POST")
+
+            def do_DELETE(self):
+                self._handle("DELETE")
 
             def log_message(self, *args):
                 pass
@@ -85,6 +90,25 @@ class FakeDvr:
                 if rest in self.sources:
                     return 200, self.sources[rest]
                 return 404, {"error": "not found"}
+        if path.startswith("/dvr/collections/channels"):
+            if self.collections_fail:
+                return self.collections_fail, {"error": "collections are unhappy"}
+            if path == "/dvr/collections/channels" and method == "GET":
+                return 200, self.collections
+            if path.endswith("/new") and method == "POST":
+                made = dict(body, slug=str(100 + len(self.collections)))
+                self.collections.append(made)
+                return 200, made
+            slug = path.rsplit("/", 1)[1]
+            for c in self.collections:
+                if c["slug"] == slug:
+                    if method == "PUT":
+                        c.update(body)
+                        return 200, c
+                    if method == "DELETE":
+                        self.collections.remove(c)
+                        return 200, True
+            return 404, False
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
         if path.startswith("/dvr/lineups/") and method == "PUT":
@@ -289,6 +313,39 @@ class SyncerTests(DvrTestCase):
         ])
         self.assertEqual(len(self.xmltv_calls), 1)   # both lineup: XMLTV rebuilt first
         self.assertTrue(self.syncer.last_result("cable")["guide_started"])
+
+    def switch_on_news(self, cfg):
+        cfg["channels"][0]["group"] = "News"
+        cfg["lineups"][0]["collections"] = ["News"]
+        cfg["dvr_collections"] = {"News": {"mode": "mine", "slug": ""}}
+
+    def test_switched_on_group_becomes_a_collection(self):
+        self.store.update(self.switch_on_news)
+        self.wait_idle()
+        self.wait_idle()
+        self.assertIn(("POST", "/dvr/collections/channels/new"), self.fake.calls())
+        self.assertEqual([(c["name"], c["items"]) for c in self.fake.collections], [("News", ["coax-1"])])
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["slug"], "100")
+        self.assertEqual(self.syncer.last_result("cable")["collections_error"], "")
+
+    def test_collection_failure_keeps_source_ok(self):
+        self.fake.collections_fail = 500
+        def change(cfg):
+            self.switch_on_news(cfg)
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(change)
+        self.wait_idle()
+        result = self.syncer.last_result("cable")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshed"])
+        self.assertIn("500", result["collections_error"])
+
+    def test_nothing_switched_on_makes_no_collection_calls(self):
+        def rename(cfg):
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(rename)
+        self.wait_idle()
+        self.assertFalse([c for c in self.fake.calls() if "collections" in c[1]])
 
     def test_adding_a_disabled_channel_does_nothing(self):
         def add_disabled(cfg):

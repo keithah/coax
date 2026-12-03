@@ -13,10 +13,13 @@ DVR endpoints used (all JSON, values are strings):
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
+
+After each pass the Syncer also brings the Channel collections in line (app/dvr_collections.py).
 """
 
 import copy
 import logging
+import os
 import re
 import threading
 import time
@@ -309,11 +312,18 @@ def _default_xmltv_refresh(cfg):
     return xmltv.refresh(cfg)
 
 
+def _default_collections_sync(cfg, store):
+    from app import dvr_collections
+    path = os.path.join(os.path.dirname(store.path), dvr_collections.STATE_FILE)
+    return dvr_collections.sync(cfg, store, path)
+
+
 class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
-    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True):
+    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, collections_sync=None):
         self.store = store
+        self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
         self.m3u_func = m3u_func or _default_m3u
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
@@ -392,12 +402,29 @@ class Syncer:
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (each rebuild downloads every source)
         for lineup_id in lineups:
             self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt)
+        self._collections(cfg, lineups)
+
+    def _collections(self, cfg, lineups):
+        """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
+        as collections_error; it never fails the source sync."""
+        with self.lock:
+            try:
+                outcome = self.collections_sync(cfg, self.store)
+            except Exception as exc:  # noqa: BLE001 - the syncer must never raise
+                log.exception("Channel collections sync failed")
+                outcome = {"ok": False, "error": str(exc)}
+            for lineup_id in lineups:
+                result = self.results.setdefault(lineup_id, {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                             "ok": True, "error": ""})
+                result["collections_error"] = "" if outcome.get("ok") else outcome.get("error") or "failed"
 
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away. Returns the result dict."""
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
-        return self._sync(cfg, lineup_id, force=True)
+        result = self._sync(cfg, lineup_id, force=True)
+        self._collections(self.store.get(), [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+        return self.last_result(lineup_id) if result is not None else result
 
     def _sync(self, cfg, lineup_id, force, rebuilt=None):
         with self.lock:
