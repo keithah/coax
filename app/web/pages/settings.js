@@ -91,6 +91,15 @@ function showTab() {
   $$("[data-stab]", root).forEach((b) => b.setAttribute("aria-selected", String(b.dataset.stab === tab)));
   $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
 }
+// Show one section, and remember it for this browser session.
+function goTab(id) {
+  if (!TABS.some(([t]) => t === id)) return;
+  tab = id;
+  try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
+  showTab();
+}
+// A Save check that fails names a field that may be in another section: show that section with the warning.
+function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
 
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
@@ -230,11 +239,7 @@ function render() {
   <div id="saveSlot"></div>`;
   showTab();
   drawRail();
-  $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => {
-    tab = b.dataset.stab;
-    try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
-    showTab();
-  }));
+  $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   // The menu's badges follow the form as it is edited (after each field's own handler has updated the draft).
   for (const ev of ["input", "change", "click"]) $("#sForm", root).addEventListener(ev, () => drawRail());
   wire();
@@ -896,25 +901,25 @@ const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return toast("Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780", "warn");
-  if (!urlOk(d.base_url)) return toast("Base URL looks wrong", "Use http://IP:PORT", "warn");
-  if (!urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");
+  if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
+  if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
+  if (!urlOk(d.dvr)) return warnAt("general", "DVR server URL looks wrong", "Use http://IP:8089");
+  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
-  if (d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
+  if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
-    if (!urlOk(d.plex.identity_url)) return toast("Plex identity server URL looks wrong", "Use http://IP:33400", "warn");
-    if (d.plex.enabled && !d.plex.identity_url) return toast("Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400", "warn");
-    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return toast("Check the Plex port", "A port from 1 to 65535, not coax's own port.", "warn");
+    if (!urlOk(d.plex.identity_url)) return warnAt("vod", "Plex identity server URL looks wrong", "Use http://IP:33400");
+    if (d.plex.enabled && !d.plex.identity_url) return warnAt("vod", "Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("vod", "Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
-  if (!urlOk(jf.url)) return toast("Jellyfin URL looks wrong", "Use http://IP:8096", "warn");
-  if (jf.enabled && !jf.url) return toast("Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return toast("Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.", "warn");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return toast("Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.", "warn");
+  if (!urlOk(jf.url)) return warnAt("vod", "Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("vod", "Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("vod", "Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
@@ -924,10 +929,10 @@ async function save() {
   const em = d.emby;
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
-  if (!urlOk(em.url)) return toast("Emby URL looks wrong", "Use http://IP:8096", "warn");
-  if (em.enabled && !em.url) return toast("Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (em.enabled && !em.api_key && !keySaved("emby")) return toast("Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.", "warn");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return toast("Check the Emby folders", "Both are full paths, like /emby and /media/coax.", "warn");
+  if (!urlOk(em.url)) return warnAt("vod", "Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("vod", "Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("vod", "Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
