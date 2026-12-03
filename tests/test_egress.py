@@ -1910,3 +1910,19 @@ class ProbeYieldTest(unittest.TestCase):
             out = egressmod.test_endpoint(endpoint, providers, hub=Hub())
         self.assertEqual(measured, [])
         self.assertIn("on air", out["providers"]["p1"]["error"])
+
+
+class StreamsOnRouteTest(unittest.TestCase):
+    """Apply location must see the streams it would move."""
+
+    def test_counts_only_live_streams_on_that_socks_address(self):
+        from app.hub import Hub
+
+        def session(socks, on_air=True, closed=False):
+            return type("S", (), {"egress_socks": socks, "on_air": on_air, "closed": closed})()
+
+        fake = type("H", (), {"_lock": threading.Lock(), "_sessions": [
+            session("gluetun-a:1080"), session("gluetun-a:1080", closed=True), session("gluetun-a:1080", on_air=False),
+            session("gluetun-b:1080"), session(None)]})()
+        self.assertEqual(Hub.streams_on_route(fake, "gluetun-a:1080"), 1)
+        self.assertEqual(Hub.streams_on_route(fake, ""), 0, "direct is never an endpoint to re-point")

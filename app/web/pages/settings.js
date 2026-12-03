@@ -588,7 +588,7 @@ async function applyOneLocation(i, btn) {
     const text = res.status ? `${wanted}: ${res.status}` : `moved to ${wanted}`;
     if (slot) slot.textContent = text;
     egOne[endpoint.id + ":apply"] = { text };
-    toast("Location applied", `${wanted}. A stream already playing keeps the address it started on.`, "ok");
+    toast("Location applied", `${wanted}. New tunes through this endpoint use the new location.`, "ok");
     // Read back what the container reports, so a location that silently did not take is visible here.
     const check = await api.egressTestEndpoint({ endpoint });
     const confirmed = check.result || {};

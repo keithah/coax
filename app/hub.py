@@ -661,6 +661,13 @@ class Hub:
         with self._lock:
             return self._live_egress_locked(provider_id)
 
+    def streams_on_route(self, socks):
+        """How many live streams leave by this SOCKS address. Re-pointing that endpoint would move their exit IP."""
+        route = str(socks or "").strip().lower()
+        with self._lock:
+            return sum(1 for s in self._sessions
+                       if not s.closed and s.on_air and route and str(s.egress_socks or "").strip().lower() == route)
+
     def _live_egress_locked(self, provider_id):
         """`live_egress` for a caller that already holds `self._lock`.
 
