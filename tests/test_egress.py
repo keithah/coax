@@ -2038,9 +2038,9 @@ class BackupRouteTest(unittest.TestCase):
                   "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
         hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
         hub.backup_urls(1)
-        self.assertEqual(hub._backup_routes.get("http://one.example/live/u1/11.ts"), "coax-warp:1080",
+        self.assertEqual(hub._backup_routes["1"].get("http://one.example/live/u1/11.ts"), "coax-warp:1080",
                          "a backup on the provider being played keeps the session's own address")
-        self.assertEqual(hub._backup_routes.get("http://two.example/live/u2/22.ts"), "sf:1080",
+        self.assertEqual(hub._backup_routes["1"].get("http://two.example/live/u2/22.ts"), "sf:1080",
                          "a backup on another provider must leave by that provider's own best route")
 
     def test_a_direct_backup_says_direct_rather_than_being_omitted(self):
@@ -2050,7 +2050,7 @@ class BackupRouteTest(unittest.TestCase):
         from app import egress as e
         with mock.patch.object(e, "endpoint_for", lambda settings, pid=None: ("direct", None)):
             hub.backup_urls(1)
-        self.assertEqual(hub._backup_routes.get("http://one.example/live/u1/11.ts"), "",
+        self.assertEqual(hub._backup_routes["1"].get("http://one.example/live/u1/11.ts"), "",
                          "\"\" is a real route (direct) and must not read as \"coax did not say\"")
 
 
@@ -2320,7 +2320,7 @@ class BackupRouteLiveTest(BackupRouteTest):
         hub._sessions.append(other)
         urls = hub.backup_urls(1)
         self.assertIn("http://two.example/live/u2/22.ts", urls, "the backup is kept, not dropped")
-        self.assertEqual(hub._backup_routes["http://two.example/live/u2/22.ts"], "coax-warp:1080")
+        self.assertEqual(hub._backup_routes["1"]["http://two.example/live/u2/22.ts"], "coax-warp:1080")
 
     def test_the_hub_follows_a_failover_onto_another_route(self):
         scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
@@ -2341,3 +2341,65 @@ class BackupRouteLiveTest(BackupRouteTest):
         self.assertEqual(hub._live_egress_locked("p2"), "sf:1080", "so p2's other requests follow it there")
         self.assertEqual(own.home_socks, "coax-warp:1080", "and a failover back to p1 still uses p1's route")
         self.assertEqual(hub._backup_route_locked(own, {"id": "p1"}, hub._config()), "coax-warp:1080")
+
+
+class ReviewRoundTwoTest(unittest.TestCase):
+    """Regression tests for the adversarial review of 24a5dc0..88f7d08."""
+
+    def test_the_sample_follows_the_variant_the_engine_plays(self):
+        master = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n"
+                  "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=6000000\nhigh.m3u8\n")
+        media = "#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n#EXTINF:4.0,\nseg2.ts\n"
+        asked = []
+
+        def read(session, url, proxies, ua, cancel, on_response=None):
+            asked.append(url)
+            return (master if url.endswith("/live/u/p/7.m3u8") else media), url
+
+        with mock.patch.object(egressmod, "_read_playlist", read):
+            segments, final = egressmod._playlist(None, "http://cdn.example/live/u/p/7.m3u8", None, "ua", None)
+        self.assertTrue(final.endswith("/high.m3u8"), "the highest BANDWIDTH, as hlsloop picks it")
+        self.assertEqual(len(segments), 2)
+
+    def test_a_starved_path_stays_out_until_a_sample_says_otherwise(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "chi", "kind": "direct", "socks": "chi:1080"}],
+                "scores": {"p1": {"chi": {"score": 0.9, "keeps_up": False, "history": [0.9],
+                                          "stream": {"ratio": 0.4}}}},
+            },
+        })
+        panel = {"score": 0.2, "parts": {"consistency": 0.9, "first_byte": 0.9, "recovery": 0.9}, "ttfb_ms": 50,
+                 "jitter_ms": 1, "mbps": None, "recovery_ms": 50}
+        unsampled = {"error": "every line of this provider is in use, so its video was not sampled"}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: dict(panel)), \
+                mock.patch.object(egressmod, "probe_stream", lambda *a, **k: dict(unsampled)):
+            for _ in range(3):
+                egressmod.Prober(store).run_once()
+        cell = store.cfg["egress"]["scores"]["p1"]["chi"]
+        self.assertIs(cell["keeps_up"], False, "a panel-only round is no evidence the video got faster")
+        self.assertNotIn("p1", store.cfg["egress"]["automatic"], "and a starving path is never picked: direct wins")
+        self.assertEqual(egressmod.endpoint_for(store.cfg["egress"], "p1"), ("direct", None))
+
+    def test_a_direct_probe_ignores_all_proxy_too(self):
+        _, proxies = egressmod._session(None)
+        self.assertIn("all", proxies)
+        self.assertIsNone(proxies["all"])
+
+    def test_deleted_providers_leave_no_panel_behind(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True, "panels": {"gone": {"host": "old.example"}},
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "direct", "socks": "a:1080"}],
+            },
+        })
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: (_ for _ in ()).throw(
+                    egressmod.PathError("x", no_strike=True))):
+            egressmod.Prober(store).run_once()
+        self.assertNotIn("gone", store.cfg["egress"]["panels"])
+        self.assertIn("p1", store.cfg["egress"]["panels"])

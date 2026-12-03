@@ -70,6 +70,10 @@ STREAM_MIN_RATIO = 1.5
 STREAM_SLOW_FLOOR = 0.9
 # One segment may take at most this long, so a starved path is measured as starved rather than waited on.
 STREAM_SEGMENT_BUDGET = 12.0
+# Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits VOD_STOP_WAIT
+# (8 s) for it; the cut only reaches a response that has started, so a request still waiting for its headers must
+# give up well inside that wait on its own.
+STREAM_TIMEOUT = (3, 4)
 # A provider is only moved off its endpoint for a real difference: the noise floor of a handful of requests.
 SWITCH_MARGIN = 0.12
 # Measured against live panels, one round of a path varied by up to 4x (0.136 to 0.552 for the same pair), so a
@@ -493,6 +497,8 @@ def _best_for(settings, provider_id):
         score = (detail or {}).get("score")
         if score is None:
             continue
+        if (detail or {}).get("keeps_up") is False:
+            continue        # its video arrives too slowly to keep a stream fed: never picked, direct is better
         if best_score is None or score < best_score:
             best, best_score = name, score
     return best
@@ -508,7 +514,7 @@ def _session(socks):
     """
     import requests
 
-    return requests.Session(), proxies_of(socks) or {"http": None, "https": None}
+    return requests.Session(), proxies_of(socks) or {"http": None, "https": None, "all": None}
 
 
 def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None, cancel=None):
@@ -818,7 +824,7 @@ def _read_playlist(session, url, proxies, ua, cancel, on_response=None):
     STREAM_SEGMENT_BUDGET, and as soon as the first bytes show it is not a playlist.
     """
     _check_cancel(cancel)
-    resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua}, proxies=proxies)
+    resp = session.get(url, timeout=STREAM_TIMEOUT, stream=True, headers={"User-Agent": ua}, proxies=proxies)
     if on_response:
         on_response(resp)
     stopped = threading.Event()
@@ -855,10 +861,20 @@ def _playlist(session, url, proxies, ua, cancel, on_response=None):
     for _ in range(2):
         text, url = _read_playlist(session, url, proxies, ua, cancel, on_response)
         if "#EXT-X-STREAM-INF" in text:
-            variants = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
+            # The variant the engine plays: the highest BANDWIDTH (hlsloop), so the speed is judged against the
+            # bitrate a viewer actually gets, not the smallest rendition a master happens to list first.
+            variants, bandwidth = [], None
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith("#EXT-X-STREAM-INF"):
+                    found = re.search(r"[:,]BANDWIDTH=(\d+)", line)
+                    bandwidth = int(found.group(1)) if found else 0
+                elif line and not line.startswith("#") and bandwidth is not None:
+                    variants.append((bandwidth, line))
+                    bandwidth = None
             if not variants:
                 raise PathError("the master playlist lists no variants", no_strike=True)
-            url = urllib.parse.urljoin(url, variants[0])
+            url = urllib.parse.urljoin(url, max(variants, key=lambda v: v[0])[1])
             continue
         segments, duration = [], None
         for line in text.splitlines():
@@ -898,7 +914,7 @@ def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
         for duration, segment_url in picks:
             _check_cancel(cancel)
             started = time.monotonic()
-            resp = session.get(segment_url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+            resp = session.get(segment_url, timeout=STREAM_TIMEOUT, stream=True, headers={"User-Agent": ua},
                                proxies=proxies)
             if on_response:
                 on_response(resp)
@@ -1231,7 +1247,8 @@ class Prober:
                 checks[endpoint["id"]]["exit"] = locate_exit(endpoint, checks[endpoint["id"]])
         # Where each panel is, so a path's exit can be read against it. Cached per address, so this is one DNS
         # look-up per provider in a normal round.
-        panels = dict(settings.get("panels") or {})
+        known = {p.get("id") for p in cfg.get("providers") or []}
+        panels = {pid: v for pid, v in (settings.get("panels") or {}).items() if pid in known}
         for provider in providers:
             panels[provider.get("id")] = locate_panel(provider)
         settings["panels"] = panels
@@ -1297,6 +1314,12 @@ class Prober:
                     detail = with_stream(detail, probe_stream(self.hub, cfg, provider, endpoint.get("socks"),
                                                               cancel=probe.cancel))
                     previous = row.get(endpoint["id"])
+                    if detail.get("keeps_up") is None and (previous or {}).get("keeps_up") is False:
+                        # No new video sample this round (every line busy, say): the last one said this path starves
+                        # the stream, and a panel-only reading is no evidence that it stopped doing so.
+                        detail = dict(detail, keeps_up=False, score=max(detail["score"], STREAM_SLOW_FLOOR),
+                                      stream=dict((previous or {}).get("stream") or {},
+                                                  note="last video sample; none this round"))
                     if detail.get("keeps_up") is False:
                         # Proof that this path cannot feed the stream outweighs its earlier rounds: a median over
                         # panel-only history would otherwise keep it in first place for rounds after the evidence.
@@ -1344,7 +1367,9 @@ class Prober:
                 # Only for a current path that is still usable: holding on to a disabled or cooling endpoint would
                 # keep serving direct while a perfectly good one is available, which is worse than one switch.
                 current = (settings.get("automatic") or {}).get(pid)
-                if current and current != best and _endpoint_usable(settings, current) \
+                current_slow = (((settings.get("scores") or {}).get(pid) or {}).get(current) or {}).get(
+                    "keeps_up") is False
+                if current and current != best and _endpoint_usable(settings, current) and not current_slow \
                         and not _worth_switching(settings, pid, current, best):
                     best = current
                 # Recorded separately from `assignments`: that map is the user's decisions, and a round writing

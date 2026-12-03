@@ -1049,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
         # also a change of address, because the route that suits the provider being played is not the one the
         # session tuned on. Absent means "the session's own route", which the engine already has.
-        routes = getattr(hub, "_backup_routes", None) or {}
+        routes = (getattr(hub, "_backup_routes", None) or {}).get(str(channel_id)) or {}
         out = []
         for u in urls:
             if not u:
@@ -2272,7 +2272,12 @@ class Handler(BaseHTTPRequestHandler):
         # endpoint: the provider would see a playing stream jump address, which is what a stream's fixed route exists
         # to prevent. So it waits until nothing is playing through it.
         hub = self.app.hub
-        playing = hub.streams_on_route(endpoint.get("socks")) if hub is not None else 0
+        # The submitted row may carry an edited, unsaved SOCKS address; the container being re-pointed is the one
+        # the saved row names, so streams on either address count.
+        stored = next((e for e in ((self.app.store.get().get("egress") or {}).get("endpoints") or [])
+                       if isinstance(e, dict) and e.get("id") == endpoint.get("id")), {})
+        addresses = {a for a in (endpoint.get("socks"), stored.get("socks")) if a}
+        playing = sum(hub.streams_on_route(a) for a in addresses) if hub is not None else 0
         if playing:
             raise bad_request("%d stream(s) are playing through this endpoint; changing its location would move "
                               "their exit address. Apply it when they have stopped." % playing)

@@ -586,7 +586,7 @@ class Hub:
         self.port = None                # the port coax listens on; main may set it (else config)
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
-        self._backup_routes = {}        # backup stream URL -> the SOCKS address it must leave by ("" = direct)
+        self._backup_routes = {}        # channel id -> {backup stream URL: the SOCKS address it leaves by ("" = direct)}
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
@@ -782,7 +782,9 @@ class Hub:
         session.cur_key = (pid, sid)
         # The engine re-pointed itself to this stream's route when it switched (it was handed the route with the
         # URL), so the hub follows: live_egress must report where this provider is really reached from now.
-        route = self._ref_routes.get(ref)
+        # Only the HLS engine re-points per backup; the MPEG-TS engine keeps its tuned route for every stream, so
+        # its session's route does not change with a failover.
+        route = self._ref_routes.get(ref) if str(getattr(session, "fmt", "") or "").lower() != "ts" else None
         if route is not None:
             session.egress_socks = route or None
             session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
@@ -1050,7 +1052,9 @@ class Hub:
         the provider answers busy and the engine moves on. Disabled providers and lines are
         skipped. Returns [] unless exactly one session runs the channel."""
         cfg = self._config()
-        self._backup_routes = {}
+        # Per channel: engines of different channels poll at the same time on the threaded server, and one shared
+        # map let one channel's answer go out with another channel's routes (or none).
+        self._backup_routes.pop(str(channel_id), None)
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
         if channel_cfg is None:
             return []
@@ -1063,7 +1067,6 @@ class Hub:
                 # one (two DVR connections on one channel): the request does not say which
                 # engine asks, so any URL could land on the other session's line. Each engine
                 # then stays on its own stream.
-                self._backup_routes = {}
                 return []
             own = mine[0]
             cands = sorted(self._candidates(channel_cfg, providers),
@@ -1116,7 +1119,7 @@ class Hub:
                     if len(self._ref_routes) > 5000:
                         self._ref_routes.clear()
                     self._ref_routes[ref] = route
-        self._backup_routes = routes
+        self._backup_routes[str(channel_id)] = routes
         return urls
 
     @staticmethod

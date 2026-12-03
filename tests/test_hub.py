@@ -271,8 +271,8 @@ class HubTests(unittest.TestCase):
         t.egress_socks = "gluetun-b:1080"
         urls = h.backup_urls(1)
         self.assertEqual(urls, ["fake://p1/l1/a", "fake://p2/l1/b"])
-        self.assertEqual(h._backup_routes["fake://p2/l1/b"], "gluetun-b:1080")
-        self.assertEqual(h._backup_routes["fake://p1/l1/a"], "", "the session's own provider: its own (direct) route")
+        self.assertEqual(h._backup_routes["1"]["fake://p2/l1/b"], "gluetun-b:1080")
+        self.assertEqual(h._backup_routes["1"]["fake://p1/l1/a"], "", "the session's own provider: its own (direct) route")
         t.close()
         s.close()
 
