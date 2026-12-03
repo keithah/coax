@@ -585,14 +585,18 @@ def check_base_url(url):
 def channel_fields_from_stream(provider_id, stream):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
+    station = str(stream.get("station_id") or "").strip()
+    # A FastChannels stream carries its Gracenote station: that is the one guide source (never also XMLTV).
+    guide = ({"mode": "gracenote", "station_id": station, "xmltv_id": "", "xmltv_provider": ""} if station else
+             # Gracenote by default; the provider's tvg-id is a hint for Auto-match until a station is picked.
+             {"mode": "gracenote", "station_id": "", "xmltv_id": tvg_id,
+              "xmltv_provider": provider_id if tvg_id else ""})
     return {
         "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
         "group": clean_name(stream.get("group")),
         "logo": stream.get("logo") or "",
         "streams": [{"provider": provider_id, "stream_id": str(stream.get("stream_id"))}],
-        # Gracenote by default; the provider's tvg-id is a hint for Auto-match until a station is picked.
-        "guide": {"mode": "gracenote", "station_id": "", "xmltv_id": tvg_id,
-                  "xmltv_provider": provider_id if tvg_id else ""},
+        "guide": guide,
     }
 
 
@@ -2798,10 +2802,15 @@ class Handler(BaseHTTPRequestHandler):
                     channel["streams"] = streams
                 if add:
                     have = {(s["provider"], str(s["stream_id"])) for s in channel["streams"]}
+                    fresh = []
                     for r in add:
                         if (r["provider"], str(r["stream_id"])) not in have:
-                            channel["streams"].append(r)
+                            fresh.append(r)
                             have.add((r["provider"], str(r["stream_id"])))
+                    # Streams being added: FastChannels (unlimited) leads, IPTV (few slots) backs it up.
+                    types = {p["id"]: p.get("type") for p in cfg["providers"]}
+                    channel["streams"] = lazy("app.backups").fc_first(
+                        channel["streams"] + fresh, types, {(r["provider"], str(r["stream_id"])) for r in fresh})
             return [c[0] for c in changes]
         updated = self.app.store.update(mutate)   # validated and saved in one atomic write
         log.info("applied guide and backup choices to %d channels", len(updated))

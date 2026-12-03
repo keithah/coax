@@ -257,5 +257,79 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
 
 
+class OrderTests(ApiTestCase):
+    """Auto-match pairs by Gracenote station and puts FastChannels ahead of IPTV; hand order is kept."""
+
+    def providers(self):
+        self.request("POST", "/api/providers", FC)
+        iptv = self.add_provider()
+        return "p1", iptv["id"]
+
+    def channel(self, streams, guide=None):
+        body = {"name": "A&E", "streams": streams}
+        status, ch, _ = self.request("POST", "/api/channels", body)
+        self.assertEqual(status, 200, ch)
+        if guide:
+            self.store.update(lambda cfg: cfg["channels"][0]["guide"].update(guide))
+        return ch["id"]
+
+    def ids(self):
+        return [(s["provider"], s["stream_id"]) for s in self.store.get()["channels"][0]["streams"]]
+
+    def test_station_match_suggested(self):
+        from app import backups
+        channel = {"name": "Something Else", "streams": [{"provider": "p2", "stream_id": "1"}],
+                   "guide": {"mode": "gracenote", "station_id": "12345"}}
+        catalogs = {"p1": {"streams": [
+            {"stream_id": "2709", "name": "A&E", "station_id": "12345"},
+            {"stream_id": "9", "name": "Other", "station_id": "999"},
+            {"stream_id": "8", "name": "No Station", "station_id": ""}]}}
+        got = backups.suggest(channel, catalogs)
+        self.assertEqual([(g["provider"], g["stream_id"], g["reason"], g["sure"], g["score"]) for g in got],
+                         [("p1", "2709", "same Gracenote station", True, backups._score("same call sign X", None, backups.describe("A&E")["q"]))])
+        channel["guide"]["station_id"] = ""
+        self.assertEqual([g for g in backups.suggest(channel, catalogs) if g["reason"] == "same Gracenote station"], [])
+
+    def test_fc_first_helper(self):
+        from app import backups
+        types = {"p1": "fastchannels", "p2": "xtream"}
+        ref = lambda p, i: {"provider": p, "stream_id": i}
+        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p1", "2")], types), [ref("p1", "2"), ref("p2", "1")])
+        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p2", "3")], types), [ref("p2", "1"), ref("p2", "3")])
+
+    def test_apply_inserts_fc_ahead_of_iptv(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": iptv, "stream_id": "1"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": fc, "stream_id": "2709"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(fc, "2709"), (iptv, "1")])
+
+    def test_apply_appends_iptv_after_fc(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": fc, "stream_id": "2709"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": iptv, "stream_id": "1"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(fc, "2709"), (iptv, "1")])
+
+    def test_hand_order_kept(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": fc, "stream_id": "2709"}, {"provider": iptv, "stream_id": "1"}])
+        status, r, _ = self.request("POST", "/api/channels/%s/streams" % cid, {"mode": "order", "streams": [
+            {"provider": iptv, "stream_id": "1"}, {"provider": fc, "stream_id": "2709"}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709")])
+
+    def test_new_channel_from_fc_gets_station(self):
+        from app import server
+        fields = server.channel_fields_from_stream("p1", {"stream_id": "2709", "name": "A&E", "tvg_id": "a.b",
+                                                         "station_id": "12345"})
+        self.assertEqual(fields["guide"], {"mode": "gracenote", "station_id": "12345", "xmltv_id": "",
+                                           "xmltv_provider": ""})
+        plain = server.channel_fields_from_stream("p2", {"stream_id": "1", "name": "CNN", "tvg_id": "cnn.us"})
+        self.assertEqual(plain["guide"]["xmltv_id"], "cnn.us")
+
+
 if __name__ == "__main__":
     unittest.main()
