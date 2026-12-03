@@ -326,6 +326,7 @@ class Syncer:
         self.m3u_func = m3u_func or _default_m3u
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
         self.lock = threading.RLock()        # one DVR conversation at a time (sync or add)
+        self.collections_lock = threading.RLock()   # Channel collections: the pass and the API's switches
         self._state_lock = threading.Lock()
         self._wake = threading.Event()
         self._due = None
@@ -413,8 +414,9 @@ class Syncer:
 
     def _collections(self, lineups):
         """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
-        as collections_error; it never fails the source sync."""
-        with self.lock:
+        as collections_error; it never fails the source sync. It has its own lock, so a switch in the UI waits for
+        a collections pass but never for a long source refresh or guide download."""
+        with self.collections_lock:
             try:
                 outcome = self.collections_sync(self.store)   # reads the config now, under the lock
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise

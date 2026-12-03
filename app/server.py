@@ -2766,7 +2766,7 @@ class Handler(BaseHTTPRequestHandler):
         if clash not in (None, "shared", "mine"):
             raise bad_request("clash must be shared or mine")
         module, syncer = self._dvr()
-        with syncer.lock:   # never between the Syncer's read of the config and its writes
+        with syncer.collections_lock:   # never between a collections pass's read of the config and its writes
             return self._lineup_collection_set(module, lineup_id, name, on, clash)
 
     def _lineup_collection_set(self, module, lineup_id, name, on, clash):
@@ -2802,7 +2802,7 @@ class Handler(BaseHTTPRequestHandler):
         if mode not in ("shared", "mine"):
             raise bad_request("mode must be shared or mine")
         module, syncer = self._dvr()
-        with syncer.lock:
+        with syncer.collections_lock:
             cfg = self.app.store.get()
             if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
                 raise not_found("no Channel collection for group %r" % (name,))

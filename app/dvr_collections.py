@@ -149,7 +149,7 @@ def _set_record(store, name, rec, expect=None):
 def sync(store, state_path, call=None):
     """Run plan() on the current config against the DVR. State and records are saved after each call, so a failure
     halfway leaves nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises.
-    Callers hold the Syncer's lock, as the API does around a switch, so the two never interleave."""
+    Callers hold the Syncer's collections_lock, as the API does around a switch, so the two never interleave."""
     call = call or channels_dvr._call
     cfg = store.get()
     result = {"ok": True, "error": "", "changed": 0}

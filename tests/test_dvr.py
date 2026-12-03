@@ -572,7 +572,7 @@ class RouteTests(DvrTestCase):
         self.call("GET", "/api/lineups/cable/collections")      # makes the syncer
         syncer = self.app.dvr
         done = []
-        with syncer.lock:
+        with syncer.collections_lock:
             t = threading.Thread(target=lambda: done.append(
                 self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})))
             t.start()
@@ -580,6 +580,13 @@ class RouteTests(DvrTestCase):
             self.assertEqual(done, [])
         t.join(10)
         self.assertEqual(done[0][0], 200)
+
+    def test_switch_does_not_wait_for_a_source_sync(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")
+        with self.app.dvr.lock:                       # a long source refresh or guide download in progress
+            status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 200, out)
 
     def test_dvr_down_on_switch_on_is_dvr_error(self):
         self.in_dvr()
