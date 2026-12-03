@@ -273,13 +273,14 @@ function render() {
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   // The tab pattern: arrow keys (either axis: the menu is a column or a grid), Home and End open a section.
   $(".set-rail", root).addEventListener("keydown", (e) => {
-    // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward); a held key repeats one press.
-    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.repeat) return;
+    // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;
     if (!next) return;
-    e.preventDefault();
+    e.preventDefault();      // a menu key never scrolls the page, held or not
+    if (e.repeat) return;    // a held key is one press, not a run of sections (and address updates)
     goTab(next);
     $(`#sTab-${next}`, root)?.focus();
   });
