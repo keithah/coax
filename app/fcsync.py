@@ -128,6 +128,53 @@ def reconcile(provider, cfg):
     return sync
 
 
+def _main_ref(channel):
+    """The channel's first switched-on stream ref, or None."""
+    return next((r for r in channel.get("streams") or [] if isinstance(r, dict) and not r.get("disabled")), None)
+
+
+def guide_fills(cfg, provider_id, resolved):
+    """{channel id: xmltv id} for each channel whose main stream is on this FC provider and whose guide has neither a
+    station nor an XMLTV id, and whose FC channel has a resolved XMLTV id (Ruling 7). FC builds its XMLTV only for
+    the channels it has on, and such a channel (no Gracenote id in FC) otherwise has no guide at all."""
+    fills = {}
+    for channel in cfg.get("channels") or []:
+        ref = _main_ref(channel)
+        if not ref or ref.get("provider") != provider_id or ref.get("stream_id") is None:
+            continue
+        g = channel.get("guide") or {}
+        if str(g.get("station_id") or "").strip() or str(g.get("xmltv_id") or "").strip():
+            continue
+        xmltv_id = ((resolved or {}).get(str(ref["stream_id"])) or {}).get("xmltv_id") or ""
+        if xmltv_id:
+            fills[channel.get("id")] = xmltv_id
+    return fills
+
+
+def fill_guides(store, provider_id):
+    """Give the channels guide_fills() finds FC's XMLTV guide, in one save; no save when there is nothing to fill.
+    Never called under the state lock. The fill changes no desired id, so it never schedules another reconcile."""
+    from app import config as configmod
+
+    resolved = fastchannels.load_state(provider_id)["resolved"]
+    if not guide_fills(store.get(), provider_id, resolved):
+        return 0
+
+    def mutate(cfg):
+        fills = guide_fills(cfg, provider_id, resolved)   # checked again on the config being saved
+        for channel in cfg.get("channels") or []:
+            if channel.get("id") in fills:
+                g = channel.setdefault("guide", {})
+                g.update({"mode": "xmltv", "xmltv_id": fills[channel["id"]], "xmltv_provider": provider_id})
+                configmod.one_guide(g)
+        return len(fills)
+
+    count = store.update(mutate)
+    if count:
+        log.info("FastChannels guide given to %d channel(s) of provider %s", count, provider_id)
+    return count
+
+
 def _fc_providers(cfg):
     return [p for p in cfg.get("providers") or []
             if p.get("type") == "fastchannels" and p.get("enabled", True)]
@@ -215,3 +262,7 @@ class FcSync:
             if self._stop:
                 return
             reconcile(provider, cfg)
+            try:
+                fill_guides(self.store, provider.get("id"))
+            except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer
+                log.exception("could not fill the FastChannels guide of provider %s", provider.get("id"))

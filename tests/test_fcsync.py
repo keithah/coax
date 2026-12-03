@@ -238,6 +238,65 @@ class SyncerTests(FcCase):
         self.assertIsNotNone(self.syncer._due)
 
 
+class GuideFillTests(FcCase):
+    """Ruling 7: a channel whose main stream is on FC and that has no guide gets FC's XMLTV id."""
+
+    XMLTV = "aenetworks_tve.aetv"
+    serve_pages = SyncerTests.serve_pages
+
+    def setUp(self):
+        super().setUp()
+        self.store = configmod.ConfigStore(os.path.join(self.tmp, "config.json"))
+        self.store.load()
+        provider = dict(configmod.default_provider(), name="FC", **self.provider)
+        self.store.update(lambda cfg: cfg["providers"].append(provider))
+        self.syncer = None
+        iptv = dict(configmod.default_provider(), id="p1", name="IPTV", type="m3u", m3u_url="http://iptv.local/a.m3u",
+                    lines=[{"id": "l1", "username": "", "password": "", "max_streams": 1}])
+        self.store.update(lambda cfg: cfg["providers"].append(iptv))
+
+    def add(self, refs, guide=None):
+        def mutate(cfg):
+            ch = channel(len(cfg["channels"]) + 1, *refs)
+            if guide:
+                ch["guide"] = dict(guide)
+            cfg["channels"].append(ch)
+            return ch["id"]
+        return self.store.update(mutate)
+
+    def guide(self, cid):
+        return next(c for c in self.store.get()["channels"] if c["id"] == cid)["guide"]
+
+    def test_fc_main_without_a_guide_gets_the_fc_xmltv_guide(self):
+        cid = self.add([("p1", "9", {"disabled": True}), ("p9", COOKING, {}), ("p1", "55", {})])
+        fcsync.FcSync(self.store, debounce=0).reconcile_all()
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"], g["xmltv_provider"], g["station_id"]),
+                         ("xmltv", self.XMLTV, "p9", ""))
+
+    def test_a_channel_with_a_station_or_an_iptv_main_is_untouched(self):
+        station = self.add([("p9", COOKING, {})], {"mode": "gracenote", "station_id": "12345"})
+        hint = self.add([("p9", AETV, {})], {"mode": "gracenote", "xmltv_id": "other.id", "xmltv_provider": "p9"})
+        iptv = self.add([("p1", "55", {}), ("p9", LOCAL, {})])
+        before = {cid: dict(self.guide(cid)) for cid in (station, hint, iptv)}
+        fcsync.FcSync(self.store, debounce=0).reconcile_all()
+        self.assertEqual({cid: self.guide(cid) for cid in before}, before)
+
+    def test_reconcile_twice_is_idempotent_and_does_not_loop(self):
+        cid = self.add([("p9", COOKING, {})])
+        self.syncer = fcsync.FcSync(self.store, debounce=0).register()
+        saves = []
+        self.store.listeners.append(lambda old, new: saves.append(1))
+        self.syncer._due = None
+        self.syncer.reconcile_all()
+        self.assertEqual(len(saves), 1)
+        self.assertIsNone(self.syncer._due, "the guide fill must not schedule another reconcile")
+        first = dict(self.guide(cid))
+        self.syncer.reconcile_all()
+        self.assertEqual(len(saves), 1, "nothing left to fill: no second save")
+        self.assertEqual(self.guide(cid), first)
+
+
 class ProviderViewTests(ApiTestCase):
     def setUp(self):
         super().setUp()
