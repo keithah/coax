@@ -20,7 +20,7 @@ let root, cfg, draft, dirty = false;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
-const WEIGHTS = { stream: 0.40, consistency: 0.27, first_byte: 0.15, headroom: 0.12, recovery: 0.06 };
+const WEIGHTS = { stream: 0.70, consistency: 0.135, first_byte: 0.075, headroom: 0.06, recovery: 0.03 };
 const STREAM_MIN_RATIO = 1.5;   // app/egress.py: below this a path's video segments cannot keep a stream fed
 let egReport = null;   // the last measurement, shown under the endpoint list
 let egProviders = [];  // [{id, name}] the providers a path can be chosen for
@@ -529,6 +529,17 @@ function exitHtml(check) {
   if (x.source && x.source !== "ipinfo") lines.push(`<span class="faint small">Location from ${esc(x.source)}</span>`);
   return lines.join("");
 }
+// Where a provider's video comes from (the CDN host its stream was fetched from, which is what a viewer's stream
+// depends on), with its panel's place underneath.
+function videoFromHtml(panel) {
+  const cdn = panel?.cdn;
+  const under = panel ? `<div class="faint small">panel: ${panelHtml(panel)}</div>` : "";
+  if (!cdn) return `<span class="faint small">not sampled yet</span>${under}`;
+  const tip = [cdn.host, cdn.ip, cdn.org, (cdn.hosts || []).length > 1 ? `also ${cdn.hosts.filter((h) => h !== cdn.host).join(", ")}` : ""].filter(Boolean).join(" · ");
+  const where = cdn.city || cdn.country ? place(cdn, true) : "location unknown";
+  const any = cdn.anycast ? ` <span class="faint small">anycast</span>` : "";
+  return `<span title="${esc(tip)}" style="white-space:nowrap">${esc(where)}</span>${any}<div class="faint small mono">${esc(cdn.host || "")}</div>${under}`;
+}
 function panelHtml(panel) {
   if (!panel) return `<span class="faint small">-</span>`;
   if (!panel.city && !panel.country) return `<span class="faint small" title="${esc(panel.error || "")}">${esc(panel.host || "unknown")}</span>`;
@@ -563,7 +574,7 @@ function egReportHtml() {
   const rows = egReport.rows || [];
   if (!providers.length || !rows.length) return `<p class="faint small">${esc(egReport.note || "Nothing measured yet.")}</p>`;
   const exitOf = (id) => (id === "direct" ? egDirect : egChecks[id]?.exit) || null;
-  const head = `<tr><th>Provider</th><th>Panel</th>${rows.map((r) => {
+  const head = `<tr><th>Provider</th><th>Video from</th>${rows.map((r) => {
     const at = place(exitOf(r.id), true);
     return `<th>${esc(r.name)}${at ? `<div class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(at)}</div>` : ""}</th>`;
   }).join("")}<th>Chosen</th></tr>`;
@@ -591,7 +602,7 @@ function egReportHtml() {
     // The server's label already names where that provider will leave by, whatever mode produced it.
     const pick = p.chosen_label || p.chosen || "direct";
     const at = place(exitOf(p.chosen || "direct"), true);
-    return `<tr><td>${esc(p.name || p.id)}</td><td>${panelHtml(egPanels[p.id])}</td>${cells}<td style="white-space:nowrap">${esc(pick)}${at ? `<div class="faint small">${esc(at)}</div>` : ""}</td></tr>`;
+    return `<tr><td>${esc(p.name || p.id)}</td><td>${videoFromHtml(egPanels[p.id])}</td>${cells}<td style="white-space:nowrap">${esc(pick)}${at ? `<div class="faint small">${esc(at)}</div>` : ""}</td></tr>`;
   }).join("");
   return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;

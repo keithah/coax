@@ -227,10 +227,11 @@ class MeasureTest(unittest.TestCase):
         unknown = egressmod.measure(None, self.url)
         parts = unknown["parts"]
         weights = egressmod.WEIGHTS
+        measured = weights["consistency"] + weights["first_byte"] + weights["recovery"]
         if_zero = (weights["consistency"] * (1 - parts["consistency"])
                    + weights["first_byte"] * (1 - parts["first_byte"])
                    + weights["recovery"] * (1 - parts["recovery"])
-                   + weights["headroom"])            # headroom as a total miss
+                   + weights["headroom"]) / (measured + weights["headroom"])   # headroom as a total miss
         self.assertLess(unknown["score"], if_zero - 0.1,
                         "an unmeasurable headroom must not be charged as a failed one")
 
@@ -2139,6 +2140,13 @@ class FakeCDN(BaseHTTPRequestHandler):
     master = False
 
     def do_GET(self):  # noqa: N802 - http.server's name
+        if self.path.endswith(".ts") and "/live/" in self.path:
+            # An MPEG-TS stream address: the panel redirects to its CDN (here the same server under another name).
+            self.send_response(302)
+            self.send_header("Location", "http://localhost:%d/seg/1.ts" % self.server.server_address[1])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/endless/"):
             # A provider with no HLS form: its .m3u8 address answers with the video itself, forever.
             self.send_response(200)
@@ -2245,12 +2253,20 @@ class StreamProbeTest(unittest.TestCase):
         self.assertTrue(caught.exception.no_strike)
         self.assertIn("no HLS form", str(caught.exception))
 
-    def test_a_provider_played_as_mpeg_ts_is_not_sampled(self):
-        hub = type("Hub", (), {"vod_hold": lambda self, *a: self.fail_if_called()})()
-        provider = {"id": "p2", "format": "ts", "lines": []}
+    def test_an_mpeg_ts_provider_reports_its_cdn_host_but_no_speed(self):
+        # Its video speed is not sampled (HLS segments would measure something its streams never use), but the
+        # stream is opened far enough to see which CDN host its redirect lands on, so its location can be shown.
+        provider = {"id": "p2", "type": "xtream", "format": "ts",
+                    "server": "http://127.0.0.1:%d" % self.cdn.server_address[1],
+                    "lines": [{"id": "l1", "username": "u", "password": "p"}]}
         cfg = {"channels": [{"id": 1, "streams": [{"provider": "p2", "stream_id": "7"}]}]}
-        self.assertIn("MPEG-TS", egressmod.probe_stream(hub, cfg, provider, None)["error"],
-                      "no line is taken for a sample that would measure the wrong thing")
+        released = []
+        hub = type("Hub", (), {"vod_hold": lambda self, pid, name, stop: type("H", (), {"line": provider["lines"][0]})(),
+                               "vod_release": lambda self, hold: released.append(hold)})()
+        found = egressmod.probe_stream(hub, cfg, provider, None)
+        self.assertIn("MPEG-TS", found["error"])
+        self.assertEqual(found["host"], "localhost", "the host the redirect ended on")
+        self.assertEqual(len(released), 1, "the line is given back")
 
     def test_no_free_line_means_no_sample(self):
         hub = type("Hub", (), {"vod_hold": lambda self, *a: None})()
@@ -2556,3 +2572,38 @@ class PanelLocationKeptTest(unittest.TestCase):
                     egressmod.PathError("x", no_strike=True))):
             egressmod.Prober(store).run_once()          # ipinfo is offline in this suite: the look-up fails
         self.assertEqual(store.cfg["egress"]["panels"]["p1"]["city"], "Gravelines")
+
+
+class CdnLocationTest(unittest.TestCase):
+    def test_a_round_locates_the_video_cdn_from_the_chosen_paths_sample(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "direct", "socks": "a:1080"}],
+            },
+        })
+        detail = {"score": 0.3, "parts": {"consistency": 0.8}, "ttfb_ms": 1, "jitter_ms": 1, "mbps": None,
+                  "recovery_ms": 1}
+        located = {}
+
+        def locate_host(provider, host):
+            located[host] = True
+            return {"host": host, "ip": "192.0.2.9", "city": "Amsterdam", "country": "NL"}
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: dict(detail)), \
+                mock.patch.object(egressmod, "probe_stream", lambda *a, **k: {"ratio": 6.0, "host": "vm7.cdn.example"}), \
+                mock.patch.object(egressmod, "locate_host", locate_host):
+            egressmod.Prober(store).run_once()
+        cdn = store.cfg["egress"]["panels"]["p1"]["cdn"]
+        self.assertEqual((cdn["host"], cdn["city"], cdn["country"]), ("vm7.cdn.example", "Amsterdam", "NL"))
+        self.assertEqual(cdn["hosts"], ["vm7.cdn.example"])
+
+    def test_video_speed_decides_between_paths(self):
+        # A fast panel cannot outweigh slow video: the 70% video part decides.
+        fast_panel = {"score": 0.0, "parts": {"consistency": 1.0, "first_byte": 1.0, "recovery": 1.0, "headroom": 1.0}}
+        slow_panel = {"score": 1.0, "parts": {"consistency": 0.0, "first_byte": 0.0, "recovery": 0.0, "headroom": 0.0}}
+        a = egressmod.with_stream(fast_panel, {"ratio": 2.0})      # keeps up, barely
+        b = egressmod.with_stream(slow_panel, {"ratio": 10.0})     # video far ahead
+        self.assertLess(b["score"], a["score"])

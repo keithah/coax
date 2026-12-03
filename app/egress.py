@@ -17,15 +17,15 @@ An IPTV panel publishes at 1.00x real time and stalls are what break a stream, n
 averages 40 Mbit/s but hitches every few seconds is worse than a steady 12 Mbit/s. So the score is dominated by
 consistency, not speed, and above all by whether the provider's own video arrives fast enough:
 
-  - video (40%): real segments of one of the provider's channels, timed against their length through the path. The
+  - video (70%): real segments of one of the provider's channels, timed against their length through the path. The
     panel and the video CDN are different hosts, so this is the one part that sees what playback sees.
-  - consistency (27%): how evenly a series of small requests completes. HLS segments arrive on a cadence; a path
+  - consistency (13.5%): how evenly a series of small requests completes. HLS segments arrive on a cadence; a path
     whose fetch times swing wildly will drop behind the playlist even though each request "worked".
-  - first byte (15%): time to first byte dominates tune latency, and its first-request cost (DNS, TLS, CDN cold
+  - first byte (7.5%): time to first byte dominates tune latency, and its first-request cost (DNS, TLS, CDN cold
     start) is measured separately because that is what the viewer waits for at a tune.
-  - headroom (12%): a burst read against the provider's own stream bitrate, so "enough for this provider" is
+  - headroom (6%): a burst read against the provider's own stream bitrate, so "enough for this provider" is
     judged, not "as much as possible".
-  - recovery (6%): how quickly the path answers after one deliberately aborted request. Providers kick you with
+  - recovery (3%): how quickly the path answers after one deliberately aborted request. Providers kick you with
     a 509 or a stall; the path that recovers in 200 ms costs no reserve, the one that takes 8 s costs the stream.
 
 Two things it deliberately does not do: it never opens a second connection on a line that has a stream on it
@@ -60,7 +60,10 @@ KINDS = ("direct", "gluetun", "warp")
 # other four parts time: measured in production, the path with the best panel score (0.27) fetched TPS's 4-second
 # segments at 0.2x to 0.8x real time and starved the stream, while direct and WARP fetched them at 6x to 22x. So the
 # stream part carries the most weight, and the other four keep their old proportions between them.
-WEIGHTS = {"stream": 0.40, "consistency": 0.27, "first_byte": 0.15, "headroom": 0.12, "recovery": 0.06}
+# The video decides: the provider's CDN is what a viewer's stream is fetched from, so its speed through a path is 70%
+# of the score, and the panel's own timings (the other four parts, in their old proportions) only separate paths whose
+# video is alike. Without a video sample the panel parts are all there is and are re-weighted to the whole.
+WEIGHTS = {"stream": 0.70, "consistency": 0.135, "first_byte": 0.075, "headroom": 0.06, "recovery": 0.03}
 # Video segments: two recent ones are timed (the slower counts, because one stall is what drains a reserve), each
 # against its own duration. Full marks at 4x real time; at or below 1x a path cannot keep a stream fed at all.
 STREAM_SEGMENTS = 2
@@ -977,6 +980,30 @@ def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
             "host": urllib.parse.urlsplit(picks[0][1]).hostname, "measured_at": time.time()}
 
 
+def _ts_host(socks, url, user_agent, on_response):
+    """The host an MPEG-TS stream's redirects end on, through one path; the body is closed after its first bytes."""
+    import urllib.parse
+
+    from app import USER_AGENT
+
+    session, proxies = _session(socks)
+    try:
+        resp = session.get(url, timeout=STREAM_TIMEOUT, stream=True, headers={"User-Agent": user_agent or USER_AGENT},
+                           proxies=proxies)
+        on_response(resp)
+        try:
+            _require_ok(resp.status_code)
+            return urllib.parse.urlsplit(resp.url).hostname
+        finally:
+            resp.close()
+    except PathError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise PathError(_explain(exc)) from None
+    finally:
+        session.close()
+
+
 def probe_stream(hub, cfg, provider, socks, cancel=None):
     """Measure one provider's video segments through one path, on an idle line held for the length of it.
 
@@ -989,9 +1016,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     stream_id = _sample_stream(cfg, provider)
     if not stream_id:
         return {"error": "no channel uses this provider, so there is no stream to sample"}
-    if str(provider.get("format") or "hls").lower() == "ts":
-        # coax plays this provider as MPEG-TS, so HLS segments would measure something its streams never use.
-        return {"error": "this provider is played as MPEG-TS, so its video is not sampled"}
+    ts = str(provider.get("format") or "hls").lower() == "ts"
     current = {"resp": None}
     evicted = threading.Event()
 
@@ -1006,6 +1031,15 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     if hold is None:
         return {"error": "every line of this provider is in use, so its video was not sampled"}
     try:
+        if ts:
+            # coax plays this provider as MPEG-TS, so HLS segments would measure something its streams never use;
+            # the stream is only opened far enough to see which CDN host its redirects land on.
+            from app import providers as providersmod
+
+            host = _ts_host(socks, providersmod.stream_url(provider, hold.line, stream_id),
+                            provider.get("user_agent") or None, lambda r: current.__setitem__("resp", r))
+            return {"error": "this provider is played as MPEG-TS, so its video speed is not sampled", "host": host,
+                    "stream_id": stream_id}
         url = _hls_url(provider, hold.line, stream_id)
         return dict(measure_stream(socks, url, user_agent=provider.get("user_agent") or None,
                                    cancel=cancel, on_response=lambda r: current.__setitem__("resp", r)),
@@ -1180,20 +1214,26 @@ def _panel_host(provider):
 
 
 def locate_panel(provider):
-    """Where a provider's panel is: its host, the address it resolves to here, and that address's location.
-
-    Resolved locally, so for a panel behind geo-DNS the address can differ from the one an exit far away is given;
-    an anycast address (Cloudflare and the like) is flagged, because its city is only the nearest data center.
-    """
-    import socket
-
+    """Where a provider's panel is (see `locate_host`)."""
     host = _panel_host(provider)
     if not host:
         return {"error": "no panel or M3U address"}
+    return locate_host(provider, host)
+
+
+def locate_host(provider, host):
+    """Where one of a provider's hosts is: the address it resolves to here, and that address's location.
+
+    Resolved locally, so for a host behind geo-DNS the address can differ from the one an exit far away is given;
+    an anycast address (Cloudflare and the like) is flagged, because its city is only the nearest data center. The
+    look-up itself goes by the provider's own route.
+    """
+    import socket
+
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except OSError as exc:
-        return {"host": host, "error": "the panel's name did not resolve (%s)" % type(exc).__name__}
+        return {"host": host, "error": "the name did not resolve (%s)" % type(exc).__name__}
     addresses = []
     for info in infos:
         address = info[4][0]
@@ -1212,8 +1252,16 @@ def locate_panel(provider):
         out.update({k: found.get(k) for k in ("ip", "city", "region", "country", "org", "anycast")})
     else:
         out["ip"] = addresses[0] if addresses else None
-        out["error"] = "could not look up where the panel is"
+        out["error"] = "could not look up where it is"
     return out
+
+
+def _keep_known(found, before):
+    """A refused look-up (ipinfo rate-limits shared VPN and WARP exits) keeps the last known place of that host."""
+    before = before or {}
+    if not found.get("country") and before.get("country") and before.get("host") == found.get("host"):
+        return dict(before, ips=found.get("ips") or before.get("ips"))
+    return found
 
 
 class Prober:
@@ -1282,12 +1330,10 @@ class Prober:
         known = {p.get("id") for p in cfg.get("providers") or []}
         panels = {pid: v for pid, v in (settings.get("panels") or {}).items() if pid in known}
         for provider in providers:
-            found = locate_panel(provider)
             before = panels.get(provider.get("id")) or {}
-            if not found.get("country") and before.get("country") and before.get("host") == found.get("host"):
-                # The look-up goes by the provider's own route, and ipinfo rate-limits shared VPN and WARP exits:
-                # a refused look-up keeps the last known place rather than blanking it (or asking directly).
-                found = dict(before, ips=found.get("ips") or before.get("ips"), checked_at=before.get("checked_at"))
+            found = _keep_known(locate_panel(provider), before)
+            if before.get("cdn"):
+                found["cdn"] = before["cdn"]          # replaced below once this round has sampled the video
             panels[provider.get("id")] = found
         settings["panels"] = panels
 
@@ -1375,6 +1421,21 @@ class Prober:
                              else "%.1f Mbit/s" % detail["mbps"], detail["recovery_ms"])
             finally:
                 _release(probe)
+
+        # Where each provider's video really comes from: the CDN host its stream was fetched from this round (the
+        # chosen path's sample when there is one), which is a different host from the panel and is what a viewer's
+        # stream depends on.
+        for provider in providers:
+            pid = provider.get("id")
+            row = settings["scores"].get(pid) or {}
+            pick = (settings.get("automatic") or {}).get(pid) or (settings.get("assignments") or {}).get(pid)
+            hosts = [((row.get(e) or {}).get("stream") or {}).get("host") for e in [pick] + list(row)]
+            hosts = [h for h in hosts if h]
+            if hosts:
+                entry = settings["panels"].setdefault(pid, {})
+                cdn = _keep_known(locate_host(provider, hosts[0]), entry.get("cdn"))
+                cdn["hosts"] = sorted(set(hosts))
+                entry["cdn"] = cdn
 
         # One strike per endpoint per round, however many providers failed through it, and the cooldown doubles
         # across consecutive rounds that keep failing. It only resets once the endpoint answers again, so a path
