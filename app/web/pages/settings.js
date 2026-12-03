@@ -38,6 +38,7 @@ export async function mount(el) {
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
     plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
+    thesportsdb_clear: false,    // the "Remove saved key" box: send an empty key, which removes it
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
@@ -103,7 +104,8 @@ function render() {
       </div></section>`}
 
     <section class="card"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
-      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Leave empty to keep the saved key." : ""}</span></div>
+      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Leave empty to keep the saved key." : ""}</span>
+        ${cfg.thesportsdb_key ? `<label class="switch"><input type="checkbox" data-tsdbclear ${d.thesportsdb_clear ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>` : ""}</div>
     </div></section>
 
     <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
@@ -426,6 +428,8 @@ function wire() {
     } else if (t.dataset.xf) {
       const i = Number(t.closest("[data-xi]").dataset.xi);
       draft.xmltv_sources[i][t.dataset.xf] = t.type === "number" ? Number(t.value) : t.value;
+    } else if (t.matches("[data-tsdbclear]")) {
+      draft.thesportsdb_clear = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -536,13 +540,15 @@ async function save() {
       jellyfin,
       emby,
       // A new key replaces the saved one; without one the field is left out and the server keeps the stored key.
-      ...(tsdbKey ? { thesportsdb_key: tsdbKey } : {}),
+      // An empty key (the Remove box, nothing typed) removes it.
+      ...(tsdbKey ? { thesportsdb_key: tsdbKey } : d.thesportsdb_clear ? { thesportsdb_key: "" } : {}),
     });
     invalidate("config");
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
-    d.thesportsdb_key = "";
+    d.thesportsdb_key = ""; d.thesportsdb_clear = false;
+    if (!cfg.thesportsdb_key) $("[data-tsdbclear]", root)?.closest("label")?.remove();
     const tkey = $("#sTsdb", root);
     if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional"; }
     d.jellyfin.api_key = "";

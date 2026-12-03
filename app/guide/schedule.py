@@ -128,6 +128,8 @@ def _games(league, day, fetch, failure, get_json=None):
         return cached[1] if cached else None
     try:
         games = fetch()
+    except _Stop:    # skipped, not failed: nothing to log and no backoff
+        return cached[1] if cached else None
     except Exception as exc:  # noqa: BLE001 - an old copy beats no schedule
         log.warning("%s", failure(exc, cached))
         _failed[(league, day)] = now
@@ -191,6 +193,8 @@ def sportsdb_leagues(key, get_json=None):
                  if x.get("idLeague") and x.get("strLeague")}
         if not found:
             raise ValueError("no leagues in the answer")
+    except _Stop:
+        return leagues or {}
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB league list not read (%s)%s", type(exc).__name__,
                     "; using the last copy" if leagues else "")
@@ -269,6 +273,8 @@ def _sportsdb_teams(key, league_id, name, get_json, now):
         if not teams:
             raise ValueError("no teams in the answer")
         atomic_write_json(path, {"fetched_at": now.isoformat(), "teams": teams})
+    except _Stop:
+        return
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB team list %s not read (%s)%s", league_id, type(exc).__name__,
                     "; using the last copy" if stored else "")
@@ -372,15 +378,16 @@ def refresh(config, get_json=None):
             continue
         try:
             for day in days:
-                if espn_stop:
-                    missing.append((league, day))
+                if espn_stop:    # a cached copy, however old, is ESPN's answer still
+                    if cached_games(league, day) is None:
+                        missing.append((league, day))
                 elif espn_games(league, day, espn) is None:
                     missing.append((league, day))
             if espn_stop or _backing_off((league, "teams"), now):
                 continue
             before = len(espn_stop)
             events.Espn(get_json=espn)._load(league)
-            if len(espn_stop) > before:
+            if len(espn_stop) > before and espn_stop[-1] != "too slow":
                 _failed[(league, "teams")] = now
             else:
                 _failed.pop((league, "teams"), None)

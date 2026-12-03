@@ -124,7 +124,7 @@ class ScheduleTests(unittest.TestCase):
         cfg = {"providers": [
             {"id": "p1", "groups": ["EPL", "NBA"], "event_groups": {
                 "EPL": {"kind": "teams", "league": "soccer/eng.1"},
-                "NBA": {"kind": "teams", "league": "basketball/nba"},     # not selected below
+                "NBA": {"kind": "teams", "league": "soccer/aus.1"},     # not selected below
                 "PPV": {"kind": "slots", "zone": "UTC"}}},
             {"id": "p2", "enabled": False, "groups": ["X"], "event_groups": {"X": {"kind": "teams",
                                                                                   "league": "hockey/nhl"}}}]}
@@ -137,7 +137,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(schedule.cached_teams("soccer/eng.1")[0]["name"], "Arsenal")
 
     TWO_LEAGUES = {"providers": [{"id": "p1", "groups": ["EPL", "NBA"], "event_groups": {
-        "EPL": {"kind": "teams", "league": "soccer/eng.1"}, "NBA": {"kind": "teams", "league": "basketball/nba"}}}]}
+        "EPL": {"kind": "teams", "league": "soccer/eng.1"}, "NBA": {"kind": "teams", "league": "soccer/aus.1"}}}]}
 
     def test_refresh_stops_after_first_connection_error(self):
         down, calls = board_source(fail=True)
@@ -274,6 +274,45 @@ class ScheduleTests(unittest.TestCase):
         up, calls = board_source()
         schedule.refresh(cfg, get_json=lambda url: tsdb(url) if "thesportsdb" in url else up(url))
         self.assertEqual(schedule.cached_games("soccer/eng.1", "20261203")[0]["source"], "espn")
+
+    def test_fallback_never_overwrites_cached_espn(self):
+        up, _ = board_source()
+        cfg = {"thesportsdb_key": KEY, "providers": [{"id": "p1", "groups": ["A", "B"], "event_groups": {
+            "A": {"kind": "teams", "league": "soccer/eng.1"}, "B": {"kind": "teams", "league": "soccer/aus.1"}}}]}
+        for league in ("soccer/eng.1", "soccer/aus.1"):
+            for day in schedule.days_around(NOW):
+                schedule.espn_games(league, day, up)
+        self.now = NOW + datetime.timedelta(hours=2)    # stale: ESPN is asked again
+        schedule._failed.clear()
+        down, calls = board_source(fail=True)
+        tsdb, _ = tsdb_source()
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=lambda url: tsdb(url) if "thesportsdb" in url else down(url))
+        self.assertEqual(len(calls), 1)    # ESPN stopped at the first error
+        for league in ("soccer/eng.1", "soccer/aus.1"):
+            for day in schedule.days_around(NOW):
+                games = schedule.cached_games(league, day)
+                self.assertTrue(games and all(g["source"] == "espn" for g in games), (league, day))
+
+    def test_a_skipped_request_leaves_no_backoff(self):
+        class Stopped:
+            def __call__(self, url):
+                raise schedule._Stop()
+        self.assertEqual(schedule.sportsdb_leagues(KEY, get_json=Stopped()), {})
+        self.assertIsNone(schedule.sportsdb_games(KEY, "4328", "20261206", get_json=Stopped()))
+        self.assertEqual(schedule._failed, {})
+        tsdb, calls = tsdb_source()
+        self.assertEqual(schedule.sportsdb_leagues(KEY, get_json=tsdb)["4328"], "English Premier League")
+        self.assertEqual(len(schedule.sportsdb_games(KEY, "4328", "20261206", get_json=tsdb)), 1)
+        # the deadline: nothing asked, nothing marked failed, the next refresh tries again
+        schedule._failed.clear()
+        clock = iter([0.0] + [999.0] * 50)
+        fake_time = mock.Mock(monotonic=lambda: next(clock))
+        cfg = dict(self.TSDB_CFG)
+        with mock.patch.object(schedule, "time", fake_time), self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=lambda url: self.fail("asked " + url))
+        self.assertEqual({k for k in schedule._failed if k[1] != "teams"}, set())
+        self.assertFalse([k for k in schedule._failed if k[1] == "teams"])
 
     def test_sportsdb_match(self):
         leagues = {"1": "English Premier League", "2": "Scottish Premier League", "3": "NFL"}

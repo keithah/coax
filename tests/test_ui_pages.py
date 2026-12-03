@@ -40,6 +40,12 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
+    def test_settings_can_remove_the_tsdb_key(self):
+        js = source("settings.js")
+        self.assertIn("data-tsdbclear", js)
+        self.assertRegex(js, r"d\.thesportsdb_clear \? \{ thesportsdb_key: \"\" \}")    # empty = remove
+        self.assertRegex(js, r"tsdbKey \? \{ thesportsdb_key: tsdbKey \}")                 # typed = replace; neither = keep
+
     def test_the_second_switches_follow_convert(self):
         block = re.search(r"\} else if \(t\.dataset\.plx\) \{\n(.*?)\n    \} else if", source("settings.js"), re.S).group(1)
         script = """
