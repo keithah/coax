@@ -175,5 +175,67 @@ class CatalogTests(unittest.TestCase):
                          [{"method": "PATCH", "key": "/api/x", "body": {"a": 1}}])
 
 
+class ResolveTests(unittest.TestCase):
+    PATH = "/api/channels/2709/preview"
+
+    def setUp(self):
+        self.fake = FakeProvider()
+        self.tmp = tempfile.mkdtemp()
+        self._data_dir = catalog.DATA_DIR
+        catalog.DATA_DIR = self.tmp
+        self._sleep = net.sleep
+        net.sleep = lambda seconds: None
+        self.provider = {"id": "p9", "type": "fastchannels", "server": self.fake.url + "/", "groups": [],
+                         "lines": [{"id": "l1", "username": "", "password": "", "max_streams": 0}]}
+        self.line = self.provider["lines"][0]
+
+    def tearDown(self):
+        catalog.DATA_DIR = self._data_dir
+        net.sleep = self._sleep
+        self.fake.close()
+        shutil.rmtree(self.tmp)
+
+    def previews(self):
+        return [r for r in self.fake.requests if r["key"] == self.PATH]
+
+    def test_resolve_stores_play_url_and_xmltv_id(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        got = fastchannels.resolve(self.provider, "2709")
+        want = {"play_url": "/play/aenetworks_tve/aetv.m3u8", "xmltv_id": "aenetworks_tve.aetv"}
+        self.assertEqual(got, want)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], want)
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
+
+    def test_stream_url_uses_resolved(self):
+        fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": "/play/a/b.m3u8", "xmltv_id": "a.b"}}})
+        self.assertEqual(providers.stream_url(self.provider, self.line, "2709"), self.fake.url + "/play/a/b.m3u8")
+        self.assertEqual(self.fake.requests, [])
+
+    def test_stream_url_resolves_when_missing(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        url = providers.stream_url(self.provider, self.line, "2709")
+        self.assertEqual(url, self.fake.url + "/play/aenetworks_tve/aetv.m3u8")
+        self.assertEqual(len(self.previews()), 1)
+
+    def test_stream_url_raises_when_fc_down(self):
+        self.fake.set(self.PATH, (500, {}, b"boom"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+
+    def test_stream_url_raises_without_play_url(self):
+        self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+
+    def test_xmltv_url(self):
+        provider = dict(self.provider, server="http://fc/")
+        self.assertEqual(providers.xmltv_url(provider), "http://fc/epg.xml")
+
+    def test_stream_format_is_hls(self):
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
+                         "hls")
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
+
+
 if __name__ == "__main__":
     unittest.main()

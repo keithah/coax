@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+from urllib.parse import quote
 
 from . import catalog
 from .net import ProviderError, get
@@ -153,6 +154,30 @@ def fetch_catalog(provider):
             "fc_state": reason,
         })
     return {"groups": groups, "streams": streams}
+
+
+def resolve(provider, fc_id):
+    """Ask FC for a channel's play address and XMLTV id, and keep them in the state."""
+    fc_id = str(fc_id)
+    data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
+                     params={"detect": 0})
+    play = data.get("play_url") if isinstance(data, dict) else ""
+    if not isinstance(play, str) or not play:
+        raise ProviderError("FastChannels gave no play address for channel %s" % fc_id)
+    channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
+    source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
+    entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
+    state = load_state(provider.get("id"))
+    state["resolved"][fc_id] = entry
+    save_state(provider.get("id"), state)
+    return entry
+
+
+def stream_url(provider, stream_id):
+    """The playable address of one channel; resolves it first when coax has not yet."""
+    entry = load_state(provider.get("id"))["resolved"].get(str(stream_id)) or {}
+    play = entry.get("play_url") or resolve(provider, stream_id)["play_url"]
+    return play if "://" in play else base(provider) + play
 
 
 def test_connection(provider):
