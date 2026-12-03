@@ -52,11 +52,14 @@ specific groups and have each one appear and stay current as a Channel Collectio
 - `items` are DVR channel IDs, shared across sources (`amc` is on both TVE-Fubo and TVE-ATTOTT). A coax channel's
   ID is its M3U `channel-id`, `coax-<channel id>` (app/guide/output.py), so a coax channel's entry is
   `coax-<id>`. Channel ids are stable in coax config.
-- Create/update/delete are expected to mirror the content collections coax used before (vod.py history):
-  `POST /dvr/collections/channels/new`, `PUT /dvr/collections/channels/<slug>`,
-  `DELETE /dvr/collections/channels/<slug>`. **To verify first in implementation**, with one throwaway collection
-  (maintainer has to OK that test): the create path and response (slug field), whether PUT needs the full object,
-  and that a `coax-<id>` entry shows the channel in the DVR.
+- Probed on the maintainer's DVR on 2026-12-03 (throwaway collection "coax probe", deleted afterwards):
+  - `POST /dvr/collections/channels/new` `{"name", "items"}` → 200 with the full object, `slug` included.
+  - `GET /dvr/collections/channels/<slug>` → the object; 404 with body `false` once deleted.
+  - `PUT /dvr/collections/channels/<slug>` merges: a body of only `{"items": [...]}` replaces `items` and keeps
+    `name`, `keywords` and every other field. coax therefore PUTs `{"items": ...}` only and never sends the
+    maintainer's other fields back.
+  - An entry for a channel the DVR does not have (`coax-999999`) is kept; an empty `items` list is kept.
+  - `DELETE /dvr/collections/channels/<slug>` → 200 `true`.
 - The DVR URL and the HTTP helper (`_call`, `DvrError`) already exist in app/channels_dvr.py.
 
 ## Approaches
@@ -145,10 +148,8 @@ Channels DVR · 12 channels", "Added to your collection", or an error. Matches e
 ## Calls made in the design (not discussed with the maintainer; correct if wrong)
 
 - **Sync order:** collections sync after the source reload in the same Syncer run, so new channels exist in the DVR
-  first. The throwaway test also checks whether the DVR keeps an entry for a channel it has not loaded yet; if it
-  drops them, the collection sync retries on the next run.
-- **Empty groups:** a switched-on group with no channels keeps its (empty) collection. The test checks that the DVR
-  keeps an empty collection; if it does not, coax creates it again when channels come back.
+  first. (The DVR keeps entries for channels it has not loaded yet, so the order is not critical.)
+- **Empty groups:** a switched-on group with no channels keeps its (empty) collection (the DVR keeps empty ones).
 - **Renamed groups:** a rename (group override or provider) is a different group. The old name's collection empties,
   and the lineup's Channel collections list keeps showing the old name as "0 channels", still switched on, so it can
   be switched off. No automatic migration.
