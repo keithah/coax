@@ -393,6 +393,20 @@ class SlotGuideTests(unittest.TestCase):
         self.assertEqual(names["coax-1"], "LIVE EVENT 04")
         self.assertEqual(names.get("coax-2"), "Slot 2")   # unreadable name: listed, under the channel name
 
+    def test_unreadable_shown_slot_has_a_guide(self):
+        # Listed in the M3U, so its guide cell is never empty: the stream's own name for 3 h, then the filler.
+        _chans, progs = self.entries(["Some random stream"])
+        one = self.of(progs, 1)
+        self.assertEqual([p.findtext("title") for p in one], ["Some random stream", "No event scheduled"])
+        self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
+                         [("20261203170000 +0000", "20261203200000 +0000"),
+                          ("20261203200000 +0000", "20261204170000 +0000")])
+
+    def test_nameless_slot_channel_only(self):
+        chans, progs = self.entries(["PPV 01: 8pm Fight A", ""])
+        self.assertIn("coax-2", {c.get("id") for c in chans})
+        self.assertEqual(self.of(progs, 2), [])
+
     def test_hidden_slot_still_in_xmltv(self):
         names = ["PPV 03: Boxing Night @ Dec 4 8:00 PM", "NFL Game Pass 01: NO EVENT"]
         cfg, streams = slot_config(names)

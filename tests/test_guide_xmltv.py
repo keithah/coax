@@ -339,6 +339,17 @@ class EventChannelTests(XmltvTestBase):
         self.assertEqual(summary["lineups"]["uk"], {"ok": True, "programmes": 1})   # no event channels: kept as is
         self.assertEqual(self.leftovers(), [])
 
+    def test_refresh_events_failure_keeps_old_file(self):
+        config = self.config()
+        self.run_refresh(self.default_mapping(), config)
+        before = self.read()
+        with mock.patch.object(self.events, "entries", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.xmltv", "WARNING"):
+            summary = xmltv.refresh_events(config)
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertEqual(self.read(), before)
+        self.assertEqual(self.leftovers(), [])
+
     def test_refresh_events_without_file_skips(self):
         summary = xmltv.refresh_events(self.config())
         self.assertEqual(summary, {"lineups": {}})

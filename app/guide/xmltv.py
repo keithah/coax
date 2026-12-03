@@ -413,15 +413,17 @@ def _refresh(config):
     return summary
 
 
-def _add_events(config, lineup_id, writer, event_guide=None, only=None):
+def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):
     """Airings read from event channels' stream names (app.guide.events): every slot channel, and channels with
     no guide of their own or whose XMLTV id got no programs. only limits it to those channel ids. A failure leaves
-    them out and keeps the rest of the guide."""
+    them out and keeps the rest of the guide, or with strict raises (the caller then keeps the old file)."""
     from app.guide import events
     try:
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
                                             guide=event_guide, only=only)
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         log.exception("event guide entries for lineup %s failed", lineup_id)
         return
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
@@ -435,7 +437,8 @@ def refresh_events(config):
     """Rebuild the event channels' part of every lineup's XMLTV file without downloading anything: each existing
     file is read back, the <channel> and <programme> elements of the lineup's event channels (coax-<id>) are
     dropped, fresh entries from app.guide.events are added, and everything else is kept as written. A lineup with
-    no file yet waits for the next full refresh. Never raises for one lineup's problem.
+    no file yet waits for the next full refresh. Channels untagged or removed since the last full refresh keep their
+    old elements until the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
 
     Returns {"lineups": {lineup_id: {"ok": bool, "programmes": n}}} (n counts every programme in the file;
     "error" is added on failure)."""
@@ -490,7 +493,9 @@ def _rewrite_events(config, lineup_id, path, event_guide):
                     elem.tail = "\n"
                     writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.channel_count += 1
-                    writer.listed.add(_coax_id(elem.get("id")))
+                    kept = _coax_id(elem.get("id"))
+                    if kept is not None:
+                        writer.listed.add(kept)
                 elif elem.tag == "programme" and elem.get("channel") not in drop:
                     elem.tail = "\n"
                     writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
@@ -500,7 +505,7 @@ def _rewrite_events(config, lineup_id, path, event_guide):
         if root is None or root.tag != "tv":
             raise ValueError("not an XMLTV document (root element is not <tv>)")
         if event_ids:
-            _add_events(config, lineup_id, writer, event_guide, only=event_ids)
+            _add_events(config, lineup_id, writer, event_guide, only=event_ids, strict=True)
         writer.finish(path)
         return writer.programme_count
     finally:

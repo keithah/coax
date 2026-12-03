@@ -867,7 +867,7 @@ def slot_state(config, ch, now=None):
     """Whether a slot channel is listed in the M3U right now, and its M3U name. None for a channel that is not
     in a slot event group (ordinary and team channels).
 
-    {"visible", "label", "parsed", "end"}: label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
+    {"visible", "label", "parsed", "end", "name"}: name is the stream's catalog name; label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
     channel's own name; parsed is parse's answer (None for no name or a name it rejects); end is an event's end.
     Listed: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
     parser rejects. Not listed: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
@@ -875,8 +875,8 @@ def slot_state(config, ch, now=None):
     if tag is None or tag.get("kind") != "slots":
         return None
     now = now or clock()
-    state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None}
     name = (stream or {}).get("name") or ""
+    state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name}
     if not name.strip():
         return state      # the stream is gone or nameless: nothing to show
     zone_name = tag.get("zone") or DEFAULT_SLOT_ZONE
@@ -1097,7 +1097,8 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
     rebuild's Guide (one for every lineup, so Channels DVR is asked once); only limits it to those channel ids.
-    A slot channel's display name is its slot label; one whose name cannot be read gets its channel element only."""
+    A slot channel's display name is its slot label. A listed slot whose name cannot be read is shown like an
+    untimed one, titled with the stream's name; a hidden one (no name) gets its channel element only."""
     now = now or clock()
     hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
     until = hour + datetime.timedelta(hours=FILLER_HOURS)
@@ -1118,12 +1119,13 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             if logo:
                 _text(elem, "icon", None, src=logo)
             channels.append(elem)
-        if p is None:
-            continue    # a slot name that cannot be read: listed in the M3U, nothing to say in the guide
-        if p["kind"] == "untimed":
+        if p is None and not (state is not None and state["visible"]):
+            continue    # a slot with no name: hidden from the M3U, nothing to say in the guide
+        if p is None or p["kind"] == "untimed":
             # Something is on and nobody says when: its name for a few hours, so the guide cell is never empty.
             on = hour + datetime.timedelta(hours=GENERIC_HOURS)
-            programs.append(_program(cid, hour, on, p["event"], logo=logo))
+            title = p["event"] if p is not None else (state["name"].strip() or state["label"])
+            programs.append(_program(cid, hour, on, title, logo=logo))
             programs.append(_program(cid, on, until, nothing, logo=logo))
             continue
         if airing is None:
