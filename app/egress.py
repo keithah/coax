@@ -128,7 +128,10 @@ def default_settings():
         "scores": {},              # {provider_id: {endpoint_id: {...detail, score}}}
         "checks": {},              # {endpoint_id: {vpn, public_ip, exit}} or {endpoint_id: {error}}
         "panels": {},              # {provider_id: {host, ip, city, region, country, org, anycast}}
-        "interval_minutes": 30,
+        # Every 6 hours. A round reaches each provider's panel from every exit in turn, which a panel can read as
+        # an account shared between addresses; rarely, and only while idle (a provider on air is reached by its
+        # own route alone), is what keeps that from looking like sharing.
+        "interval_minutes": 360,
         "last_run": 0.0,
         "last_error": "",
     }
@@ -1441,7 +1444,7 @@ class Prober:
     def _loop(self):
         while True:
             settings = _merged(self.store.get().get("egress"))
-            interval = max(5.0, float(settings.get("interval_minutes") or 30)) * 60.0
+            interval = max(5.0, float(settings.get("interval_minutes") or 360)) * 60.0
             if self._stop.wait(interval):
                 return
             try:

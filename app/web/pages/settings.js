@@ -56,7 +56,7 @@ export async function mount(el) {
     egress: {
       enabled: cfg.egress?.enabled === true,
       mode: cfg.egress?.mode || "auto",
-      interval_minutes: cfg.egress?.interval_minutes ?? 30,
+      interval_minutes: cfg.egress?.interval_minutes ?? 360,
       endpoints: JSON.parse(JSON.stringify(cfg.egress?.endpoints || [])),
       assignments: JSON.parse(JSON.stringify(cfg.egress?.assignments || {})),
       default_endpoint: cfg.egress?.default_endpoint || "",
