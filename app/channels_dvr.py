@@ -451,8 +451,12 @@ class Syncer:
                 untagged_event = any(not _in_event_group(e) for e in changed_events)
                 full_guide = (force or settings_changed or bool(new["listed"] - old.get("listed", set()))
                               or old.get("guide_fields") != new["guide_fields"] or untagged_event)
-                # A slot got a new event, or came on or went off the playlist: only event entries differ.
-                events_only = not full_guide and (bool(changed_events) or old.get("channels") != new["channels"])
+                # A slot got a new event, or came on or went off the playlist: only event entries differ. Visibility
+                # counts only for channels listed before and after; a removed or disabled channel is a source
+                # refresh alone.
+                listed_both = old.get("listed", set()) & new["listed"]
+                shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
+                events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
                 guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed):
                     return None

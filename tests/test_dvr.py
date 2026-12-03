@@ -408,7 +408,7 @@ class TickTests(DvrTestCase):
             cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1, 2]})
         self.store.update(add_slot)
         self.patches = [
-            mock.patch.object(events, "visible", lambda cfg, ch, now=None: ch.get("id") not in self.hidden),
+            mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: ch.get("id") not in self.hidden),
             mock.patch.object(events, "fingerprint", lambda cfg, lid: [(2, "event", "k", "", 2 not in self.hidden, True)]),
         ]
         for p in self.patches:
@@ -440,6 +440,42 @@ class TickTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(self.xmltv_calls, [])
         self.assertEqual(len(self.events_calls), 1)
+
+    def test_hidden_slot_shown_again_uses_events_refresh(self):
+        self.hidden.add(2)
+        self.syncer.sync_all()
+        self.fake.requests.clear()
+        self.events_calls.clear()
+        self.hidden.discard(2)
+        self.syncer.sync_all()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
+        self.assertEqual(len(self.events_calls), 1)
+        self.assertEqual(self.xmltv_calls, [])
+
+    def test_removing_ordinary_channel_is_not_an_events_change(self):
+        # Removing a channel changes the lineup's guide fields, so it gets the full rebuild it had before event
+        # groups; its leaving the visible set is not read as a slot coming or going.
+        def remove(cfg):
+            cfg["lineups"][0]["channels"].remove(1)
+        self.store.update(remove)
+        self.syncer.sync_all()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertEqual(len(self.xmltv_calls), 1)
+        self.assertEqual(self.events_calls, [])
+
+    def test_visibility_counts_only_channels_listed_before_and_after(self):
+        def remove(cfg):
+            cfg["lineups"][0]["channels"].remove(1)
+        self.store.update(remove)
+        new = dvr._snapshot(self.store.get(), "cable", self.syncer.m3u_func)
+        new["guide_fields"] = self.syncer.baseline["cable"]["guide_fields"]   # only the visible set differs
+        with mock.patch.object(dvr, "_snapshot", lambda cfg, lid, m3u: new if lid == "cable" else
+                               self.syncer.baseline[lid]):
+            self.syncer.sync_all()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertNotIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
+        self.assertEqual(self.events_calls + self.xmltv_calls, [])
 
     def test_guide_field_change_still_full_refresh(self):
         def new_station(cfg):
