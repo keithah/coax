@@ -2482,3 +2482,60 @@ class CodeRabbitRoundTwoTest(unittest.TestCase):
     def test_a_loopback_endpoint_is_recognised_as_a_shared_tunnel(self):
         self.assertTrue(egressmod._is_loopback_socks("127.0.0.1:1080"))
         self.assertFalse(egressmod._is_loopback_socks("gluetun-a:1080"))
+
+
+class RevEngineRoundTest(unittest.TestCase):
+    """Regression tests for RevEngine's review of fac8b66."""
+
+    def test_an_on_demand_read_uses_the_providers_route(self):
+        from app import vodproxy
+        from app.providers import net
+
+        seen = []
+
+        class Session:
+            def get(self, url, **kwargs):
+                seen.append(kwargs.get("proxies"))
+                resp = mock.Mock()
+                resp.status_code = 200
+                return resp
+
+        plays = vodproxy.Plays(None, lambda: {}, session=Session())
+        play = type("P", (), {"provider_id": "p1"})()
+        with mock.patch.object(net, "proxies_for", lambda pid: {"https": "socks5h://warp:1080"} if pid == "p1" else None):
+            plays._open(play, None, "http://panel.example/movie/u/p/1.mkv", None)
+        self.assertEqual(seen, [{"https": "socks5h://warp:1080"}])
+        seen.clear()
+        with mock.patch.object(net, "proxies_for", lambda pid: None):          # egress off: direct, as before
+            plays._open(play, None, "http://panel.example/movie/u/p/1.mkv", None)
+        self.assertEqual(seen, [None])
+
+    def test_a_guide_download_uses_the_providers_route(self):
+        from app.guide import xmltv
+        from app.providers import net
+
+        captured = {}
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                return iter([b"<tv></tv>"])
+
+        def fake_get(url, **kwargs):
+            captured["proxies"] = kwargs.get("proxies")
+            return Resp()
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch("requests.get", fake_get), \
+                mock.patch.object(net, "proxies_for", lambda pid: {"https": "socks5h://sf:1080"}):
+            xmltv.download("http://panel.example/xmltv.php", folder + "/g.xml", provider={"id": "p1"})
+        self.assertEqual(captured["proxies"], {"https": "socks5h://sf:1080"})

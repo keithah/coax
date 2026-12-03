@@ -253,6 +253,44 @@ class ConfigRoutes(ApiTestCase):
         self.assertEqual(status, 400)
 
 
+class EgressSaveRoutes(ApiTestCase):
+    """A Settings save keeps what the prober owns about an unchanged path, and drops it for a moved one."""
+
+    def _seed(self):
+        from app import egress as egressmod
+
+        def put(cfg):
+            cfg["egress"] = egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "a:1080", "strikes": 3,
+                                                              "cooldown_until": 9e9}],
+                "automatic": {"p1": "a"},
+                "scores": {"p1": {"a": {"score": 0.2}}},
+            }
+        self.store.update(put)
+
+    def _save(self, socks):
+        status, cfg, _ = self.request("GET", "/api/config")
+        row = dict(cfg["egress"]["endpoints"][0], socks=socks, strikes=0, cooldown_until=0.0)  # as the page loaded it
+        status, _, _ = self.request("PUT", "/api/config", {"egress": dict(cfg["egress"], endpoints=[row])})
+        self.assertEqual(status, 200)
+        return self.store.get()["egress"]
+
+    def test_an_unrelated_save_keeps_the_cooldown_a_round_set(self):
+        self._seed()
+        egress = self._save("a:1080")
+        self.assertEqual(egress["endpoints"][0]["strikes"], 3)
+        self.assertEqual(egress["endpoints"][0]["cooldown_until"], 9e9)
+        self.assertEqual(egress["scores"]["p1"]["a"]["score"], 0.2)
+
+    def test_a_new_socks_address_drops_the_old_listeners_evidence(self):
+        self._seed()
+        egress = self._save("b:1080")
+        self.assertEqual(egress["endpoints"][0]["strikes"], 0)
+        self.assertNotIn("a", egress["scores"].get("p1", {}))
+        self.assertNotIn("p1", egress["automatic"])
+
+
 class ProviderRoutes(ApiTestCase):
     def test_crud_and_masking(self):
         provider = self.add_provider()
