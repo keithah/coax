@@ -102,6 +102,9 @@ function goTab(id) {
   // The address follows, so a reload stays here. replaceState fires no hashchange, so the page (and unsaved edits) stay.
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
+  // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
+  const top = $(".set-layout", root);
+  if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
