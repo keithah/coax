@@ -809,6 +809,7 @@ bt.start()
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
+RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)
 
 def feeds():
     if not chid.isdigit():
@@ -859,18 +860,20 @@ def mark(u):
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
 
+def via(socks):
+    # requests proxies for one route: a SOCKS address, or {} for direct (the same as a stream tuned direct)
+    return {"http": "socks5h://%s" % socks, "https": "socks5h://%s" % socks} if socks else {}
+
 def probe(u, socks=None):
     BZ[0] = 0
     try:
         # Through the route this backup will actually use, not the one the current stream is on: a stream that is
         # unreachable from its own exit must not look healthy, and one only reachable from its exit must not look
-        # dead. `socks` is "" for direct, None when coax did not say (keep the engine's own route).
-        if socks is None:
-            r = s.get(u, timeout=(2, 3), stream=True)
-        else:
-            r = requests.get(u, timeout=(2, 3), stream=True, proxies=({"http": "socks5h://%s" % socks,
-                                                                      "https": "socks5h://%s" % socks}
-                                                                     if socks else {}))
+        # dead. `socks` is "" for direct, None when coax did not say (keep the engine's own route). The request
+        # still goes through `s`, so it carries the provider's user agent and the 407 hook like every other fetch;
+        # only the proxies are this backup's own, and the master playlist hop below uses the same ones.
+        px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None}}
+        r = s.get(u, timeout=(2, 3), stream=True, **px)
         t = grab(r, 6, 2000000).decode("utf-8", "replace")
         if "#EXTM3U" not in t:
             return False
@@ -878,7 +881,7 @@ def probe(u, socks=None):
             v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
             if not v:
                 return False
-            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True)
+            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
         return "#EXTINF" in t and "#EXT-X-ENDLIST" not in t
     except Exception as e:
@@ -940,9 +943,13 @@ def handoff(why, depth=None, fl=None):
     # A backup on another provider leaves by that provider's own route. Re-point here, before any fetch of the new
     # stream: the old stream is being abandoned in this same moment, so this never puts one provider on two
     # addresses at once, and it is the change that makes failing over actually reach the backup.
-    if ROUTES.get(nxt) is not None and ROUTES.get(nxt) != ROUTES.get(cur):
+    # The comparison is with the route the session really uses now (RT), not with what ROUTES says about the old
+    # stream, and the proxies are replaced rather than merged: updating with {} kept the old SOCKS proxy, so a
+    # failover onto a direct route went on leaving by the VPN.
+    if ROUTES.get(nxt) is not None and ROUTES.get(nxt) != RT[0]:
         socks = ROUTES.get(nxt)
-        s.proxies.update({"http": "socks5h://%s" % socks, "https": "socks5h://%s" % socks} if socks else {})
+        s.proxies = via(socks)
+        RT[0] = socks
         log("switching route to %s for this stream" % (socks or "direct"))
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
