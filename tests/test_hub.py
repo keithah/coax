@@ -276,6 +276,47 @@ class HubTests(unittest.TestCase):
         t.close()
         s.close()
 
+    def test_a_hand_switch_back_to_the_own_provider_leaves_by_its_own_route(self):
+        # Tuned p1 by A, failed over to p2 by B; a hand switch to another p1 stream must play p1 by A again.
+        cfg = config([provider("p1", 2), provider("p2", 2)], [channel(1, [("p1", "a"), ("p1", "z"), ("p2", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        s.egress_socks = s.home_socks = "A:1080"
+        s.egress_socks, s.cur_key = "B:1080", ("p2", "b")          # what _follow leaves after the failover
+        h.switch(1, 0, "p1", "z")
+        self.assertEqual(s.egress_socks, "A:1080")
+        self.assertEqual(h.live_egress("p1"), "A:1080")
+        s.close()
+
+    def test_a_failback_joins_the_own_providers_live_route(self):
+        # This session is away on p2; meanwhile another session tuned p1 by Y. Failing back must use Y, not A.
+        cfg = config([provider("p1", 2), provider("p2", 2)],
+                     [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p1", "c")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        s.egress_socks, s.home_socks, s.cur_key = "B:1080", "A:1080", ("p2", "b")
+        t = h.open("uuid-2", "ip", "ua")
+        t.egress_socks = "Y:1080"
+        h.backup_urls(1)
+        self.assertEqual(h._backup_routes["1"]["fake://p1/l1/a"], "Y:1080")
+        t.close()
+        s.close()
+
+    def test_an_mpeg_ts_session_never_fails_over_onto_a_provider_live_elsewhere(self):
+        # tsloop reaches every backup by its own tuned route, so p2 (live by B) is no backup for it.
+        cfg = config([provider("p1", 2), provider("p2", 2)],
+                     [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        s.fmt = "ts"
+        t = h.open("uuid-2", "ip", "ua")
+        t.egress_socks = "B:1080"
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        t.egress_socks = None                                     # p2 now on the same (direct) route: allowed
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p2/l1/b"])
+        t.close()
+        s.close()
+
     def test_backup_slot_respects_line_limit_and_is_released_once(self):
         cfg = config([provider("p1", 1), provider("p2", 1)],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])

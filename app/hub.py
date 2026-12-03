@@ -269,6 +269,9 @@ class Session:
             env["COAX_PROXY"] = proxy
         else:
             env.pop("COAX_PROXY", None)
+        # The route of the stream this session tuned, which the engine falls back to even when coax leaves that
+        # stream out of its backup list (blocked, say): without it a failback kept the last backup's route.
+        env["COAX_HOME_PROXY"] = self.home_socks or ""
         self.fresh = False
         self.spawns += 1
         self.spawned_at = time.monotonic()
@@ -694,8 +697,8 @@ class Hub:
             count += sum(1 for h in holds if str(routes.get(h.provider_id) or "").strip().lower() == route)
         return count
 
-    def _live_egress_locked(self, provider_id):
-        """`live_egress` for a caller that already holds `self._lock`.
+    def _live_egress_locked(self, provider_id, exclude=None):
+        """`live_egress` for a caller that already holds `self._lock` (ignoring the session `exclude`).
 
         `_lock` is a plain Lock, not an RLock, so the tuning path - which calls this while holding it - would
         deadlock on itself if it went through `live_egress`.
@@ -706,7 +709,7 @@ class Hub:
         if not provider_id:
             return NO_LIVE
         for session in self._sessions:
-            if session.closed or not session.on_air:
+            if session.closed or not session.on_air or session is exclude:
                 continue
             # The provider a session is actually playing from, not the one it tuned on: after a failover onto
             # another provider's stream, `cur_key` is where the traffic goes while `provider_id` still names the
@@ -800,16 +803,18 @@ class Hub:
             return
         pid, lid, sid = hit
         self._health("switched", session.channel_id, session.cur_key, (pid, sid))
-        session.cur_key = (pid, sid)
         # The engine re-pointed itself to this stream's route when it switched (it was handed the route with the
         # URL), so the hub follows: live_egress must report where this provider is really reached from now.
         # Only the HLS engine re-points per backup; the MPEG-TS engine keeps its tuned route for every stream, so
         # its session's route does not change with a failover.
         route = self._ref_routes.get(ref) if str(getattr(session, "fmt", "") or "").lower() != "ts" else None
-        if route is not None:
-            session.egress_socks = route or None
-            session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
         with self._lock:
+            # The stream and its route change together, under the lock live_egress reads them with, so no reader
+            # ever sees the new provider on the old route.
+            session.cur_key = (pid, sid)
+            if route is not None:
+                session.egress_socks = route or None
+                session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
             self._bad.pop((pid, sid), None)
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
@@ -873,7 +878,10 @@ class Hub:
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
-        session.cur_key = (session.provider_id, sid_)
+            session.cur_key = (session.provider_id, sid_)
+            # The new engine plays the session's own provider again, so it leaves by that provider's route, not by
+            # a backup route a failover had switched the session to.
+            self._back_home_locked(session)
         return True
 
     def _history(self, session, line):
@@ -1041,6 +1049,33 @@ class Hub:
 
     # -- queries --------------------------------------------------------------------
 
+    def _home_route_locked(self, session):
+        """The route `session` must use for its own provider right now ("" = direct). Holds `_lock`.
+
+        Its tune-time route, unless that provider is playing in another session by another route meanwhile (an
+        automatic pick moved while this session was failed over elsewhere): then that live route, so the provider is
+        never reached from two addresses when this session comes back to it.
+        """
+        from app.providers.net import NO_LIVE
+
+        live = self._live_egress_locked(session.provider_id, exclude=session)
+        if live is not NO_LIVE:
+            return live or ""
+        return getattr(session, "home_socks", None) or ""
+
+    def _back_home_locked(self, session):
+        """The session's stream is its own provider's again (a hand switch, a line move): take that route."""
+        route = self._home_route_locked(session)
+        session.egress_socks = route or None
+        session.home_socks = route or None
+        if not route:
+            session.egress_name = "direct"
+        try:
+            from app import egress as egressmod
+            egressmod.yield_to(session.provider_id, session.egress_socks)
+        except Exception:  # noqa: BLE001 - a probe that is not stopped only costs one request
+            pass
+
     def _backup_route_locked(self, own, provider, cfg):
         """The SOCKS address a failover onto this provider's stream must leave by ("" = direct). Holds `_lock`.
 
@@ -1050,8 +1085,14 @@ class Hub:
         from app.providers.net import NO_LIVE
 
         pid = provider.get("id")
+        if str(getattr(own, "fmt", "") or "").lower() == "ts":
+            # The MPEG-TS engine reaches every backup by its own tuned route. So a provider playing elsewhere by
+            # another route is no backup for it (None: leave it out), and every other one goes by that route.
+            own_route = own.egress_socks or ""
+            live = self._live_egress_locked(pid, exclude=own)
+            return None if live is not NO_LIVE and (live or "") != own_route else own_route
         if str(pid) == str(own.provider_id):
-            return own.home_socks or ""
+            return self._home_route_locked(own)
         live = self._live_egress_locked(pid)
         if live is not NO_LIVE:
             return live or ""
@@ -1112,6 +1153,8 @@ class Hub:
                     continue
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
+                if route is None:
+                    continue        # an MPEG-TS session cannot reach this provider by its own live route
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
                 if pid == own.provider_id:
                     line = next((l for l in lines if l.get("id") == own.line_id), None)
@@ -1305,6 +1348,10 @@ class Hub:
                     egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
+            if same:
+                # A hand switch within the session's own provider, possibly after a failover onto another one: the
+                # new engine leaves by its own provider's route again.
+                self._back_home_locked(s)
             s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key))
             s.extra_slots = []
             s.fmt, s.url, s.stream_id = fmt, url, stream_id

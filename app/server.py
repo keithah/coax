@@ -1135,13 +1135,22 @@ class Handler(BaseHTTPRequestHandler):
                     # and the next round measures the new one before anything is routed to it on that evidence.
                     from app.egress import _path_of
                     before = {e.get("id"): _path_of(e) for e in (stored.get("endpoints") or []) if isinstance(e, dict)}
-                    moved = set()
+                    moved, recheck = set(), set()
                     for e in block.get("endpoints") or []:
-                        if isinstance(e, dict) and e.get("id") in before and _path_of(e) != before[e.get("id")]:
+                        if not isinstance(e, dict) or e.get("id") not in before:
+                            continue
+                        socks_now, control_now = _path_of(e)
+                        socks_was, control_was = before[e.get("id")]
+                        if socks_now != socks_was:
+                            # The traffic goes somewhere else: nothing measured on the old listener applies.
                             moved.add(e.get("id"))
                             e["strikes"], e["cooldown_until"] = 0, 0.0
+                        elif control_now != control_was:
+                            recheck.add(e.get("id"))     # same path, another status server: only the check is stale
+                    if moved or recheck:
+                        block["checks"] = {k: v for k, v in (block.get("checks") or {}).items()
+                                           if k not in moved | recheck}
                     if moved:
-                        block["checks"] = {k: v for k, v in (block.get("checks") or {}).items() if k not in moved}
                         block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items() if e not in moved}
                         block["scores"] = {p: {e: d for e, d in (row or {}).items() if e not in moved}
                                            for p, row in (block.get("scores") or {}).items()}

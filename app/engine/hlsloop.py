@@ -810,6 +810,8 @@ XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
 RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)
+if "COAX_HOME_PROXY" in os.environ:
+    ROUTES[src] = os.environ["COAX_HOME_PROXY"]   # the tuned stream's own route, for a failback coax did not list
 
 def feeds():
     if not chid.isdigit():
@@ -878,7 +880,7 @@ def probe(u, socks=None):
         # dead. `socks` is "" for direct, None when coax did not say (keep the engine's own route). The request
         # still goes through `s`, so it carries the provider's user agent and the 407 hook like every other fetch;
         # only the proxies are this backup's own, and the master playlist hop below uses the same ones.
-        px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None}}
+        px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None, "all": None}}
         r = s.get(u, timeout=(2, 3), stream=True, **px)
         t = grab(r, 6, 2000000).decode("utf-8", "replace")
         if "#EXTM3U" not in t:
