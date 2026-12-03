@@ -989,8 +989,8 @@ def team_state(config, ch, now=None, memo=None):
     {"visible", "game", "status", "name", "league", "end", "reason"}: name is the channel's own name (else the
     stream's). The team is the one team of the league's team list (ESPN's) the name matches; with no team list
     cached, the one side of the window's games it matches. status is "game" (a game today or airing now), "none"
-    (a known team with no game today: hidden), "unknown_team" (the name matches no team, or more than one; reason
-    "unknown" or "ambiguous") or "source_down" (no schedule cached for today). Listed: a game starting today in
+    (a known team with no game today: hidden), "unknown_team" (the name matches no team, or more than one, or no side
+    of a day TheSportsDB filled in for ESPN; reason "unknown" or "ambiguous") or "source_down" (no schedule cached for today). Listed: a game starting today in
     coax's zone that has not ended, a game airing now, an unknown team, no schedule. memo as in _team_days."""
     tag, stream = _event_stream(config, ch)
     if tag is None or tag.get("kind") != "teams":
@@ -1024,12 +1024,15 @@ def _team(config, ch, tag, stream, now, memo):
     for day_games in days.values():
         for g in day_games or []:
             games.setdefault(g["id"], g)
-    def match(level):
-        return {side for g in games.values() for side in g.get("teams") or []
+    def match(level, pool=games.values()):
+        return {side for g in pool for side in g.get("teams") or []
                 if side and _women(side) == women and _same_team(team, side, level)}
     # A team from the list is matched to the boards' sides exactly (the two are ESPN's own names); with no list,
-    # the channel's name is matched as loosely as it needs.
-    sides = (match(0) if teams is not None else _hits(match)) if team else set()
+    # the channel's name is matched as loosely as it needs. A day TheSportsDB filled in for an ESPN league names
+    # teams its own way ("Brighton and Hove Albion"), so its sides are matched as loosely as needed too.
+    filled = [g for g in games.values() if g.get("source") == "thesportsdb"] if not league.startswith("tsdb:") else []
+    filled_sides = _hits(lambda level: match(level, filled)) if team and filled else set()
+    sides = ((match(0) if teams is not None else _hits(match)) if team else set()) | filled_sides
     if teams is None and len(sides) != 1:
         return unknown(sides)    # no team list: the window's games decide which team it is
     # Every game the team plays in, a derby (both sides match) included.
@@ -1045,6 +1048,9 @@ def _team(config, ch, tag, stream, now, memo):
         if g["start"] <= now or today:
             state.update(visible=True, game=g, status="game", end=end)
         break     # the earliest game not over decides: on today, or on a later day
+    if not state["visible"] and filled and not filled_sides:
+        state.update(visible=True)   # TheSportsDB's names did not match: listed rather than hidden on a guess
+        return unknown(set())
     return state
 
 

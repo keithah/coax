@@ -1473,8 +1473,10 @@ list also has TheSportsDB's leagues.
   Channels DVR needs its whole guide again (its channels or guide settings changed). The M3U and the 5-minute
   check only read the saved copies.
 - **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
-  cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. The key is saved in
-  the config, is never shown again (the field only says one is saved) and is never written to the logs.
+  cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. TheSportsDB
+  spells some teams its own way (`Brighton and Hove Albion`), so on such a day the team is matched loosely, and a
+  team that still matches nothing is listed rather than hidden. The key is saved in the config, is never shown
+  again (the field only says one is saved) and is never written to the logs.
 - The Slots notes above about the Gracenote station and the confirmation apply to teams too.
 
 A lineup that has event slots in it needs XMLTV. The setup that works:

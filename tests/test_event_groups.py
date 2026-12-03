@@ -625,6 +625,29 @@ class TeamTests(unittest.TestCase):
             self.assertEqual(self.state("Manchester United")["status"], "none")
             self.assertEqual(self.state("Manchester United", teams=False)["status"], "game")   # no list: looser levels
 
+    def test_thesportsdb_board_matched_loosely(self):
+        # TheSportsDB filled today's board for ESPN: its sides use its own names, not the team list's.
+        sdb = dict(game("t1", "Chelsea", "Brighton and Hove Albion", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC)),
+                   source="thesportsdb")
+        teams = TEAMS["soccer/eng.1"] + [team("Brighton & Hove Albion")]
+        with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [sdb]}), \
+                mock.patch.dict(TEAMS, {"soccer/eng.1": teams}):
+            state = self.state("Brighton & Hove Albion")
+            self.assertEqual((state["visible"], state["status"], state["game"]["id"]), (True, "game", "t1"))
+            # A team TheSportsDB's day does not match is listed, never hidden on a guess.
+            state = self.state("Tottenham Hotspur")
+            self.assertEqual((state["visible"], state["status"]), (True, "unknown_team"))
+        # ESPN's own boards still decide: a known team without a game is hidden.
+        self.assertEqual(self.state("Tottenham Hotspur")["status"], "none")
+
+    def test_thesportsdb_league_with_its_own_list_still_hides(self):
+        sdb = dict(game("t1", "Chelsea", "Arsenal", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC)),
+                   source="thesportsdb")
+        with mock.patch.dict(BOARDS, {("tsdb:4328", "20261203"): [sdb]}), \
+                mock.patch.dict(TEAMS, {"tsdb:4328": TEAMS["soccer/eng.1"]}):
+            self.assertEqual(self.state("Arsenal", league="tsdb:4328")["status"], "game")
+            self.assertEqual(self.state("Tottenham Hotspur", league="tsdb:4328")["status"], "none")
+
     def test_derby_kept_and_ambiguous_name_shown(self):
         derby = game("d1", "Manchester City", "Manchester United", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC))
         with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [derby]}):
