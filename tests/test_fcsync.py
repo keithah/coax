@@ -317,6 +317,23 @@ class ProviderViewTests(ApiTestCase):
         self.assertEqual(status, 200, view)
         self.assertEqual(view["fc_sync"], dict(sync, owned=2))
 
+    def test_pointing_at_another_fc_server_forgets_owned_and_resolved(self):
+        status, data, _ = self.request("POST", "/api/providers",
+                                       {"name": "FC", "type": "fastchannels", "server": "http://fc.local:5523"})
+        self.assertEqual(status, 200, data)
+        pid = data["id"]
+        sync = {"at": "2026-12-03T10:00:00Z", "error": "", "enabled": 1, "disabled": 0}
+        seeded = {"owned": [COOKING], "in_use": [COOKING], "sync": sync,
+                  "resolved": {COOKING: {"play_url": "/play/x.m3u8", "xmltv_id": "x.y"}}}
+        fastchannels.save_state(pid, seeded)
+        status, data, _ = self.request("PUT", "/api/providers/%s" % pid, {"name": "FC renamed"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(fastchannels.load_state(pid)["owned"], [COOKING], "same server: nothing forgotten")
+        status, data, _ = self.request("PUT", "/api/providers/%s" % pid, {"server": "http://fc2.local:5523"})
+        self.assertEqual(status, 200, data)
+        state = fastchannels.load_state(pid)
+        self.assertEqual((state["owned"], state["resolved"], state["in_use"]), ([], {}, []))
+
     def test_no_fc_sync_for_other_types(self):
         status, data, _ = self.request("POST", "/api/providers",
                                        {"name": "M", "type": "m3u", "m3u_url": "http://host/list.m3u"})

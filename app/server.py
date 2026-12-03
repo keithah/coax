@@ -1315,9 +1315,19 @@ class Handler(BaseHTTPRequestHandler):
                     updated = self._normalize_provider(body, provider)
                     updated["id"] = provider_id
                     cfg["providers"][index] = updated
-                    return updated
+                    return provider, updated
             raise not_found("unknown provider %s" % provider_id)
-        provider = self.app.store.update(mutate)
+        before, provider = self.app.store.update(mutate)
+        if provider.get("type") == "fastchannels":
+            from app.providers import fastchannels
+            if before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider):
+                # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
+                # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
+                with fastchannels.state_lock(provider_id):
+                    state = fastchannels.load_state(provider_id)
+                    state.update({"owned": [], "resolved": {}, "in_use": []})
+                    fastchannels.save_state(provider_id, state)
+                log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
         self.app.catalogs.invalidate(provider_id)
         return self._provider_view(provider)
 
