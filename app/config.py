@@ -92,6 +92,10 @@ def default_config():
                      "jellyfin_folder": "/media/coax"},
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
+        # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
+        # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
+        # Which groups a lineup puts there is lineup["collections"].
+        "dvr_collections": {},
         "next_channel_id": 1,
         "next_provider_id": 1,
     }
@@ -208,6 +212,7 @@ def fill_defaults(cfg):
                 lineup["sort"] = "manual"
             lineup.setdefault("start_number", None)
             lineup.setdefault("enabled", True)
+            lineup.setdefault("collections", [])
     guides = {}   # channel id -> the guides of the lineups it is in
     for lineup in cfg.get("lineups") or []:
         if isinstance(lineup, dict):
@@ -503,6 +508,19 @@ def validate(cfg):
         _require(len(set(members)) == len(members), "lineup %s: a channel is listed twice" % lid)
         # Optional Channels DVR source settings written by app.channels_dvr (kept as is).
         _require(isinstance(lineup.get("dvr", {}), dict), "lineup %s: dvr must be an object" % lid)
+        groups = lineup.get("collections", [])
+        _require(isinstance(groups, list) and all(isinstance(g, str) and g.strip() for g in groups),
+                 "lineup %s: collections must be a list of group names" % lid)
+        _require(len(set(groups)) == len(groups), "lineup %s: a collection group is listed twice" % lid)
+    records = cfg.get("dvr_collections", {})
+    _require(isinstance(records, dict), "dvr_collections must be an object")
+    for name, rec in records.items():
+        _require(isinstance(rec, dict), "collection %s must be an object" % name)
+        _require(rec.get("mode") in ("mine", "shared"), "collection %s: mode must be mine or shared" % name)
+        slug = rec.get("slug")
+        _require(isinstance(slug, str) and (slug or rec.get("mode") == "mine"),
+                 "collection %s: slug must be the DVR collection id" % name)
+        _require(isinstance(rec.get("separate", False), bool), "collection %s: separate must be true or false" % name)
     return cfg
 
 

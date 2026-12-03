@@ -92,6 +92,29 @@ def find_lineup(config, lineup_id):
     return None
 
 
+def listed_channels(config, lineup_id):
+    """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
+    if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads."""
+    lineup = find_lineup(config, lineup_id)
+    if lineup is None:
+        raise KeyError(f"unknown lineup: {lineup_id}")
+    if lineup.get("enabled", True) is False:
+        return []
+    channels = {}
+    for ch in config.get("channels") or []:
+        channels.setdefault(str(ch.get("id")), ch)
+    off = off_providers(config)
+    seen = set()
+    out = []
+    for cid in ordered_ids(lineup, channels):
+        ch = channels.get(str(cid))
+        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
+            continue
+        seen.add(str(cid))
+        out.append(ch)
+    return out
+
+
 def m3u(config, lineup_id):
     """M3U text for one lineup. Raises KeyError if the lineup does not exist.
 
@@ -106,25 +129,13 @@ def m3u(config, lineup_id):
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
-    channels = {}
-    for ch in config.get("channels") or []:
-        channels.setdefault(str(ch.get("id")), ch)
-
     lineup_guide = lineup.get("guide") or "per-channel"
     lines = ["#EXTM3U"]
-    if lineup.get("enabled", True) is False:
-        # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-        return "\n".join(lines) + "\n"
-    off = off_providers(config)
-    seen = set()
+    # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     position = 0
-    for cid in ordered_ids(lineup, channels):
-        ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
-            continue
-        seen.add(str(cid))
+    for ch in listed_channels(config, lineup_id):
         position += 1
         coax_id = f"coax-{ch['id']}"
         name = ch.get("name") or ""

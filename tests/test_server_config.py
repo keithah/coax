@@ -186,6 +186,33 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(configmod.ConfigError, "regular expression"):
             configmod.validate(cfg)
 
+    def test_collections_defaults(self):
+        cfg = configmod.fill_defaults({"lineups": [{"id": "main", "name": "Main", "channels": []}]})
+        self.assertEqual(cfg["lineups"][0]["collections"], [])
+        self.assertEqual(cfg["dvr_collections"], {})
+
+    def test_collections_validation(self):
+        def check(mutate, pattern):
+            cfg = configmod.fill_defaults(configmod.default_config())
+            mutate(cfg)
+            with self.assertRaisesRegex(configmod.ConfigError, pattern):
+                configmod.validate(cfg)
+        ok = configmod.fill_defaults(configmod.default_config())
+        ok["lineups"][0]["collections"] = ["Sports \u26bd"]
+        ok["dvr_collections"] = {"Sports \u26bd": {"mode": "mine", "slug": ""},
+                                 "News": {"mode": "shared", "slug": "2"},
+                                 "Kids/Family": {"mode": "mine", "slug": "9", "separate": True}}
+        configmod.validate(ok)
+        check(lambda c: c["lineups"][0].update(collections="News"), "lineup main: collections")
+        check(lambda c: c["lineups"][0].update(collections=[3]), "lineup main: collections")
+        check(lambda c: c["lineups"][0].update(collections=["News", "News"]), "lineup main: .*twice")
+        check(lambda c: c.update(dvr_collections=[]), "dvr_collections must be an object")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "x", "slug": "2"}}), "News.*mode")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "shared", "slug": ""}}), "News.*slug")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "mine", "slug": 2}}), "News.*slug")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "mine", "slug": "", "separate": 1}}),
+              "News.*separate")
+
     def test_next_id(self):
         self.assertEqual(configmod.next_id("p", {"p1", "p3", "x"}), "p4")
         self.assertEqual(configmod.next_id("l", set()), "l1")
