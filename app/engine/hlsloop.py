@@ -816,19 +816,25 @@ def feeds():
         return [src]
     try:
         rows = iapi("/internal/channels/%d/streams" % int(chid)) or []
-        urls = [hsu(x.get("url")) for x in rows if isinstance(x, dict) and x.get("url")]
         # The exit each backup must leave by, decided by coax per provider: failing over onto another provider's
         # stream also changes the address, because the route that suits the provider being played is not the one
         # this session tuned on. A row without the key means "keep the route this engine already runs on".
-        for x in rows:
-            if isinstance(x, dict) and x.get("url") and "socks" in x:
-                ROUTES[hsu(x.get("url"))] = x.get("socks") or ""
+        pairs = [(hsu(x.get("url")), (x.get("socks") or "") if "socks" in x else None)
+                 for x in rows if isinstance(x, dict) and x.get("url")]
     except Exception as x:
         log("could not read backup streams (%s)" % x)
         return [src]
     m = XC.search(src)
     if m:
-        urls = [XC.sub("/%s/%s/%s/" % (mm.group(1), m.group(2), m.group(3)), u, count=1) if (mm := XC.search(u)) and up.urlsplit(u).netloc == up.urlsplit(src).netloc else u for u in urls]
+        # A backup on the same host is played with this session's login; its route is keyed by the URL as played,
+        # so the rewrite and the route travel together (a key on the URL before the rewrite was never found).
+        pairs = [(XC.sub("/%s/%s/%s/" % (mm.group(1), m.group(2), m.group(3)), u, count=1)
+                  if (mm := XC.search(u)) and up.urlsplit(u).netloc == up.urlsplit(src).netloc else u, r)
+                 for u, r in pairs]
+    for u, r in pairs:
+        if r is not None:
+            ROUTES[u] = r
+    urls = [u for u, _ in pairs]
     # The playing stream first (the engine's position), then coax's order: best first, blocked streams left
     # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front.
     here = globals().get("cur") or src
