@@ -321,6 +321,15 @@ class OrderTests(ApiTestCase):
         self.assertEqual(status, 200, r)
         self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709")])
 
+    def test_apply_keeps_hand_order_and_appends_new_iptv(self):
+        # Only the streams being added are sorted FC first: a hand order [iptv_a, fc] stays, iptv_b goes last.
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": iptv, "stream_id": "1"}, {"provider": fc, "stream_id": "2709"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": iptv, "stream_id": "2"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709"), (iptv, "2")])
+
     def test_new_channel_from_fc_gets_station(self):
         from app import server
         fields = server.channel_fields_from_stream("p1", {"stream_id": "2709", "name": "A&E", "tvg_id": "a.b",
