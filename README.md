@@ -1055,7 +1055,8 @@ with the same commands; everything coax keeps is in `data`.
    coax only ever removes the channels it added: channels you put there by hand, coax's channels included, stay,
    and so do its name and rules. Switching a group off deletes a collection coax made and takes coax's channels
    out of one of yours. Renaming a group is a new group: the old name stays switched on with 0 channels until you
-   switch it off.
+   switch it off. If you delete your own collection in Channels DVR, or the lineup leaves Channels DVR, coax
+   switches that group off; switching it on again asks again.
 
    To add a source by hand instead (for example on another DVR), use *Custom Channels* with stream format
    **MPEG-TS**, the source URL `http://<coax-host>:7780/output/m3u/<lineup>.m3u`, and, for XMLTV guide data,

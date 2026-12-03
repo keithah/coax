@@ -313,7 +313,7 @@ is by slug plus `data/dvr_collections.json` ({slug: [entries coax added]}), neve
 coax removes only what it added and never claims an entry that was already there. A failure is the lineup's
 `last_sync.collections_error`; the source sync is unaffected. The first switch-on of a name the DVR already has
 answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the UI asks and posts again with
-`clash: "shared"|"mine"`. `POST /api/collections/mode` moves a group between the user's collection and coax's own.
+`clash: "shared"|"mine"`. `POST /api/collections/mode` moves a group between the user's collection and coax's own. Dropping a record (the user's collection is gone, or no lineup in the DVR switches the group on) also takes the group out of every lineup's `collections`. An empty or broken collection list while records exist is an error: nothing is changed that pass. Collections have their own `Syncer.collections_lock`, so a switch never waits for a source sync.
 
 ## Event channels (app/guide/events.py)
 
