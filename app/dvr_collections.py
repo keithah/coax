@@ -163,11 +163,14 @@ def sync(store, state_path, call=None):
     state = load_state(state_path)
     try:
         listed = call(cfg, "GET", PATH)
-        recorded = [r for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")]
-        if not isinstance(listed, list) or (recorded and not listed):
-            # An empty or broken answer while coax has collections there is not "they are all gone": acting on it
-            # would forget every record and make duplicates. Change nothing and try again next pass.
-            raise channels_dvr.DvrError("Channels DVR listed no Channel collections; nothing was changed")
+        wanted = desired(cfg)
+        on = [n for n, r in (cfg.get("dvr_collections") or {}).items() if r.get("slug") and n in wanted]
+        if not isinstance(listed, list) or (on and not listed):
+            # An empty or broken answer while groups are on is not "they are all gone": acting on it would forget
+            # every record and make duplicates. Change nothing and try again next pass. Once those groups are
+            # switched off, an empty list is believed, so a real "deleted them all" can always be cleared.
+            raise channels_dvr.DvrError("Channels DVR listed no Channel collections; nothing was changed. If you "
+                                        "deleted them, switch those groups off")
         ops, final = plan(cfg, listed, state)
         records = cfg.get("dvr_collections") or {}
         for op in ops:
@@ -190,9 +193,10 @@ def sync(store, state_path, call=None):
                 # meanwhile stays. The DVR has no conditional write; this narrows the window to one request.
                 fresh = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
                 if not isinstance(fresh, dict):     # deleted meanwhile: the next pass sees it gone
-                    if slug in state:
+                    if op["added"] is not None and slug in state:
                         final[slug] = state[slug]   # claim nothing that was not written
-                    else:
+                    else:                           # being cleaned up, or never claimed: keep no claim at all
+                        state.pop(slug, None)
                         final.pop(slug, None)
                     continue
                 current = list(fresh.get("items") or [])

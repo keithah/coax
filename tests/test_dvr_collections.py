@@ -356,6 +356,25 @@ class SyncTest(unittest.TestCase):
             with open(self.state_path) as f:
                 self.assertEqual(json.load(f), {"4": ["coax-2"]})
 
+    def test_empty_list_clears_once_groups_are_switched_off(self):
+        self.save(with_groups(base_config(), [], {"News": {"mode": "mine", "slug": "9"}}))   # the user deleted all
+        result = dc.sync(self.store, self.state_path, call=FakeCall([]))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.store.get()["dvr_collections"], {})
+
+    def test_vanished_collection_being_cleaned_keeps_no_claim(self):
+        self.save(with_groups(base_config(), [], {"News": {"mode": "shared", "slug": "2"}}))
+        configmod.atomic_write(self.state_path, json.dumps({"2": ["coax-1"]}).encode())
+        call = FakeCall([col("2", "News", ["amc", "coax-1"])])
+        orig = call.__call__
+        def gone(c, method, path, body=None, **kw):
+            if method == "GET" and path.endswith("/2"):
+                return None
+            return orig(c, method, path, body, **kw)
+        dc.sync(self.store, self.state_path, call=gone)
+        with open(self.state_path) as f:
+            self.assertNotIn("2", json.load(f))
+
     def test_skipped_write_claims_nothing(self):
         self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
         call = FakeCall([col("2", "News", ["amc"])])
