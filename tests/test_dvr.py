@@ -552,6 +552,20 @@ class RouteTests(DvrTestCase):
         with open(state) as f:
             self.assertNotIn("4", json.load(f))
 
+    def test_switch_on_waits_for_the_syncer(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")      # makes the syncer
+        syncer = self.app.dvr
+        done = []
+        with syncer.lock:
+            t = threading.Thread(target=lambda: done.append(
+                self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})))
+            t.start()
+            time.sleep(0.4)
+            self.assertEqual(done, [])
+        t.join(10)
+        self.assertEqual(done[0][0], 200)
+
     def test_dvr_down_on_switch_on_is_dvr_error(self):
         self.in_dvr()
         self.fake.collections_fail = 500

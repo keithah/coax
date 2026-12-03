@@ -311,9 +311,9 @@ def _default_xmltv_refresh(cfg):
     return xmltv.refresh(cfg)
 
 
-def _default_collections_sync(cfg, store):
+def _default_collections_sync(store):
     from app import dvr_collections
-    return dvr_collections.sync(cfg, store, dvr_collections.state_path(store))
+    return dvr_collections.sync(store, dvr_collections.state_path(store))
 
 
 class Syncer:
@@ -400,14 +400,14 @@ class Syncer:
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (each rebuild downloads every source)
         for lineup_id in lineups:
             self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt)
-        self._collections(cfg, lineups)
+        self._collections(lineups)
 
-    def _collections(self, cfg, lineups):
+    def _collections(self, lineups):
         """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
         as collections_error; it never fails the source sync."""
         with self.lock:
             try:
-                outcome = self.collections_sync(cfg, self.store)
+                outcome = self.collections_sync(self.store)   # reads the config now, under the lock
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 log.exception("Channel collections sync failed")
                 outcome = {"ok": False, "error": str(exc)}
@@ -421,7 +421,7 @@ class Syncer:
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
         result = self._sync(cfg, lineup_id, force=True)
-        self._collections(self.store.get(), [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+        self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         return self.last_result(lineup_id) if result is not None else result
 
     def _sync(self, cfg, lineup_id, force, rebuilt=None):

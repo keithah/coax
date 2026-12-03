@@ -2765,7 +2765,11 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("on must be true or false")
         if clash not in (None, "shared", "mine"):
             raise bad_request("clash must be shared or mine")
-        module, _syncer = self._dvr()
+        module, syncer = self._dvr()
+        with syncer.lock:   # never between the Syncer's read of the config and its writes
+            return self._lineup_collection_set(module, lineup_id, name, on, clash)
+
+    def _lineup_collection_set(self, module, lineup_id, name, on, clash):
         cfg = self.app.store.get()
         lineup = find_lineup(cfg, lineup_id)
         if on and not lineup.get("dvr"):
@@ -2797,13 +2801,14 @@ class Handler(BaseHTTPRequestHandler):
         name, mode = body.get("group"), body.get("mode")
         if mode not in ("shared", "mine"):
             raise bad_request("mode must be shared or mine")
-        module, _syncer = self._dvr()
-        cfg = self.app.store.get()
-        if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
-            raise not_found("no Channel collection for group %r" % (name,))
-        colls = lazy("app.dvr_collections")
-        self._dvr_call(module.dvr_url, cfg)
-        rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
+        module, syncer = self._dvr()
+        with syncer.lock:
+            cfg = self.app.store.get()
+            if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
+                raise not_found("no Channel collection for group %r" % (name,))
+            colls = lazy("app.dvr_collections")
+            self._dvr_call(module.dvr_url, cfg)
+            rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
         return {"group": name, "record": rec}
 
     def h_lineup_dvr_sync(self, lineup_id):

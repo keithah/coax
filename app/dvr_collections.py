@@ -98,13 +98,11 @@ def plan(cfg, dvr_cols, state):
                 ops.append({"op": "forget", "name": name})
             continue
         current = list(cur.get("items") or [])
-        if mine:
-            new_add = list(want[name])
-            items = new_add
-        else:
-            kept = [e for e in current if e not in added]
-            new_add = [e for e in want[name] if e not in kept]
-            items = kept + new_add
+        # Entries coax did not add stay, in either mode; coax's own stay while wanted; new ones go at the end.
+        # Order is kept, so an unchanged group never rewrites the collection.
+        appended = [e for e in want[name] if e not in current]
+        items = [e for e in current if e not in added or e in want[name]] + appended
+        new_add = [e for e in added if e in want[name] and e in current] + appended
         if items != current:
             ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": new_add})
         new_state[slug] = new_add
@@ -127,20 +125,27 @@ def _save_state(path, state):
     configmod.atomic_write(path, json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
-def _set_record(store, name, rec):
+def _set_record(store, name, rec, expect=None):
+    """Write (or with rec None drop) a group's record. With `expect`, only while the record is still that one: an
+    answer the user gave meanwhile wins over what the sync planned from the config it read."""
     def mutate(c):
         records = c.setdefault("dvr_collections", {})
+        if expect is not None and records.get(name) != expect:
+            return False
         if rec is None:
             records.pop(name, None)
         else:
             records[name] = rec
-    store.update(mutate)
+        return True
+    return store.update(mutate)
 
 
-def sync(cfg, store, state_path, call=None):
-    """Run plan() against the DVR. State and records are saved after each call, so a failure halfway leaves
-    nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises."""
+def sync(store, state_path, call=None):
+    """Run plan() on the current config against the DVR. State and records are saved after each call, so a failure
+    halfway leaves nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises.
+    Callers hold the Syncer's lock, as the API does around a switch, so the two never interleave."""
     call = call or channels_dvr._call
+    cfg = store.get()
     result = {"ok": True, "error": "", "changed": 0}
     if not cfg.get("dvr_collections") and not desired(cfg):
         return result
@@ -155,7 +160,9 @@ def sync(cfg, store, state_path, call=None):
                 slug = str(made.get("slug") or "")
                 if not slug:
                     raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
-                _set_record(store, op["name"], dict(records[op["name"]], slug=slug))
+                if not _set_record(store, op["name"], dict(records[op["name"]], slug=slug), expect=records[op["name"]]):
+                    call(cfg, "DELETE", "%s/%s" % (PATH, slug), missing_ok=True)   # the user answered meanwhile
+                    continue
                 state[slug] = list(op["body"]["items"])
                 final[slug] = list(op["body"]["items"])
                 log.info("Channel collection %r created in Channels DVR (%d channels)", op["body"]["name"],
@@ -171,7 +178,7 @@ def sync(cfg, store, state_path, call=None):
                 state.pop(op["slug"], None)
                 log.info("Channel collection %s deleted from Channels DVR", op["slug"])
             elif kind == "forget":
-                _set_record(store, op["name"], None)
+                _set_record(store, op["name"], None, expect=records[op["name"]])
                 continue
             result["changed"] += 1
             _save_state(state_path, state)
@@ -214,7 +221,11 @@ def new_record(cfg, name, clash=None, call=None, skip_slug=None):
     same name raises Clash unless `clash` answers it: "shared" adds to theirs, "mine" makes "<name> (coax)".
     Without a clash, coax makes a collection named after the group. Items come with the next sync."""
     call = call or channels_dvr._call
-    theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) != skip_slug], name)
+    ours = {str(r.get("slug")) for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")}
+    if skip_slug:
+        ours.add(skip_slug)
+    # A collection another group already writes to is never "yours": two names sharing one would fight over it.
+    theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) not in ours], name)
     if theirs is not None:
         if clash == "shared":
             return {"mode": "shared", "slug": str(theirs.get("slug"))}

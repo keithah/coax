@@ -170,6 +170,15 @@ class PlanTest(unittest.TestCase):
         cfg = with_groups(base_config(), ["News"], {})
         self.assertEqual(dc.plan(cfg, [col("2", "News", [])], {}), ([], {}))
 
+    def test_mine_keeps_hand_entries(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}})
+        ops, state = dc.plan(cfg, [col("9", "News", ["coax-1", "user-x"])], {"9": ["coax-1"]})
+        self.assertEqual(ops, [])
+        cfg["channels"][4]["uuid"] = "u-5"
+        ops, state = dc.plan(cfg, [col("9", "News", ["coax-1", "user-x"])], {"9": ["coax-1"]})
+        self.assertEqual(ops[0]["body"], {"items": ["coax-1", "user-x", "coax-5"]})
+        self.assertEqual(state, {"9": ["coax-1", "coax-5"]})
+
     def test_off_in_one_lineup_keeps_other(self):
         cfg = base_config()
         cfg["channels"].append(channel(6, "News"))
@@ -179,6 +188,20 @@ class PlanTest(unittest.TestCase):
         ops, state = dc.plan(cfg, [col("9", "News", ["coax-1", "coax-6"])], {"9": ["coax-1", "coax-6"]})
         self.assertEqual(ops[0]["body"], {"items": ["coax-6"]})
         self.assertEqual(state, {"9": ["coax-6"]})
+
+
+class NewRecordTest(unittest.TestCase):
+    def test_coax_collection_is_never_a_clash(self):
+        cfg = with_groups(base_config(), [], {"Sports": {"mode": "mine", "slug": "4"}})
+        call = FakeCall([col("4", "Sports", ["coax-1"])])
+        rec = dc.new_record(cfg, "SPORTS", call=call)
+        self.assertEqual(rec, {"mode": "mine", "slug": "77"})
+
+    def test_duplicate_slug_is_invalid(self):
+        cfg = configmod.fill_defaults(configmod.default_config())
+        cfg["dvr_collections"] = {"Sports": {"mode": "mine", "slug": "4"}, "SPORTS": {"mode": "shared", "slug": "4"}}
+        with self.assertRaisesRegex(configmod.ConfigError, "same Channels DVR collection"):
+            configmod.validate(cfg)
 
 
 class FakeCall:
@@ -213,39 +236,50 @@ class SyncTest(unittest.TestCase):
         return self.store.get()
 
     def test_sync_writes_slug_from_create(self):
-        cfg = self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": ""}}))
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": ""}}))
         call = FakeCall([])
-        result = dc.sync(cfg, self.store, self.state_path, call=call)
+        result = dc.sync(self.store, self.state_path, call=call)
         self.assertEqual(result, {"ok": True, "error": "", "changed": 1})
         self.assertEqual(self.store.get()["dvr_collections"]["News"]["slug"], "77")
         with open(self.state_path) as f:
             self.assertEqual(json.load(f), {"77": ["coax-1", "coax-5"]})   # the store gave channel 5 a uuid
 
     def test_sync_dvr_down_keeps_state(self):
-        cfg = self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
         configmod.atomic_write(self.state_path, json.dumps({"2": ["coax-9"]}).encode())
         call = FakeCall([col("2", "News", ["coax-9"])], fail=lambda m, p: m == "PUT")
-        result = dc.sync(cfg, self.store, self.state_path, call=call)
+        result = dc.sync(self.store, self.state_path, call=call)
         self.assertFalse(result["ok"])
         self.assertIn("down", result["error"])
         with open(self.state_path) as f:
             self.assertEqual(json.load(f), {"2": ["coax-9"]})
 
     def test_nothing_switched_on_makes_no_calls(self):
-        cfg = self.save(base_config())
+        self.save(base_config())
         call = FakeCall([])
-        self.assertEqual(dc.sync(cfg, self.store, self.state_path, call=call), {"ok": True, "error": "", "changed": 0})
+        self.assertEqual(dc.sync(self.store, self.state_path, call=call), {"ok": True, "error": "", "changed": 0})
         self.assertEqual(call.calls, [])
+
+    def test_create_does_not_overwrite_a_newer_answer(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}}))
+        call = FakeCall([col("2", "News", ["fnc"])])
+        real = call.__call__
+        def during_create(c, method, path, body=None, **kw):
+            if method == "POST":    # the user picks "add to my collection" while coax recreates its own
+                self.store.update(lambda x: x["dvr_collections"].update(News={"mode": "shared", "slug": "2"}))
+            return real(c, method, path, body, **kw)
+        dc.sync(self.store, self.state_path, call=during_create)
+        self.assertEqual(self.store.get()["dvr_collections"]["News"], {"mode": "shared", "slug": "2"})
 
     def test_unicode_names(self):
         cfg = base_config()
         cfg["channels"][0]["group"] = "Sports \u26bd"
         cfg["channels"][1]["group"] = "Kids/Family"
-        cfg = self.save(with_groups(cfg, ["Sports \u26bd", "Kids/Family"],
+        self.save(with_groups(cfg, ["Sports \u26bd", "Kids/Family"],
                                     {"Sports \u26bd": {"mode": "mine", "slug": ""},
                                      "Kids/Family": {"mode": "shared", "slug": "3"}}))
         call = FakeCall([col("3", "kids/family", ["x"])])
-        self.assertTrue(dc.sync(cfg, self.store, self.state_path, call=call)["ok"])
+        self.assertTrue(dc.sync(self.store, self.state_path, call=call)["ok"])
         sent = {c[1]: c[2] for c in call.calls if c[0] != "GET"}
         self.assertEqual(sent["/dvr/collections/channels/new"], {"name": "Sports \u26bd", "items": ["coax-1"]})
         self.assertEqual(sent["/dvr/collections/channels/3"], {"items": ["x", "coax-2"]})

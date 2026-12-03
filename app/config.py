@@ -521,6 +521,8 @@ def validate(cfg):
         _require(isinstance(slug, str) and (slug or rec.get("mode") == "mine"),
                  "collection %s: slug must be the DVR collection id" % name)
         _require(isinstance(rec.get("separate", False), bool), "collection %s: separate must be true or false" % name)
+    slugs = [r.get("slug") for r in records.values() if isinstance(r, dict) and r.get("slug")]
+    _require(len(set(slugs)) == len(slugs), "two collection groups use the same Channels DVR collection")
     return cfg
 
 
