@@ -1661,7 +1661,7 @@ History is kept in `data/cache/feedhealth.json` and the bell's list in `data/not
 
 ## FastChannels
 
-FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so coax uses it first and your IPTV provider as the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup.
+FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so coax uses it first and your IPTV provider as the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup. Failing over from FastChannels to a backup stream while a channel plays needs transcoding on: in passthrough the engine plays only the one stream it was tuned to (*Switch* on the Status page still moves it by hand).
 
 **Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels from the catalog on the Channels page like any other provider's.
 
