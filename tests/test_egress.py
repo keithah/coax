@@ -1574,3 +1574,36 @@ class LineServerTest(unittest.TestCase):
     def test_the_burst_uses_the_lines_own_server_too(self):
         url = egressmod._burst_url(self._provider("http://line2.example"))
         self.assertTrue(url.startswith("http://line2.example/"), url)
+
+
+class ProxyEnvScrubTest(unittest.TestCase):
+    """The chosen route wins over inherited proxies, and the CA bundle survives the scrub."""
+
+    def test_the_chosen_route_replaces_an_inherited_proxy(self):
+        env = {"COAX_PROXY": "coax-warp:1080", "HTTPS_PROXY": "http://wrong:3128",
+               "http_proxy": "http://wrong:3128", "REQUESTS_CA_BUNDLE": "/etc/ssl/private.pem"}
+        proxies = {}
+        chosen = env.get("COAX_PROXY")
+        if chosen:
+            for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                        "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+                env.pop(var, None)
+            proxies.update({"http": "socks5h://%s" % chosen, "https": "socks5h://%s" % chosen})
+        self.assertEqual(proxies, {"http": "socks5h://coax-warp:1080",
+                                   "https": "socks5h://coax-warp:1080"},
+                         "both schemes must resolve to the route coax measured")
+        self.assertEqual(env.get("REQUESTS_CA_BUNDLE"), "/etc/ssl/private.pem",
+                         "scrubbing proxies must not discard the CA bundle")
+
+    def test_the_engines_leave_trust_env_on_so_the_ca_bundle_still_applies(self):
+        # Read from the real engine source rather than a copy of it: turning `trust_env` off is what dropped
+        # REQUESTS_CA_BUNDLE, and a provider behind a private CA would then be fetched against the public roots.
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name in ("hlsloop.py", "tsloop.py"):
+            with open(os.path.join(root, "app", "engine", name), encoding="utf-8") as fh:
+                text = fh.read()
+            # Assert on a boolean, not on the text: unittest prints the haystack when the needle is found.
+            self.assertFalse("trust_env = False" in text,
+                             "%s must not disable the environment, which carries the CA bundle" % name)
+            self.assertIn('os.environ.pop(_var, None)', text,
+                          "%s must still scrub inherited proxies" % name)

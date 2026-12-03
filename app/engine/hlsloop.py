@@ -127,7 +127,9 @@ if os.environ.get("COAX_PROXY"):
         os.environ.pop(_var, None)
     s.proxies.update({"http": "socks5h://%s" % os.environ["COAX_PROXY"],
                       "https": "socks5h://%s" % os.environ["COAX_PROXY"]})
-    s.trust_env = False
+    # Keep `trust_env` on: it also carries REQUESTS_CA_BUNDLE, and turning it off would silently fall back to the
+    # public roots for a provider behind a private CA. The variables above are gone from the environment, so what
+    # `trust_env` re-reads per request can no longer name a different proxy than the route below.
 s.headers["User-Agent"] = ua
 PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Required (a line-wide hiccup, not one stream)
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)
