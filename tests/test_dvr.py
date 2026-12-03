@@ -426,6 +426,20 @@ class CollectionStatusTests(DvrTestCase):
         self.assertIsNone(syncer.last_result("cable"))       # no "Last synced" time from a collections pass
         self.assertEqual(syncer.collections_error("cable"), "boom")
 
+    def test_busy_from_due_to_done(self):
+        seen = []
+        syncer = dvr.Syncer(self.store, debounce=0.05, collections_sync=lambda store: seen.append(syncer.busy()) or {"ok": True})
+        try:
+            syncer.on_change(None, None)
+            for _ in range(100):
+                if seen:
+                    break
+                self.assertTrue(syncer.busy())        # never a false gap between the debounce and the pass
+                time.sleep(0.01)
+            self.assertEqual(seen, [True])
+        finally:
+            syncer.stop()
+
     def test_busy_while_a_sync_is_due(self):
         syncer = dvr.Syncer(self.store, start=False)
         self.assertFalse(syncer.busy())

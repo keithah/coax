@@ -329,6 +329,46 @@ class SyncTest(unittest.TestCase):
         dc.sync(self.store, self.state_path, call=gone)
         self.assertFalse([c for c in call.calls if c[0] == "PUT"])
 
+    def test_forgotten_group_is_switched_off(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        dc.sync(self.store, self.state_path, call=FakeCall([col("9", "Other", [])]))   # the user deleted theirs
+        cfg = self.store.get()
+        self.assertNotIn("News", cfg["dvr_collections"])
+        self.assertEqual(cfg["lineups"][0]["collections"], [])
+
+    def test_lineup_left_the_dvr_switches_its_groups_off(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}})
+        del cfg["lineups"][0]["dvr"]
+        self.save(cfg)
+        dc.sync(self.store, self.state_path, call=FakeCall([col("9", "News", ["coax-1"])]))
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], [])
+
+    def test_empty_collection_list_changes_nothing(self):
+        self.save(with_groups(base_config(), ["News", "Sports"], {"News": {"mode": "mine", "slug": "9"},
+                                                                  "Sports": {"mode": "shared", "slug": "4"}}))
+        configmod.atomic_write(self.state_path, json.dumps({"4": ["coax-2"]}).encode())
+        for answer in ([], None):
+            call = FakeCall(answer)
+            result = dc.sync(self.store, self.state_path, call=call)
+            self.assertFalse(result["ok"])
+            self.assertEqual([c[0] for c in call.calls], ["GET"])
+            self.assertEqual(set(self.store.get()["dvr_collections"]), {"News", "Sports"})
+            with open(self.state_path) as f:
+                self.assertEqual(json.load(f), {"4": ["coax-2"]})
+
+    def test_skipped_write_claims_nothing(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        call = FakeCall([col("2", "News", ["amc"])])
+        orig = call.__call__
+        def gone(c, method, path, body=None, **kw):
+            if method == "GET" and path.endswith("/2"):
+                return None                       # a 404 for that one collection
+            return orig(c, method, path, body, **kw)
+        dc.sync(self.store, self.state_path, call=gone)
+        if os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                self.assertEqual(json.load(f).get("2", []), [])
+
     def test_unicode_names(self):
         cfg = base_config()
         cfg["channels"][0]["group"] = "Sports \u26bd"

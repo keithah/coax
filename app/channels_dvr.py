@@ -375,6 +375,7 @@ class Syncer:
             if self._stop:
                 return
             with self._state_lock:
+                self._running = True           # before _due is cleared, so busy() has no false gap
                 self._due = None
             self.sync_all()
 
