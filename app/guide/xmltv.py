@@ -63,7 +63,7 @@ def download(url, dest_path, user_agent=None, provider=None):
     if provider:
         try:
             from app.providers import net
-            proxies = net.proxies_for(provider.get("id"))
+            proxies = net.proxies_for(provider.get("id"), kind=provider.get("type"))
         except Exception:  # noqa: BLE001 - a route lookup must never stop a guide refresh
             proxies = None
     with requests.get(url, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT,

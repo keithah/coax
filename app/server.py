@@ -2358,7 +2358,8 @@ class Handler(BaseHTTPRequestHandler):
         # rather than the stored secrets.
         settings["endpoints"] = [configmod.mask_endpoint(e) for e in settings.get("endpoints") or []]
         providers = [{"id": p.get("id"), "name": p.get("name")} for p in cfg.get("providers") or []]
-        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"])[0] for p in providers}
+        kinds = {p.get("id"): p.get("type") for p in cfg.get("providers") or []}
+        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"], kind=kinds.get(p["id"]))[0] for p in providers}
         return {"ok": True, "egress": settings, "providers": providers, "chosen": chosen,
                 "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 

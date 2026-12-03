@@ -35,7 +35,7 @@ LIVE_EGRESS = None
 NO_LIVE = object()       # the hub has no live stream for this provider, so the config decides
 
 
-def proxies_for(provider_id=None, settings=None):
+def proxies_for(provider_id=None, settings=None, kind=None):
     """requests proxies for the endpoint this provider should use now, or None for a direct connection.
 
     Per provider, because the whole point of the setting is that one panel can be fast through one VPN and awful
@@ -45,8 +45,13 @@ def proxies_for(provider_id=None, settings=None):
     While a stream of that provider is on air, its route wins: a provider must never be reached from two addresses
     at once, because its session, redirects and cached segments belong to the address the tune used. Otherwise the
     config decides, which is what makes a newly saved choice apply to the next tune.
+
+    `kind` is the provider's type: a direct-only type (FastChannels) always goes direct.
     """
     from app import egress as egressmod
+
+    if egressmod.direct_only(kind):
+        return None
 
     live = LIVE_EGRESS
     if live is not None and provider_id:
@@ -121,7 +126,7 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
     """
     secrets = secrets_of(provider)
     headers = {"User-Agent": user_agent(provider)}
-    proxies = proxies_for((provider or {}).get("id"))
+    proxies = proxies_for((provider or {}).get("id"), kind=(provider or {}).get("type"))
     last_error = "unknown error"
     for attempt in range(1, RETRIES + 1):
         timeout = _timeout(deadline, label)
@@ -161,7 +166,8 @@ def send(method, url, provider, json_body=None, label="request", deadline=None):
     headers = {"User-Agent": user_agent(provider)}
     try:
         return requests.request(method, url, json=json_body, headers=headers, timeout=_timeout(deadline, label),
-                                proxies=proxies_for((provider or {}).get("id")))
+                                proxies=proxies_for((provider or {}).get("id"),
+                                                    kind=(provider or {}).get("type")))
     except requests.RequestException as exc:
         raise ProviderError("%s failed: %s" % (label, redact("%s: %s" % (type(exc).__name__, exc), secrets)))
 

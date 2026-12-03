@@ -2615,7 +2615,7 @@ class RevEngineRoundTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch("requests.get", fake_get), \
-                mock.patch.object(net, "proxies_for", lambda pid: {"https": "socks5h://sf:1080"}):
+                mock.patch.object(net, "proxies_for", lambda pid, kind=None: {"https": "socks5h://sf:1080"}):
             xmltv.download("http://panel.example/xmltv.php", folder + "/g.xml", provider={"id": "p1"})
         self.assertEqual(captured["proxies"], {"https": "socks5h://sf:1080"})
 
@@ -2746,3 +2746,67 @@ class VideoDecidesAgainstDirectTest(unittest.TestCase):
     def test_without_video_the_panel_score_decides_with_the_margin(self):
         settings = self._settings({"score": 0.70}, {"score": 0.36})        # MPEG-TS: no video part anywhere
         self.assertEqual(egressmod._best_for(settings, "p1"), "warp")
+
+
+class FastChannelsDirectTest(unittest.TestCase):
+    """FastChannels is a LAN aggregator: it is never measured through, nor routed through, a VPN endpoint."""
+
+    def settings(self):
+        return egressmod.default_settings() | {
+            "enabled": True, "mode": "auto",
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}],
+            "default_endpoint": "warp", "assignments": {"p9": "warp"},
+            "scores": {"p9": {"warp": {"score": 0.1}}}, "automatic": {"p9": "warp"},
+        }
+
+    def test_route_for_fastchannels_is_direct_with_an_assignment(self):
+        self.assertEqual(egressmod.endpoint_for(self.settings(), "p9")[0], "warp")
+        self.assertEqual(egressmod.endpoint_for(self.settings(), "p9", kind="fastchannels"), ("direct", None))
+
+    def test_route_for_fastchannels_is_direct_with_a_default_endpoint(self):
+        settings = self.settings()
+        settings["assignments"] = {}
+        self.assertEqual(egressmod.endpoint_for(settings, "p9", kind="fastchannels"), ("direct", None))
+
+    def test_provider_downloads_of_fastchannels_go_direct(self):
+        from app.providers import net
+        self.addCleanup(setattr, net, "EGRESS", net.EGRESS)
+        self.addCleanup(setattr, net, "LIVE_EGRESS", net.LIVE_EGRESS)
+        net.EGRESS = FakeStore({"egress": self.settings()})
+        net.LIVE_EGRESS = lambda pid: "127.0.0.1:1081"   # even a (stale) live route never applies
+        self.assertIsNotNone(net.proxies_for("p9"))
+        self.assertIsNone(net.proxies_for("p9", kind="fastchannels"))
+
+    def test_a_round_never_measures_a_fastchannels_provider(self):
+        httpd, url = _server()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": url, "enabled": True, "lines": []},
+                          {"id": "p9", "name": "FC", "type": "fastchannels", "server": "http://fc.local:5523",
+                           "enabled": True, "lines": []}],
+            "channels": [{"id": 1, "streams": [{"provider": "p9", "stream_id": "1"}]}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": ""}],
+            },
+        })
+        seen = []
+        real_measure, real_stream = egressmod.measure, egressmod.measure_stream
+
+        def measure(socks, target, *a, **k):
+            seen.append(target)
+            return real_measure(socks, target, *a, **k)
+
+        def measure_stream(socks, target, *a, **k):
+            seen.append(target)
+            return real_stream(socks, target, *a, **k)
+
+        with mock.patch.object(egressmod, "measure", measure), \
+                mock.patch.object(egressmod, "measure_stream", measure_stream):
+            report = egressmod.Prober(store).run_once()
+        self.assertIn("p1", report)
+        self.assertNotIn("p9", report)
+        self.assertFalse([u for u in seen if "fc.local" in u], seen)
+        self.assertNotIn("p9", store.cfg["egress"]["scores"])
+        self.assertEqual(store.cfg["egress"]["endpoints"][0].get("strikes", 0), 0)
