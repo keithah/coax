@@ -105,6 +105,22 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(streams["&TV"]["fc_state"], "needs a bridge")
         self.assertEqual(streams["20/20"]["fc_state"], "duplicate")
 
+    def test_not_approved_states_are_filtered(self):
+        page = json.loads(fixture_bytes("fc_channels_p1.json"))
+        for ch in page["channels"]:
+            if ch["name"] == "Cooking Channel":
+                ch["review_state"] = "rejected"
+        ok = {"Content-Type": "application/json"}
+        def serve():
+            self.fake.set("/api/channels", (200, ok, json.dumps(page).encode()),
+                          (200, ok, fixture_bytes("fc_channels_p2.json")))
+        serve()
+        self.assertNotIn("Cooking Channel", {s["name"] for s in fastchannels.fetch_catalog(self.provider)["streams"]})
+        fastchannels.save_state("p9", {"in_use": [self.id_named("Cooking Channel")]})
+        serve()
+        kept = {s["name"]: s for s in fastchannels.fetch_catalog(self.provider)["streams"]}
+        self.assertEqual(kept["Cooking Channel"]["fc_state"], "not approved")
+
     def test_groups_are_source_display_names(self):
         self.assertEqual(self.streams()["A&E"]["group"], "A+E Networks TVE")
         self.assertIn("A+E Networks TVE", self.catalog()["groups"])

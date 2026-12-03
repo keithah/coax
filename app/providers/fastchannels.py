@@ -114,6 +114,8 @@ def channel_state(channel):
         return "duplicate"
     if channel.get("review_state") == "pending":
         return "pending review"
+    if channel.get("review_state") != "approved":
+        return "not approved"
     if not channel.get("is_active", True):
         return channel.get("disable_reason") or "inactive"
     return ""
