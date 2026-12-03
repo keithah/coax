@@ -28,7 +28,15 @@ class FakePanel(BaseHTTPRequestHandler):
     # only just over the floor is timed too briefly to mean anything, and headroom is correctly left unknown.
     size = 4 * 1024 * 1024
 
+    statuses = {}     # {path prefix: status}: one address of the panel answering differently from the rest
+
     def do_GET(self):  # noqa: N802 - http.server's name
+        for prefix, status in FakePanel.statuses.items():
+            if self.path.startswith(prefix):
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if FakePanel.fail:
             self.send_response(503)
             self.end_headers()
@@ -1685,3 +1693,32 @@ class ProbeRouteTest(unittest.TestCase):
             detail = egressmod.measure("127.0.0.1:%d" % self.socks.port, self.url)
         self.assertIn("score", detail)
         self.assertTrue(self.socks.relayed, "every probe request goes through the endpoint's SOCKS port")
+
+
+class StatusTest(unittest.TestCase):
+    """Only a 200 is evidence about a path; anything else is the provider refusing, never a strike."""
+
+    def setUp(self):
+        FakePanel.delay = 0.0
+        FakePanel.fail = False
+        FakePanel.size = 4 * 1024 * 1024
+        FakePanel.statuses = {}
+        self.httpd, self.url = _server()
+
+    def tearDown(self):
+        FakePanel.statuses = {}
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def test_a_failing_playlist_is_not_scored_as_a_burst(self):
+        # The panel answers, the playlist does not: its error body must not be timed as the path's headroom.
+        FakePanel.statuses = {"/get.php": 503}
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.measure(None, self.url, burst_url=self.url + "get.php?type=m3u_plus")
+        self.assertTrue(caught.exception.no_strike)
+
+    def test_an_empty_success_is_not_a_measurement(self):
+        FakePanel.statuses = {"/": 204}
+        with self.assertRaises(egressmod.PathError) as caught:
+            egressmod.measure(None, self.url)
+        self.assertTrue(caught.exception.no_strike)

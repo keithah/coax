@@ -483,9 +483,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
             code = resp.status_code
             resp.close()
             # A 404 or a 502 is fast on every path; scoring it would rank a broken provider by its error page.
-            if code >= 400:
-                raise PathError("the provider answered HTTP %d, so this path cannot be judged" % code,
-                                no_strike=True)
+            _require_ok(code)
             fetches.append({"ttfb": first, "status": code})
 
         ttfb = [f["ttfb"] for f in fetches]
@@ -493,6 +491,9 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         #    coax has one, because a panel root answers with a 20-byte error that says nothing about speed.
         resp = session.get(burst_url or url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
                            proxies=proxies)
+        if resp.status_code != 200:
+            resp.close()
+            _require_ok(resp.status_code)
         # `read` is everything received; only bytes after the warm-up are timed. `warm` is how much was discarded
         # before the clock started, so a body that runs out during warm-up is still recognised as too small to
         # judge rather than reported as a zero-speed path. The warm-up ends on bytes, or on time measured from the
@@ -543,6 +544,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
                            proxies=proxies)
         recovery = time.monotonic() - started
         resp.close()
+        _require_ok(resp.status_code)
     except PathError:
         # Already ours, and it carries `no_strike` when the provider is at fault. Re-wrapping it here would lose
         # that flag and charge the endpoint for an error it did not cause.
@@ -590,6 +592,16 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         "recovery_ms": round(1000.0 * recovery),
         "requests": len(fetches),
     }
+
+
+def _require_ok(code):
+    """Only a 200 may contribute to a score.
+
+    An error page (or an empty 204) is fast on every path, so timing it would rank a path by how quickly the
+    provider refuses. The provider is what refused, so this is not the path's fault: no strike.
+    """
+    if code != 200:
+        raise PathError("the provider answered HTTP %d, so this path cannot be judged" % code, no_strike=True)
 
 
 def _explain(exc):
