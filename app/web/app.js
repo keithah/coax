@@ -24,6 +24,7 @@ export function setBadge(id, text) {
   if (el) el.textContent = text ?? "";
 }
 
+let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
   let id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
   if (id === "guide") id = "channels"; // the guide lives on the channel screen now
@@ -38,9 +39,14 @@ async function route() {
   if (current && current.mod.unmount) {
     try { current.mod.unmount(); } catch (e) { console.error(e); }
   }
+  // No page is current while the next one loads: a quick Back to the page just left must not reroute it (it is gone),
+  // and the older, slower load must not mount over the newer route.
+  current = null;
+  const turn = ++routeTurn;
   const main = $("#main");
   main.innerHTML = "";
   const mod = await page.load();
+  if (turn !== routeTurn) return;
   current = { id: page.id, mod };
   document.title = `${page.label} · coax`;
   const root = document.createElement("div");
