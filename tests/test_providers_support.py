@@ -8,6 +8,7 @@ import json
 import os
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
@@ -34,11 +35,14 @@ class FakeProvider:
     def __init__(self):
         self.routes = {}
         self.requests = []
+        self.delays = {}   # key -> seconds to wait before answering (a slow or hanging server)
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def _answer(self, record, key):
                 fake.requests.append(record)
+                if fake.delays.get(key):
+                    time.sleep(fake.delays[key])
                 script = fake.routes.get(key)
                 if not script:
                     status, headers, body = 404, {}, b"not found"

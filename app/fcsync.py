@@ -1,0 +1,212 @@
+"""FastChannels sync: turn FC channels on in FC while a coax channel uses them, and off when none does.
+
+FC builds a guide only for its enabled channels, so coax turns on what it uses. It turns off only what it turned on
+itself ("owned" in the provider's state file): a channel turned on by hand in FC is never turned off by coax.
+A config save only starts a timer; the FC calls run in this module's one thread, so a slow or down FC never holds
+up a save. Errors are kept in the state's "sync" record (shown on the provider card) and retried next time.
+"""
+
+import logging
+import threading
+import time
+from urllib.parse import quote
+
+from app.providers import fastchannels, net
+from app.providers.net import ProviderError
+
+log = logging.getLogger("coax.fcsync")
+
+PERIOD = 6 * 3600   # reconcile every 6 hours even without a change (FC may have turned channels off)
+
+
+def desired(cfg, provider_id):
+    """FC ids of the switched-on stream refs on this provider, in any channel (a switched-off channel included:
+    its streams are still configured)."""
+    wanted = set()
+    for channel in cfg.get("channels") or []:
+        for ref in channel.get("streams") or []:
+            if ref.get("provider") == provider_id and not ref.get("disabled") and ref.get("stream_id") is not None:
+                wanted.add(str(ref["stream_id"]))
+    return wanted
+
+
+def plan(desired, fc_enabled, owned):
+    """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
+    sent. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes are made)."""
+    enable = {i for i in desired if fc_enabled.get(i) is False}
+    disable = {i for i in owned - desired if fc_enabled.get(i) is True}
+    new_owned = (owned & desired) | enable
+    return {"enable": enable, "disable": disable, "owned": new_owned}
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _patch(provider, fc_id, on, name):
+    """Turn one FC channel on or off. Returns "" or an error text."""
+    url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
+    verb = "on" if on else "off"
+    try:
+        resp = net.send("PATCH", url, provider, json_body={"is_enabled": on}, label="FastChannels channel")
+    except ProviderError as exc:
+        return "could not turn %s %s: %s" % (name, verb, exc)
+    try:
+        if resp.status_code >= 400:
+            return "FastChannels did not turn %s %s: HTTP %d" % (name, verb, resp.status_code)
+    finally:
+        resp.close()
+    return ""
+
+
+def reconcile(provider, cfg):
+    """Bring FC in step with the channels using this provider. Returns the sync record; never raises."""
+    pid = provider.get("id")
+    wanted = desired(cfg, pid)
+    sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
+    errors = []
+    new_owned = None
+    try:
+        channels = fastchannels.list_channels(provider)
+        by_id = {str(c.get("id")): c for c in channels}
+        fc_enabled = {i: bool(c.get("is_enabled")) for i, c in by_id.items()}
+        with fastchannels.state_lock(pid):
+            owned = {str(i) for i in fastchannels.load_state(pid)["owned"]}
+        steps = plan(wanted, fc_enabled, owned)
+        new_owned = set(steps["owned"])
+        for fc_id in sorted(steps["enable"]):
+            name = by_id[fc_id].get("name") or fc_id
+            if fc_id in owned:
+                log.warning("FastChannels turned off %s (channel %s), which a coax channel uses (%s); turning it "
+                            "on again", name, fc_id, by_id[fc_id].get("disable_reason") or "no reason given")
+            error = _patch(provider, fc_id, True, name)
+            if error:
+                errors.append(error)
+                if fc_id not in owned:
+                    new_owned.discard(fc_id)   # not turned on: not coax's to turn off later
+            else:
+                sync["enabled"] += 1
+        for fc_id in sorted(steps["disable"]):
+            name = by_id[fc_id].get("name") or fc_id
+            error = _patch(provider, fc_id, False, name)
+            if error:
+                errors.append(error)
+                new_owned.add(fc_id)           # still on: try again next time
+            else:
+                sync["disabled"] += 1
+        missing = sorted(wanted - set(by_id))
+        if missing:
+            log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
+        for fc_id in sorted(wanted & set(by_id)):
+            try:
+                fastchannels.resolve(provider, fc_id)   # FC's play address can move; tuning then needs no retry
+            except ProviderError as exc:
+                errors.append("%s: %s" % (by_id[fc_id].get("name") or fc_id, exc))
+    except ProviderError as exc:
+        errors.append(str(exc))
+    except Exception as exc:  # noqa: BLE001 - the syncer must keep running; the error shows on the card
+        log.exception("FastChannels sync of provider %s failed", pid)
+        errors.append("error: %s" % exc)
+    sync["error"] = "; ".join(errors)
+    if errors:
+        log.warning("FastChannels sync of provider %s: %s", pid, sync["error"])
+    try:
+        with fastchannels.state_lock(pid):
+            state = fastchannels.load_state(pid)
+            if new_owned is not None:
+                state["owned"] = sorted(new_owned)
+            state["in_use"] = sorted(wanted)
+            state["sync"] = sync
+            fastchannels.save_state(pid, state)
+    except Exception:  # noqa: BLE001
+        log.exception("could not save the FastChannels state of provider %s", pid)
+    return sync
+
+
+def _fc_providers(cfg):
+    return [p for p in cfg.get("providers") or []
+            if p.get("type") == "fastchannels" and p.get("enabled", True)]
+
+
+def _fingerprint(cfg):
+    """What a reconcile depends on in the config: each switched-on FC provider's address and desired ids."""
+    return {p.get("id"): (p.get("server"), frozenset(desired(cfg, p.get("id")))) for p in _fc_providers(cfg)}
+
+
+class FcSync:
+    """One thread that reconciles every switched-on FastChannels provider after a change (debounced), on wake()
+    and every 6 hours. Register with store.listeners.append(syncer.on_change)."""
+
+    def __init__(self, store, debounce=5):
+        self.store = store
+        self.debounce = debounce
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._due = None
+        self._next_periodic = None
+        self._stop = False
+        self.thread = None
+
+    def register(self):
+        self.store.listeners.append(self.on_change)
+        return self
+
+    def on_change(self, old_cfg, new_cfg):
+        """Config listener: only starts the debounce timer, so a save never waits on FC."""
+        if old_cfg is not None and new_cfg is not None:
+            try:
+                if _fingerprint(old_cfg) == _fingerprint(new_cfg):
+                    return
+            except Exception:  # noqa: BLE001 - when in doubt, reconcile
+                log.exception("could not compare configs for the FastChannels sync")
+        self._schedule(self.debounce)
+
+    def wake(self):
+        """Reconcile now (after a catalog refresh of a FastChannels provider)."""
+        self._schedule(0)
+
+    def _schedule(self, delay):
+        with self._lock:
+            self._due = time.monotonic() + delay
+        self._wake.set()
+
+    def start(self):
+        if self.thread is None:
+            self._next_periodic = time.monotonic() + PERIOD
+            self._schedule(self.debounce)   # once at startup
+            self.thread = threading.Thread(target=self._run, name="fc-sync", daemon=True)
+            self.thread.start()
+        return self
+
+    def stop(self, timeout=None):
+        self._stop = True
+        self._wake.set()
+        if timeout and self.thread is not None:
+            self.thread.join(timeout)
+
+    def _run(self):
+        while not self._stop:
+            with self._lock:
+                due = self._due
+            now = time.monotonic()
+            target = min(due if due is not None else float("inf"), self._next_periodic)
+            if target > now:
+                self._wake.wait(target - now)
+                self._wake.clear()
+                continue
+            with self._lock:
+                self._due = None
+            self._next_periodic = now + PERIOD
+            self.reconcile_all()
+
+    def reconcile_all(self):
+        try:
+            cfg = self.store.get()
+            providers = _fc_providers(cfg)
+        except Exception:  # noqa: BLE001
+            log.exception("FastChannels sync could not read the config")
+            return
+        for provider in providers:
+            if self._stop:
+                return
+            reconcile(provider, cfg)

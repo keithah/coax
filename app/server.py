@@ -227,6 +227,7 @@ class App:
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
+        self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
@@ -390,6 +391,8 @@ class App:
                 self.dvr.on_change(None, None)
             except Exception:  # noqa: BLE001 - never break a refresh
                 log.exception("could not start a Channels DVR sync after the refresh of %s", provider.get("id"))
+        if self.fcsync is not None and provider.get("type") == "fastchannels":
+            self.fcsync.wake()            # FC may have turned channels off or moved play addresses
         if self.plex is not None:
             self.plex.refresh_library()   # new on-demand titles show in Plex (rebuilt in the Plex thread)
         for server in (self.jellyfin, self.emby):
@@ -1219,6 +1222,12 @@ class Handler(BaseHTTPRequestHandler):
                             "groups": len(entry["group_counts"]), "expires": _expiry(entry["catalog"].get("expires"))}
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
+        if provider.get("type") == "fastchannels":
+            state = lazy("app.providers.fastchannels").load_state(provider["id"])
+            sync = state["sync"]
+            view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
+                               "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
+                               "owned": len(state["owned"])}
         return view
 
     def h_providers_list(self):
