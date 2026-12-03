@@ -1461,7 +1461,7 @@ leagues ESPN does not cover.
 
 - **Shown on game days.** The channel is in the M3U on days its team plays (today in coax's time zone) and while
   a game is on. It is left out otherwise, and keeps its channel number so the others never shift. It keeps its
-  own name, and its guide shows the game while one is on.
+  own name.
 - **Matched by name.** The channel's name is matched against the league's team list. A name that matches no
   team, or more than one, is shown without a guide, so you can see something is off. So is a channel whose
   league has no schedule saved yet.
