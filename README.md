@@ -51,6 +51,7 @@ Everything you set lives in one folder, `./data`.
   - [Tuner sharing](#tuner-sharing)
   - [Recovery](#recovery)
   - [Smart Standby](#smart-standby)
+- [FastChannels](#fastchannels)
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
 - [Event channels](#event-channels)
@@ -95,6 +96,7 @@ Channel names, providers and logos below are made up for the demo.
 ## Features
 
 - **Xtream Codes and M3U providers**, several side by side, with test connection and scheduled refresh.
+- **FastChannels as a provider**: its TVE and FAST channels play with no stream limit, with your IPTV provider as the backup. See [FastChannels](#fastchannels).
 - **Group selection** like Dispatcharr: pick which provider groups to bring in from a searchable checklist.
 - **Connection pools**: several lines (logins) per provider, each with its own max streams. A tune takes the
   first stream of the channel that has a free line, across providers.
@@ -1656,6 +1658,26 @@ transcoding on (or a **Switch** by hand).
 treats it as healthy. Use **Switch** and **Disable** on the Status page for it (see [First run](#first-run)).
 
 History is kept in `data/cache/feedhealth.json` and the bell's list in `data/notifications.json`.
+
+## FastChannels
+
+FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so coax uses it first and your IPTV provider as the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup.
+
+**Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels from the catalog on the Channels page like any other provider's.
+
+**What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved, not a duplicate, HLS, and not needing a bridge. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing.
+
+**Channels turn on by themselves.** FastChannels only serves channels that are switched on. When a channel uses a FastChannels stream, coax turns that channel on in FastChannels. When nothing uses it any more, coax turns it off again, but only if coax was the one that turned it on. A channel you turned on yourself is never turned off by coax. If FastChannels switches off a channel coax needs, coax turns it back on and writes the reason FastChannels gave to the Logs page. The provider card shows how many channels coax has turned on, or the last problem it had talking to FastChannels, which it retries by itself. A channel that was just turned on has no guide data until FastChannels' next scrape.
+
+**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and suggests the FastChannels stream first. Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
+
+**The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so a new FastChannels provider is set to the *direct* route in Settings rather than through a VPN or proxy. Some of those servers only answer from the country they serve. You can change the route on Settings like any other provider's.
+
+**Moving to coax from FastChannels' own source in Channels DVR.**
+
+1. Add the FastChannels provider, pick its groups, add the channels you want and review Auto-match.
+2. Push the lineup to Channels DVR.
+3. Remove FastChannels' own source from Channels DVR. FastChannels' default feed now also carries the channels coax turned on, so leaving that source in would show each channel twice.
 
 ## HLS or MPEG-TS
 
