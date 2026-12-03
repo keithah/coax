@@ -120,7 +120,7 @@ function goTab(id) {
   if (!TABS.some(([t]) => t === id)) return;
   const changed = id !== tab;
   setTab(id);
-  // The address follows, so a reload stays here. replaceState fires no hashchange (and the router reroutes anyway).
+  // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
   // A warning in the open section must not scroll its field away: only a section change scrolls.
