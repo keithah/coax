@@ -87,7 +87,9 @@ services:
       - AUDIT_WRITE
       - NET_ADMIN
     sysctls:
-      - net.ipv6.conf.all.disable_ipv6=0
+      # IPv4 only. With IPv6 on, WARP sends a dual-stack host (a provider's panel) over IPv6 and an IPv4-only one
+      # (its video CDN) over IPv4, so one account is seen from two addresses at once while it is being watched.
+      - net.ipv6.conf.all.disable_ipv6=1
       - net.ipv4.conf.all.src_valid_mark=1
     volumes:
       - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again
