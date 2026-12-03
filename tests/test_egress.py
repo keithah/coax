@@ -1722,3 +1722,48 @@ class StatusTest(unittest.TestCase):
         with self.assertRaises(egressmod.PathError) as caught:
             egressmod.measure(None, self.url)
         self.assertTrue(caught.exception.no_strike)
+
+
+class TricklePanel(BaseHTTPRequestHandler):
+    """A panel that answers its headers at once, then sends a few bytes every half second: never a read timeout."""
+
+    def do_GET(self):  # noqa: N802 - http.server's name
+        self.send_response(200)
+        self.send_header("Content-Length", str(64 * 1024 * 1024))
+        self.end_headers()
+        try:
+            while True:
+                self.wfile.write(b"x" * 16)
+                self.wfile.flush()
+                time.sleep(0.5)
+        except OSError:
+            return
+
+    def log_message(self, *args):  # silence
+        return
+
+
+class BurstDeadlineTest(unittest.TestCase):
+    def setUp(self):
+        FakePanel.delay = 0.0
+        FakePanel.fail = False
+        FakePanel.size = 1024
+        FakePanel.statuses = {}
+        self.httpd, self.url = _server()
+        self.trickle = ThreadingHTTPServer(("127.0.0.1", 0), TricklePanel)
+        self.trickle.daemon_threads = True
+        threading.Thread(target=self.trickle.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.trickle.shutdown()
+        self.trickle.server_close()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def test_a_trickling_playlist_cannot_hold_the_probe_past_its_budget(self):
+        burst = "http://127.0.0.1:%d/get.php" % self.trickle.server_address[1]
+        started = time.monotonic()
+        with mock.patch.object(egressmod, "PROBE_BURST_BUDGET", 1.5):
+            detail = egressmod.measure(None, self.url, burst_url=burst)
+        self.assertLess(time.monotonic() - started, 8.0, "the burst stops at its wall-clock budget")
+        self.assertIsNone(detail["mbps"], "a few bytes are too little to judge, not a speed")

@@ -76,6 +76,10 @@ PROBE_BURST_SECONDS = 4.0
 # discarded - by count, or by time on a slow path that would otherwise never reach the count.
 PROBE_WARMUP_BYTES = 128 * 1024
 PROBE_WARMUP_SECONDS = 0.5
+# The whole burst, warm-up and first body byte included, ends by this many seconds after the answer's headers. The
+# loop's own deadline is only checked when a chunk arrives, and a panel trickling a few bytes per read never trips the
+# read timeout, so without a wall-clock stop one probe could hold the round (and its lock) for minutes.
+PROBE_BURST_BUDGET = PROBE_WARMUP_SECONDS + PROBE_BURST_SECONDS + 3.0
 # Below this many timed bytes, a body is a login page, an error, or a playlist too short to say anything about
 # sustained speed: the timing granularity dominates and the figure comes out absurd (a 200 KiB body reported
 # 562 Mbit/s on loopback because it arrived in a single chunk). Headroom is then left unknown, and left out of the
@@ -503,8 +507,12 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         first_byte_at = None
         timed = 0.0
         deadline = float("inf")
+        stopped = threading.Event()
+        watchdog = threading.Timer(PROBE_BURST_BUDGET, _cut, args=(resp, stopped))
+        watchdog.daemon = True
+        watchdog.start()
         try:
-            for chunk in resp.iter_content(64 * 1024):
+            for chunk in _chunks(resp, stopped):
                 if not chunk:
                     continue
                 now = time.monotonic()
@@ -522,6 +530,7 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
                 if read >= PROBE_BURST_BYTES or now >= deadline:
                     break
         finally:
+            watchdog.cancel()
             burst_seconds = max(time.monotonic() - timed, 0.001) if timed else 0.0
             resp.close()
         timed_bytes = read - warm
@@ -592,6 +601,37 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None):
         "recovery_ms": round(1000.0 * recovery),
         "requests": len(fetches),
     }
+
+
+def _cut(resp, stopped):
+    """The burst's wall-clock stop: shut the socket under a read that is still blocked, so it returns now.
+
+    Closing the response from another thread does not wake a blocked recv; shutting the socket down does.
+    """
+    import socket
+
+    stopped.set()
+    raw = getattr(resp, "raw", None)
+    # The connection's own socket, or (once http.client has detached it from a will-close connection) the one
+    # under the response's file. Both are private attributes, so each is looked up defensively.
+    candidates = [getattr(getattr(raw, "_connection", None), "sock", None),
+                  getattr(getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None), "_sock", None)]
+    for sock in candidates:
+        if sock is None:
+            continue
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def _chunks(resp, stopped):
+    """The burst body in chunks, ending quietly when the watchdog cut it: what was read by then is the measurement."""
+    try:
+        yield from resp.iter_content(64 * 1024)
+    except Exception:  # noqa: BLE001 - a read broken by the watchdog is the deadline, not a failed path
+        if not stopped.is_set():
+            raise
 
 
 def _require_ok(code):
