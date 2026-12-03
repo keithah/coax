@@ -1206,17 +1206,19 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
 def fingerprint(config, lineup_id):
     """What the lineup's event entries say, without the filler around them, and whether each slot or team channel
     is listed: the DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a
-    slot came on or went off the M3U, a team's game was found or ended)."""
+    slot came on or went off the M3U, a team's game was found or ended). The last field says whether the channel is
+    in an event group: only those entries can be rewritten by xmltv.refresh_events, an untagged event channel needs
+    a full refresh."""
     out = []
     for ch, p, state, team in _lineup_events(config, lineup_id):
         if team is not None:
             g = team["game"] or {}
             out.append((ch.get("id"), "team:" + team["status"], g.get("id") or "",
-                        g["start"].isoformat() if g.get("start") else "", team["visible"]))
+                        g["start"].isoformat() if g.get("start") else "", team["visible"], True))
             continue
         p = p or {}
         out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
-                    state["visible"] if state is not None else True))
+                    state["visible"] if state is not None else True, state is not None))
     return out
 
 

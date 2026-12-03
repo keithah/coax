@@ -316,14 +316,44 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.fake.requests.clear()
         self.xmltv_calls.clear()
-        with mock.patch.object(events, "fingerprint", lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30")]):
+        # An untagged event channel (a no-guide channel named like an event): only a full rebuild writes it.
+        with mock.patch.object(events, "fingerprint",
+                               lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", True, False)]):
             self.syncer.on_change(None, None)     # what a provider refresh does
+            self.wait_idle()
+        calls = self.fake.calls()
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
+        self.assertEqual(len(self.xmltv_calls), 1)   # one rebuild for both lineups
+        self.assertEqual(self.events_calls, [])
+
+    def test_new_event_on_a_tagged_slot_rebuilds_events_only(self):
+        def second_lineup(cfg):
+            cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]})
+        self.store.update(second_lineup)
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        self.wait_idle()
+        self.fake.requests.clear()
+        self.xmltv_calls.clear()
+        with mock.patch.object(events, "fingerprint",
+                               lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", True, True)]):
+            self.syncer.on_change(None, None)
             self.wait_idle()
         calls = self.fake.calls()
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
         self.assertEqual(len(self.events_calls), 1)  # one events-only rebuild for both lineups
         self.assertEqual(self.xmltv_calls, [])
+
+    def test_channel_untagged_since_last_sync_gets_full_rebuild(self):
+        entry = [(1, "event", "abc", "2026-10-30", True, True)]
+        with mock.patch.object(events, "fingerprint", lambda cfg, lineup_id: entry):
+            self.syncer.mark_synced("cable")
+        entry = [(1, "event", "abc", "2026-10-30", True, False)]
+        with mock.patch.object(events, "fingerprint", lambda cfg, lineup_id: entry):
+            self.syncer.sync_all()
+        self.assertEqual(len(self.xmltv_calls), 1)
+        self.assertEqual(self.events_calls, [])
 
     def test_unrelated_change_does_nothing(self):
         def unrelated(cfg):
@@ -379,7 +409,7 @@ class TickTests(DvrTestCase):
         self.store.update(add_slot)
         self.patches = [
             mock.patch.object(events, "visible", lambda cfg, ch, now=None: ch.get("id") not in self.hidden),
-            mock.patch.object(events, "fingerprint", lambda cfg, lid: [(2, "event", "k", "", 2 not in self.hidden)]),
+            mock.patch.object(events, "fingerprint", lambda cfg, lid: [(2, "event", "k", "", 2 not in self.hidden, True)]),
         ]
         for p in self.patches:
             p.start()

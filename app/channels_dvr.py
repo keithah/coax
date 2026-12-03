@@ -314,6 +314,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url")}
 
 
+def _in_event_group(entry):
+    """Whether an events.fingerprint entry belongs to a channel in an event group (its last field)."""
+    return len(entry) > 5 and bool(entry[5])
+
+
 def _default_m3u(cfg, lineup_id):
     from app.guide import output
     return output.m3u(cfg, lineup_id)
@@ -440,11 +445,14 @@ class Syncer:
                 old = old or {}
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
                 playlist_changed = force or old.get("m3u") != new["m3u"]
+                # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
+                # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
+                changed_events = set(old.get("events", [])) ^ set(new["events"])
+                untagged_event = any(not _in_event_group(e) for e in changed_events)
                 full_guide = (force or settings_changed or bool(new["listed"] - old.get("listed", set()))
-                              or old.get("guide_fields") != new["guide_fields"])
+                              or old.get("guide_fields") != new["guide_fields"] or untagged_event)
                 # A slot got a new event, or came on or went off the playlist: only event entries differ.
-                events_only = not full_guide and (old.get("events", []) != new["events"]
-                                                  or old.get("channels") != new["channels"])
+                events_only = not full_guide and (bool(changed_events) or old.get("channels") != new["channels"])
                 guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed):
                     return None

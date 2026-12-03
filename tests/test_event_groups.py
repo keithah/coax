@@ -448,6 +448,7 @@ class SlotGuideTests(unittest.TestCase):
             with at_ny(3, 12):
                 off = events.fingerprint(cfg, "L")
         self.assertNotEqual(on, off)
+        self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
 
 
 UTC = datetime.timezone.utc
@@ -687,6 +688,7 @@ class TeamTests(unittest.TestCase):
                 off = events.fingerprint(cfg, "L")
         self.assertNotEqual(on, off)
         self.assertIn("g1", on[0])
+        self.assertTrue(on[0][5])
 
 
 if __name__ == "__main__":
