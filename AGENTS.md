@@ -67,7 +67,10 @@ as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `li
 and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), per provider `event_groups` (group name -> `{kind: slots, zone}` or
-`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save),
+`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save; only `slots` has a UI so far,
+zones in `config.SLOT_ZONES`, default Eastern; a tag is keyed by the catalog group's name, so a provider that renames
+a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day}`: the
+day a slot's exact name first appeared, written by `events.seen_day` and after each refresh by `events.record_names`),
 `next_provider_id` (provider ids are never reused), and per channel `number_stream` (the stream whose provider
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
@@ -307,7 +310,8 @@ downloads the guide.
 The syncer also ticks every 300 s (`TICK_SECONDS`) with no change, so event slots that start or end move in and
 out of the M3U. A change that touches only event entries or slot visibility rebuilds just the event channels'
 XMLTV (`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide; any other
-guide change still does the full `xmltv.refresh`.
+guide change still does the full `xmltv.refresh`. The snapshot's M3U half hashes only listed members, so a slot going
+on or off the M3U is a change; `events.fingerprint` also holds each slot's listed flag.
 
 ## Event channels (app/guide/events.py)
 
@@ -351,6 +355,25 @@ logo, and keeps coax's own `episode/` id. Airings from a name or ESPN start `STA
 (Gracenote's keep their own); every airing carries `<video><quality>HDTV</quality></video>`. No series-id is ever
 written (a league series id on slot games could make an existing
 pass record every one of them).
+
+### Event groups, slots (app/guide/events.py, server.h_provider_groups_save)
+
+A provider's `event_groups` tag makes the group's channels slot channels (`events.event_group`: main stream's catalog
+group is tagged and selected; no catalog, or a renamed group, means an ordinary channel). Saving the Groups dialog
+(`PUT .../groups`, `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
+the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
+channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
+`slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
+24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
+gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
+coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle, ended,
+later day, no catalog name. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
+lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
+programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
+or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no
+event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
+the old file). Team groups (`kind: teams`) are not built yet. Recommended lineups: main on Both, Events on Both or
+XMLTV numbered high.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 
