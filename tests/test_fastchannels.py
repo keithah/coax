@@ -206,6 +206,26 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], want)
         self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
 
+    def test_resolve_waits_for_state_lock(self):
+        """resolve() and the syncer's reconcile both rewrite the state file: one at a time."""
+        import threading
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.assertIs(fastchannels.state_lock("p9"), fastchannels.state_lock("p9"))
+        self.assertIsNot(fastchannels.state_lock("p9"), fastchannels.state_lock("p8"))
+        done = threading.Event()
+        with fastchannels.state_lock("p9"):
+            worker = threading.Thread(target=lambda: (fastchannels.resolve(self.provider, "2709"), done.set()))
+            worker.start()
+            self.assertFalse(done.wait(0.5))           # FC answered, but the write waits for the lock
+            state = fastchannels.load_state("p9")
+            state["owned"] = ["2728"]
+            fastchannels.save_state("p9", state)
+        self.assertTrue(done.wait(5))
+        worker.join(5)
+        state = fastchannels.load_state("p9")
+        self.assertEqual(state["owned"], ["2728"])     # the other writer's change survives
+        self.assertIn("2709", state["resolved"])
+
     def test_stream_url_uses_resolved(self):
         fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": "/play/a/b.m3u8", "xmltv_id": "a.b"}}})
         self.assertEqual(providers.stream_url(self.provider, self.line, "2709"), self.fake.url + "/play/a/b.m3u8")

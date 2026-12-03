@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import threading
 from urllib.parse import quote
 
 from . import catalog
@@ -24,6 +25,11 @@ PER_PAGE = 500
 MAX_PAGES = 200   # a runaway "pages" value must not loop forever
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 
+# Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
+# runs under that provider's lock, held only around the file, never across a call to FC.
+_state_locks = {}
+_state_locks_guard = threading.Lock()
+
 
 def base(provider):
     return (provider.get("server") or "").strip().rstrip("/")
@@ -32,6 +38,11 @@ def base(provider):
 def state_path(provider_id):
     safe = _SAFE_ID.sub("_", str(provider_id)) or "_"
     return os.path.join(catalog.data_dir(), "cache", "fastchannels-%s.json" % safe)
+
+
+def state_lock(provider_id):
+    with _state_locks_guard:
+        return _state_locks.setdefault(str(provider_id), threading.Lock())
 
 
 def _empty_state():
@@ -167,9 +178,10 @@ def resolve(provider, fc_id):
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
     entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
-    state = load_state(provider.get("id"))
-    state["resolved"][fc_id] = entry
-    save_state(provider.get("id"), state)
+    with state_lock(provider.get("id")):
+        state = load_state(provider.get("id"))
+        state["resolved"][fc_id] = entry
+        save_state(provider.get("id"), state)
     return entry
 
 
