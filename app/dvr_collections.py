@@ -1,0 +1,185 @@
+"""Channel collections: a lineup's groups as Channels DVR Channel Collections, kept current by coax.
+
+A lineup lists the groups it puts in Channels DVR (lineup["collections"]); cfg["dvr_collections"] records, per group
+name, the DVR collection coax writes to: "mine" (coax made it, its items are all coax's) or "shared" (the user's, coax
+adds to it). A collection holds `coax-<channel id>` entries, the channel ids of the lineup M3U.
+
+Ownership is by slug and by the entries coax added (the state file, {slug: [entries]}), never by name. In a shared
+collection coax only ever removes what it added: an entry that was there before coax would add it is never claimed.
+
+DVR endpoints (probed 2026-12-03; PUT merges, so coax sends {"items": [...]} only and never rewrites other fields):
+  GET    /dvr/collections/channels            [{slug, name, items, keywords?, categories?, genres?, ...}]
+  POST   /dvr/collections/channels/new        {name, items} -> the new collection with its slug
+  PUT    /dvr/collections/channels/{slug}     {"items": [...]}
+  DELETE /dvr/collections/channels/{slug}
+"""
+
+import json
+import logging
+
+from app import channels_dvr
+from app import config as configmod
+from app.guide import output
+
+log = logging.getLogger("coax.dvr")
+
+STATE_FILE = "dvr_collections.json"
+PATH = "/dvr/collections/channels"
+
+
+def entry(channel_id):
+    return "coax-%s" % channel_id
+
+
+def _same(a, b):
+    return (a or "").strip().casefold() == (b or "").strip().casefold()
+
+
+def desired(cfg):
+    """Group name -> coax entries, over every lineup in Channels DVR that switches the group on (lineups in config
+    order, then M3U order, no duplicates). A group switched on with no channels maps to []."""
+    out = {}
+    for lineup in cfg.get("lineups") or []:
+        groups = lineup.get("collections") or []
+        if not lineup.get("dvr") or not groups:
+            continue
+        listed = output.listed_channels(cfg, lineup["id"])
+        for name in groups:
+            entries = out.setdefault(name, [])
+            for ch in listed:
+                e = entry(ch.get("id"))
+                if (ch.get("group") or "") == name and e not in entries:
+                    entries.append(e)
+    return out
+
+
+def find_clash(dvr_cols, name):
+    """The DVR collection whose name matches `name` (case-insensitive, spaces trimmed), or None."""
+    for c in dvr_cols or []:
+        if _same(c.get("name"), name):
+            return c
+    return None
+
+
+def plan(cfg, dvr_cols, state):
+    """The DVR calls that bring every recorded collection in line with the config, and the state after them.
+
+    Ops, in order: {"op": "create", "name", "body"}, {"op": "put", "slug", "body", "added": [..] or None (forget the
+    slug)}, {"op": "delete", "slug"}, {"op": "forget", "name"} (drop the record; no DVR call). A group switched on
+    with no record is skipped: the record is made when the user switches it on, after the name clash question."""
+    want = desired(cfg)
+    records = cfg.get("dvr_collections") or {}
+    by_slug = {str(c.get("slug")): c for c in dvr_cols or []}
+    new_state = {k: list(v) for k, v in (state or {}).items()}
+    ops = []
+    for name, rec in records.items():
+        slug = rec.get("slug") or ""
+        mine = rec.get("mode") == "mine"
+        cur = by_slug.get(slug) if slug else None
+        added = new_state.get(slug, [])
+        if name not in want:                      # switched off everywhere
+            if cur is not None:
+                if mine:
+                    ops.append({"op": "delete", "slug": slug})
+                else:
+                    items = [e for e in cur.get("items") or [] if e not in added]
+                    if items != (cur.get("items") or []):
+                        ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": None})
+            new_state.pop(slug, None)
+            ops.append({"op": "forget", "name": name})
+            continue
+        if cur is None:
+            new_state.pop(slug, None)
+            if mine:                              # coax's collection is gone: make it again
+                label = "%s (coax)" % name if rec.get("separate") else name
+                ops.append({"op": "create", "name": name, "body": {"name": label, "items": list(want[name])}})
+            else:                                 # the user deleted theirs: forget it, a new switch-on asks again
+                ops.append({"op": "forget", "name": name})
+            continue
+        current = list(cur.get("items") or [])
+        if mine:
+            new_add = list(want[name])
+            items = new_add
+        else:
+            kept = [e for e in current if e not in added]
+            new_add = [e for e in want[name] if e not in kept]
+            items = kept + new_add
+        if items != current:
+            ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": new_add})
+        new_state[slug] = new_add
+    return ops, new_state
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        log.exception("could not read %s; starting with no record of coax's collection entries", path)
+        return {}
+
+
+def _save_state(path, state):
+    configmod.atomic_write(path, json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
+
+
+def _set_record(store, name, rec):
+    def mutate(c):
+        records = c.setdefault("dvr_collections", {})
+        if rec is None:
+            records.pop(name, None)
+        else:
+            records[name] = rec
+    store.update(mutate)
+
+
+def sync(cfg, store, state_path, call=None):
+    """Run plan() against the DVR. State and records are saved after each call, so a failure halfway leaves
+    nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises."""
+    call = call or channels_dvr._call
+    result = {"ok": True, "error": "", "changed": 0}
+    if not cfg.get("dvr_collections") and not desired(cfg):
+        return result
+    state = load_state(state_path)
+    try:
+        ops, final = plan(cfg, call(cfg, "GET", PATH) or [], state)
+        records = cfg.get("dvr_collections") or {}
+        for op in ops:
+            kind = op["op"]
+            if kind == "create":
+                made = call(cfg, "POST", PATH + "/new", op["body"]) or {}
+                slug = str(made.get("slug") or "")
+                if not slug:
+                    raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
+                _set_record(store, op["name"], dict(records[op["name"]], slug=slug))
+                state[slug] = list(op["body"]["items"])
+                final[slug] = list(op["body"]["items"])
+                log.info("Channel collection %r created in Channels DVR (%d channels)", op["body"]["name"],
+                         len(op["body"]["items"]))
+            elif kind == "put":
+                call(cfg, "PUT", "%s/%s" % (PATH, op["slug"]), op["body"])
+                if op["added"] is None:
+                    state.pop(op["slug"], None)
+                else:
+                    state[op["slug"]] = op["added"]
+            elif kind == "delete":
+                call(cfg, "DELETE", "%s/%s" % (PATH, op["slug"]), missing_ok=True)
+                state.pop(op["slug"], None)
+                log.info("Channel collection %s deleted from Channels DVR", op["slug"])
+            elif kind == "forget":
+                _set_record(store, op["name"], None)
+                continue
+            result["changed"] += 1
+            _save_state(state_path, state)
+        if final != load_state(state_path):
+            _save_state(state_path, final)
+    except channels_dvr.DvrError as exc:
+        result.update(ok=False, error=exc.message)
+        log.warning("Channel collections sync failed: %s", exc.message)
+    except Exception as exc:  # noqa: BLE001 - the syncer must never raise
+        result.update(ok=False, error=str(exc))
+        log.exception("Channel collections sync failed")
+    return result

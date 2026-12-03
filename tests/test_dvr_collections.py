@@ -1,9 +1,15 @@
 """Tests for Channel collections: listed_channels, and app.dvr_collections against a fake DVR call."""
 
+import json
+import os
 import re
+import shutil
+import tempfile
 import unittest
 
+from app import channels_dvr
 from app import config as configmod
+from app import dvr_collections as dc
 from app.guide import output
 
 
@@ -15,9 +21,10 @@ def channel(cid, group, **kw):
 def base_config():
     cfg = configmod.default_config()
     cfg["server"]["base_url"] = "http://coax.test:7780"
-    cfg["providers"] = [dict(configmod.default_provider(), id="p1", name="One", server="http://p1.test"),
+    line = lambda: [dict(configmod.default_line(), id="l1", username="u", password="pw", max_streams=1)]  # noqa: E731
+    cfg["providers"] = [dict(configmod.default_provider(), id="p1", name="One", server="http://p1.test", lines=line()),
                         dict(configmod.default_provider(), id="p2", name="Two", server="http://p2.test",
-                             enabled=False)]
+                             lines=line(), enabled=False)]
     cfg["channels"] = [channel(1, "News"), channel(2, "Sports"), channel(3, "News", enabled=False),
                        channel(4, "News", provider="p2"), channel(5, "News")]
     cfg["channels"][4]["uuid"] = ""
@@ -41,6 +48,209 @@ class ListedChannelsTest(unittest.TestCase):
     def test_unknown_lineup_raises(self):
         with self.assertRaises(KeyError):
             output.listed_channels(base_config(), "nope")
+
+
+def col(slug, name, items, **extra):
+    return dict({"slug": slug, "name": name, "items": list(items), "created_at": 1}, **extra)
+
+
+def with_groups(cfg, groups, records, lineup=0):
+    cfg["lineups"][lineup]["collections"] = list(groups)
+    cfg["dvr_collections"] = records
+    return cfg
+
+
+def by_op(ops, kind):
+    return [o for o in ops if o["op"] == kind]
+
+
+class DesiredTest(unittest.TestCase):
+    def test_entries_and_empty_groups(self):
+        cfg = with_groups(base_config(), ["News", "Gone"], {})
+        self.assertEqual(dc.desired(cfg), {"News": ["coax-1"], "Gone": []})
+
+    def test_lineup_not_in_dvr_counts_for_nothing(self):
+        cfg = with_groups(base_config(), ["News"], {})
+        del cfg["lineups"][0]["dvr"]
+        self.assertEqual(dc.desired(cfg), {})
+
+    def test_two_lineups_one_collection(self):
+        cfg = base_config()
+        cfg["channels"].append(channel(6, "News"))
+        cfg["lineups"].append({"id": "b", "name": "B", "guide": "per-channel", "channels": [6, 1], "dvr": {"x": 1}})
+        cfg["lineups"][0]["collections"] = ["News"]
+        cfg["lineups"][1]["collections"] = ["News"]
+        self.assertEqual(dc.desired(cfg), {"News": ["coax-1", "coax-6"]})
+
+    def test_lineup_off_empties(self):
+        cfg = with_groups(base_config(), ["News"], {})
+        cfg["lineups"][0]["enabled"] = False
+        self.assertEqual(dc.desired(cfg), {"News": []})
+
+
+class FindClashTest(unittest.TestCase):
+    def test_find_clash_case_and_space(self):
+        cols = [col("4", "Sports", []), col("5", "Sports \u26bd", [])]
+        self.assertEqual(dc.find_clash(cols, " sports ")["slug"], "4")
+        self.assertEqual(dc.find_clash(cols, "SPORTS \u26bd")["slug"], "5")
+        self.assertIsNone(dc.find_clash([col("4", "Sports", [])], "Sports \u26bd"))
+
+
+class PlanTest(unittest.TestCase):
+    def test_mine_created(self):
+        cfg = base_config()
+        cfg["channels"][1]["group"] = "News"
+        cfg = with_groups(cfg, ["News"], {"News": {"mode": "mine", "slug": ""}})
+        ops, state = dc.plan(cfg, [], {})
+        self.assertEqual(ops, [{"op": "create", "name": "News", "body": {"name": "News", "items": ["coax-1", "coax-2"]}}])
+
+    def test_mine_separate_name(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "", "separate": True}})
+        ops, _ = dc.plan(cfg, [col("2", "News", ["fnc"])], {})
+        self.assertEqual(ops[0]["body"]["name"], "News (coax)")
+
+    def test_mine_items_put(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}})
+        ops, state = dc.plan(cfg, [col("9", "News", ["coax-5"])], {"9": ["coax-5"]})
+        self.assertEqual(ops, [{"op": "put", "slug": "9", "body": {"items": ["coax-1"]}, "added": ["coax-1"]}])
+        self.assertEqual(state, {"9": ["coax-1"]})
+
+    def test_shared_keeps_hand_entries(self):
+        cfg = base_config()
+        cfg["channels"][1]["group"] = "News"
+        cfg = with_groups(cfg, ["News"], {"News": {"mode": "shared", "slug": "2"}})
+        ops, state = dc.plan(cfg, [col("2", "News", ["amc", "coax-1"])], {})
+        self.assertEqual(ops[0]["body"], {"items": ["amc", "coax-1", "coax-2"]})
+        self.assertEqual(state, {"2": ["coax-2"]})
+
+    def test_shared_off_removes_only_added(self):
+        cfg = with_groups(base_config(), [], {"News": {"mode": "shared", "slug": "2"}})
+        ops, state = dc.plan(cfg, [col("2", "News", ["amc", "coax-1", "coax-2"])], {"2": ["coax-2"]})
+        self.assertEqual(ops[0], {"op": "put", "slug": "2", "body": {"items": ["amc", "coax-1"]}, "added": None})
+        self.assertEqual(ops[-1], {"op": "forget", "name": "News"})
+        self.assertEqual(state, {})
+
+    def test_shared_channel_leaves_group(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}})
+        ops, state = dc.plan(cfg, [col("2", "News", ["amc", "coax-1", "coax-3"])], {"2": ["coax-1", "coax-3"]})
+        self.assertEqual(ops[0]["body"], {"items": ["amc", "coax-1"]})
+        self.assertEqual(state, {"2": ["coax-1"]})
+
+    def test_put_sends_only_items(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}})
+        cur = col("2", "News", ["amc"], keywords=["MTV"], categories=["News"], genres=["x"])
+        ops, _ = dc.plan(cfg, [cur], {})
+        self.assertEqual(list(ops[0]["body"]), ["items"])
+
+    def test_no_change_no_ops(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}})
+        ops, state = dc.plan(cfg, [col("2", "News", ["amc", "coax-1"])], {"2": ["coax-1"]})
+        self.assertEqual(ops, [])
+        self.assertEqual(state, {"2": ["coax-1"]})
+
+    def test_mine_off_deletes(self):
+        cfg = with_groups(base_config(), [], {"News": {"mode": "mine", "slug": "9"}})
+        ops, state = dc.plan(cfg, [col("9", "News", ["coax-1"])], {"9": ["coax-1"]})
+        self.assertEqual(ops, [{"op": "delete", "slug": "9"}, {"op": "forget", "name": "News"}])
+        self.assertEqual(state, {})
+
+    def test_mine_missing_recreated(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}})
+        ops, state = dc.plan(cfg, [], {"9": ["coax-1"]})
+        self.assertEqual([o["op"] for o in ops], ["create"])
+        self.assertNotIn("9", state)
+
+    def test_shared_missing_dropped(self):
+        cfg = with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}})
+        ops, state = dc.plan(cfg, [], {"2": ["coax-1"]})
+        self.assertEqual(ops, [{"op": "forget", "name": "News"}])
+        self.assertEqual(state, {})
+
+    def test_switched_on_without_record_is_skipped(self):
+        cfg = with_groups(base_config(), ["News"], {})
+        self.assertEqual(dc.plan(cfg, [col("2", "News", [])], {}), ([], {}))
+
+    def test_off_in_one_lineup_keeps_other(self):
+        cfg = base_config()
+        cfg["channels"].append(channel(6, "News"))
+        cfg["lineups"].append({"id": "b", "name": "B", "guide": "per-channel", "channels": [6], "dvr": {"x": 1},
+                               "collections": ["News"]})
+        cfg = with_groups(cfg, [], {"News": {"mode": "mine", "slug": "9"}})
+        ops, state = dc.plan(cfg, [col("9", "News", ["coax-1", "coax-6"])], {"9": ["coax-1", "coax-6"]})
+        self.assertEqual(ops[0]["body"], {"items": ["coax-6"]})
+        self.assertEqual(state, {"9": ["coax-6"]})
+
+
+class FakeCall:
+    def __init__(self, cols, fail=None):
+        self.cols = cols
+        self.fail = fail
+        self.calls = []
+
+    def __call__(self, cfg, method, path, body=None, **kw):
+        self.calls.append((method, path, body))
+        if self.fail and self.fail(method, path):
+            raise channels_dvr.DvrError("Channels DVR is down")
+        if method == "GET":
+            return self.cols
+        if method == "POST":
+            return dict(body, slug="77", created_at=2)
+        return True
+
+
+class SyncTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = configmod.ConfigStore(os.path.join(self.tmp, "config.json"))
+        self.state_path = os.path.join(self.tmp, dc.STATE_FILE)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def save(self, cfg):
+        configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
+        self.store.load()
+        return self.store.get()
+
+    def test_sync_writes_slug_from_create(self):
+        cfg = self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": ""}}))
+        call = FakeCall([])
+        result = dc.sync(cfg, self.store, self.state_path, call=call)
+        self.assertEqual(result, {"ok": True, "error": "", "changed": 1})
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["slug"], "77")
+        with open(self.state_path) as f:
+            self.assertEqual(json.load(f), {"77": ["coax-1", "coax-5"]})   # the store gave channel 5 a uuid
+
+    def test_sync_dvr_down_keeps_state(self):
+        cfg = self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        configmod.atomic_write(self.state_path, json.dumps({"2": ["coax-9"]}).encode())
+        call = FakeCall([col("2", "News", ["coax-9"])], fail=lambda m, p: m == "PUT")
+        result = dc.sync(cfg, self.store, self.state_path, call=call)
+        self.assertFalse(result["ok"])
+        self.assertIn("down", result["error"])
+        with open(self.state_path) as f:
+            self.assertEqual(json.load(f), {"2": ["coax-9"]})
+
+    def test_nothing_switched_on_makes_no_calls(self):
+        cfg = self.save(base_config())
+        call = FakeCall([])
+        self.assertEqual(dc.sync(cfg, self.store, self.state_path, call=call), {"ok": True, "error": "", "changed": 0})
+        self.assertEqual(call.calls, [])
+
+    def test_unicode_names(self):
+        cfg = base_config()
+        cfg["channels"][0]["group"] = "Sports \u26bd"
+        cfg["channels"][1]["group"] = "Kids/Family"
+        cfg = self.save(with_groups(cfg, ["Sports \u26bd", "Kids/Family"],
+                                    {"Sports \u26bd": {"mode": "mine", "slug": ""},
+                                     "Kids/Family": {"mode": "shared", "slug": "3"}}))
+        call = FakeCall([col("3", "kids/family", ["x"])])
+        self.assertTrue(dc.sync(cfg, self.store, self.state_path, call=call)["ok"])
+        sent = {c[1]: c[2] for c in call.calls if c[0] != "GET"}
+        self.assertEqual(sent["/dvr/collections/channels/new"], {"name": "Sports \u26bd", "items": ["coax-1"]})
+        self.assertEqual(sent["/dvr/collections/channels/3"], {"items": ["x", "coax-2"]})
+        with open(self.state_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"77": ["coax-1"], "3": ["coax-2"]})
 
 
 if __name__ == "__main__":
