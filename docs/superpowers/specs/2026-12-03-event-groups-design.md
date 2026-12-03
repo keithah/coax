@@ -203,9 +203,11 @@ Non-event channels are never affected by any of this.
 - The XMLTV includes every event channel whether or not it is listed right now, so a slot that becomes visible at
   midnight already has its guide.
 - Rebuilding without downloading (my call): when the sync tick finds an event fingerprint change, the XMLTV is
-  rebuilt from the provider XMLTV files already in `cache/` plus fresh event entries, with no provider download
-  and no Channels DVR guide read beyond the existing per-rebuild lookups. Full downloads stay on their existing
-  schedule. If the cached files are missing, the rebuild waits for the next scheduled refresh.
+  rebuilt from each lineup's existing XMLTV file in `cache/`: the event channels' elements are replaced with
+  fresh event entries and everything else is kept as is, with no provider download and no Channels DVR guide
+  read beyond the existing per-rebuild lookups. (Provider XMLTV downloads are not kept on disk, so the lineup
+  file is the cache.) Full downloads stay on their existing schedule. A lineup with no file yet waits for the
+  next scheduled refresh.
 - Lineups on guide source *Gracenote* only (my call): the show/hide filter applies there too, but they take no
   XMLTV, so event channels in them have no guide. The README advises putting the Events lineup on *Both* or
   *XMLTV*.
