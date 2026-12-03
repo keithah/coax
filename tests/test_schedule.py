@@ -182,14 +182,12 @@ class ScheduleTests(unittest.TestCase):
             schedule.refresh(cfg, get_json=teams_down)
         self.assertEqual(len(team_calls), 2)
 
-    def test_leagues_and_dispatch(self):
+    def test_leagues(self):
         self.assertEqual(set(schedule.ESPN_LEAGUES), set(events.ESPN_BOARDS))
         self.assertEqual(schedule.ESPN_LEAGUES["soccer/eng.1"], "Premier League")
         self.assertEqual(schedule.ESPN_LEAGUES["football/nfl"], "NFL")
-        self.assertIsNone(schedule.team_games({}, "curling/nowhere", "20261203"))
         get_json, _ = board_source()
-        with mock.patch.object(events, "_espn_json", get_json):
-            self.assertEqual(len(schedule.team_games({}, "soccer/eng.1", "20261203")), 2)
+        self.assertEqual(len(schedule.espn_games("soccer/eng.1", "20261203", get_json)), 2)
 
     def test_existing_espn_game_lookup_unchanged(self):
         from tests import test_guide_events as t
@@ -331,11 +329,15 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(len(tcalls), 1)
         self.assertEqual(len([r for r in logs.records if "skipped" in r.getMessage()]), 1)
 
-    def test_team_games_dispatches_tsdb_only_with_key(self):
-        tsdb, _ = tsdb_source()
-        with mock.patch.object(events, "_espn_json", lambda url, timeout=20: tsdb(url)):
-            self.assertIsNone(schedule.team_games({}, "tsdb:4328", "20261206"))
-            self.assertEqual(len(schedule.team_games({"thesportsdb_key": KEY}, "tsdb:4328", "20261206")), 1)
+    def test_tsdb_league_fetched_only_with_key(self):
+        tsdb, calls = tsdb_source()
+        cfg = {"providers": [{"id": "p1", "groups": ["X"], "event_groups": {
+            "X": {"kind": "teams", "league": "tsdb:4328"}}}]}
+        schedule.refresh(cfg, get_json=tsdb)
+        self.assertEqual(calls, [])
+        self.assertIsNone(schedule.cached_games("tsdb:4328", "20261203"))
+        schedule.refresh(dict(cfg, thesportsdb_key=KEY), get_json=tsdb)
+        self.assertEqual(len([c for c in calls if "eventsday" in c]), 3)
 
     def test_key_never_logged(self):
         down, _ = tsdb_source(fail=True)

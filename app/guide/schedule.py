@@ -283,17 +283,6 @@ def _sportsdb_teams(key, league_id, name, get_json, now):
     _failed.pop((league, "teams"), None)
 
 
-def team_games(config, league, day):
-    """The league's games on `day`, from the source that covers it (ESPN for now), or None when the league is
-    unknown or its source does not answer."""
-    if league in ESPN_LEAGUES:
-        return espn_games(league, day)
-    key = str(config.get("thesportsdb_key") or "").strip()
-    if key and league.startswith("tsdb:"):
-        return sportsdb_games(key, league[5:], day)
-    return None
-
-
 def cached_games(league, day):
     """The league's cached games on `day` whatever their age, or None when there is no cached copy. No network."""
     cached = _read(_cache_path(league, day))
