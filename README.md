@@ -472,7 +472,7 @@ services:
       # server is off unless it is switched on here, so publishing the port is not enough on its own.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8}
       - VPN_PORT_FORWARDING=off
       # No default key: a known key on a published port is worse than a failed start. `:?` makes compose refuse
       # to start until it is set, which is the right failure.
@@ -921,7 +921,8 @@ so adding a path never means changing how coax itself is deployed.
    location, each with its own provider credentials) and a WARP block. They share one Docker network with coax and
    publish no ports at all, so coax reaches them as `gluetun-a:1080` and `coax-warp:1080`. A SOCKS proxy on the LAN
    would be an open relay, so nothing is exposed. Gluetun's SOCKS server is off by default and the file switches it
-   on (`SOCKS5_ENABLED=on`) and limits who may use it (`SOCKS5_ALLOWED_CIDRS`).
+   on (`SOCKS5_ENABLED=on`) and limits who may use it (`SOCKS5_ALLOWED_CIDRS`, which defaults to loopback, the
+   private ranges and Docker's ULA so that coax itself can reach the sidecar).
 2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
    Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
    needs only its SOCKS address, because WARP has no control server.
