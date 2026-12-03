@@ -247,6 +247,104 @@ class RefreshTests(XmltvTestBase):
         self.assertEqual(found, {"a"})
 
 
+SLOT_NAME = "LIVE EVENT 04 - 8pm UFC"
+
+
+def event_config(name=SLOT_NAME):
+    """make_config plus channel 9, a slot channel in p1's tagged "PPV" group whose tvg-id (unused.us) has programs
+    in provider1.xml."""
+    config = make_config()
+    config["timezone"] = "America/New_York"
+    config["providers"][0].update(groups=["PPV"], event_groups={"PPV": {"kind": "slots", "zone": "America/New_York"}})
+    config["channels"].append({"id": 9, "uuid": "uuid-9", "number": "109", "name": "Slot Nine", "enabled": True,
+                               "streams": [{"provider": "p1", "stream_id": "9"}],
+                               "guide": {"mode": "xmltv", "xmltv_id": "unused.us", "xmltv_provider": "p1"}})
+    config["lineups"][0]["channels"].append(9)
+    return config, {"9": {"stream_id": "9", "name": name, "group": "PPV"}}
+
+
+def drop_channel(text, cid):
+    """The file text without channel cid's <channel> and <programme> elements."""
+    import re
+    text = re.sub(r'  <channel id="coax-%d">.*?</channel>\n' % cid, "", text, flags=re.S)
+    return re.sub(r'  <programme [^>]*channel="coax-%d"[^>]*>.*?</programme>\n' % cid, "", text, flags=re.S)
+
+
+class EventChannelTests(XmltvTestBase):
+    def setUp(self):
+        super().setUp()
+        import datetime
+        from app.guide import events
+        from app.providers import catalog
+        self.events, self.catalog = events, catalog
+        self.streams = {}
+        ny = datetime.timezone(datetime.timedelta(hours=-5))
+        self.now = datetime.datetime(2026, 12, 3, 12, tzinfo=ny)
+        for target, attr, value in (
+                (catalog, "find_stream", lambda pid, sid: self.streams.get(str(sid)) if pid == "p1" else None),
+                (events, "clock", lambda: self.now),
+                (events, "_espn_json", mock.Mock(side_effect=OSError("no network in tests")))):
+            patcher = mock.patch.object(target, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def config(self, name=SLOT_NAME):
+        config, self.streams = event_config(name)
+        return config
+
+    def read(self, lineup="main"):
+        with open(os.path.join(self.tmp.name, "xmltv-%s.xml" % lineup), encoding="utf-8") as f:
+            return f.read()
+
+    def test_build_plan_skips_event_channels(self):
+        needs, lineup_providers = xmltv.build_plan(self.config())
+        self.assertNotIn("unused.us", needs["p1"])
+        self.assertEqual(sorted(needs["p1"]), ["cnn.us", "espn.us"])
+        self.assertEqual(lineup_providers["main"], {"p1"})
+
+    def test_provider_programs_not_written_for_slot(self):
+        summary, _ = self.run_refresh(self.default_mapping(), self.config())
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        root = ET.fromstring(self.read())
+        titles = [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")]
+        self.assertNotIn("Nobody wants this", titles)
+        self.assertIn("UFC", titles)
+        self.assertEqual([c.findtext("display-name") for c in root.findall("channel[@id='coax-9']")],
+                         ["LIVE EVENT 04"])
+
+    def test_hidden_slot_still_in_xmltv(self):
+        config = self.config("PPV 03: Boxing Night @ Dec 4 8:00 PM")
+        self.assertFalse(self.events.visible(config, config["channels"][-1]))
+        self.run_refresh(self.default_mapping(), config)
+        root = ET.fromstring(self.read())
+        self.assertEqual(len(root.findall("channel[@id='coax-9']")), 1)
+        self.assertIn("Boxing Night", [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")])
+
+    def test_refresh_events_replaces_only_event_elements(self):
+        config = self.config()
+        self.run_refresh(self.default_mapping(), config)
+        before = self.read()
+        self.streams["9"]["name"] = "LIVE EVENT 04 - 9pm Boxing Night"
+        with mock.patch.object(xmltv, "download", side_effect=AssertionError("no download")):
+            summary = xmltv.refresh_events(config)
+        after = self.read()
+        self.assertEqual(drop_channel(after, 9), drop_channel(before, 9))     # everything else byte for byte
+        self.assertIn("<channel id=\"coax-1\">", after)
+        root = ET.fromstring(after)
+        titles = [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")]
+        self.assertIn("Boxing Night", titles)
+        self.assertNotIn("UFC", titles)
+        self.assertEqual(len(root.findall("channel[@id='coax-9']")), 1)
+        self.assertEqual(summary["lineups"]["main"], {"ok": True, "programmes": len(root.findall("programme"))})
+        self.assertEqual(summary["lineups"]["uk"], {"ok": True, "programmes": 1})   # no event channels: kept as is
+        self.assertEqual(self.leftovers(), [])
+
+    def test_refresh_events_without_file_skips(self):
+        summary = xmltv.refresh_events(self.config())
+        self.assertEqual(summary, {"lineups": {}})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "xmltv-main.xml")))
+
+
 class OutputTests(unittest.TestCase):
     def test_m3u_entries(self):
         text = output.m3u(make_config(), "main")

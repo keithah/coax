@@ -1017,10 +1017,19 @@ def record_names(config, provider_id):
 
 
 def lineup_events(config, lineup_id, now=None, covered=None):
-    """[(channel, parsed)] for the lineup's channels with no guide whose main stream's name is an event or says
+    """[(channel, parsed)] for the lineup's channels with an airing read from their name: every slot channel
+    (event_group kind "slots"), and the other channels with no guide whose main stream's name is an event or says
     nothing is on. A channel whose guide is an XMLTV id counts as having none when its provider's XMLTV gave it no
-    programs: covered is the set of channel ids that got some (None: unknown, count it as none). A lineup
-    switched off, or one that takes Gracenote only (no XMLTV reaches Channels DVR), has none."""
+    programs: covered is the set of channel ids that got some (None: unknown, count it as none). A slot channel is
+    in whatever its guide setting, its programs and whether the M3U lists it right now, read as slot_state reads
+    it (parsed is None for a name it cannot read). A lineup switched off, or one that takes Gracenote only (no
+    XMLTV reaches Channels DVR), has none."""
+    return [(ch, parsed) for ch, parsed, _state in _lineup_events(config, lineup_id, now, covered)]
+
+
+def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
+    """lineup_events as (channel, parsed, slot_state) triples (state None for a channel not in a slot group);
+    only, when given, limits it to those channel ids."""
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id)
     if lineup is None or lineup.get("enabled", True) is False or lineup.get("guide") == "gracenote":
@@ -1034,22 +1043,33 @@ def lineup_events(config, lineup_id, now=None, covered=None):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
             continue
+        if only is not None and ch.get("id") not in only:
+            continue
         seen.add(str(cid))
+        state = slot_state(config, ch, now)
+        if state is not None:
+            out.append((ch, state["parsed"], state))   # the same reading as the M3U's, so the two never disagree
+            continue
         source = guide_source(lineup.get("guide") or "per-channel", ch.get("guide") or {})
         if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
             continue
         ref = main_ref(config, ch)
         parsed = parse(_stream_name(ref), zone, now) if ref else None
         if parsed:
-            out.append((ch, parsed))
+            out.append((ch, parsed, None))
     return out
 
 
 def fingerprint(config, lineup_id):
-    """What the lineup's event entries say, without the filler around them: the DVR sync downloads the guide
-    again when it changes (a catalog refresh gave a slot a new event)."""
-    return [(ch.get("id"), p["kind"], p.get("key"), p["start"].isoformat() if p.get("start") else "")
-            for ch, p in lineup_events(config, lineup_id)]
+    """What the lineup's event entries say, without the filler around them, and whether each slot is listed: the
+    DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a slot came on
+    or went off the M3U)."""
+    out = []
+    for ch, p, state in _lineup_events(config, lineup_id):
+        p = p or {}
+        out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
+                    state["visible"] if state is not None else True))
+    return out
 
 
 def _stamp(when):
@@ -1073,28 +1093,39 @@ def _program(cid, start, stop, title, desc="", logo=""):
     return elem
 
 
-def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
+def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, only=None):
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
-    rebuild's Guide (one for every lineup, so Channels DVR is asked once)."""
+    rebuild's Guide (one for every lineup, so Channels DVR is asked once); only limits it to those channel ids.
+    A slot channel's display name is its slot label; one whose name cannot be read gets its channel element only."""
     now = now or clock()
     hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
     until = hour + datetime.timedelta(hours=FILLER_HOURS)
     zone = _zone(config)
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
-    for ch, p in lineup_events(config, lineup_id, now, covered):
-        airing = None if p["kind"] == "idle" else _airing(p, guide.match(p), guide, zone)
-        if p["kind"] == "undated" and airing is None:
+    nothing = "No event scheduled"
+    for ch, p, state in _lineup_events(config, lineup_id, now, covered, only):
+        airing = None
+        if p is not None and p["kind"] not in ("idle", "untimed"):
+            airing = _airing(p, guide.match(p), guide, zone)
+        if p is not None and p["kind"] == "undated" and airing is None:
             continue    # a time with no day that Gracenote does not place: no airing, as before
         cid, logo = ch["id"], ch.get("logo") or ""
         if cid not in listed:
             elem = ET.Element("channel", {"id": f"coax-{cid}"})
-            _text(elem, "display-name", ch.get("name") or "")
+            _text(elem, "display-name", state["label"] if state is not None else ch.get("name") or "")
             if logo:
                 _text(elem, "icon", None, src=logo)
             channels.append(elem)
-        nothing = "No event scheduled"
+        if p is None:
+            continue    # a slot name that cannot be read: listed in the M3U, nothing to say in the guide
+        if p["kind"] == "untimed":
+            # Something is on and nobody says when: its name for a few hours, so the guide cell is never empty.
+            on = hour + datetime.timedelta(hours=GENERIC_HOURS)
+            programs.append(_program(cid, hour, on, p["event"], logo=logo))
+            programs.append(_program(cid, on, until, nothing, logo=logo))
+            continue
         if airing is None:
             programs.append(_program(cid, hour, until, nothing, logo=logo))
             continue

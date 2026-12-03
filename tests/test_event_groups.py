@@ -352,5 +352,89 @@ class SlotM3uTests(unittest.TestCase):
         self.assertIn('tvg-name="Slot 1"', text)
 
 
+class SlotGuideTests(unittest.TestCase):
+    """XMLTV entries for slot channels: coax's airing from the slot name, every slot whether listed or not."""
+
+    def setUp(self):
+        if os.path.exists(names_path()):
+            os.remove(names_path())
+        patcher = mock.patch.object(events, "_espn_json", side_effect=OSError("no network in tests"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def entries(self, names, hour=12, **kw):
+        cfg, streams = slot_config(names)
+        cfg["lineups"][0].update(kw.pop("lineup", {}))
+        for cid, guide_fields in kw.pop("guides", {}).items():
+            by_id(cfg, cid)["guide"] = guide_fields
+        with finder(streams), at_ny(3, hour):
+            return events.entries(cfg, "L", **kw)
+
+    @staticmethod
+    def of(programs, cid):
+        return [p for p in programs if p.get("channel") == "coax-%d" % cid]
+
+    def test_untimed_filler(self):
+        chans, progs = self.entries(["NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show"])
+        one = self.of(progs, 1)
+        self.assertEqual([p.findtext("title") for p in one],
+                         ["MNF Field Pass with The Pat McAfee Show", "No event scheduled"])
+        # 12:00 New York is 17:00 UTC: the event text for 3 h, then the filler to FILLER_HOURS.
+        self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
+                         [("20261203170000 +0000", "20261203200000 +0000"),
+                          ("20261203200000 +0000", "20261204170000 +0000")])
+        for p in one:
+            self.assertIsNone(p.find("new"))
+            self.assertIsNone(p.find("live"))
+
+    def test_display_name_is_slot_label(self):
+        chans, _progs = self.entries(["LIVE EVENT 04 - 8pm UFC", "Some random stream"])
+        names = {c.get("id"): c.findtext("display-name") for c in chans}
+        self.assertEqual(names["coax-1"], "LIVE EVENT 04")
+        self.assertEqual(names.get("coax-2"), "Slot 2")   # unreadable name: listed, under the channel name
+
+    def test_hidden_slot_still_in_xmltv(self):
+        names = ["PPV 03: Boxing Night @ Dec 4 8:00 PM", "NFL Game Pass 01: NO EVENT"]
+        cfg, streams = slot_config(names)
+        with finder(streams), at_ny(3):
+            self.assertFalse(events.visible(cfg, by_id(cfg, 1)))
+            self.assertFalse(events.visible(cfg, by_id(cfg, 2)))
+        chans, progs = self.entries(names)
+        self.assertEqual({c.get("id") for c in chans}, {"coax-1", "coax-2"})
+        self.assertIn("Boxing Night", [p.findtext("title") for p in self.of(progs, 1)])
+        self.assertEqual([p.findtext("title") for p in self.of(progs, 2)], ["No event scheduled"])
+
+    def test_slot_ignores_covered_and_guide_source(self):
+        # The provider's XMLTV had programs for the slot's tvg-id, and the slot even has a station: coax's airing
+        # is still the guide (build_plan never asks the provider for an event channel's programs).
+        _c, progs = self.entries(["LIVE EVENT 04 - 8pm UFC"], covered={1},
+                                 guides={1: {"mode": "gracenote", "station_id": "123"}}, lineup={"guide": "both"})
+        self.assertIn("UFC", [p.findtext("title") for p in self.of(progs, 1)])
+
+    def test_gracenote_lineup_still_has_none(self):
+        self.assertEqual(self.entries(["LIVE EVENT 04 - 8pm UFC"], lineup={"guide": "gracenote"}), ([], []))
+
+    def test_slot_parsed_with_group_zone_and_seen_day(self):
+        # A bare time is read in the group's zone on the day the name was first seen, like the M3U.
+        cfg, streams = slot_config(["PPV 01: 11pm Boxing Night"])
+        with finder(streams):
+            with at_ny(2):
+                events.seen_day("p1", "1", "PPV 01: 11pm Boxing Night", "America/New_York")
+            with at_ny(3, 1):
+                [(ch, parsed)] = events.lineup_events(cfg, "L")
+                state = events.slot_state(cfg, by_id(cfg, 1))
+        self.assertEqual(parsed["start"], datetime.datetime(2026, 12, 2, 23, tzinfo=NY))
+        self.assertEqual(parsed, state["parsed"])
+
+    def test_fingerprint_follows_visibility(self):
+        cfg, streams = slot_config(["NFL 02: 8am Ravens at Bills"])
+        with finder(streams):
+            with at_ny(3, 9):
+                on = events.fingerprint(cfg, "L")
+            with at_ny(3, 12):
+                off = events.fingerprint(cfg, "L")
+        self.assertNotEqual(on, off)
+
+
 if __name__ == "__main__":
     unittest.main()
