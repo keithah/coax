@@ -123,6 +123,17 @@ class RefreshTests(XmltvTestBase):
         self.assertEqual(names, ["ESPN & More"])
         self.assertEqual(self.leftovers(), [])
 
+    def test_full_refresh_fetches_team_schedules_before_entries(self):
+        from app.guide import events, schedule
+        order = []
+        real_entries = events.entries
+        with mock.patch.object(schedule, "refresh", side_effect=lambda cfg: order.append("schedules")), \
+                mock.patch.object(events, "entries",
+                                  side_effect=lambda *a, **kw: order.append("entries") or real_entries(*a, **kw)):
+            self.run_refresh(self.default_mapping())
+        self.assertEqual(order[0], "schedules")
+        self.assertIn("entries", order)
+
     def test_gzip_source_detected_by_magic_and_shared_xmltv_id(self):
         self.run_refresh(self.default_mapping())
         root = ET.parse(os.path.join(self.tmp.name, "xmltv-uk.xml")).getroot()

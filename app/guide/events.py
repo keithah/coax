@@ -713,8 +713,7 @@ class Espn:
     def _load(self, path):
         import json
         import os
-        from app import guide
-        cache = os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-"))
+        cache = teams_cache_path(path)
         try:
             with open(cache, encoding="utf-8") as f:
                 stored = json.load(f)
@@ -749,6 +748,12 @@ class Espn:
         except OSError as exc:
             log.warning("could not keep the ESPN team list %s: %s", path, exc)
         return teams
+
+
+def teams_cache_path(path):
+    """Where ESPN's team list for a scoreboard path is kept."""
+    from app import guide
+    return os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-"))
 
 
 def _time_now():
@@ -939,7 +944,6 @@ TEAM_LEAGUES = {
     "basketball/mens-college-basketball": "NCAAB",
 }
 SOCCER_HOURS = 2.0
-SCHEDULE_ZONE = "America/New_York"   # schedules are asked by Eastern day
 _WOMEN = re.compile(r"\b(?:women|womens|w|ladies)\b")
 
 
@@ -958,30 +962,36 @@ def team_end(game, league):
     return game.get("stop") or game["start"] + datetime.timedelta(hours=_team_hours(league))
 
 
-def _team_days(config, league, now, memo):
-    """The league's games for yesterday, today and tomorrow (Eastern days), as {-1: games, 0: ..., 1: ...}, each
-    None when its source does not answer. memo holds one call's answers (an M3U or a guide build), so each league
-    and day is asked once per call."""
+def _team_days(league, now, memo):
+    """The league's cached games for yesterday, today and tomorrow (Eastern days), as {-1: games, 0: ..., 1: ...},
+    each None when nothing is cached. Cache only: the full guide refresh fetches them (schedule.refresh). memo holds
+    one call's answers (an M3U or a guide build), so each file is read once per call."""
     from app.guide import schedule
-    eastern = now.astimezone(zoneinfo.ZoneInfo(SCHEDULE_ZONE)).date()
     out = {}
-    for offset in (-1, 0, 1):
-        key = (league, (eastern + datetime.timedelta(days=offset)).strftime("%Y%m%d"))
-        if key not in memo:
-            memo[key] = schedule.team_games(config, league, key[1])
-        out[offset] = memo[key]
+    for offset, day in zip((-1, 0, 1), schedule.days_around(now)):
+        if (league, day) not in memo:
+            memo[(league, day)] = schedule.cached_games(league, day)
+        out[offset] = memo[(league, day)]
     return out
+
+
+def _league_teams(league, memo):
+    from app.guide import schedule
+    if ("teams", league) not in memo:
+        memo[("teams", league)] = schedule.cached_teams(league)
+    return memo[("teams", league)]
 
 
 def team_state(config, ch, now=None, memo=None):
     """Whether a team channel is listed in the M3U right now, and its game. None for a channel that is not in a
-    team event group.
+    team event group. Reads cached schedules only, never the network.
 
-    {"visible", "game", "status", "name", "league", "end"}: name is the channel's own name (else the stream's),
-    matched to exactly one side of a game of the group's league; status is "game" (a game today or airing now),
-    "none" (the team plays, not today), "unknown_team" (no side of any game is the team) or "source_down" (no
-    schedule for today). Listed: a game starting today in coax's zone that has not ended, a game airing now, an
-    unknown team, a schedule that does not answer. memo as in _team_days (one per call)."""
+    {"visible", "game", "status", "name", "league", "end", "reason"}: name is the channel's own name (else the
+    stream's). The team is the one team of the league's team list (ESPN's) the name matches; with no team list
+    cached, the one side of the window's games it matches. status is "game" (a game today or airing now), "none"
+    (a known team with no game today: hidden), "unknown_team" (the name matches no team, or more than one; reason
+    "unknown" or "ambiguous") or "source_down" (no schedule cached for today). Listed: a game starting today in
+    coax's zone that has not ended, a game airing now, an unknown team, no schedule. memo as in _team_days."""
     tag, stream = _event_stream(config, ch)
     if tag is None or tag.get("kind") != "teams":
         return None
@@ -991,30 +1001,38 @@ def team_state(config, ch, now=None, memo=None):
 def _team(config, ch, tag, stream, now, memo):
     league = tag.get("league") or ""
     name = _clean(ch.get("name") or (stream or {}).get("name") or "")
-    state = {"visible": True, "game": None, "status": "source_down", "name": name, "league": league, "end": None}
-    days = _team_days(config, league, now, memo)
+    state = {"visible": True, "game": None, "status": "source_down", "name": name, "league": league, "end": None,
+             "reason": ""}
+
+    def unknown(found):
+        state.update(status="unknown_team", reason="ambiguous" if found else "unknown")
+        return state
+
+    women = _women(name)
+    teams = _league_teams(league, memo)
+    team = name
+    if teams is not None:
+        found = _hits(lambda level: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == women
+                                     and Espn._is(name, t, level)}) if name else set()
+        if len(found) != 1:
+            return unknown(found)
+        team = found.pop()
+    days = _team_days(league, now, memo)
     if days[0] is None:
         return state
     games = {}
     for day_games in days.values():
         for g in day_games or []:
             games.setdefault(g["id"], g)
-
-    def sides(level):
-        return [(gid, i) for gid, g in games.items() for i, side in enumerate(g.get("teams") or [])
-                if side and _women(side) == _women(name) and _same_team(name, side, level)]
-
-    hits = _hits(sides) if name else []
-    if not hits:
-        state["status"] = "unknown_team"
-        return state
-    count = {}
-    for gid, _i in hits:
-        count[gid] = count.get(gid, 0) + 1
-    # A game where both sides are the name ("Manchester" in a derby) says nothing about which team it is.
-    mine = sorted((games[gid] for gid, n in count.items() if n == 1), key=lambda g: g["start"])
+    sides = _hits(lambda level: {side for g in games.values() for side in g.get("teams") or []
+                                 if side and _women(side) == women and _same_team(team, side, level)}) if team else set()
+    if teams is None and len(sides) != 1:
+        return unknown(sides)    # no team list: the window's games decide which team it is
+    # Every game the team plays in, a derby (both sides match) included.
+    mine = sorted((g for g in games.values() if any(side in sides for side in g.get("teams") or [])),
+                  key=lambda g: g["start"])
     zone = _zone(config)
-    state["status"] = "none"
+    state.update(status="none", visible=False)
     for g in mine:
         end = team_end(g, league)
         if now >= end:
@@ -1022,9 +1040,7 @@ def _team(config, ch, tag, stream, now, memo):
         today = g["start"].astimezone(zone).date() == now.astimezone(zone).date()
         if g["start"] <= now or today:
             state.update(visible=True, game=g, status="game", end=end)
-            return state
-        break     # the earliest game not over is on a later day
-    state["visible"] = False
+        break     # the earliest game not over decides: on today, or on a later day
     return state
 
 
@@ -1235,8 +1251,13 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     zone = _zone(config)
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
+    warned = set()
     for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
         nothing = "No game today" if team is not None else "No event scheduled"
+        if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
+            warned.add(team["name"])
+            log.warning("team channel %r matches %s team in %s; listed with no game", team["name"],
+                        "more than one" if team["reason"] == "ambiguous" else "no", team["league"])
         airing = None
         if team is not None:
             airing = _team_airing(team, zone, ch.get("logo") or "") if team["game"] else None

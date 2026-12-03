@@ -386,7 +386,8 @@ def _refresh(config):
         for lineup_id, deps in lineup_providers.items():
             failed |= {pid for pid in deps if pid not in configured}
 
-        from app.guide import events
+        from app.guide import events, schedule
+        schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
         for lineup_id, writer in writers.items():
             bad = sorted(lineup_providers[lineup_id] & failed)

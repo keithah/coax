@@ -36,6 +36,8 @@ class ScheduleTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.now = NOW
+        schedule._failed.clear()
+        self.addCleanup(schedule._failed.clear)
 
     def test_espn_games_parsed(self):
         get_json, calls = board_source()
@@ -77,6 +79,43 @@ class ScheduleTests(unittest.TestCase):
         down, _ = board_source(fail=True)
         with self.assertLogs("coax.guide.schedule", "WARNING"):
             self.assertIsNone(schedule.espn_games("soccer/eng.1", "20261203", get_json=down))
+
+    def test_failure_not_retried_for_ten_minutes(self):
+        down, calls = board_source(fail=True)
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            self.assertIsNone(schedule.espn_games("soccer/eng.1", "20261203", get_json=down))
+        self.now = NOW + datetime.timedelta(minutes=9)
+        self.assertIsNone(schedule.espn_games("soccer/eng.1", "20261203", get_json=down))
+        self.assertEqual(len(calls), 1)
+        self.now = NOW + datetime.timedelta(minutes=11)
+        get_json, calls = board_source()
+        self.assertEqual(len(schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)), 2)
+        self.assertEqual(len(calls), 1)
+
+    def test_cached_reads_no_network(self):
+        self.assertIsNone(schedule.cached_games("soccer/eng.1", "20261203"))
+        self.assertIsNone(schedule.cached_teams("soccer/eng.1"))
+        get_json, _ = board_source()
+        schedule.espn_games("soccer/eng.1", "20261203", get_json=get_json)
+        self.now = NOW + datetime.timedelta(days=3)    # stale: still read, never refreshed
+        with mock.patch.object(events, "_espn_json", side_effect=AssertionError("network")):
+            self.assertEqual(len(schedule.cached_games("soccer/eng.1", "20261203")), 2)
+
+    def test_refresh_fetches_tagged_team_leagues(self):
+        cfg = {"providers": [
+            {"id": "p1", "groups": ["EPL", "NBA"], "event_groups": {
+                "EPL": {"kind": "teams", "league": "soccer/eng.1"},
+                "NBA": {"kind": "teams", "league": "basketball/nba"},     # not selected below
+                "PPV": {"kind": "slots", "zone": "UTC"}}},
+            {"id": "p2", "enabled": False, "groups": ["X"], "event_groups": {"X": {"kind": "teams",
+                                                                                  "league": "hockey/nhl"}}}]}
+        cfg["providers"][0]["groups"] = ["EPL", "PPV"]
+        get_json, calls = board_source()
+        teams = {"sports": [{"leagues": [{"teams": [{"team": {"displayName": "Arsenal"}}]}]}]}
+        schedule.refresh(cfg, get_json=lambda url: teams if "/teams" in url else get_json(url))
+        self.assertEqual(sorted(c.split("dates=")[1][:8] for c in calls), ["20261202", "20261203", "20261204"])
+        self.assertTrue(all("soccer/eng.1/" in c for c in calls))
+        self.assertEqual(schedule.cached_teams("soccer/eng.1")[0]["name"], "Arsenal")
 
     def test_leagues_and_dispatch(self):
         self.assertEqual(set(schedule.ESPN_LEAGUES), set(events.ESPN_BOARDS))

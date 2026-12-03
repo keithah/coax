@@ -4,7 +4,11 @@ A game is a dict: id, league (readable name), name, start (UTC), stop (UTC or No
 [away, home], home_logo, place, source ("espn" or "thesportsdb").
 
 ESPN's scoreboards are asked one league and one day at a time, kept in cache/espn-board-<league>-<day>.json and
-refreshed at most hourly. When ESPN does not answer, the cached copy is used whatever its age.
+refreshed at most hourly. When ESPN does not answer, the cached copy is used whatever its age, and that league and
+day is not asked again for FAIL_SECONDS.
+
+Only the full guide refresh (refresh, called from xmltv._refresh) goes to the network. The M3U, the sync tick and
+the events-only guide rebuild read the cached copies (cached_games, cached_teams), whatever their age.
 """
 
 import datetime
@@ -19,6 +23,10 @@ from . import events
 log = logging.getLogger("coax.guide.schedule")
 
 REFRESH_SECONDS = 3600
+FAIL_SECONDS = 600      # after ESPN fails for a league and day, it is not asked again for this long
+SCHEDULE_ZONE = "America/New_York"   # scoreboards are asked by Eastern day
+
+_failed = {}            # (league, day) -> when ESPN last failed for it
 
 ESPN_LEAGUES = {
     "football/college-football": "College Football",
@@ -83,6 +91,9 @@ def espn_games(league, day, get_json=None):
     now = events.clock()
     if cached and (now - cached[0]).total_seconds() < REFRESH_SECONDS:
         return cached[1]
+    failed = _failed.get((league, day))
+    if failed is not None and datetime.timedelta(0) <= now - failed < datetime.timedelta(seconds=FAIL_SECONDS):
+        return cached[1] if cached else None
     try:
         data = (get_json or events._espn_json)(events.ESPN_SCOREBOARD % (league, day)) or {}
         games = [{"id": g["id"], "league": ESPN_LEAGUES.get(league) or g["league"], "name": g["name"],
@@ -91,7 +102,9 @@ def espn_games(league, day, get_json=None):
     except Exception as exc:  # noqa: BLE001 - an old copy beats no schedule
         log.warning("ESPN scoreboard %s for %s not read (%s)%s", league, day, type(exc).__name__,
                     "; using the cached copy" if cached else "")
+        _failed[(league, day)] = now
         return cached[1] if cached else None
+    _failed.pop((league, day), None)
     try:
         atomic_write_json(path, {"fetched_at": now.isoformat(),
                                  "games": [dict(g, start=g["start"].isoformat()) for g in games]})
@@ -106,3 +119,55 @@ def team_games(config, league, day):
     if league in ESPN_LEAGUES:
         return espn_games(league, day)
     return None
+
+
+def cached_games(league, day):
+    """The league's cached games on `day` whatever their age, or None when there is no cached copy. No network."""
+    cached = _read(_cache_path(league, day))
+    return cached[1] if cached else None
+
+
+def cached_teams(league):
+    """ESPN's cached team list for a scoreboard path whatever its age ([{"name", "abbreviation", "logo"}]), or None
+    when there is no cached copy. No network."""
+    try:
+        with open(events.teams_cache_path(league), encoding="utf-8") as f:
+            teams = json.load(f)["teams"]
+        return teams if isinstance(teams, list) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def team_leagues(config):
+    """The leagues of the team groups that are tagged and selected on a provider switched on."""
+    leagues = set()
+    for provider in config.get("providers") or []:
+        if provider.get("enabled", True) is False:
+            continue
+        selected = set(provider.get("groups") or [])
+        for group, tag in ((provider.get("event_groups") or {}).items()):
+            if isinstance(tag, dict) and tag.get("kind") == "teams" and tag.get("league") and group in selected:
+                leagues.add(tag["league"])
+    return leagues
+
+
+def days_around(now):
+    """Yesterday, today and tomorrow as Eastern `YYYYMMDD` days."""
+    import zoneinfo
+    today = now.astimezone(zoneinfo.ZoneInfo(SCHEDULE_ZONE)).date()
+    return [(today + datetime.timedelta(days=offset)).strftime("%Y%m%d") for offset in (-1, 0, 1)]
+
+
+def refresh(config, get_json=None):
+    """Fetch the scoreboards for yesterday, today and tomorrow and the team list of every tagged team league, so
+    the request paths find them cached. Part of the full guide refresh. Never raises."""
+    days = days_around(events.clock())
+    for league in sorted(team_leagues(config)):
+        if league not in ESPN_LEAGUES:
+            continue
+        try:
+            for day in days:
+                espn_games(league, day, get_json)
+            events.Espn(get_json=get_json)._load(league)
+        except Exception:  # noqa: BLE001 - a schedule never stops the guide refresh
+            log.exception("could not refresh the %s schedule", league)

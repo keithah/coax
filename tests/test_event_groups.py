@@ -469,11 +469,34 @@ BOARDS = {
 }
 
 
-def boards(down=False):
-    def fake(config, league, day):
-        return None if down else list(BOARDS.get((league, day), []))
+def team(name):
+    return {"name": name, "abbreviation": "", "logo": ""}
+
+
+# ESPN's team lists per league.
+TEAMS = {
+    "soccer/eng.1": [team(n) for n in ("Arsenal", "Chelsea", "Liverpool", "Everton", "Tottenham Hotspur",
+                                       "Manchester United", "Manchester City")],
+    "basketball/nba": [team(n) for n in ("Boston Celtics", "Los Angeles Lakers")],
+}
+
+
+def boards(down=False, teams=True):
+    """Cached schedules: BOARDS (None for every day when down) and TEAMS (None for every league without teams)."""
     from app.guide import schedule
-    return mock.patch.object(schedule, "team_games", side_effect=fake)
+    games = mock.patch.object(schedule, "cached_games", side_effect=lambda league, day: (
+        None if down else list(BOARDS.get((league, day), []))))
+    lists = mock.patch.object(schedule, "cached_teams", side_effect=lambda league: TEAMS.get(league) if teams else None)
+
+    class Both:
+        def __enter__(self):
+            self.lists = lists.__enter__()
+            return games.__enter__()
+
+        def __exit__(self, *exc):
+            games.__exit__(*exc)
+            lists.__exit__(*exc)
+    return Both()
 
 
 def team_config(names, league="soccer/eng.1"):
@@ -491,9 +514,9 @@ class TeamTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def state(self, name, hour=12, day=3, league="soccer/eng.1", down=False):
+    def state(self, name, hour=12, day=3, league="soccer/eng.1", down=False, teams=True):
         cfg, streams = team_config([name], league)
-        with finder(streams), at_ny(day, hour), boards(down):
+        with finder(streams), at_ny(day, hour), boards(down, teams):
             return events.team_state(cfg, by_id(cfg, 1))
 
     def m3u(self, names, hour=12, streams=None):
@@ -553,7 +576,9 @@ class TeamTests(unittest.TestCase):
         state = self.state("Wrexham")
         self.assertEqual((state["visible"], state["status"], state["game"]), (True, "unknown_team", None))
         self.assertIn('tvg-name="Wrexham"', self.m3u(["Wrexham"]))
-        _chans, progs = self.entries(["Wrexham"])
+        with self.assertLogs("coax.guide.events", "WARNING") as logs:
+            _chans, progs = self.entries(["Wrexham", "Wrexham"])
+        self.assertEqual(len([r for r in logs.records if "Wrexham" in r.getMessage()]), 1)   # once per rebuild
         one = self.of(progs, 1)
         self.assertEqual([p.findtext("title") for p in one], ["Wrexham", "No game today"])
         self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
@@ -580,6 +605,26 @@ class TeamTests(unittest.TestCase):
 
     def test_womens_team_not_matched_to_mens_board(self):
         self.assertEqual(self.state("Arsenal Women")["status"], "unknown_team")
+        self.assertEqual(self.state("Arsenal Women", teams=False)["status"], "unknown_team")
+
+    def test_known_team_without_game_in_window_hidden(self):
+        # Tottenham is in the league's team list but plays no game from yesterday to tomorrow.
+        state = self.state("Tottenham Hotspur")
+        self.assertEqual((state["visible"], state["status"], state["game"]), (False, "none", None))
+        self.assertNotIn('channel-id="coax-1"', self.m3u(["Tottenham Hotspur"]))
+
+    def test_no_team_list_uses_the_games(self):
+        self.assertEqual(self.state("Arsenal", teams=False)["status"], "game")
+        self.assertEqual(self.state("Tottenham Hotspur", teams=False)["status"], "unknown_team")
+
+    def test_derby_kept_and_ambiguous_name_shown(self):
+        derby = game("d1", "Manchester City", "Manchester United", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC))
+        with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [derby]}):
+            self.assertEqual(self.state("Manchester United")["game"]["id"], "d1")
+            state = self.state("Manchester")
+            self.assertEqual((state["visible"], state["status"], state["reason"]), (True, "unknown_team", "ambiguous"))
+            state = self.state("Manchester", teams=False)
+            self.assertEqual((state["visible"], state["status"]), (True, "unknown_team"))
 
     def test_team_check_failure_lists_channel(self):
         from app.guide import output
@@ -588,6 +633,36 @@ class TeamTests(unittest.TestCase):
                 self.assertLogs("coax.guide.output", "WARNING"):
             text = output.m3u(cfg, "L")
         self.assertIn('tvg-name="Liverpool"', text)
+
+    def test_request_paths_read_cache_only(self):
+        # The full refresh fetched the boards and team list; two hours later (boards stale) the M3U, visibility,
+        # the fingerprint and the guide entries read the cached copies and never ask ESPN.
+        from app.guide import output, schedule
+        cfg, streams = team_config(["Arsenal", "Wrexham"])
+        with open(os.path.join(os.path.dirname(__file__), "fixtures", "guide", "espn-scoreboards.json"),
+                  encoding="utf-8") as f:
+            data = json.load(f)
+        urls = []
+
+        def get_json(url):
+            urls.append(url)
+            if "/teams" in url:
+                return {"sports": [{"leagues": [{"teams": [{"team": {"displayName": n}} for n in
+                                                           ("Arsenal", "Chelsea")]}]}]}
+            return data["soccer/eng.1"]
+        with at_ny(3, 12):
+            schedule.refresh(cfg, get_json=get_json)
+        self.assertEqual(len(urls), 4)     # yesterday, today and tomorrow's boards, the team list
+        network = mock.Mock(side_effect=OSError("no network on a request path"))
+        with finder(streams), at_ny(3, 14), mock.patch.object(events, "_espn_json", network):
+            text = output.m3u(cfg, "L")
+            state = events.team_state(cfg, by_id(cfg, 1))
+            events.visible(cfg, by_id(cfg, 2))
+            events.fingerprint(cfg, "L")
+            events.entries(cfg, "L")
+        network.assert_not_called()
+        self.assertEqual(state["status"], "game")     # Arsenal at Chelsea, 19:30 UTC
+        self.assertIn('tvg-name="Arsenal"', text)
 
     def test_one_schedule_read_per_league_and_day(self):
         from app.guide import output
