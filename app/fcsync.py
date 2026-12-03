@@ -135,17 +135,23 @@ def _main_ref(channel):
 
 def guide_fills(cfg, provider_id, resolved):
     """{channel id: xmltv id} for each channel whose main stream is on this FC provider and whose guide has neither a
-    station nor an XMLTV id, and whose FC channel has a resolved XMLTV id (Ruling 7). FC builds its XMLTV only for
-    the channels it has on, and such a channel (no Gracenote id in FC) otherwise has no guide at all."""
+    station nor an XMLTV id (an XMLTV id that is only this FC channel's own Auto-match hint counts as none), and whose
+    FC channel has a resolved XMLTV id (Ruling 7). FC builds its XMLTV only for the channels it has on, and such a
+    channel (no Gracenote id in FC) otherwise has no guide at all."""
     fills = {}
     for channel in cfg.get("channels") or []:
         ref = _main_ref(channel)
         if not ref or ref.get("provider") != provider_id or ref.get("stream_id") is None:
             continue
         g = channel.get("guide") or {}
-        if str(g.get("station_id") or "").strip() or str(g.get("xmltv_id") or "").strip():
-            continue
         xmltv_id = ((resolved or {}).get(str(ref["stream_id"])) or {}).get("xmltv_id") or ""
+        hint = str(g.get("xmltv_id") or "").strip()
+        # A Gracenote-mode guide whose only XMLTV id is this FC channel's own (the Auto-match hint a channel created
+        # from an already resolved FC stream carries) is no guide yet: it is filled like an empty one.
+        own_hint = (hint and hint == xmltv_id and g.get("mode") == "gracenote"
+                    and g.get("xmltv_provider") == provider_id)
+        if str(g.get("station_id") or "").strip() or (hint and not own_hint):
+            continue
         if xmltv_id:
             fills[channel.get("id")] = xmltv_id
     return fills

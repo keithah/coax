@@ -282,6 +282,16 @@ class GuideFillTests(FcCase):
         fcsync.FcSync(self.store, debounce=0).reconcile_all()
         self.assertEqual({cid: self.guide(cid) for cid in before}, before)
 
+    def test_a_channel_carrying_its_own_fc_id_as_a_hint_gets_the_fc_xmltv_guide(self):
+        # Created from an FC stream already resolved: channel_fields_from_stream left FC's id as an Auto-match hint
+        # (Gracenote mode, no station). That hint is FC's own id, so it is no guide yet and is filled like an empty one.
+        cid = self.add([("p9", COOKING, {})],
+                       {"mode": "gracenote", "station_id": "", "xmltv_id": self.XMLTV, "xmltv_provider": "p9"})
+        fcsync.FcSync(self.store, debounce=0).reconcile_all()
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"], g["xmltv_provider"], g["station_id"]),
+                         ("xmltv", self.XMLTV, "p9", ""))
+
     def test_reconcile_twice_is_idempotent_and_does_not_loop(self):
         cid = self.add([("p9", COOKING, {})])
         self.syncer = fcsync.FcSync(self.store, debounce=0).register()
