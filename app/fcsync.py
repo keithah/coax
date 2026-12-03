@@ -34,10 +34,13 @@ def desired(cfg, provider_id):
 
 def plan(desired, fc_enabled, owned):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
-    sent. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes are made)."""
+    sent, and an owned id it does not list stays owned. Returns {"enable", "disable", "owned"} (owned: what coax owns
+    once the changes are made)."""
     enable = {i for i in desired if fc_enabled.get(i) is False}
     disable = {i for i in owned - desired if fc_enabled.get(i) is True}
     new_owned = (owned & desired) | enable
+    # Missing from FC's listing (a moment's gap): still coax's, so it is turned off once FC lists it again unused.
+    new_owned |= {i for i in owned if i not in fc_enabled}
     return {"enable": enable, "disable": disable, "owned": new_owned}
 
 

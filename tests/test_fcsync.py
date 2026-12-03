@@ -66,7 +66,16 @@ class PlanTests(unittest.TestCase):
 
     def test_unknown_to_fc_is_never_sent(self):
         self.assertEqual(fcsync.plan({"1"}, {}, set()), {"enable": set(), "disable": set(), "owned": set()})
-        self.assertEqual(fcsync.plan(set(), {}, {"1"}), {"enable": set(), "disable": set(), "owned": set()})
+        # Owned but missing from FC's listing for a moment: nothing is sent, and coax keeps owning it, used or not.
+        self.assertEqual(fcsync.plan({"1"}, {}, {"1"}), {"enable": set(), "disable": set(), "owned": {"1"}})
+        self.assertEqual(fcsync.plan(set(), {}, {"1"}), {"enable": set(), "disable": set(), "owned": {"1"}})
+
+    def test_ownership_survives_a_listing_that_briefly_omits_it(self):
+        owned = fcsync.plan({"1"}, {"1": False}, set())["owned"]          # turned on by coax
+        owned = fcsync.plan({"1"}, {}, owned)["owned"]                    # FC's listing misses it once
+        owned = fcsync.plan(set(), {}, owned)["owned"]                    # no longer used while still missing
+        steps = fcsync.plan(set(), {"1": True}, owned)                    # back in the listing: turned off
+        self.assertEqual(steps, {"enable": set(), "disable": {"1"}, "owned": set()})
 
 
 class FcCase(unittest.TestCase):
