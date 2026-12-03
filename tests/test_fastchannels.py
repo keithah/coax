@@ -90,6 +90,16 @@ class CatalogTests(unittest.TestCase):
         names = set(self.streams())
         self.assertEqual(names, {"A&E", "Cooking Channel", "12 News Beaumont TX"})
 
+    def test_sources_failure_falls_back_to_source_name(self):
+        self.fake.set("/api/sources", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING") as logs:
+            streams = self.streams()
+        self.assertIn("FastChannels sources", "\n".join(logs.output))
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+        channels = {c["name"]: c for p in ("fc_channels_p1.json", "fc_channels_p2.json")
+                    for c in json.loads(fixture_bytes(p))["channels"]}
+        self.assertEqual(streams["A&E"]["group"], channels["A&E"]["source_name"])
+
     def test_in_use_kept_with_state(self):
         fastchannels.save_state("p9", {"in_use": [self.id_named("Comics Unleashed")]})
         streams = self.streams()

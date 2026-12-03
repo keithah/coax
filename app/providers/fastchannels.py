@@ -135,7 +135,12 @@ def channel_state(channel):
 
 def fetch_catalog(provider):
     channels = list_channels(provider)
-    names = source_names(provider)
+    try:
+        names = source_names(provider)
+    except ProviderError as exc:
+        # Display names only: the channels are what matters, so their own source names group them meanwhile.
+        log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
+        names = {}
     state = load_state(provider.get("id"))
     in_use = {str(i) for i in state["in_use"]}
     root = base(provider)
