@@ -66,6 +66,8 @@ as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `li
 `backups`, `timezone`, `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
 and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
+`thesportsdb_key` (masked like the Jellyfin key), per provider `event_groups` (group name -> `{kind: slots, zone}` or
+`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save),
 `next_provider_id` (provider ids are never reused), and per channel `number_stream` (the stream whose provider
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
