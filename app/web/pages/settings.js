@@ -1,4 +1,4 @@
-// Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VoD (Plex, Jellyfin, Emby), VPN.
+// Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
 import { api } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -19,7 +19,7 @@ const PRESETS = [
 const TABS = [
   ["general", "General", "Addresses, region, XMLTV sources, backups"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
-  ["vod", "VoD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
+  ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
 ];
 let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
@@ -425,7 +425,7 @@ async function disconnectJellyfin() {
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
-  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VoD badge follows here
+  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VOD badge follows here
   invalidate("config");
   jfc = null;
   drawJfConnect();

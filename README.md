@@ -1158,7 +1158,7 @@ and tends to stay that way. Disable it and coax will not use it again.
 ## Settings reference
 
 The *Settings* page, in four sections picked from the menu beside it: **General** (addresses, time zone, Auto-match
-region, standalone XMLTV sources, backups), **Transcode**, **VoD** (Plex, Jellyfin, Emby) and **VPN** (VPN and
+region, standalone XMLTV sources, backups), **Transcode**, **VOD** (Plex, Jellyfin, Emby) and **VPN** (VPN and
 WARP). Each menu entry shows what its section is set to (the transcode format, which media servers are on, whether
 the VPN is on and how many endpoints it has). One *Save* covers every section.
 Everything is saved in `data/config.json`.
