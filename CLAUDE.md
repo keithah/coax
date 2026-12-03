@@ -229,6 +229,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
   is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
   titles there).
+- **Channel collections are channel lists, not category rules** (Dec 3). coax writes `coax-<id>` entries into the
+  collection; a `categories` rule would pull in other sources' channels. In a collection of the maintainer's
+  (the default answer when a name already exists) coax only ever removes entries it added; coax channels put
+  there by hand are never claimed.
 - **On demand goes to Plex first** (Oct 31): coax serves a virtual Plex server ("Coax", WonkVOD's design,
   MIT, credited in the README and THIRD_PARTY_NOTICES.md) with identity, certificate and access checks from the
   `coax-plex` sidecar (official `plexinc/pms-docker`, never patched) and its two control libraries *Coax Movies*
