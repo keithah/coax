@@ -950,16 +950,17 @@ than a steady 12 Mbit/s one. The score is therefore:
 
 | Part | Weight | What it measures |
 | --- | --- | --- |
-| Consistency | 45% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
+| Video | 40% | Real video segments of one of that provider's channels, fetched through the path and timed against their own length: how many times faster than real time they arrive (the slower of two counts). The panel and the video usually live on different hosts, so a path can answer the panel quickly and still starve the stream: measured in production, the path with the best panel score fetched 4-second segments at 0.2x to 0.8x real time, while direct and WARP fetched them at 6x to 22x. A path under 1.5x can never be picked. The sample borrows an idle line the way an on demand play does, so a tune that needs the line stops it and takes the line at once; with every line busy, video is left out of that round and the other parts are re-weighted. |
+| Consistency | 27% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
 | *History* | — | Each score is the median of the last few rounds, not one reading: measured against live panels, the same path scored 0.136 one round and 0.552 the next, so a single sample decides nothing. Hover a score to see how many rounds back it and what the latest round alone said. |
-| First byte | 25% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
-| Headroom | 20% | A burst read of the provider's own playlist, judged against that provider's stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". The read ignores its own first 128 KiB (at most half a second), because DNS, TCP, TLS and slow start are all in the head of a download and would otherwise be charged to the path: measured against a live panel, timing the head reported 3.1 Mbit/s for a path that sustained about 1980 Mbit/s. When a panel returns too little to judge, headroom is left out and the other three parts are re-weighted, rather than scoring a path zero for an answer nobody measured. |
-| Recovery | 10% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |
+| First byte | 15% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
+| Headroom | 12% | A burst read of the provider's own playlist, judged against that provider's stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". The read ignores its own first 128 KiB (at most half a second), because DNS, TCP, TLS and slow start are all in the head of a download and would otherwise be charged to the path: measured against a live panel, timing the head reported 3.1 Mbit/s for a path that sustained about 1980 Mbit/s. When a panel returns too little to judge, headroom is left out and the other parts are re-weighted, rather than scoring a path zero for an answer nobody measured. |
+| Recovery | 6% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |
 
-The four parts are shown with every score (hover a cell), so a ranking is explained rather than asserted. Two
-things the measurement never does: it probes each provider's panel, never its streams, so it cannot open a second
-connection on a line you are watching; and it exercises one endpoint at a time, so no provider is ever reached from
-two addresses at once.
+The parts are shown with every score (hover a cell), so a ranking is explained rather than asserted. Two things the
+measurement never does: it never opens a second connection on a line you are watching (the video sample only uses a
+line nobody holds, and gives it up the moment a tune wants it); and it exercises one endpoint at a time, so no
+provider is ever reached from two addresses at once.
 
 A failed path takes strikes and a doubling cooldown rather than being removed, endpoints that fail are skipped, and
 a provider with nothing reachable stays **direct** instead of being pinned to a path that has not answered.

@@ -14,20 +14,23 @@ Why the score is shaped the way it is (this is the part worth reading):
 
 An IPTV panel publishes at 1.00x real time and stalls are what break a stream, not peak bandwidth. A path that
 averages 40 Mbit/s but hitches every few seconds is worse than a steady 12 Mbit/s. So the score is dominated by
-consistency, not speed:
+consistency, not speed, and above all by whether the provider's own video arrives fast enough:
 
-  - consistency (45%): how evenly a series of small requests completes. HLS segments arrive on a cadence; a path
+  - video (40%): real segments of one of the provider's channels, timed against their length through the path. The
+    panel and the video CDN are different hosts, so this is the one part that sees what playback sees.
+  - consistency (27%): how evenly a series of small requests completes. HLS segments arrive on a cadence; a path
     whose fetch times swing wildly will drop behind the playlist even though each request "worked".
-  - first byte (25%): time to first byte dominates tune latency, and its first-request cost (DNS, TLS, CDN cold
+  - first byte (15%): time to first byte dominates tune latency, and its first-request cost (DNS, TLS, CDN cold
     start) is measured separately because that is what the viewer waits for at a tune.
-  - headroom (20%): a burst read against the provider's own stream bitrate, so "enough for this provider" is
+  - headroom (12%): a burst read against the provider's own stream bitrate, so "enough for this provider" is
     judged, not "as much as possible".
-  - recovery (10%): how quickly the path answers after one deliberately aborted request. Providers kick you with
+  - recovery (6%): how quickly the path answers after one deliberately aborted request. Providers kick you with
     a 509 or a stall; the path that recovers in 200 ms costs no reserve, the one that takes 8 s costs the stream.
 
 Two things it deliberately does not do: it never opens a second connection on a line that has a stream on it
-(it probes the provider's panel, not its stream), and it never switches a provider whose stream is live (the hub
-asks once at tune time and the engine keeps that address for its whole life).
+(the video sample holds an idle line like an on-demand play, and a tune takes it back at once), and it never
+switches a provider whose stream is live (the hub asks once at tune time and the engine keeps that address for its
+whole life).
 """
 
 import copy
@@ -52,7 +55,21 @@ DIRECT = "direct"
 KINDS = ("direct", "gluetun", "warp")
 
 # Weights of the composite score. They sum to 1.0 and are surfaced in the UI so the ranking is explainable.
-WEIGHTS = {"consistency": 0.45, "first_byte": 0.25, "headroom": 0.20, "recovery": 0.10}
+# `stream` is the speed of real video segments from the provider's CDN, which is a different host from the panel the
+# other four parts time: measured in production, the path with the best panel score (0.27) fetched TPS's 4-second
+# segments at 0.2x to 0.8x real time and starved the stream, while direct and WARP fetched them at 6x to 22x. So the
+# stream part carries the most weight, and the other four keep their old proportions between them.
+WEIGHTS = {"stream": 0.40, "consistency": 0.27, "first_byte": 0.15, "headroom": 0.12, "recovery": 0.06}
+# Video segments: two recent ones are timed (the slower counts, because one stall is what drains a reserve), each
+# against its own duration. Full marks at 4x real time; at or below 1x a path cannot keep a stream fed at all.
+STREAM_SEGMENTS = 2
+STREAM_FULL_RATIO = 4.0
+# Below this a path is not allowed to win, whatever its other parts say: segments arriving barely faster than they
+# play leave no room for a provider's own hiccups. Its score is floored at STREAM_SLOW_FLOOR.
+STREAM_MIN_RATIO = 1.5
+STREAM_SLOW_FLOOR = 0.9
+# One segment may take at most this long, so a starved path is measured as starved rather than waited on.
+STREAM_SEGMENT_BUDGET = 12.0
 # A provider is only moved off its endpoint for a real difference: the noise floor of a handful of requests.
 SWITCH_MARGIN = 0.12
 # Measured against live panels, one round of a path varied by up to 4x (0.136 to 0.552 for the same pair), so a
@@ -625,15 +642,11 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None, canc
     recovery_part = max(0.0, min(1.0, 1.0 - (recovery / 2.0)))            # 2 s to recover scores zero
     # Weights are re-normalized over the parts that could be measured, so a provider whose panel will not say how
     # fast it is cannot be ranked on a headroom nobody observed.
-    weighted = [("consistency", consistency), ("first_byte", first_byte), ("recovery", recovery_part)]
-    if headroom is not None:
-        weighted.append(("headroom", headroom))
-    total_weight = sum(WEIGHTS[name] for name, _ in weighted)
-    score = sum(WEIGHTS[name] * (1.0 - value) for name, value in weighted) / total_weight
     parts = {"consistency": round(consistency, 3), "first_byte": round(first_byte, 3),
              "recovery": round(recovery_part, 3)}
     if headroom is not None:
         parts["headroom"] = round(headroom, 3)
+    score = _score(parts)
     return {
         "score": round(score, 4),
         "parts": parts,
@@ -743,6 +756,191 @@ def _require_ok(code):
         raise PathError("the provider answered HTTP %d, so this path cannot be judged" % code, no_strike=True)
 
 
+def _score(parts):
+    """The composite score (lower is better) over whichever parts were measured, weights re-normalized."""
+    known = [(name, value) for name, value in parts.items() if name in WEIGHTS and value is not None]
+    total_weight = sum(WEIGHTS[name] for name, _ in known)
+    return sum(WEIGHTS[name] * (1.0 - value) for name, value in known) / total_weight if total_weight else 1.0
+
+
+def with_stream(detail, stream):
+    """A path's detail with its video-segment measurement folded into the score.
+
+    No measurement (no idle line, no channel on that provider, a provider error) leaves the score as the other parts
+    made it, with the reason kept. A path slower than STREAM_MIN_RATIO is floored at STREAM_SLOW_FLOOR, so it never
+    wins on a fast panel answer it cannot turn into a playing stream.
+    """
+    detail = dict(detail, stream=stream)
+    ratio = (stream or {}).get("ratio")
+    if ratio is None:
+        return detail
+    parts = dict(detail.get("parts") or {})
+    parts["stream"] = round(max(0.0, min(1.0, (ratio - 1.0) / (STREAM_FULL_RATIO - 1.0))), 3)
+    score = _score(parts)
+    keeps_up = ratio >= STREAM_MIN_RATIO
+    if not keeps_up:
+        score = max(score, STREAM_SLOW_FLOOR)
+    return dict(detail, parts=parts, score=round(score, 4), keeps_up=keeps_up)
+
+
+def _sample_stream(cfg, provider):
+    """A stream of this provider that a viewer would actually get: the first one on an enabled channel."""
+    pid = provider.get("id")
+    for channel in (cfg or {}).get("channels") or []:
+        if channel.get("enabled") is False:
+            continue
+        for stream in channel.get("streams") or []:
+            if stream.get("provider") == pid and not stream.get("disabled") and stream.get("stream_id") not in (None, ""):
+                return str(stream.get("stream_id"))
+    return None
+
+
+_TS_LIVE = re.compile(r"(/live/[^/?]+/[^/?]+/[0-9]+)(?:\.ts)?(?=$|\?)")
+
+
+def _hls_url(provider, line, stream_id):
+    """The stream's HLS address on that line, the way the engine plays it (HLS first, its .m3u8 form)."""
+    from app import providers as providersmod
+
+    url = providersmod.stream_url(provider, line, stream_id)
+    return _TS_LIVE.sub(r"\1.m3u8", url or "", count=1)
+
+
+def _playlist(session, url, proxies, ua, cancel):
+    """(segments, final URL) of a media playlist, following one master-playlist hop to its first variant."""
+    import urllib.parse
+
+    for _ in range(2):
+        _check_cancel(cancel)
+        resp = session.get(url, timeout=PROBE_TIMEOUT, headers={"User-Agent": ua}, proxies=proxies)
+        _require_ok(resp.status_code)
+        text, url = resp.text or "", resp.url
+        if "#EXTM3U" not in text:
+            raise PathError("the stream address did not answer with an HLS playlist", no_strike=True)
+        if "#EXT-X-STREAM-INF" in text:
+            variants = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
+            if not variants:
+                raise PathError("the master playlist lists no variants", no_strike=True)
+            url = urllib.parse.urljoin(url, variants[0])
+            continue
+        segments, duration = [], None
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("#EXTINF:"):
+                try:
+                    duration = float(line[8:].split(",")[0])
+                except ValueError:
+                    duration = None
+            elif line and not line.startswith("#") and duration:
+                segments.append((duration, urllib.parse.urljoin(url, line)))
+                duration = None
+        return segments, url
+    raise PathError("the playlist nests more than one master playlist", no_strike=True)
+
+
+def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
+    """Time real video segments through one path: how many times faster than real time they arrive.
+
+    Segments are taken one back from the newest (the newest can still be growing at the CDN), and the slowest of
+    STREAM_SEGMENTS counts. A segment that has not finished in STREAM_SEGMENT_BUDGET is cut and judged on what
+    arrived, so a starved path reports how starved it is instead of holding the round. `on_response` gets each
+    open response, so whoever holds the line can cut it the moment a viewer needs that line back.
+    """
+    import urllib.parse
+
+    from app import USER_AGENT
+
+    ua = user_agent or USER_AGENT
+    session, proxies = _session(socks)
+    try:
+        segments, _ = _playlist(session, url, proxies, ua, cancel)
+        if not segments:
+            raise PathError("the playlist has no segments yet", no_strike=True)
+        picks = segments[-(STREAM_SEGMENTS + 1):-1] or segments[-1:]
+        timings = []
+        for duration, segment_url in picks:
+            _check_cancel(cancel)
+            started = time.monotonic()
+            resp = session.get(segment_url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
+                               proxies=proxies)
+            if on_response:
+                on_response(resp)
+            stopped = threading.Event()
+            watchdog = threading.Timer(STREAM_SEGMENT_BUDGET, _cut, args=(resp, stopped))
+            watchdog.daemon = True
+            watchdog.start()
+            read = 0
+            try:
+                if resp.status_code != 200:
+                    resp.close()
+                    _require_ok(resp.status_code)
+                for chunk in _chunks(resp, stopped):
+                    if cancel is not None and cancel.is_set():
+                        break
+                    read += len(chunk or b"")
+            finally:
+                watchdog.cancel()
+                elapsed = max(time.monotonic() - started, 0.001)
+                expected = int(resp.headers.get("Content-Length") or 0)
+                resp.close()
+            _check_cancel(cancel)
+            # A cut segment counts the share of it that arrived. With no length to compare against, the whole
+            # duration over the time used is an upper bound: the segment had still not finished by then.
+            done = min(1.0, read / expected) if expected else 1.0
+            ratio = (duration * done) / elapsed
+            timings.append({"duration": duration, "seconds": round(elapsed, 2), "bytes": read,
+                            "ratio": round(ratio, 2), "complete": not stopped.is_set()})
+    except PathError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a segment the path could not deliver is the path's answer
+        raise PathError(_explain(exc)) from None
+    finally:
+        session.close()
+    worst = min(timings, key=lambda t: t["ratio"])
+    return {"ratio": worst["ratio"], "segments": timings,
+            "host": urllib.parse.urlsplit(picks[0][1]).hostname, "measured_at": time.time()}
+
+
+def probe_stream(hub, cfg, provider, socks, cancel=None):
+    """Measure one provider's video segments through one path, on an idle line held for the length of it.
+
+    The line is taken like an on-demand play takes one (`Hub.vod_hold`), so it counts as busy for every other use,
+    and a tune that needs it stops this probe and gets it back at once, exactly as it would stop a movie. No line
+    free, no channel of that provider, or no hub: the segments are not measured and the reason is returned instead.
+    """
+    if hub is None:
+        return {"error": "no hub to take a line from"}
+    stream_id = _sample_stream(cfg, provider)
+    if not stream_id:
+        return {"error": "no channel uses this provider, so there is no stream to sample"}
+    current = {"resp": None}
+    evicted = threading.Event()
+
+    def stop():
+        evicted.set()
+        if cancel is not None:
+            cancel.set()
+        if current["resp"] is not None:
+            _cut(current["resp"], threading.Event())
+
+    hold = hub.vod_hold(provider.get("id"), "egress probe", stop)
+    if hold is None:
+        return {"error": "every line of this provider is in use, so its video was not sampled"}
+    try:
+        url = _hls_url(provider, hold.line, stream_id)
+        return dict(measure_stream(socks, url, user_agent=provider.get("user_agent") or None,
+                                   cancel=cancel, on_response=lambda r: current.__setitem__("resp", r)),
+                    stream_id=stream_id)
+    except PathError as exc:
+        if evicted.is_set():
+            return {"error": "a viewer needed the line, so the sample stopped"}
+        return {"error": str(exc), "no_strike": bool(getattr(exc, "no_strike", False))}
+    except Exception as exc:  # noqa: BLE001 - a URL that cannot be built is a gap, not a failed path
+        return {"error": _explain(exc)}
+    finally:
+        hub.vod_release(hold)
+
+
 def _explain(exc):
     """A short, safe description of a failure.
 
@@ -761,7 +959,7 @@ def _explain(exc):
     return "%s: %s" % (name, text[:160])
 
 
-def test_endpoint(endpoint, providers=None, current_settings=None, hub=None):
+def test_endpoint(endpoint, providers=None, current_settings=None, hub=None, cfg=None):
     """Test one endpoint on its own: its status and exit IP, the location it is really on, and, for each
     provider, whether that path actually works against that provider's own address.
 
@@ -808,9 +1006,10 @@ def test_endpoint(endpoint, providers=None, current_settings=None, hub=None):
                 out["providers"][provider.get("id")] = {"error": "a stream of this provider is on air through "
                                                                  "another path, so it is not probed through this one"}
                 continue
-            out["providers"][provider.get("id")] = measure(
-                endpoint.get("socks"), url, user_agent=provider.get("user_agent") or None,
-                burst_url=_burst_url(provider), cancel=probe.cancel)
+            detail = measure(endpoint.get("socks"), url, user_agent=provider.get("user_agent") or None,
+                             burst_url=_burst_url(provider), cancel=probe.cancel)
+            out["providers"][provider.get("id")] = with_stream(
+                detail, probe_stream(hub, cfg, provider, endpoint.get("socks"), cancel=probe.cancel))
         except PathError as exc:
             out["providers"][provider.get("id")] = {"error": str(exc)}
         finally:
@@ -958,7 +1157,7 @@ class Prober:
         if not self._lock.acquire(timeout=0):
             raise PathError("a measurement is already running; test this endpoint again when it finishes")
         try:
-            return test_endpoint(endpoint, providers, hub=self.hub)
+            return test_endpoint(endpoint, providers, hub=self.hub, cfg=self.store.get())
         finally:
             self._lock.release()
 
@@ -1055,7 +1254,14 @@ class Prober:
                     endpoint["strikes"] = 0
                     endpoint["cooldown_until"] = 0.0
                     failed.discard(endpoint["id"])
-                    median, history = _remember(row.get(endpoint["id"]), detail["score"])
+                    detail = with_stream(detail, probe_stream(self.hub, cfg, provider, endpoint.get("socks"),
+                                                              cancel=probe.cancel))
+                    previous = row.get(endpoint["id"])
+                    if detail.get("keeps_up") is False:
+                        # Proof that this path cannot feed the stream outweighs its earlier rounds: a median over
+                        # panel-only history would otherwise keep it in first place for rounds after the evidence.
+                        previous = None
+                    median, history = _remember(previous, detail["score"])
                     detail = dict(detail, score=median, history=history, sample=detail["score"])
                     row[endpoint["id"]] = detail
                     report.setdefault(pid, {})[endpoint["id"]] = detail

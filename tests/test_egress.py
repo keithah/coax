@@ -2129,3 +2129,150 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(egress["panels"]["p1"]["host"], "127.0.0.1")
         self.assertEqual(egress["endpoints"][0]["strikes"], 1,
                          "a tunnel that is down counts against the endpoint, so it can cool down")
+
+
+class FakeCDN(BaseHTTPRequestHandler):
+    """A provider stream as the engine sees it: an HLS playlist of 4-second segments on a CDN."""
+
+    segment_bytes = 512 * 1024
+    chunk_delay = 0.0          # seconds between 16 KiB chunks of a segment: the knob for a starved path
+    master = False
+
+    def do_GET(self):  # noqa: N802 - http.server's name
+        if self.path.endswith(".m3u8") and FakeCDN.master and "/live/" in self.path:
+            body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\n/variant/index.m3u8\n"
+        elif self.path.endswith(".m3u8"):
+            body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n" + b"".join(
+                b"#EXTINF:4.000,\n/seg/%d.ts\n" % i for i in range(1, 4))
+        elif self.path.startswith("/seg/"):
+            self.send_response(200)
+            self.send_header("Content-Length", str(FakeCDN.segment_bytes))
+            self.end_headers()
+            try:
+                for _ in range(FakeCDN.segment_bytes // (16 * 1024)):
+                    self.wfile.write(b"x" * 16 * 1024)
+                    if FakeCDN.chunk_delay:
+                        time.sleep(FakeCDN.chunk_delay)
+            except OSError:
+                pass
+            return
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):  # silence
+        return
+
+
+class StreamProbeTest(unittest.TestCase):
+    def setUp(self):
+        FakeCDN.chunk_delay, FakeCDN.master = 0.0, False
+        self.cdn = ThreadingHTTPServer(("127.0.0.1", 0), FakeCDN)
+        self.cdn.daemon_threads = True
+        threading.Thread(target=self.cdn.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d/live/u/p/7.m3u8" % self.cdn.server_address[1]
+
+    def tearDown(self):
+        self.cdn.shutdown()
+        self.cdn.server_close()
+
+    def test_fast_segments_are_many_times_real_time(self):
+        found = egressmod.measure_stream(None, self.url)
+        self.assertEqual(len(found["segments"]), egressmod.STREAM_SEGMENTS)
+        self.assertGreater(found["ratio"], egressmod.STREAM_FULL_RATIO)
+        self.assertEqual(found["host"], "127.0.0.1")
+
+    def test_a_master_playlist_is_followed_to_its_variant(self):
+        FakeCDN.master = True
+        self.assertGreater(egressmod.measure_stream(None, self.url)["ratio"], 1.0)
+
+    def test_a_starved_path_is_cut_at_its_budget_and_reads_as_starved(self):
+        FakeCDN.chunk_delay = 0.2          # 32 chunks: about 6 s for a 4 s segment
+        with mock.patch.object(egressmod, "STREAM_SEGMENT_BUDGET", 2.0), \
+                mock.patch.object(egressmod, "STREAM_SEGMENTS", 1):
+            started = time.monotonic()
+            found = egressmod.measure_stream(None, self.url)
+        self.assertLess(time.monotonic() - started, 6.0, "the segment is cut at its budget, not waited on")
+        self.assertLess(found["ratio"], egressmod.STREAM_MIN_RATIO)
+        self.assertFalse(found["segments"][0]["complete"])
+
+    def test_a_viewer_takes_the_line_back_mid_sample(self):
+        FakeCDN.chunk_delay = 0.2
+        provider = {"id": "p1", "type": "xtream", "server": "http://127.0.0.1:%d" % self.cdn.server_address[1],
+                    "lines": [{"id": "l1", "username": "u", "password": "p"}]}
+        cfg = {"channels": [{"id": 1, "streams": [{"provider": "p1", "stream_id": "7"}]}]}
+        held = []
+
+        class Hub:
+            def vod_hold(self, pid, name, stop):
+                hold = type("Hold", (), {"line": provider["lines"][0], "stop": stop})()
+                held.append(hold)
+                threading.Timer(0.6, stop).start()     # a tune evicts the probe, as it would a movie
+                return hold
+
+            def vod_release(self, hold):
+                held.remove(hold)
+
+        started = time.monotonic()
+        found = egressmod.probe_stream(Hub(), cfg, provider, None, cancel=threading.Event())
+        self.assertLess(time.monotonic() - started, 3.0, "the line comes back at once, not after the segment")
+        self.assertIn("viewer needed the line", found["error"])
+        self.assertEqual(held, [], "the line is released")
+
+    def test_no_free_line_means_no_sample(self):
+        hub = type("Hub", (), {"vod_hold": lambda self, *a: None})()
+        provider = {"id": "p1", "lines": []}
+        cfg = {"channels": [{"id": 1, "streams": [{"provider": "p1", "stream_id": "7"}]}]}
+        self.assertIn("every line", egressmod.probe_stream(hub, cfg, provider, None)["error"])
+
+
+class StreamScoreTest(unittest.TestCase):
+    base = {"score": 0.27, "parts": {"consistency": 0.9, "first_byte": 0.8, "recovery": 0.9, "headroom": 0.9}}
+
+    def test_a_path_too_slow_for_video_cannot_win(self):
+        out = egressmod.with_stream(self.base, {"ratio": 0.8})
+        self.assertFalse(out["keeps_up"])
+        self.assertGreaterEqual(out["score"], egressmod.STREAM_SLOW_FLOOR)
+        self.assertEqual(out["parts"]["stream"], 0.0)
+
+    def test_a_fast_path_scores_on_all_five_parts(self):
+        out = egressmod.with_stream(self.base, {"ratio": 6.5})
+        self.assertTrue(out["keeps_up"])
+        self.assertEqual(out["parts"]["stream"], 1.0)
+        self.assertLess(out["score"], self.base["score"])
+
+    def test_no_sample_leaves_the_score_alone(self):
+        out = egressmod.with_stream(self.base, {"error": "every line of this provider is in use"})
+        self.assertEqual(out["score"], self.base["score"])
+        self.assertNotIn("keeps_up", out)
+
+    def test_a_starved_path_loses_its_first_place_in_one_round(self):
+        # Chicago's case: the best panel history, then a round proving its segments arrive at 0.8x real time.
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "chi", "kind": "direct", "socks": "chi:1080"},
+                              egressmod.default_endpoint() | {"id": "warp", "kind": "direct", "socks": "warp:1080"}],
+                "automatic": {"p1": "chi"},
+                "scores": {"p1": {"chi": {"score": 0.27, "history": [0.27, 0.29, 0.28]},
+                                  "warp": {"score": 0.47, "history": [0.47, 0.48, 0.46]}}},
+            },
+        })
+        panel = {"score": 0.3, "parts": {"consistency": 0.8, "first_byte": 0.8, "recovery": 0.8}, "ttfb_ms": 100,
+                 "jitter_ms": 5, "mbps": None, "recovery_ms": 100}
+        speed = {"chi:1080": 0.8, "warp:1080": 6.7}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: dict(panel)), \
+                mock.patch.object(egressmod, "probe_stream", lambda hub, cfg, p, socks, cancel=None:
+                                  {"ratio": speed[socks]}):
+            egressmod.Prober(store).run_once()
+        egress = store.cfg["egress"]
+        self.assertEqual(egress["automatic"]["p1"], "warp")
+        self.assertGreaterEqual(egress["scores"]["p1"]["chi"]["score"], egressmod.STREAM_SLOW_FLOOR)

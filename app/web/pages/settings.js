@@ -20,7 +20,8 @@ let root, cfg, draft, dirty = false;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
-const WEIGHTS = { consistency: 0.45, first_byte: 0.25, headroom: 0.20, recovery: 0.10 };
+const WEIGHTS = { stream: 0.40, consistency: 0.27, first_byte: 0.15, headroom: 0.12, recovery: 0.06 };
+const STREAM_MIN_RATIO = 1.5;   // app/egress.py: below this a path's video segments cannot keep a stream fed
 let egReport = null;   // the last measurement, shown under the endpoint list
 let egProviders = [];  // [{id, name}] the providers a path can be chosen for
 let egOne = {};        // {endpoint id: {text}} last per-endpoint test line, keyed by id so reordering rows
@@ -183,7 +184,7 @@ function render() {
         <button class="btn btn-sm" data-egadd>${icon("plus")}Add endpoint</button>
         ${egAssignHtml()}
         <div id="egReport" class="stack" style="gap:8px"></div>
-        <p class="faint small">A path is scored on four things, weighted: <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A playing stream keeps the address it was tuned on; a new pick applies to the next tune.</p></div></section>
+        <p class="faint small">A path is scored on five things, weighted: <b>video</b> ${Math.round(WEIGHTS.stream * 100)}% (how many times faster than real time the provider's own video segments arrive through it; under ${STREAM_MIN_RATIO}x it can never be picked), <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A playing stream keeps the address it was tuned on; a new pick applies to the next tune.</p></div></section>
 
     <section class="card"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -573,13 +574,19 @@ function egReportHtml() {
       if (cell.score == null) return `<td class="faint small">-</td>`;
       const best = cell.best ? " style=\"font-weight:600\"" : "";
       const speed = cell.headroom_known === false ? "throughput not measurable" : `${cell.mbps} Mbit/s`;
+      const st = cell.stream || {};
+      const video = st.ratio != null
+        ? `video segments ${st.ratio}x real time (slowest of ${(st.segments || []).length}) from ${st.host || "the CDN"}`
+        : `video not sampled${st.error ? `: ${st.error}` : ""}`;
       // A score is the median of recent rounds, so say how many back it and what this round alone said: that is
       // the difference between a steady path and one whose numbers swing.
       const n = (cell.history || []).length;
       const spread = n > 1
         ? `, median of ${n} rounds (latest ${Number(cell.sample ?? cell.score).toFixed(3)})`
         : ", one round so far";
-      return `<td${best} title="first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms${spread}">${cell.score.toFixed(3)}</td>`;
+      const slow = cell.keeps_up === false
+        ? `<div class="small" style="color:var(--warn)">video ${esc(String(st.ratio))}x: too slow</div>` : "";
+      return `<td${best} title="${esc(`${video}, first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms${spread}`)}">${cell.score.toFixed(3)}${slow}</td>`;
     }).join("");
     // The server's label already names where that provider will leave by, whatever mode produced it.
     const pick = p.chosen_label || p.chosen || "direct";
