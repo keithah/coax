@@ -151,6 +151,21 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
     raise ProviderError("%s failed after %d attempts: %s" % (label, RETRIES, redact(last_error, secrets)))
 
 
+def send(method, url, provider, json_body=None, label="request", deadline=None):
+    """One request with a body (PATCH, POST, ...), no retries: a repeated write is not always harmless.
+
+    Same user agent, redaction and egress route as get(). Returns the Response whatever its status, so the caller
+    decides what a refusal means; raises ProviderError only when the server cannot be reached.
+    """
+    secrets = secrets_of(provider)
+    headers = {"User-Agent": user_agent(provider)}
+    try:
+        return requests.request(method, url, json=json_body, headers=headers, timeout=_timeout(deadline, label),
+                                proxies=proxies_for((provider or {}).get("id")))
+    except requests.RequestException as exc:
+        raise ProviderError("%s failed: %s" % (label, redact("%s: %s" % (type(exc).__name__, exc), secrets)))
+
+
 def iter_body(resp, deadline, label, chunk_size=64 * 1024):
     """Yield decoded body chunks of a streamed Response, stopping at a wall-clock deadline.
 

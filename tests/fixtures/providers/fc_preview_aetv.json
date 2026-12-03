@@ -1,0 +1,63 @@
+{
+ "channel": {
+  "category": "True Crime",
+  "country": "US",
+  "description": null,
+  "disable_reason": null,
+  "id": 2709,
+  "is_active": true,
+  "is_enabled": true,
+  "language": "en",
+  "license_url": null,
+  "logo_display_url": "/logos/b45d23b9139868837d07b0e1c8f03803.png",
+  "logo_url": "https://www.aetv.com/assets/images/aetv/apple-touch-icon.png",
+  "name": "A&E",
+  "network_display_name": null,
+  "playback_mode": "hls",
+  "requires_drm_bridge": false,
+  "source_channel_id": "aetv",
+  "source_display_name": "A+E Networks TVE",
+  "source_name": "aenetworks_tve",
+  "stream_type": "hls",
+  "tags": []
+ },
+ "current_program": {
+  "category": "Entertainment",
+  "description": "Informational programming.",
+  "end_time": "2026-12-03T11:30:00+00:00",
+  "episode": null,
+  "episode_title": "Info-Documentaries.",
+  "original_air_date": null,
+  "poster_url": null,
+  "season": null,
+  "start_time": "2026-12-03T11:00:00+00:00",
+  "title": "Informational Programming"
+ },
+ "epg_hours": 65.8,
+ "epg_programs": 100,
+ "feed_memberships": [
+  {
+   "feed_channel_number": 5003,
+   "feed_id": 1,
+   "feed_name": "Default",
+   "feed_slug": "default",
+   "output": "gracenote",
+   "status": "filtered"
+  }
+ ],
+ "needs_detection": false,
+ "next_program": {
+  "category": "Entertainment",
+  "description": "Joni Lamb, a seasoned interviewer, author, and respected leader in the global faith-based community, hosts this roundtable discussion tackling a wide range of relevant issues and hard-hitting topics with candor, humor, and wit.",
+  "end_time": "2026-12-03T12:00:00+00:00",
+  "episode": null,
+  "episode_title": null,
+  "original_air_date": null,
+  "poster_url": null,
+  "season": 90,
+  "start_time": "2026-12-03T11:30:00+00:00",
+  "title": "Joni Table Talk"
+ },
+ "play_url": "/play/aenetworks_tve/aetv.m3u8",
+ "preview_url": "/play/aenetworks_tve/aetv.m3u8"
+}

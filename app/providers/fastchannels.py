@@ -1,0 +1,160 @@
+"""FastChannels (FC): catalog, and the state coax keeps about it.
+
+FC is a local aggregator with no sign-in. Its channels come from /api/channels (paged), the source display names
+from /api/sources. Only usable channels are offered: active, approved, not a duplicate, HLS, no DRM bridge. A channel
+coax already uses stays in the catalog with a short reason in "fc_state" so the user sees why it stopped working.
+
+State file {data_dir}/cache/fastchannels-<provider_id>.json:
+  {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
+   "sync": {"at": iso, "error": str, "enabled": int, "disabled": int}}
+"""
+
+import json
+import logging
+import os
+import re
+
+from . import catalog
+from .net import ProviderError, get
+
+log = logging.getLogger("coax.providers")
+
+PER_PAGE = 500
+MAX_PAGES = 200   # a runaway "pages" value must not loop forever
+_SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def base(provider):
+    return (provider.get("server") or "").strip().rstrip("/")
+
+
+def state_path(provider_id):
+    safe = _SAFE_ID.sub("_", str(provider_id)) or "_"
+    return os.path.join(catalog.data_dir(), "cache", "fastchannels-%s.json" % safe)
+
+
+def _empty_state():
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}}
+
+
+def load_state(provider_id):
+    state = _empty_state()
+    try:
+        with open(state_path(provider_id), "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return state
+    if isinstance(saved, dict):
+        for key, default in state.items():
+            if isinstance(saved.get(key), type(default)):
+                state[key] = saved[key]
+    return state
+
+
+def save_state(provider_id, state):
+    merged = _empty_state()
+    merged.update(state)
+    catalog.atomic_write_json(state_path(provider_id), merged)
+
+
+def _get_json(provider, path, label, params=None):
+    try:
+        resp = get(base(provider) + path, provider, params=params, label=label)
+    except ProviderError as exc:
+        if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
+            raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
+        raise
+    try:
+        return resp.json()
+    except ValueError:
+        raise ProviderError("%s did not answer JSON; is the address a FastChannels server?" % label)
+    finally:
+        resp.close()
+
+
+def list_channels(provider):
+    """Every channel FC knows, all pages."""
+    channels = []
+    page = 1
+    while page <= MAX_PAGES:
+        data = _get_json(provider, "/api/channels", "FastChannels channels",
+                         params={"page": page, "per_page": PER_PAGE})
+        if not isinstance(data, dict) or not isinstance(data.get("channels"), list):
+            raise ProviderError("FastChannels channels answered an unexpected shape")
+        channels.extend(c for c in data["channels"] if isinstance(c, dict))
+        try:
+            pages = int(data.get("pages") or 1)
+        except (TypeError, ValueError):
+            pages = 1
+        if page >= pages:
+            break
+        page += 1
+    return channels
+
+
+def source_names(provider):
+    """{source name: display name}."""
+    data = _get_json(provider, "/api/sources", "FastChannels sources")
+    if isinstance(data, dict):
+        data = data.get("sources")
+    names = {}
+    for source in data if isinstance(data, list) else []:
+        if isinstance(source, dict) and source.get("name"):
+            names[source["name"]] = source.get("display_name") or source["name"]
+    return names
+
+
+def channel_state(channel):
+    """"" for a channel coax can play, else a short reason it cannot."""
+    if channel.get("requires_drm_bridge"):
+        return "needs a bridge"
+    if (channel.get("stream_type") or "hls") != "hls":
+        return "DASH"
+    if channel.get("is_duplicate"):
+        return "duplicate"
+    if channel.get("review_state") == "pending":
+        return "pending review"
+    if not channel.get("is_active", True):
+        return channel.get("disable_reason") or "inactive"
+    return ""
+
+
+def fetch_catalog(provider):
+    channels = list_channels(provider)
+    names = source_names(provider)
+    state = load_state(provider.get("id"))
+    in_use = {str(i) for i in state["in_use"]}
+    root = base(provider)
+    groups, streams = [], []
+    for channel in channels:
+        sid = str(channel.get("id"))
+        reason = channel_state(channel)
+        if reason and sid not in in_use:
+            continue
+        source = channel.get("source_name") or ""
+        group = names.get(source) or source or "FastChannels"
+        if group not in groups:
+            groups.append(group)
+        resolved = state["resolved"].get(sid) or {}
+        play = resolved.get("play_url") or ""
+        logo = channel.get("logo_display_url") or ""
+        streams.append({
+            "stream_id": sid,
+            "name": channel.get("name") or sid,
+            "group": group,
+            "logo": root + logo if logo.startswith("/") else logo,
+            "num": str(channel.get("number") or ""),
+            "tvg_id": resolved.get("xmltv_id") or "",
+            "station_id": str(channel.get("gracenote_id") or ""),
+            "url": root + play if play.startswith("/") else play,
+            "format": "hls",
+            "fc_state": reason,
+        })
+    return {"groups": groups, "streams": streams}
+
+
+def test_connection(provider):
+    try:
+        return {"ok": True, "streams": len(fetch_catalog(provider)["streams"])}
+    except ProviderError as exc:
+        return {"ok": False, "error": str(exc)}

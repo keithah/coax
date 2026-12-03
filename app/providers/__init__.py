@@ -96,6 +96,9 @@ def test_connection(provider):
         if _kind(provider) == "m3u":
             parsed = m3u.download(provider)
             return {"ok": True, "streams": len(parsed["entries"])}
+        if _kind(provider) == "fastchannels":
+            from . import fastchannels
+            return fastchannels.test_connection(provider)
         info = xtream.account_info(provider)
         info["expires"] = xtream.expiry(info["exp_date"])   # Unix seconds, or None (none reported, or not a date)
         info["ok"] = info["status"].lower() == "active"
