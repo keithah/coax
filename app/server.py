@@ -1130,6 +1130,21 @@ class Handler(BaseHTTPRequestHandler):
                     # by a score. Keeping a dangling reference makes the whole save fail validation, so the form
                     # could not remove an endpoint at all; prune them instead, and the next round re-picks.
                     block = merged["egress"]
+                    # A row saved with a new SOCKS or control address keeps its id but is another path: what was
+                    # measured belongs to the old listener, so its scores, check, automatic picks and strikes go,
+                    # and the next round measures the new one before anything is routed to it on that evidence.
+                    from app.egress import _path_of
+                    before = {e.get("id"): _path_of(e) for e in (stored.get("endpoints") or []) if isinstance(e, dict)}
+                    moved = set()
+                    for e in block.get("endpoints") or []:
+                        if isinstance(e, dict) and e.get("id") in before and _path_of(e) != before[e.get("id")]:
+                            moved.add(e.get("id"))
+                            e["strikes"], e["cooldown_until"] = 0, 0.0
+                    if moved:
+                        block["checks"] = {k: v for k, v in (block.get("checks") or {}).items() if k not in moved}
+                        block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items() if e not in moved}
+                        block["scores"] = {p: {e: d for e, d in (row or {}).items() if e not in moved}
+                                           for p, row in (block.get("scores") or {}).items()}
                     live = {e.get("id") for e in (block.get("endpoints") or []) if isinstance(e, dict)}
                     from app.egress import DIRECT as _DIRECT
                     allowed = live | {_DIRECT}
@@ -2277,10 +2292,15 @@ class Handler(BaseHTTPRequestHandler):
         stored = next((e for e in ((self.app.store.get().get("egress") or {}).get("endpoints") or [])
                        if isinstance(e, dict) and e.get("id") == endpoint.get("id")), {})
         addresses = {a for a in (endpoint.get("socks"), stored.get("socks")) if a}
-        playing = sum(hub.streams_on_route(a) for a in addresses) if hub is not None else 0
+        playing = sum(hub.streams_on_route(a, egress=(self.app.store.get().get("egress") or {}))
+                      for a in addresses) if hub is not None else 0
+        # A loopback SOCKS address is a Gluetun coax shares a network with (docker-compose.vpn.yml): there every
+        # stream, "direct" ones included, already leaves through that tunnel, so all of them would be moved.
+        if hub is not None and any(egressmod._is_loopback_socks(a) for a in addresses):
+            playing = max(playing, hub.streams_on_route(None, everything=True))
         if playing:
-            raise bad_request("%d stream(s) are playing through this endpoint; changing its location would move "
-                              "their exit address. Apply it when they have stopped." % playing)
+            raise bad_request("%d stream(s) or on demand play(s) are going through this endpoint; changing its "
+                              "location would move their exit address. Apply it when they have stopped." % playing)
         endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
         try:
             applied = egressmod.apply_location(endpoint)

@@ -111,5 +111,9 @@ networks:
   #       external: true
   #
   # then `docker compose up -d` in coax's directory to recreate it on both networks.
+  #
+  # That recipe is for the regular docker-compose.yml. With docker-compose.vpn.yml, coax has no networks of its
+  # own (network_mode: service:gluetun) and Compose refuses both together: put the `gluetun` service of that file
+  # on coax-egress instead, which brings coax along inside its namespace.
   coax-egress:
     external: true

@@ -1670,9 +1670,8 @@ class LiveProviderNotMeasuredElsewhereTest(unittest.TestCase):
         measured, egress = self._round(live="socks-b:1080")
         self.assertEqual(measured, ["socks-b:1080"],
                          "the provider is on air through b, so a must not be probed")
-        self.assertEqual(egress["scores"]["p1"]["a"].get("error"),
-                         "a stream of this provider is on air",
-                         "a is left unmeasured with a reason, not silently scored")
+        self.assertIn("on air", egress["scores"]["p1"]["a"].get("note", ""),
+                      "a is left unmeasured with a reason, not silently scored")
 
     def test_every_endpoint_is_exercised_when_the_provider_is_off_air(self):
         from app.providers.net import NO_LIVE
@@ -1939,7 +1938,7 @@ class StreamsOnRouteTest(unittest.TestCase):
         def session(socks, on_air=True, closed=False):
             return type("S", (), {"egress_socks": socks, "on_air": on_air, "closed": closed})()
 
-        fake = type("H", (), {"_lock": threading.Lock(), "_sessions": [
+        fake = type("H", (), {"_lock": threading.Lock(), "_slots": {}, "_sessions": [
             session("gluetun-a:1080"), session("gluetun-a:1080", closed=True), session("gluetun-a:1080", on_air=False),
             session("gluetun-b:1080"), session(None)]})()
         self.assertEqual(Hub.streams_on_route(fake, "gluetun-a:1080"), 1)
@@ -2403,3 +2402,83 @@ class ReviewRoundTwoTest(unittest.TestCase):
             egressmod.Prober(store).run_once()
         self.assertNotIn("gone", store.cfg["egress"]["panels"])
         self.assertIn("p1", store.cfg["egress"]["panels"])
+
+
+class CodeRabbitRoundTwoTest(unittest.TestCase):
+    """Regression tests for CodeRabbit's full review of 88f7d08."""
+
+    def test_a_stored_automatic_pick_that_starves_is_not_used(self):
+        settings = egressmod.default_settings() | {
+            "enabled": True,
+            "endpoints": [egressmod.default_endpoint() | {"id": "chi", "socks": "chi:1080"}],
+            "automatic": {"p1": "chi"},
+            "scores": {"p1": {"chi": {"score": 0.9, "keeps_up": False}}},
+        }
+        self.assertEqual(egressmod.endpoint_for(settings, "p1"), ("direct", None))
+
+    def test_a_stale_control_key_does_not_cool_down_a_working_path(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "gluetun", "socks": "a:1080",
+                                                              "control_url": "http://a:8000"}],
+            },
+        })
+        refused = egressmod.PathError("the control server refused the API key (HTTP 401)", no_strike=True)
+        detail = {"score": 0.3, "parts": {"consistency": 0.8}, "ttfb_ms": 1, "jitter_ms": 1, "mbps": None,
+                  "recovery_ms": 1}
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: (_ for _ in ()).throw(refused)), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: dict(detail)) as measured:
+            egressmod.Prober(store).run_once()
+        egress = store.cfg["egress"]
+        self.assertEqual(egress["endpoints"][0]["strikes"], 0)
+        self.assertIsNotNone(egress["scores"]["p1"]["a"]["score"], "the SOCKS path is still measured")
+
+    def test_a_provider_on_air_elsewhere_keeps_its_other_paths_last_scores(self):
+        store = FakeStore({
+            "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
+            "egress": egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "kind": "direct", "socks": "a:1080"},
+                              egressmod.default_endpoint() | {"id": "b", "kind": "direct", "socks": "b:1080"}],
+                "scores": {"p1": {"b": {"score": 0.2, "history": [0.2]}}},
+            },
+        })
+
+        class Hub:
+            def live_egress(self, pid):
+                return "a:1080"
+
+            def status(self):
+                return []
+
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {}), \
+                mock.patch.object(egressmod, "measure", lambda *a, **k: {"score": 0.3, "parts": {}, "ttfb_ms": 1,
+                                                                       "jitter_ms": 1, "mbps": None,
+                                                                       "recovery_ms": 1}):
+            egressmod.Prober(store, Hub()).run_once()
+        self.assertEqual(store.cfg["egress"]["scores"]["p1"]["b"]["score"], 0.2)
+
+    def test_the_aborted_recovery_request_cannot_hold_the_round(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), TricklePanel)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            url = "http://127.0.0.1:%d/" % httpd.server_address[1]
+            started = time.monotonic()
+            with mock.patch.object(egressmod, "PROBE_BURST_BUDGET", 1.0), \
+                    mock.patch.object(egressmod, "PROBE_REQUESTS", 1), \
+                    mock.patch.object(egressmod, "_chunks", lambda resp, stopped: iter([b"x" * 10])):
+                try:
+                    egressmod.measure(None, url, burst_url=url)
+                except egressmod.PathError:
+                    pass
+            self.assertLess(time.monotonic() - started, 15.0)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_a_loopback_endpoint_is_recognised_as_a_shared_tunnel(self):
+        self.assertTrue(egressmod._is_loopback_socks("127.0.0.1:1080"))
+        self.assertFalse(egressmod._is_loopback_socks("gluetun-a:1080"))

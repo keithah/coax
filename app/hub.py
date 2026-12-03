@@ -666,12 +666,33 @@ class Hub:
         with self._lock:
             return self._live_egress_locked(provider_id)
 
-    def streams_on_route(self, socks):
-        """How many live streams leave by this SOCKS address. Re-pointing that endpoint would move their exit IP."""
+    def streams_on_route(self, socks, egress=None, everything=False):
+        """How many live streams and on demand plays leave by this SOCKS address (all of them with `everything`).
+
+        Re-pointing that endpoint would move their exit IP. An on demand play has no route of its own: it uses its
+        provider's (`net.proxies_for`), so it counts when that provider's route is this address. The egress probe's
+        own line holds are not counted: a tune or this change simply stops them.
+        """
         route = str(socks or "").strip().lower()
         with self._lock:
-            return sum(1 for s in self._sessions
-                       if not s.closed and s.on_air and route and str(s.egress_socks or "").strip().lower() == route)
+            live = [s for s in self._sessions if not s.closed and s.on_air]
+            holds = [h for holders in self._slots.values() for h in holders
+                     if isinstance(h, VodHold) and h.name != "egress probe"]
+            if everything:
+                return len(live) + len(holds)
+            count = sum(1 for s in live if route and str(s.egress_socks or "").strip().lower() == route)
+            providers = {h.provider_id for h in holds}
+            routes = {}
+            for pid in providers:
+                on_air = self._live_egress_locked(pid)
+                routes[pid] = on_air if isinstance(on_air, str) else None
+        if route and holds:
+            from app import egress as egressmod
+            for pid in providers:
+                if routes[pid] is None:
+                    routes[pid] = egressmod.endpoint_for(egress or {}, pid)[1] or ""
+            count += sum(1 for h in holds if str(routes.get(h.provider_id) or "").strip().lower() == route)
+        return count
 
     def _live_egress_locked(self, provider_id):
         """`live_egress` for a caller that already holds `self._lock`.

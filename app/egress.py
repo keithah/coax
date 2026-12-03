@@ -245,7 +245,8 @@ def _control_get(endpoint, path, timeout=(4, 10)):
     except requests.RequestException as exc:
         raise PathError("the control server did not answer at %s (%s)" % (base, _explain(exc))) from exc
     if resp.status_code in (401, 403):
-        raise PathError("the control server refused the API key (HTTP %d)" % resp.status_code)
+        # A stale key says nothing about the tunnel: the SOCKS path is still measured and never cooled down for it.
+        raise PathError("the control server refused the API key (HTTP %d)" % resp.status_code, no_strike=True)
     if resp.status_code >= 400:
         raise PathError("the control server answered HTTP %d for %s" % (resp.status_code, path))
     try:
@@ -447,7 +448,8 @@ def endpoint_for(settings, provider_id):
     # A pick that has since been disabled, removed or put in cooldown is no route at all: fall through to the best
     # endpoint still usable rather than sending the provider direct while a measured alternative is there.
     chosen = (settings.get("automatic") or {}).get(provider_id)
-    if chosen and _endpoint_usable(settings, chosen):
+    slow = (((settings.get("scores") or {}).get(provider_id) or {}).get(chosen) or {}).get("keeps_up") is False
+    if chosen and _endpoint_usable(settings, chosen) and not slow:
         return _usable(settings, chosen)
     best = _best_for(settings, provider_id)
     return _usable(settings, best or "")
@@ -606,14 +608,25 @@ def measure(socks, url, bitrate_mbps=None, user_agent=None, burst_url=None, canc
 
         # 3. Recovery: abort one request mid-flight, then see how fast the next answer arrives. A path that
         #    hesitates here is the one that drains the reserve after a provider hiccup.
+        broken = None
+        cut = threading.Event()
         try:
             broken = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
                                  proxies=proxies)
-            iterator = broken.iter_content(1024)
-            next(iterator, None)
-            broken.close()
+            # The first chunk only, within the burst's own wall-clock budget: a panel trickling bytes would
+            # otherwise hold this read (and the round's lock) far past any read timeout.
+            watchdog = threading.Timer(PROBE_BURST_BUDGET, _cut, args=(broken, cut))
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                next(broken.iter_content(1024), None)
+            finally:
+                watchdog.cancel()
         except Exception:  # noqa: BLE001 - the abort is the point; the timing below is what matters
             pass
+        finally:
+            if broken is not None:
+                broken.close()
         _check_cancel(cancel)
         started = time.monotonic()
         resp = session.get(url, timeout=PROBE_TIMEOUT, stream=True, headers={"User-Agent": ua},
@@ -939,6 +952,10 @@ def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
             _check_cancel(cancel)
             # A cut segment counts the share of it that arrived. With no length to compare against, the whole
             # duration over the time used is an upper bound: the segment had still not finished by then.
+            if stopped.is_set() and not expected and duration > elapsed:
+                # Cut, with no length to compare against, before as much time as the segment lasts: its real
+                # speed could be anything below duration/elapsed, which may still look fast. Not a measurement.
+                continue
             done = min(1.0, read / expected) if expected else 1.0
             ratio = (duration * done) / elapsed
             timings.append({"duration": duration, "seconds": round(elapsed, 2), "bytes": read,
@@ -949,6 +966,8 @@ def measure_stream(socks, url, user_agent=None, cancel=None, on_response=None):
         raise PathError(_explain(exc)) from None
     finally:
         session.close()
+    if not timings:
+        raise PathError("the segments are too long to time within the probe's budget", no_strike=True)
     worst = min(timings, key=lambda t: t["ratio"])
     return {"ratio": worst["ratio"], "segments": timings,
             "host": urllib.parse.urlsplit(picks[0][1]).hostname, "measured_at": time.time()}
@@ -1026,7 +1045,7 @@ def test_endpoint(endpoint, providers=None, current_settings=None, hub=None, cfg
     try:
         out.update(probe_endpoint(endpoint))
     except PathError as exc:
-        if endpoint.get("kind") in ("gluetun", "warp"):
+        if endpoint.get("kind") in ("gluetun", "warp") and not getattr(exc, "no_strike", False):
             out["error"] = str(exc)
         else:
             out["note"] = str(exc)
@@ -1276,7 +1295,9 @@ class Prober:
                     live = _live_socks(self.hub, pid)
                     if live is not None and endpoint.get("socks") != live:
                         row.setdefault(endpoint["id"], dict(row.get(endpoint["id"]) or {}))
-                        row[endpoint["id"]].update(error="a stream of this provider is on air", score=None)
+                        # Not measured this round, but its last result still stands: the stream on air says
+                        # nothing about this path, and blanking it left the next tune with nothing but direct.
+                        row[endpoint["id"]]["note"] = "not measured: a stream of this provider is on air elsewhere"
                         continue
                     if endpoint.get("cooldown_until", 0) > time.time():
                         row[endpoint["id"]] = dict(row.get(endpoint["id"]) or {}, error="cooling down", score=None)
@@ -1510,6 +1531,12 @@ def _save(store, settings, error=None):
         store.update(mutate)
     except Exception:  # noqa: BLE001 - a failed save must never kill the prober
         log.exception("egress: could not save the measurement result")
+
+
+def _is_loopback_socks(socks):
+    """True for a SOCKS address on the loopback: a sidecar sharing coax's own network namespace (or the host's)."""
+    host = str(socks or "").rpartition(":")[0].strip("[]").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def _path_of(endpoint):
