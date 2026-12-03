@@ -17,6 +17,9 @@ Rules, in short:
   and if it was the main stream, the best working stream becomes the main stream (the one that has played
   cleanly the longest; a stream that never played ranks below one that has). Everything else keeps its place.
 - No trouble, no change. Nothing moves back when a block ends; the order stays until the next real problem.
+- A FastChannels (FC) main stream is never moved down: FC has unlimited slots and IPTV providers have few. A
+  troubled FC main stream is paused (blocked) as usual and the backup plays meanwhile; when the block ends coax
+  tries FC first again. No other stream is promoted over it.
 - Each block is one entry under the bell, with Undo (restores the order and lifts the block).
 
 State: <data>/cache/feedhealth.json; bell: <data>/notifications.json. Never raises.
@@ -87,6 +90,13 @@ def _name(store, key):
 
 def _cap(text):
     return text[:1].upper() + text[1:]
+
+
+def _when(epoch):
+    """'Dec 4 at 3:05 PM' in coax's time zone."""
+    t = time.localtime(epoch)
+    return "%s %d at %d:%02d %s" % (time.strftime("%b", t), t.tm_mday, (t.tm_hour % 12) or 12, t.tm_min,
+                                    "AM" if t.tm_hour < 12 else "PM")
 
 
 def _hours(seconds):
@@ -268,6 +278,8 @@ class FeedHealth:
             keys = [_key(s) for s in streams]
             if old not in keys or new not in keys or keys.index(new) < keys.index(old):
                 return None
+            if self._fc_main(cfg, ch) == old:
+                return None   # an FC main stream is never moved down
             if any(s.get("disabled") for s in streams if _key(s) == new):
                 return None   # disabled by hand since: never promoted
             i = keys.index(old)
@@ -329,6 +341,16 @@ class FeedHealth:
     def _channel(cfg, ch):
         return next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(ch)), None)
 
+    @classmethod
+    def _fc_main(cls, cfg, ch):
+        """The channel's main stream (first enabled one) if it comes from a FastChannels provider, else None."""
+        chan = cls._channel(cfg, ch)
+        main = next((s for s in (chan or {}).get("streams") or [] if not s.get("disabled")), None)
+        if main is None:
+            return None
+        p = next((x for x in cfg.get("providers") or [] if str(x.get("id")) == str(main.get("provider"))), None)
+        return _key(main) if p is not None and p.get("type") == "fastchannels" else None
+
     def _block(self, ch, key, kind, detail, now):
         try:
             chan = self._channel(self.store.get(), ch)
@@ -362,7 +384,11 @@ class FeedHealth:
             working = [k for k in live if not self.is_blocked(ch, k, now)]
             blocked = sorted([k for k in live if k not in working], key=lambda k: self.blocked_until(ch, k, now))
             order = working + blocked
-            if live and live[0] not in working:
+            fc = self._fc_main(cfg, ch)
+            if fc is not None:
+                # FC main stays first even while paused; tuning skips it until the block ends.
+                order = [fc] + [k for k in order if k != fc]
+            elif live and live[0] not in working:
                 # Only a checked stream (passed the sync check, or played cleanly) may become the main stream.
                 proven = [k for k in working if self._proven(ch, k, now)]
                 if proven:
@@ -373,7 +399,7 @@ class FeedHealth:
             # Disabled streams keep their places; only the enabled ones are rearranged around them.
             rest = iter(order)
             new = [k if k in off else next(rest) for k in keys]
-            done.update(old=keys, new=new, name=chan.get("name"),
+            done.update(old=keys, new=new, name=chan.get("name"), fc=fc,
                         main_old=live[0] if live else None, main_new=order[0] if order else None)
             if new == keys:
                 return True
@@ -386,9 +412,13 @@ class FeedHealth:
         why = TEXT.get(kind, kind)
         if kind == "desync" and detail:
             why = "its audio was %s" % detail.replace("its picture", "the video")
-        text = "Blocked %s for %s because %s." % (_name(self.store, bad), _hours(dur), why)
-        text = text[0].upper() + text[1:]
         main_old, main_new = done["main_old"], done["main_new"]
+        if done["fc"] is not None and bad == done["fc"]:
+            text = ("%s had trouble and is paused until %s; the backup plays meanwhile. coax goes back to it after "
+                    "that." % (_cap(_name(self.store, bad)), _when(now + dur)))
+        else:
+            text = "Blocked %s for %s because %s." % (_name(self.store, bad), _hours(dur), why)
+            text = text[0].upper() + text[1:]
         if main_new != main_old:
             text += " %s is now the main stream." % _cap(_name(self.store, main_new))
         log.warning("[%s] %s", done["name"], text)
