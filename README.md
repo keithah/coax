@@ -1259,8 +1259,8 @@ key leaves it alone. A container still needs to exist per VPN provider: the prov
 cannot be changed from coax. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its
 container, which needs its data folder deleted to register again). A new pick for a provider applies at its next
 tune. A playing stream changes address only when it moves to another provider's stream (a Switch, or an HLS
-failover), and then leaves by that provider's route; coming back to its own provider takes its own route again.
-The
+failover), and then leaves by that provider's route; coming back to its own provider takes its own route again (or,
+if that provider started playing elsewhere meanwhile, the route it plays on there). The
 MPEG-TS engine cannot change address on a failover: it reaches a backup on another provider by its own route, and
 skips backups on a provider that is playing elsewhere by another route.
 
