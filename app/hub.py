@@ -134,7 +134,7 @@ def _learn_secrets(cfg):
                 if len(value) >= 6:   # shorter values would mask ordinary numbers and words
                     found.add(value)
     value = str(cfg.get("thesportsdb_key") or "")
-    if len(value) >= 4:
+    if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg

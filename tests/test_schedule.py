@@ -396,5 +396,13 @@ class ScheduleTests(unittest.TestCase):
         self.assertNotIn(KEY, hub._redact("https://www.thesportsdb.com/api/v1/json/abc/eventsday.php"))
 
 
+    def test_hub_does_not_mask_numbers_with_a_short_key(self):
+        from app import hub
+        hub._SECRETS_FROM[0] = None
+        hub._learn_secrets({"thesportsdb_key": "1234", "providers": []})
+        self.addCleanup(lambda: (hub._SECRETS.clear(), hub._SECRETS_FROM.__setitem__(0, None)))
+        self.assertIn("stream 12345", hub._redact("stream 12345"))     # an ordinary number stays readable
+        self.assertNotIn("1234", hub._redact("https://www.thesportsdb.com/api/v1/json/1234/all_leagues.php"))
+
 if __name__ == "__main__":
     unittest.main()
