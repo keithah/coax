@@ -584,8 +584,11 @@ def check_base_url(url):
 
 
 def in_event_group(provider, stream):
-    """Whether the stream's group is tagged as an event group on the provider (config dict)."""
-    return bool((provider or {}).get("event_groups", {}).get(stream.get("group")))
+    """Whether the stream's group is tagged as an event group on the provider (config dict) and selected: a tag
+    kept on a deselected group has no effect, as in events.event_group."""
+    provider = provider or {}
+    group = stream.get("group")
+    return bool(provider.get("event_groups", {}).get(group)) and group in (provider.get("groups") or [])
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):

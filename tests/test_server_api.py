@@ -885,6 +885,15 @@ class InternalAndStream(ApiTestCase):
             time.sleep(0.05)
         self.fail("condition not met in time")
 
+class InEventGroupTests(unittest.TestCase):
+    def test_tag_on_deselected_group_has_no_effect(self):
+        from app.server import in_event_group
+        tag = {"kind": "slots", "zone": "America/New_York"}
+        provider = {"groups": ["PPV"], "event_groups": {"PPV": tag, "Old PPV": tag}}
+        self.assertTrue(in_event_group(provider, {"group": "PPV"}))
+        self.assertFalse(in_event_group(provider, {"group": "Old PPV"}))
+        self.assertFalse(in_event_group(provider, {"group": "Movies"}))
+
 
 if __name__ == "__main__":
     unittest.main()
