@@ -83,8 +83,7 @@ console.log(JSON.stringify(toChannels));""" % line
             {"name": "Sports \u26bd", "count": 2, "on": True, "mode": "mine", "target": "Sports \u26bd"},
             {"name": "Kids", "count": 5, "on": False, "mode": None, "target": None}]}}
         got = run(stubs + "const cols = %s;" % json.dumps(cols) + self.lineups_fn("collectionsBlock")
-                  + "console.log(JSON.stringify([collectionsBlock({id: 'main'}), collectionsBlock({id: 'x'}),"
-                    "collectionsBlock({id: 'off'})]))".replace("collectionsBlock({id: 'off'})", "''"))
+                  + "console.log(JSON.stringify([collectionsBlock({id: 'main'}), collectionsBlock({id: 'x'})]))")
         html = got[0]
         self.assertIn("2 groups in Channels DVR", html)
         self.assertEqual(html.count("<sw on"), 2)
@@ -107,9 +106,41 @@ console.log(JSON.stringify(toChannels));""" % line
 const cols = {}; let reads = 0;
 const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 3 }; };
 const setTimeout = (f) => { f(); };
+const watching = new Map();
 %s
 watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % self.lineups_fn("watchCols")
         self.assertEqual(run(script), 3)
+
+    def test_collection_rows_offer_both_ways_and_say_what_off_does(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = () => ''; const openCols = new Set();")
+        cols = {"main": {"in_dvr": True, "error": "", "groups": [
+            {"name": "A", "count": 1, "on": True, "mode": "mine", "separate": True, "target": "A (coax)"},
+            {"name": "B", "count": 1, "on": True, "mode": "mine", "separate": False, "target": "B"},
+            {"name": "C", "count": 1, "on": False, "mode": "shared", "elsewhere": True, "target": "C"},
+            {"name": "D", "count": 1, "on": False, "mode": "mine", "elsewhere": False, "target": "D"}]}}
+        html = run(stubs + "const cols = %s;" % json.dumps(cols) + self.lineups_fn("collectionsBlock")
+                   + "console.log(JSON.stringify(collectionsBlock({id: 'main'})))")
+        self.assertEqual(html.count('data-col-mode="shared"'), 1)          # only the separate one can go back
+        self.assertIn("Add to your collection instead", html)
+        self.assertIn("another lineup still puts it in Channels DVR", html)
+        self.assertIn("coax deletes its collection", html)
+
+    def test_clash_title_is_escaped_once(self):
+        fn = self.lineups_fn("askClash")
+        self.assertIn("title: `“${clash.name}”", fn)
+
+    def test_one_status_watcher_per_lineup(self):
+        script = """
+const cols = {}; let reads = 0; const timers = [];
+const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 4 }; };
+const setTimeout = (f) => { timers.push(f); };
+const watching = new Map();
+%s
+const tick = async () => { while (timers.length) { timers.shift()(); await new Promise((r) => queueMicrotask(r)); await null; await null; } };
+watchCols({id: 'main'}); watchCols({id: 'main'}); watchCols({id: 'main'});
+(async () => { for (let i = 0; i < 20; i++) await tick(); console.log(JSON.stringify(reads)); })();""" % self.lineups_fn("watchCols")
+        self.assertEqual(run(script), 4)
 
     def test_switch_posts_group_and_on(self):
         script = """
