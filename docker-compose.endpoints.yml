@@ -52,9 +52,10 @@ services:
       # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      # Who may use this exit: the subnet of coax's egress network (see the bottom of this file). Not the private
-      # ranges: any other container on a Docker bridge would match those and get a free VPN exit.
-      - SOCKS5_ALLOWED_CIDRS=${EGRESS_SUBNET:-172.31.250.0/24} # The same value as in coax's .env (EGRESS_SUBNET)
+      # Who may use this exit, by source address. The port is published nowhere and Docker keeps bridge networks
+      # apart, so only containers on coax's egress network (see the bottom of this file) can reach it at all; its
+      # subnet is Docker's pick, so the allow list is the private ranges it picks from.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16} # Narrow it to the egress network's subnet (docker network inspect coax-egress) if you want
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
@@ -106,9 +107,9 @@ services:
 
 networks:
   # The network coax's own docker-compose.yml creates (its `egress` network), so coax reaches these containers by
-  # service name. Start coax first; nothing needs to be created by hand. Gluetun lets only its subnet use the exit
-  # (SOCKS5_ALLOWED_CIDRS above). Every container on it can use these exits (WARP's proxy has no allow list at all),
-  # so put only coax and its endpoints on it.
+  # service name. Start coax first; nothing needs to be created by hand. Every container on it can use these exits
+  # (WARP's proxy has no allow list at all), so put only coax and its endpoints on it. A `docker compose down` in
+  # coax's folder removes the network while these containers are stopped: run up -d here again afterwards.
   #
   # docker-compose.vpn.yml already sends all of coax's traffic through its own Gluetun, so it has no use for these
   # endpoints and does not create this network.

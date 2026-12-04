@@ -55,9 +55,7 @@ services:
 networks:
   # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
   # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to
-  # create or edit by hand; it does nothing until those containers exist.
+  # create or edit by hand; it does nothing until those containers exist. Docker picks its subnet, so it never
+  # clashes with another network on this host.
   egress:
     name: ${EGRESS_NETWORK:-coax-egress} # Its name. docker-compose.endpoints.yml must use the same name
-    ipam:
-      config:
-        - subnet: ${EGRESS_SUBNET:-172.31.250.0/24} # Gluetun only lets this subnet use its exit (SOCKS5_ALLOWED_CIDRS). Change it only if it clashes with another network on this host, and set the same value for docker-compose.endpoints.yml

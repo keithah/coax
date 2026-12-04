@@ -210,12 +210,10 @@ services:
 networks:
   # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
   # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to
-  # create or edit by hand; it does nothing until those containers exist.
+  # create or edit by hand; it does nothing until those containers exist. Docker picks its subnet, so it never
+  # clashes with another network on this host.
   egress:
     name: ${EGRESS_NETWORK:-coax-egress} # Its name. docker-compose.endpoints.yml must use the same name
-    ipam:
-      config:
-        - subnet: ${EGRESS_SUBNET:-172.31.250.0/24} # Gluetun only lets this subnet use its exit (SOCKS5_ALLOWED_CIDRS). Change it only if it clashes with another network on this host, and set the same value for docker-compose.endpoints.yml
 ```
 
 </details>
@@ -388,13 +386,12 @@ JELLYFIN_FOLDER=
 EMBY_FOLDER=
 
 
-# ----- EGRESS_NETWORK and EGRESS_SUBNET (Settings > VPN and WARP) ------------------------------------
-# The network coax creates for the VPN and WARP endpoint containers of docker-compose.endpoints.yml, and
-# its subnet. It does nothing until those containers exist. Change the subnet only if it clashes with
-# another network on this machine, and then set the same values in the endpoints' own .env.
-# Defaults: coax-egress and 172.31.250.0/24
+# ----- EGRESS_NETWORK (Settings > VPN and WARP) ------------------------------------------------------
+# The name of the network coax creates for the VPN and WARP endpoint containers of
+# docker-compose.endpoints.yml. It does nothing until those containers exist. Change it only if the name is
+# taken, and then set the same name in the endpoints' own .env.
+# Default: coax-egress
 EGRESS_NETWORK=
-EGRESS_SUBNET=
 ```
 
 </details>
@@ -984,9 +981,10 @@ services:
       # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      # Who may use this exit: the subnet of coax's egress network (see the bottom of this file). Not the private
-      # ranges: any other container on a Docker bridge would match those and get a free VPN exit.
-      - SOCKS5_ALLOWED_CIDRS=${EGRESS_SUBNET:-172.31.250.0/24} # The same value as in coax's .env (EGRESS_SUBNET)
+      # Who may use this exit, by source address. The port is published nowhere and Docker keeps bridge networks
+      # apart, so only containers on coax's egress network (see the bottom of this file) can reach it at all; its
+      # subnet is Docker's pick, so the allow list is the private ranges it picks from.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16} # Narrow it to the egress network's subnet (docker network inspect coax-egress) if you want
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
@@ -1038,9 +1036,9 @@ services:
 
 networks:
   # The network coax's own docker-compose.yml creates (its `egress` network), so coax reaches these containers by
-  # service name. Start coax first; nothing needs to be created by hand. Gluetun lets only its subnet use the exit
-  # (SOCKS5_ALLOWED_CIDRS above). Every container on it can use these exits (WARP's proxy has no allow list at all),
-  # so put only coax and its endpoints on it.
+  # service name. Start coax first; nothing needs to be created by hand. Every container on it can use these exits
+  # (WARP's proxy has no allow list at all), so put only coax and its endpoints on it. A `docker compose down` in
+  # coax's folder removes the network while these containers are stopped: run up -d here again afterwards.
   #
   # docker-compose.vpn.yml already sends all of coax's traffic through its own Gluetun, so it has no use for these
   # endpoints and does not create this network.
@@ -1078,13 +1076,11 @@ networks:
 # PART 1: the network shared with coax
 # #####################################################################################################
 
-# ----- EGRESS_NETWORK and EGRESS_SUBNET --------------------------------------------------------------
-# The network coax's docker-compose.yml creates for these containers, and its subnet. Gluetun lets only
-# this subnet use its exit. Leave both empty unless you changed them in coax's own .env: they must be the
-# same in both files.
-# Defaults: coax-egress and 172.31.250.0/24
+# ----- EGRESS_NETWORK --------------------------------------------------------------------------------
+# The network coax's docker-compose.yml creates for these containers. Leave it empty unless you changed it
+# in coax's own .env: it must be the same in both files.
+# Default: coax-egress
 EGRESS_NETWORK=
-EGRESS_SUBNET=
 
 
 # #####################################################################################################
@@ -1190,13 +1186,15 @@ TZ=
 
 1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
    location, each with its own provider credentials) and a WARP block. They join a Docker network that coax's own
-   `docker-compose.yml` creates, `coax-egress` with a fixed subnet (`EGRESS_NETWORK` and `EGRESS_SUBNET`, the same in
-   both `.env` files if you change them), so start coax first; nothing is created or edited by hand. coax reaches
+   `docker-compose.yml` creates, `coax-egress` (`EGRESS_NETWORK`, the same in both `.env` files if you change it), so
+   start coax first; nothing is created or edited by hand. A `docker compose down` in coax's folder removes the
+   network while the endpoints are stopped; run their `up -d` again afterwards. coax reaches
    them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
    proxy there would be an open relay; WARP's port is published on the host loopback only, for a coax that runs on
    the host. Gluetun's SOCKS server is off by default; the file switches it on (`SOCKS5_ENABLED=on`) and limits it to
-   that subnet (`SOCKS5_ALLOWED_CIDRS`). Every container on `coax-egress` can use the exits, so keep only coax and
-   its endpoints on it.
+   private addresses (`SOCKS5_ALLOWED_CIDRS`); since no port is published and Docker keeps bridge networks apart, only
+   containers on `coax-egress` can reach it. Every one of them can use the exits, so keep only coax and its endpoints
+   on it.
 2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
    Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
    needs only its SOCKS address, because WARP has no control server.
@@ -1265,7 +1263,7 @@ TZ=America/New_York   # your time zone
 PLEX=1                # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 
 docker network create coax
-docker network create --subnet 172.31.250.0/24 coax-egress   # for the VPN and WARP endpoints (Choosing the path)
+docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
   -p 7780:7780 -p 32499:32499 \
