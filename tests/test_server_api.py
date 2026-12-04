@@ -14,6 +14,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 
 from app import config as configmod
 from app import server as servermod
@@ -49,7 +50,12 @@ def make_stubs(data_dir):
     def stream_url(provider, line, stream_id):
         return "%s/live/%s/%s/%s.ts" % (provider["server"], line["username"], line["password"], stream_id)
 
+    def find_stream(pid, stream_id):
+        data = load(pid) or {}
+        return next((st for st in data.get("streams") or [] if str(st.get("stream_id")) == str(stream_id)), None)
+
     catalog.load, catalog.refresh, catalog.stream_url = load, refresh, stream_url
+    catalog.find_stream = find_stream
 
     providers_pkg = types.ModuleType("app.providers")
     providers_pkg.__path__ = []
@@ -64,6 +70,8 @@ def make_stubs(data_dir):
     output.m3u = lambda cfg, lineup: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
+    output.off_providers = lambda cfg: {str(p.get("id")) for p in cfg.get("providers") or []
+                                         if p.get("enabled", True) is False}
     output.xmltv_path = lambda lineup: os.path.join(data_dir, "cache", "xmltv-%s.xml" % lineup)
 
     gracenote = types.ModuleType("app.guide.gracenote")
@@ -185,6 +193,115 @@ class ApiTestCase(unittest.TestCase):
         return provider
 
 
+class EventGroupRoutes(ApiTestCase):
+    TAG = {"US| NEWS": {"kind": "slots", "zone": "America/Chicago"}}
+
+    def setUp(self):
+        super().setUp()
+        self.refreshed_provider()
+
+        def mutate(cfg):
+            for sid in ("1", "2"):
+                ch = configmod.new_channel(cfg, {"name": "Ch %s" % sid, "streams": [
+                    {"provider": "p1", "stream_id": sid}],
+                    "guide": {"mode": "gracenote", "station_id": "10%s" % sid, "xmltv_id": ""}})
+                ch["number"] = sid
+                cfg["channels"].append(ch)
+        self.store.update(mutate)
+
+    def guides(self):
+        return [(c["guide"]["mode"], c["guide"].get("station_id")) for c in self.store.get()["channels"]]
+
+    def put_groups(self, groups=("US| NEWS",), tags=None, query=""):
+        body = {"groups": list(groups)}
+        if tags is not None:
+            body["event_groups"] = tags
+        return self.request("PUT", "/api/providers/p1/groups" + query, body)
+
+    def test_get_groups_reports_event_tag(self):
+        self.put_groups(tags=self.TAG)
+        status, groups, _ = self.request("GET", "/api/providers/p1/groups")
+        self.assertEqual(status, 200)
+        by_name = {g["name"]: g["event"] for g in groups["groups"]}
+        self.assertEqual(by_name, {"US| NEWS": {"kind": "slots", "zone": "America/Chicago"}, "US| SPORTS": None})
+
+    def test_get_groups_lists_tag_on_group_gone_from_catalog(self):
+        tag = {"kind": "slots", "zone": "America/Chicago"}
+        self.put_groups(tags={"US| NEWS": tag, "US| GONE": tag})
+        status, groups, _ = self.request("GET", "/api/providers/p1/groups")
+        self.assertEqual(status, 200)
+        gone = [g for g in groups["groups"] if g["name"] == "US| GONE"]
+        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag}])
+
+    def test_save_stores_event_groups(self):
+        status, out, _ = self.put_groups(tags={"US| NEWS": {"kind": "teams", "league": "nfl"}, "": {}})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"],
+                         {"US| NEWS": {"kind": "teams", "league": "nfl"}})
+
+    def test_dry_run_counts_and_saves_nothing(self):
+        before = self.store.get()
+        status, out, _ = self.put_groups(tags=self.TAG, query="?dry_run=1")
+        self.assertEqual((status, out), (200, {"switch_to_xmltv": 2}))
+        self.assertEqual(self.store.get(), before)
+
+    def test_tag_on_unselected_group_kept_without_effect(self):
+        status, out, _ = self.put_groups(groups=("US| SPORTS",), tags=self.TAG, query="?dry_run=1")
+        self.assertEqual((status, out), (200, {"switch_to_xmltv": 0}))
+        status, out, _ = self.put_groups(groups=("US| SPORTS",), tags=self.TAG)
+        self.assertEqual((status, out["switched_to_xmltv"]), (200, 0))
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"], self.TAG)
+        self.assertEqual(self.guides(), [("gracenote", "101"), ("gracenote", "102")])
+
+    def test_save_switches_channels_to_xmltv(self):
+        status, out, _ = self.put_groups(tags=self.TAG)
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["switched_to_xmltv"], 2)
+        self.assertEqual(self.guides(), [("xmltv", ""), ("xmltv", "")])
+
+    def test_untag_changes_no_channel(self):
+        self.put_groups(tags=self.TAG)
+        status, out, _ = self.put_groups(tags={"US| NEWS": None})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["switched_to_xmltv"], 0)
+        self.assertEqual(self.guides(), [("xmltv", ""), ("xmltv", "")])
+
+    def test_tags_are_merged_not_replaced(self):
+        # Two dialogs: one saved NEWS as slots, the other (opened earlier) changes only SPORTS.
+        self.put_groups(tags=self.TAG)
+        status, out, _ = self.put_groups(tags={"US| SPORTS": {"kind": "teams", "league": "nfl"}})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"],
+                         {"US| NEWS": {"kind": "slots", "zone": "America/Chicago"},
+                          "US| SPORTS": {"kind": "teams", "league": "nfl"}})
+        self.put_groups(tags={"US| NEWS": None})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"],
+                         {"US| SPORTS": {"kind": "teams", "league": "nfl"}})
+
+    def test_tagging_without_a_catalog_is_refused(self):
+        self.put_groups(tags=self.TAG)
+        with unittest.mock.patch.object(self.app.catalogs, "get", return_value=None):
+            status, out, _ = self.put_groups(tags={"US| SPORTS": {"kind": "slots"}})
+            self.assertEqual(status, 400, out)
+            self.assertIn("Refresh the provider first", out["error"])
+            status, out, _ = self.put_groups(tags={"US| NEWS": None})   # removing a tag needs no catalog
+            self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"], {})
+
+    def test_untagged_group_channels_keep_station(self):
+        self.put_groups(tags={"US| SPORTS": {"kind": "slots"}})
+        self.assertEqual(self.guides(), [("gracenote", "101"), ("gracenote", "102")])
+
+    def test_auto_add_from_event_group_starts_xmltv(self):
+        self.put_groups(tags=self.TAG)
+        self.app._auto_add("p1", [{"stream_id": "9", "name": "Game", "group": "US| NEWS", "tvg_id": "g.9"},
+                                  {"stream_id": "8", "name": "Other", "group": "US| SPORTS", "tvg_id": ""}])
+        added = {c["name"]: c["guide"] for c in self.store.get()["channels"]}
+        self.assertEqual((added["Game"]["mode"], added["Game"]["station_id"], added["Game"]["xmltv_id"]),
+                         ("xmltv", "", "g.9"))
+        self.assertEqual(added["Other"]["mode"], "gracenote")
+
+
 class BasicRoutes(ApiTestCase):
     def test_healthz_and_unknown_routes(self):
         status, body, _ = self.request("GET", "/healthz")
@@ -253,6 +370,36 @@ class ConfigRoutes(ApiTestCase):
         self.assertEqual(status, 400)
 
 
+class EventLeagueRoutes(ApiTestCase):
+    def test_event_leagues_lists_tsdb_with_key(self):
+        from app.guide import schedule
+        status, leagues, _ = self.request("GET", "/api/event-leagues")
+        self.assertEqual(status, 200)
+        self.assertIn({"id": "soccer/eng.1", "name": "Premier League", "source": "espn"}, leagues)
+        self.assertFalse([x for x in leagues if x["source"] != "espn"])
+        self.store.update(lambda cfg: cfg.update(thesportsdb_key="k3y-Secret-77"))
+        seen = []
+
+        def fake(key, get_json=None):
+            seen.append(key)
+            return {"4331": "German Bundesliga", "4328": "English Premier League"}
+        with unittest.mock.patch.object(schedule, "sportsdb_leagues", fake):
+            status, leagues, _ = self.request("GET", "/api/event-leagues")
+        self.assertEqual(seen, ["k3y-Secret-77"])
+        self.assertEqual([x for x in leagues if x["source"] == "thesportsdb"], [
+            {"id": "tsdb:4328", "name": "English Premier League", "source": "thesportsdb"},
+            {"id": "tsdb:4331", "name": "German Bundesliga", "source": "thesportsdb"}])
+        self.assertNotIn("k3y-Secret-77", json.dumps(leagues))
+
+    def test_key_is_masked_and_kept_on_save(self):
+        self.request("PUT", "/api/config", {"thesportsdb_key": "k3y-Secret-77"})
+        self.assertEqual(self.store.get()["thesportsdb_key"], "k3y-Secret-77")
+        status, cfg, _ = self.request("GET", "/api/config")
+        self.assertEqual(cfg["thesportsdb_key"], "********")
+        self.request("PUT", "/api/config", {"thesportsdb_key": "********", "transcode": "720p30"})
+        self.assertEqual(self.store.get()["thesportsdb_key"], "k3y-Secret-77")
+
+
 class ProviderRoutes(ApiTestCase):
     def test_crud_and_masking(self):
         provider = self.add_provider()
@@ -296,8 +443,9 @@ class ProviderRoutes(ApiTestCase):
         self.refreshed_provider()
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
         self.assertEqual(status, 200)
-        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True},
-                                            {"name": "US| SPORTS", "count": 1, "selected": False}])
+        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True, "event": None},
+                                            {"name": "US| SPORTS", "count": 1, "selected": False,
+                                             "event": None}])
         status, page, _ = self.request("GET", "/api/catalog/streams")
         self.assertEqual(page["total"], 2)
         status, page, _ = self.request("GET", "/api/catalog/streams?q=cnn&provider=p1")
@@ -530,6 +678,61 @@ class OneScreenSetup(ApiTestCase):
         self.assertEqual(result["1"]["backups"][0]["stream_id"], "3")
         self.assertEqual(seen["providers"], ["p1"])
 
+    def _event_one(self):
+        """Channel 1 counts as an event channel; channel 2 is ordinary."""
+        from unittest import mock
+        from app.guide import events
+        return mock.patch.object(events, "event_group", lambda cfg, ch: {"kind": "slots"} if ch["id"] == 1 else None)
+
+    def test_automatch_skips_event_channels(self):
+        from unittest import mock
+        backups = types.ModuleType("app.backups")
+        suggested = []
+        backups.suggest = lambda channel, catalogs: suggested.append(channel["id"]) or [
+            {"provider": "p1", "stream_id": "3", "name": "ESPN", "score": 0.5, "reason": "t"}]
+        sys.modules["app.backups"] = backups
+        gracenote = sys.modules["app.guide.gracenote"]
+        real, sent = gracenote.bulk_suggest, []
+
+        def spy(channels, cdvr_url="", countries=None):
+            sent.extend(c["id"] for c in channels)
+            return real(channels, cdvr_url=cdvr_url, countries=countries)
+        with self._event_one(), mock.patch.object(gracenote, "bulk_suggest", spy):
+            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1, 2]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(sent, [2])
+        self.assertEqual(suggested, [2])
+        self.assertEqual((result["1"]["guide"], result["1"]["guide_status"], result["1"]["backups"]), ([], "event", []))
+        self.assertEqual(result["2"]["guide"][0]["station_id"], "10149")
+        self.assertEqual(result["2"]["backups"][0]["stream_id"], "3")
+
+    def test_automatch_job_completes_with_event_channels(self):
+        with self._event_one():
+            status, job, _ = self.request("POST", "/api/automatch/start", {"ids": [1, 2]})
+            for _ in range(100):
+                status, job, _ = self.request("GET", "/api/automatch/job?result=1")
+                if job["state"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["state"], job["done"], job["total"]), ("done", 4, 4))
+        self.assertEqual(job["result"]["1"]["guide_status"], "event")
+
+    def test_automatch_event_lookup_failure_is_ordinary(self):
+        from unittest import mock
+        from app.guide import events
+        with mock.patch.object(events, "event_group", side_effect=RuntimeError("boom")):
+            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["1"]["guide"][0]["station_id"], "10149")
+
+    def test_channel_list_marks_event(self):
+        with self._event_one():
+            status, listing, _ = self.request("GET", "/api/channels")
+        self.assertEqual(status, 200, listing)
+        by_id = {c["id"]: c for c in listing["channels"]}
+        self.assertIs(by_id[1].get("event"), True)
+        self.assertNotIn("event", by_id[2])
+
     def test_unsaved_suggestions_are_kept_not_applied(self):
         status, d, _ = self.request("GET", "/api/suggestions")
         self.assertEqual((status, d["rev"], d["pending"]), (200, 0, {}))
@@ -711,6 +914,15 @@ class InternalAndStream(ApiTestCase):
                 return
             time.sleep(0.05)
         self.fail("condition not met in time")
+
+class InEventGroupTests(unittest.TestCase):
+    def test_tag_on_deselected_group_has_no_effect(self):
+        from app.server import in_event_group
+        tag = {"kind": "slots", "zone": "America/New_York"}
+        provider = {"groups": ["PPV"], "event_groups": {"PPV": tag, "Old PPV": tag}}
+        self.assertTrue(in_event_group(provider, {"group": "PPV"}))
+        self.assertFalse(in_event_group(provider, {"group": "Old PPV"}))
+        self.assertFalse(in_event_group(provider, {"group": "Movies"}))
 
 
 if __name__ == "__main__":

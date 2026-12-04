@@ -506,5 +506,68 @@ class SafetyTest(unittest.TestCase):
         self.assertEqual(self.store.get()["dvr_collections"], recs)
 
 
+class EventSlotTest(unittest.TestCase):
+    """An event slot hidden from the playlist is not in its collection either, and the Syncer's five-minute tick
+    (no config change, only the clock or the catalog) moves it in and out in the same pass that reloads the source."""
+
+    def setUp(self):
+        import datetime
+        from unittest import mock
+        from app import guide
+        from app.guide import events
+        from app.providers import catalog
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.store = configmod.ConfigStore(os.path.join(self.tmp, "config.json"))
+        self.state_path = os.path.join(self.tmp, dc.STATE_FILE)
+        cfg = with_groups(base_config(), ["PPV"], {"PPV": {"mode": "shared", "slug": "2"}})
+        cfg["timezone"] = "America/New_York"
+        cfg["providers"][0].update(groups=["PPV"], event_groups={"PPV": {"kind": "slots", "zone": "America/New_York"}})
+        cfg["channels"].append(channel(6, "PPV"))
+        cfg["lineups"][0]["channels"].append(6)
+        configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
+        self.store.load()
+        self.slot_name = "PPV 01: NO EVENT"
+        noon = datetime.datetime(2026, 12, 3, 17, tzinfo=datetime.timezone.utc)     # 12:00 in New York
+        find = lambda pid, sid: ({"stream_id": "6", "name": self.slot_name, "group": "PPV"}  # noqa: E731
+                                 if (pid, str(sid)) == ("p1", "6") else None)
+        self.source_calls = []
+
+        def dvr_call(cfg, method, path, body=None, **kw):
+            self.source_calls.append((method, path))
+            return {channels_dvr.device_id("main"): "X-main"} if path == "/dvr/lineups" else True
+        for patcher in (mock.patch.object(guide, "CACHE_DIR", self.tmp), mock.patch.object(catalog, "find_stream", find),
+                        mock.patch.object(events, "clock", lambda: noon),
+                        mock.patch.object(channels_dvr, "_call", dvr_call)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.dvr = FakeCall([col("2", "PPV", [])])
+        self.syncer = channels_dvr.Syncer(self.store, start=False, xmltv_refresh=lambda c: None,
+                                          events_refresh=lambda c: None,
+                                          collections_sync=lambda store: dc.sync(store, self.state_path, call=self.dvr))
+
+    def puts(self):
+        return [body["items"] for method, path, body in self.dvr.calls if method == "PUT"]
+
+    def test_tick_moves_slot_in_and_out_of_its_collection(self):
+        ids = lambda: [c["id"] for c in output.listed_channels(self.store.get(), "main")]  # noqa: E731
+        self.assertEqual(ids(), [1, 2, 5])                    # the idle slot is hidden from the playlist...
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.puts(), [])                     # ...and stays out of its collection
+        self.assertEqual(self.source_calls, [])               # nothing changed for the source either
+
+        self.slot_name = "PPV 01: 8pm Fight Night"            # the provider names tonight's event
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(ids(), [1, 2, 5, 6])
+        self.assertIn(("POST", "/providers/m3u/sources/coaxmain/refresh"), self.source_calls)
+        self.assertEqual(self.puts(), [["coax-6"]])           # the same tick puts it in the collection
+
+        self.dvr.cols[0]["items"] = ["coax-6"]
+        self.slot_name = "PPV 01: NO EVENT"                   # the event is over
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.puts(), [["coax-6"], []])       # and takes it out again
+        self.assertEqual(self.syncer.collections_error("main"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

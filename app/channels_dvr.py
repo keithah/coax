@@ -32,6 +32,7 @@ TIMEOUT = 10
 REFRESH_TIMEOUT = 30
 LOOKUP_TRIES = 5          # how often to look for the DVR lineup id of a fresh source
 LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
+TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
 
 # DVR guide options and how they map to lineup["guide"] in the config.
 GUIDE_OPTIONS = ("gracenote", "xmltv", "gracenote_xmltv")
@@ -273,8 +274,12 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
+_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
+
+
 def _snapshot(cfg, lineup_id, m3u_func):
-    """What the DVR cares about for one lineup: playlist text, member channels and guide fields."""
+    """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
+    an idle event slot), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
@@ -283,6 +288,22 @@ def _snapshot(cfg, lineup_id, m3u_func):
     off = output.off_providers(cfg)
     members = [] if lineup.get("enabled", True) is False else [
         cid for cid in lineup.get("channels") or [] if output.listed(by_id.get(cid) or {}, off)]
+    from app.guide import events
+    visible = set()
+    memo = {}   # team schedules, asked once per league and day
+    for cid in members:
+        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
+        try:
+            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
+            _visible_failing.discard(cid)
+        except Exception:  # noqa: BLE001 - visibility never stops the syncer
+            shown = True
+            if cid not in _visible_failing:
+                _visible_failing.add(cid)
+                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
+                              cid, lineup_id)
+        if shown:
+            visible.add(cid)
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -297,8 +318,13 @@ def _snapshot(cfg, lineup_id, m3u_func):
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
-    return {"m3u": text, "channels": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
+    return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url")}
+
+
+def _in_event_group(entry):
+    """Whether an events.fingerprint entry belongs to a channel in an event group (its last field)."""
+    return len(entry) > 5 and bool(entry[5])
 
 
 def _default_m3u(cfg, lineup_id):
@@ -311,6 +337,11 @@ def _default_xmltv_refresh(cfg):
     return xmltv.refresh(cfg)
 
 
+def _default_events_refresh(cfg):
+    from app.guide import xmltv
+    return xmltv.refresh_events(cfg)
+
+
 def _default_collections_sync(store):
     from app import dvr_collections
     return dvr_collections.sync(store, dvr_collections.state_path(store))
@@ -319,12 +350,14 @@ def _default_collections_sync(store):
 class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
-    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, collections_sync=None):
+    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, events_refresh=None,
+                 collections_sync=None):
         self.store = store
         self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
         self.m3u_func = m3u_func or _default_m3u
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
+        self.events_refresh = events_refresh or _default_events_refresh
         self.lock = threading.RLock()        # one DVR conversation at a time (sync or add)
         self.collections_lock = threading.RLock()   # Channel collections: the pass and the API's switches
         self._state_lock = threading.Lock()
@@ -361,7 +394,12 @@ class Syncer:
 
     def _run(self):
         while not self._stop:
-            self._wake.wait()
+            woken = self._wake.wait(TICK_SECONDS)
+            if self._stop:
+                return
+            if not woken:
+                self.sync_all(tick=True)   # the tick: an event started or ended, or a day rolled over
+                continue
             self._wake.clear()
             # Wait until no change arrived for `debounce` seconds.
             while not self._stop:
@@ -394,17 +432,20 @@ class Syncer:
         with self.lock:
             self.baseline[lineup_id] = _snapshot(cfg, lineup_id, self.m3u_func)
 
-    def sync_all(self):
-        """Compare every DVR lineup with its last synced state and push what changed. Never raises."""
+    def sync_all(self, tick=False):
+        """Compare every DVR lineup with its last synced state and push what changed, then the Channel collections.
+        Never raises. tick: the five-minute pass with no config change, which never starts a full guide rebuild for
+        untagged channels. It still runs the collections, so an event slot shown or hidden by the clock joins or
+        leaves its collection in the same pass that reloads the source."""
         with self._state_lock:
             self._running += 1
         try:
-            self._sync_all()
+            self._sync_all(tick)
         finally:
             with self._state_lock:
                 self._running -= 1
 
-    def _sync_all(self):
+    def _sync_all(self, tick=False):
         try:
             cfg = self.store.get()
             lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
@@ -414,9 +455,9 @@ class Syncer:
         for lineup_id in list(self.baseline):
             if lineup_id not in lineups:
                 self.baseline.pop(lineup_id, None)
-        rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (each rebuild downloads every source)
+        rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         for lineup_id in lineups:
-            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt)
+            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick)
         self._collections(lineups)
 
     def _collections(self, lineups):
@@ -457,7 +498,7 @@ class Syncer:
                 self._running -= 1
         return self.last_result(lineup_id) if result is not None else result
 
-    def _sync(self, cfg, lineup_id, force, rebuilt=None):
+    def _sync(self, cfg, lineup_id, force, rebuilt=None, tick=False):
         with self.lock:
             result = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True, "error": "",
                       "refreshed": False, "guide_started": False, "source_updated": False}
@@ -472,10 +513,28 @@ class Syncer:
                 old = old or {}
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
                 playlist_changed = force or old.get("m3u") != new["m3u"]
-                guide_changed = (force or settings_changed or bool(new["channels"] - old.get("channels", set()))
-                                 or old.get("guide_fields") != new["guide_fields"]
-                                 or old.get("events", []) != new["events"])   # a slot got a new event
+                # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
+                # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
+                changed_events = set(old.get("events", [])) ^ set(new["events"])
+                untagged_event = any(not _in_event_group(e) for e in changed_events)
+                full_guide = (force or settings_changed or bool(new["listed"] - old.get("listed", set()))
+                              or old.get("guide_fields") != new["guide_fields"] or untagged_event)
+                # A slot got a new event, or came on or went off the playlist: only event entries differ. Visibility
+                # counts only for channels listed before and after; a removed or disabled channel is a source
+                # refresh alone.
+                listed_both = old.get("listed", set()) & new["listed"]
+                shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
+                events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
+                guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed):
+                    return None
+                if tick and untagged_event and not (
+                        settings_changed or playlist_changed or bool(new["listed"] - old.get("listed", set()))
+                        or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden
+                        or any(_in_event_group(e) for e in changed_events)):
+                    # Only an untagged channel's event entry moved with the clock (a dated name aging out): a full
+                    # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
+                    # the tick existed. The baseline stays, so that change still sees the difference.
                     return None
                 if settings_changed and lineup.get("dvr"):
                     # Guide mode or URLs changed: rewrite the source with the stored options.
@@ -488,12 +547,15 @@ class Syncer:
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 if guide_changed:
-                    if lineup.get("guide") != "gracenote" and not rebuilt:
-                        # Rebuild the lineup's XMLTV file so the DVR downloads the new channels' guide.
-                        if rebuilt is not None:
-                            rebuilt.append(True)
+                    if rebuilt is None:
+                        rebuilt = []
+                    if lineup.get("guide") != "gracenote" and "full" not in rebuilt and (
+                            full_guide or "events" not in rebuilt):
+                        # Rebuild the lineup's XMLTV file so the DVR downloads the new guide. A full rebuild also
+                        # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
+                        rebuilt.append("full" if full_guide else "events")
                         try:
-                            self.xmltv_refresh(cfg)
+                            (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
                     result["guide_lineup"] = download_guide(cfg, lineup_id)

@@ -251,6 +251,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   HEVC, AV1, VP9, VVC in MKV, WebM, MP4, M4V, MOV, TS, MPG; everything else converts, MPEG-2 included. MPG stays on the list:
   Channels DVR records H.264 in it. A failure cannot be caught and recovered from, so the choice is made up front. A deliberate
   exception to the no-knobs rule.
+- **Event groups carry a per-group tag and time zone** (Dec 3). A provider group is marked as event slots by the user, with the
+  zone its names are written in, because a bare time such as "10:30am" cannot say its clock and a wrong guess puts a recording
+  hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
+  airing now, hiding never edits config (the one config edit is the channels switching to XMLTV when a group is tagged), and a
+  channel is always Gracenote or XMLTV.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s
@@ -596,6 +601,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 ## 8. Open items
 
+- Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Auto-match does not search by a call sign that is only in parentheses in the name (out-of-market locals such
   as KSHB): name cleanup strips it.

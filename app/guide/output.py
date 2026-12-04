@@ -1,9 +1,12 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
+import logging
 import re
 import unicodedata
 
-from app.guide import xmltv
+from app.guide import events, xmltv
+
+log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
 
@@ -92,9 +95,12 @@ def find_lineup(config, lineup_id):
     return None
 
 
-def listed_channels(config, lineup_id):
-    """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
-    if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads."""
+def _entries(config, lineup_id):
+    """(channel, position, name) for each channel m3u() lists for a lineup, in its order: [] when the lineup is
+    switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes event channels
+    hidden right now, so their neighbors keep their numbers. name is the slot label for a slot channel, else the
+    channel's own name. An event slot channel (events.slot_state) is left out while it has no event today; a team
+    channel (events.team_state) the same way while its team has no game today."""
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
@@ -106,13 +112,39 @@ def listed_channels(config, lineup_id):
     off = off_providers(config)
     seen = set()
     out = []
+    position = 0
+    now = events.clock()
+    failed = False     # the event code failed once already in this call (logged once)
+    memo = {}          # team schedules, asked once per league and day for this playlist
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
-        out.append(ch)
+        position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
+        name = ch.get("name") or ""
+        try:
+            slot = events.slot_state(config, ch, now)
+            team = events.team_state(config, ch, now, memo) if slot is None else None
+        except Exception as exc:  # noqa: BLE001 - a bug in the event code must not empty the playlist
+            if not failed:
+                log.warning("event slot check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
+            failed, slot, team = True, None, None
+        if slot is not None:
+            if not slot["visible"]:
+                continue
+            name = slot["label"] or name
+        if team is not None and not team["visible"]:
+            continue     # a team channel keeps its own name; hidden with no game today
+        out.append((ch, position, name))
     return out
+
+
+def listed_channels(config, lineup_id):
+    """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
+    if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
+    an event channel hidden right now is not in its collection either."""
+    return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
 def m3u(config, lineup_id):
@@ -124,6 +156,9 @@ def m3u(config, lineup_id):
       {base_url}/stream/{uuid}.ts
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
+    An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
+    named by its slot label ("NFL Game Pass 01"). A team channel (events.team_state) is left out the same way
+    while its team has no game today, and keeps its own name.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
@@ -134,11 +169,8 @@ def m3u(config, lineup_id):
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
-    position = 0
-    for ch in listed_channels(config, lineup_id):
-        position += 1
+    for ch, position, name in _entries(config, lineup_id):
         coax_id = f"coax-{ch['id']}"
-        name = ch.get("name") or ""
         attrs = [
             ("channel-id", coax_id),
             ("tvg-id", coax_id),

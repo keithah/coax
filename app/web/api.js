@@ -15,6 +15,7 @@ function qs(params) {
 
 export const routes = {
   config: () => "/api/config",
+  eventLeagues: () => "/api/event-leagues",
   providers: () => "/api/providers",
   provider: (id, force) => `/api/providers/${enc(id)}${qs({ force: force ? 1 : "" })}`,
   providerTestDraft: () => "/api/providers/test",
@@ -134,6 +135,7 @@ export function list(data, key) {
 
 export const api = {
   getConfig: () => get(routes.config()),
+  eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),
 
   listProviders: async () => list(await get(routes.providers()), "providers"),
@@ -144,7 +146,8 @@ export const api = {
   testProvider: (id) => post(routes.providerTest(id), {}, { timeout: 60000 }),
   refreshProvider: (id) => post(routes.providerRefresh(id), { wait: true }, { timeout: 300000 }),
   getGroups: (id) => get(routes.providerGroups(id), { timeout: 120000 }),
-  setGroups: (id, groups) => put(routes.providerGroups(id), { groups }),
+  setGroups: (id, groups, eventGroups, { dryRun = false } = {}) =>
+    put(routes.providerGroups(id) + (dryRun ? '?dry_run=1' : ''), eventGroups === undefined ? { groups } : { groups, event_groups: eventGroups }),
   getVod: (id, refresh = false) => get(routes.providerVod(id, refresh), { timeout: 600000 }),
   setVod: (id, picks) => put(routes.providerVod(id), picks, { timeout: 600000 }),
   syncVod: (id) => post(routes.providerVodSync(id), {}),
