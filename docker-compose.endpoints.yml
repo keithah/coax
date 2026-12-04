@@ -15,7 +15,8 @@
 # name (gluetun-a:1080), although its container is in another compose project. Publish one on the host's loopback
 # instead only if coax runs on the host rather than in Docker.
 #
-# A SOCKS proxy listening on the LAN is an open relay, so this file intentionally does not publish these ports.
+# A SOCKS proxy listening on the LAN is an open relay, so this file never publishes these ports to the LAN. The one
+# exception is WARP's SOCKS port on the host's loopback (127.0.0.1), for a coax that runs on the host.
 # Gluetun's SOCKS5 server is off by default and must be switched on with SOCKS5_ENABLED=on.
 
 services:
@@ -40,6 +41,11 @@ services:
       - SERVER_COUNTRIES=${VPN_A_COUNTRY:-Netherlands}
       - SERVER_CITIES=${VPN_A_CITY:-}
       - SERVER_HOSTNAMES=${VPN_A_SERVER:-}
+      # ---- DNS, inside the tunnel ------------------------------------------------------------------------
+      # coax sends provider names to this container to resolve (socks5h), so this is the DNS your providers are
+      # looked up with.
+      - DNS_UPSTREAM_RESOLVER_TYPE=${VPN_A_DNS_TYPE} # plain to use VPN_A_DNS_ADDRESSES. Empty means Gluetun's encrypted DNS (DNS over TLS to Cloudflare)
+      - DNS_UPSTREAM_PLAIN_ADDRESSES=${VPN_A_DNS_ADDRESSES} # Your VPN provider's DNS server WITH the port, IP:53, for example 10.64.0.1:53. Gluetun refuses a bare IP. Never a LAN address: that leaks DNS outside the tunnel
       # ---- coax's access --------------------------------------------------------------------------------
       # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
       - SOCKS5_ENABLED=on
@@ -52,10 +58,10 @@ services:
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
       # nothing here needs the LAN; set it only if something in this namespace must reach a LAN address.
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:-}
-      # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback. Off.
-      - BLOCK_MALICIOUS=off
-      - BLOCK_SURVEILLANCE=off
-      - BLOCK_ADS=off
+      # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback.
+      - BLOCK_MALICIOUS=${BLOCK_MALICIOUS:-off} # Malware and phishing block list. Gluetun's own default is on; coax turns it off because it can block IPTV hosts
+      - BLOCK_SURVEILLANCE=${BLOCK_SURVEILLANCE:-off} # Tracking and telemetry block list
+      - BLOCK_ADS=${BLOCK_ADS:-off} # Ad block list. Can block ad-inserted (SSAI) streams and some guide and logo servers
     restart: unless-stopped
     networks:
       - coax-egress
