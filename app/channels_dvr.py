@@ -333,7 +333,7 @@ class Syncer:
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
-        self._running = False
+        self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
         try:
             self._mark_all(store.get())
@@ -375,9 +375,13 @@ class Syncer:
             if self._stop:
                 return
             with self._state_lock:
-                self._running = True           # before _due is cleared, so busy() has no false gap
+                self._running += 1             # before _due is cleared, so busy() has no false gap
                 self._due = None
-            self.sync_all()
+            try:
+                self.sync_all()
+            finally:
+                with self._state_lock:
+                    self._running -= 1
 
     # -- syncing
     def _mark_all(self, cfg):
@@ -392,11 +396,13 @@ class Syncer:
 
     def sync_all(self):
         """Compare every DVR lineup with its last synced state and push what changed. Never raises."""
-        self._running = True
+        with self._state_lock:
+            self._running += 1
         try:
             self._sync_all()
         finally:
-            self._running = False
+            with self._state_lock:
+                self._running -= 1
 
     def _sync_all(self):
         try:
@@ -435,14 +441,20 @@ class Syncer:
     def busy(self):
         """True while a sync is due or running, so the UI knows a result is still coming."""
         with self._state_lock:
-            return self._due is not None or self._running
+            return self._due is not None or self._running > 0
 
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away. Returns the result dict."""
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
-        result = self._sync(cfg, lineup_id, force=True)
-        self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+        with self._state_lock:
+            self._running += 1
+        try:
+            result = self._sync(cfg, lineup_id, force=True)
+            self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+        finally:
+            with self._state_lock:
+                self._running -= 1
         return self.last_result(lineup_id) if result is not None else result
 
     def _sync(self, cfg, lineup_id, force, rebuilt=None):

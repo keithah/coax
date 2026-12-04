@@ -637,6 +637,16 @@ class RouteTests(DvrTestCase):
         self.assertEqual((news["on"], news["elsewhere"], news["separate"], news["target"]),
                          (False, True, True, "News (coax)"))
 
+    def test_busy_while_sync_now_runs(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")
+        syncer = self.app.dvr
+        seen = []
+        syncer.collections_sync = lambda store: (seen.append(syncer.busy()), {"ok": True})[1]
+        syncer.sync_now("cable")
+        self.assertEqual(seen, [True])
+        self.assertFalse(syncer.busy())
+
     def test_dvr_down_on_switch_on_is_dvr_error(self):
         self.in_dvr()
         self.fake.collections_fail = 500
