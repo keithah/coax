@@ -548,7 +548,9 @@ async function save() {
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
-    if (!cfg.thesportsdb_key) $("[data-tsdbclear]", root)?.closest("label")?.remove();
+    const tclear = $("[data-tsdbclear]", root);
+    if (!cfg.thesportsdb_key) tclear?.closest("label")?.remove();
+    else if (tclear) tclear.checked = false;   // a new key replaced the saved one: the Remove box starts clear again
     const tkey = $("#sTsdb", root);
     if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional"; }
     d.jellyfin.api_key = "";
