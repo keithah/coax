@@ -278,6 +278,16 @@ class EventGroupRoutes(ApiTestCase):
         self.assertEqual(self.store.get()["providers"][0]["event_groups"],
                          {"US| SPORTS": {"kind": "teams", "league": "nfl"}})
 
+    def test_tagging_without_a_catalog_is_refused(self):
+        self.put_groups(tags=self.TAG)
+        with unittest.mock.patch.object(self.app.catalogs, "get", return_value=None):
+            status, out, _ = self.put_groups(tags={"US| SPORTS": {"kind": "slots"}})
+            self.assertEqual(status, 400, out)
+            self.assertIn("Refresh the provider first", out["error"])
+            status, out, _ = self.put_groups(tags={"US| NEWS": None})   # removing a tag needs no catalog
+            self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"], {})
+
     def test_untagged_group_channels_keep_station(self):
         self.put_groups(tags={"US| SPORTS": {"kind": "slots"}})
         self.assertEqual(self.guides(), [("gracenote", "101"), ("gracenote", "102")])

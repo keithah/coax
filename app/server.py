@@ -1354,6 +1354,10 @@ class Handler(BaseHTTPRequestHandler):
         tagged = body.get("event_groups")
         if tagged is not None and not isinstance(tagged, dict):
             raise bad_request("event_groups must be an object of group name to tag (null removes a tag)")
+        if tagged and any(t is not None for t in tagged.values()) and not self.app.catalogs.get(provider_id):
+            # Which channels are in a group comes from the catalog: without one nothing would switch to XMLTV now,
+            # and after the next refresh those channels would be event channels still holding a station.
+            raise bad_request("Refresh the provider first: coax needs its categories to tag an event group")
 
         def apply(cfg):
             """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return

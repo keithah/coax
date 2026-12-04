@@ -1428,7 +1428,7 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 
 - **Every channel stays Gracenote or XMLTV.** Choosing Slots moves the group's channels to XMLTV, which
   drops their Gracenote station, so coax asks first when any channel would lose one. A channel added later from
-  an event group starts as XMLTV.
+  an event group starts as XMLTV. Tagging needs the provider's categories: refresh a new provider first.
 - **Names are read on the group's clock.** A bare time (`10:30am`, `19:30`), a date and time with no zone, and
   the start of a `start: ... stop:` window all count. A zone in the name itself still wins. A bare time has no
   day, so its day is the day coax first saw that exact name on that slot (kept in
