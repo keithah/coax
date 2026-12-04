@@ -105,7 +105,7 @@ function render() {
 
     <section class="card"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Leave empty to keep the saved key." : ""}</span>
-        ${cfg.thesportsdb_key ? `<label class="switch"><input type="checkbox" data-tsdbclear ${d.thesportsdb_clear ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>` : ""}</div>
+        ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
     </div></section>
 
     <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
@@ -409,6 +409,7 @@ function xsHtml() {
     <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
+const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
 function langOptions(sel) {
   const all = langs.languages || [];
   // A code saved through the API can be another form of the same language ("es", "SPA", "ger"): show its entry.
@@ -551,6 +552,7 @@ async function save() {
     const tclear = $("[data-tsdbclear]", root);
     if (!cfg.thesportsdb_key) tclear?.closest("label")?.remove();
     else if (tclear) tclear.checked = false;   // a new key replaced the saved one: the Remove box starts clear again
+    else $("#sTsdb", root)?.closest(".field")?.insertAdjacentHTML("beforeend", tsdbClearHtml(false));   // the first key
     const tkey = $("#sTsdb", root);
     if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional"; }
     d.jellyfin.api_key = "";
