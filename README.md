@@ -2150,6 +2150,7 @@ data/
     gracenote-index-*.json    Gracenote stations for each Auto-match region
     feedhealth.json           Smart Standby history and blocks
     espn-teams-<league>.json  ESPN's team names and logos, for event channels; read again after a week
+    espn-days.json            ESPN's scoreboards the last guide rebuild read, for event channels
     gracenote-teams.json      Gracenote team ids seen in Channels DVR's guide, for event channels
     vod-<provider>*.json      each provider's movie and series lists, group summary and episode lists
     vod-<provider>-titles.json, vod-state.json

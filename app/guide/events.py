@@ -649,10 +649,14 @@ def board_games(path, data):
 
 class Espn:
     """ESPN's public team list per league (site.api.espn.com), for a game's team logo. Read only when a game needs a
-    logo, kept on disk for ESPN_DAYS (cache/espn-teams-<league>.json), the old copy used when ESPN does not answer."""
+    logo, kept on disk for ESPN_DAYS (cache/espn-teams-<league>.json), the old copy used when ESPN does not answer.
+    The scoreboard days a full guide rebuild reads are kept too (cache/espn-days.json). offline (the events-only
+    rebuild of the DVR sync) never asks ESPN: it reads those copies whatever their age, so its airings match the
+    last full rebuild's."""
 
-    def __init__(self, get_json=None):
+    def __init__(self, get_json=None, offline=False):
         self.get_json = get_json
+        self.offline = offline
         self._teams = {}
         self._days = {}
         self._down = False
@@ -676,6 +680,9 @@ class Espn:
     def _day(self, day):
         if day in self._days or self._down:
             return self._days.get(day, [])
+        if self.offline:
+            self._days[day] = _kept_days().get(day) or []
+            return self._days[day]
         get_json = self.get_json or _espn_json
         games = []
         if self._deadline is None:
@@ -696,6 +703,8 @@ class Espn:
                 break
             games.extend(board_games(path, data))
         self._days[day] = games
+        if not self._down:
+            _keep_day(day, games)    # every board answered or refused: the events-only rebuild reads this copy
         return games
 
     def logo(self, league, p):
@@ -733,8 +742,10 @@ class Espn:
         except (OSError, ValueError):
             stored = None
         fresh = stored and _time_ok(stored.get("fetched_at"), ESPN_DAYS)
-        if fresh:
+        if fresh or (self.offline and stored):
             return stored["teams"]
+        if self.offline:
+            return []
         try:
             get_json = self.get_json or _espn_json
             data = get_json(ESPN_TEAMS % path) or {}
@@ -761,6 +772,52 @@ class Espn:
         except OSError as exc:
             log.warning("could not keep the ESPN team list %s: %s", path, exc)
         return teams
+
+
+def _days_path():
+    from app import guide
+    return os.path.join(guide.cache_dir(), "espn-days.json")
+
+
+_DAYS_LOCK = threading.Lock()
+
+
+def _kept_days():
+    """{day: [games]} from cache/espn-days.json (start times parsed); a missing or damaged file is empty."""
+    try:
+        with open(_days_path(), encoding="utf-8") as f:
+            stored = json.load(f)
+        return {day: [dict(g, start=datetime.datetime.fromisoformat(g["start"])) for g in games]
+                for day, games in stored.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        log.warning("could not read the kept ESPN scoreboards (%s); slot games use their names only", exc)
+        return {}
+
+
+def _keep_day(day, games):
+    """Keep one scoreboard day's games, dropping days more than a day before the Eastern today."""
+    oldest = (clock().astimezone(zoneinfo.ZoneInfo("America/New_York")).date()
+              - datetime.timedelta(days=1)).strftime("%Y%m%d")
+    with _DAYS_LOCK:
+        try:
+            with open(_days_path(), encoding="utf-8") as f:
+                stored = json.load(f)
+            if not isinstance(stored, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            stored = {}
+        except (OSError, ValueError) as exc:
+            log.warning("could not read the kept ESPN scoreboards (%s); starting fresh", exc)
+            stored = {}
+        stored = {d: g for d, g in stored.items() if d >= oldest}
+        stored[day] = [dict(g, start=g["start"].isoformat()) for g in games]
+        try:
+            from app.providers import catalog
+            catalog.atomic_write_json(_days_path(), stored)
+        except OSError as exc:
+            log.warning("could not keep the ESPN scoreboards: %s", exc)
 
 
 def teams_cache_path(path):

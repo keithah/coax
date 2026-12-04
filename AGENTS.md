@@ -373,7 +373,8 @@ lists every channel as usual if the event code raises (one warning). XMLTV: even
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
 or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no
 event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
-the old file). Recommended lineups: main on Both, Events on Both or
+the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the scoreboard days a full rebuild kept in
+`cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
 XMLTV numbered high.
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)

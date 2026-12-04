@@ -587,6 +587,18 @@ class EspnScoreboardTests(unittest.TestCase):
                                                      datetime.datetime(2026, 10, 30, 9, 0, tzinfo=datetime.timezone.utc)))
         self.assertEqual(len(self.calls), len(events.ESPN_BOARDS))      # one day, asked once
 
+    def test_offline_reads_the_kept_scoreboards_and_never_asks(self):
+        name = "ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"
+        online = self.espn.game(parse(name))
+        asked = mock.Mock(side_effect=AssertionError("ESPN asked offline"))
+        offline = events.Espn(get_json=asked, offline=True)
+        g = offline.game(parse(name))
+        self.assertEqual((g["id"], g["league"], g["start"]), (online["id"], online["league"], online["start"]))
+        self.assertIsNone(events.Espn(get_json=asked, offline=True).game(
+            parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Nov 1 7:00PM ET")))   # a day never kept: no game
+        offline.teams("NHL")                             # a team list kept or not: read from disk, never asked
+        asked.assert_not_called()
+
     def test_same_school_other_sport_is_told_apart_by_time(self):
         self.assertEqual(self.espn.game(parse("ESPN+ 20: Tulsa vs. Temple @ Oct 30 7:00PM ET"))["league"],
                          "NCAA Women's Soccer")

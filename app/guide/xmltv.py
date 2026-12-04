@@ -438,7 +438,8 @@ def refresh_events(config):
     """Rebuild the event channels' part of every lineup's XMLTV file without downloading anything: each existing
     file is read back, the <channel> and <programme> elements of the lineup's event channels (coax-<id>) are
     dropped, fresh entries from app.guide.events are added, and everything else is kept as written. A lineup with
-    no file yet waits for the next full refresh. Channels untagged or removed since the last full refresh keep their
+    no file yet waits for the next full refresh. ESPN is not asked (Espn offline): slot airings use the scoreboards
+    and team lists the last full refresh kept. Channels untagged or removed since the last full refresh keep their
     old elements until the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
 
     Returns {"lineups": {lineup_id: {"ok": bool, "programmes": n}}} (n counts every programme in the file;
@@ -457,7 +458,9 @@ def refresh_events(config):
                 continue
             try:
                 if event_guide is None:
-                    event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
+                    # Channels DVR's guide, read at most once for every lineup; ESPN is never asked here (this runs
+                    # from the DVR sync): its scoreboards and team lists come from the last full rebuild's copies.
+                    event_guide = events.Guide(config, espn=events.Espn(offline=True))
                 summary["lineups"][lineup_id] = {"ok": True,
                                                  "programmes": _rewrite_events(config, lineup_id, path, event_guide)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays

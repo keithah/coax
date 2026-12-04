@@ -350,6 +350,17 @@ class EventChannelTests(XmltvTestBase):
         self.assertEqual(summary["lineups"]["uk"], {"ok": True, "programmes": 1})   # no event channels: kept as is
         self.assertEqual(self.leftovers(), [])
 
+    def test_refresh_events_never_asks_espn(self):
+        # A slot with no league and two sides is looked up on ESPN's scoreboards by a full rebuild; the events-only
+        # rebuild (run from the DVR sync) uses the full rebuild's copies and never asks.
+        config = self.config("LIVE EVENT 04 - 8pm Cat Courtroom vs Raccoon Network")
+        self.run_refresh(self.default_mapping(), config)
+        asked = mock.Mock(side_effect=OSError("no network in tests"))
+        with mock.patch.object(self.events, "_espn_json", asked):
+            summary = xmltv.refresh_events(config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        asked.assert_not_called()
+
     def test_refresh_events_failure_keeps_old_file(self):
         config = self.config()
         self.run_refresh(self.default_mapping(), config)
