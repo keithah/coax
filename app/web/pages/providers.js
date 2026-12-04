@@ -18,7 +18,7 @@ export async function mount(el) {
   root.innerHTML = `
     <div class="page-head">
       <div><div class="eyebrow">Sources</div><h1>Providers</h1>
-      <p class="sub">Xtream Codes or M3U playlists. Add several lines per provider to pool their connections.</p></div>
+      <p class="sub">Xtream Codes, M3U playlists or FastChannels. Add several lines per provider to pool their connections.</p></div>
       <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button></div>
     </div>
     <div class="grid" id="pList">${skeletonCards(2, 200)}</div>`;
