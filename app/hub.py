@@ -589,7 +589,6 @@ class Hub:
         self.port = None                # the port coax listens on; main may set it (else config)
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
-        self._backup_routes = {}        # channel id -> {backup stream URL: the SOCKS address it leaves by ("" = direct)}
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
         self._ts_skips = set()          # (channel id, provider id) already logged as left out for an MPEG-TS session
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
@@ -1113,7 +1112,15 @@ class Hub:
             return ""
 
     def backup_urls(self, channel_id):
-        """Every usable stream of the channel, in order, for the engine's failover.
+        """The URLs of `backup_streams`, in order."""
+        return [url for url, _ in self.backup_streams(channel_id)]
+
+    def backup_streams(self, channel_id):
+        """Every usable stream of the channel, in order, for the engine's failover, as (URL, route) pairs.
+
+        The route is the SOCKS address that stream must leave by ("" = direct), decided in this same call and
+        returned with its URL: a separate shared map read after the call could be replaced by another request in
+        between, and the engine would then get the wrong route, or none.
 
         Streams on the running session's provider use the session's own line. A stream on
         another provider is included only if that provider has a free line right now; nothing
@@ -1122,9 +1129,6 @@ class Hub:
         the provider answers busy and the engine moves on. Disabled providers and lines are
         skipped. Returns [] unless exactly one session runs the channel."""
         cfg = self._config()
-        # Per channel: engines of different channels poll at the same time on the threaded server, and one shared
-        # map let one channel's answer go out with another channel's routes (or none).
-        self._backup_routes.pop(str(channel_id), None)
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
         if channel_cfg is None:
             return []
@@ -1178,8 +1182,7 @@ class Hub:
                         next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
                 if line is not None:
                     plan.append((provider, line, str(stream.get("stream_id")), route))
-        urls = []
-        routes = {}
+        out = []
         for provider, line, stream_id, route in plan:
             try:
                 url = self._stream_url(provider, line, stream_id)
@@ -1188,17 +1191,15 @@ class Hub:
                 continue
             if url:
                 self._remember(url, provider.get("id"), line.get("id"), stream_id)
-                urls.append(url)
                 # The exit THIS stream would leave by (decided under the lock above), sent with every URL: an
                 # absent route would leave the engine on whatever route it last used, which after a failover can
                 # be another provider's.
-                routes[url] = route
+                out.append((url, route))
                 for ref in url_refs(url):
                     if len(self._ref_routes) > 5000:
                         self._ref_routes.clear()
                     self._ref_routes[ref] = route
-        self._backup_routes[str(channel_id)] = routes
-        return urls
+        return out
 
     @staticmethod
     def _live_reserve(s):

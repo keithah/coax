@@ -1040,23 +1040,25 @@ class Handler(BaseHTTPRequestHandler):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
         channel = find_channel(cfg, channel_id)
-        urls = None
+        pairs = None
         hub = self.app.hub
-        if hub is not None and hasattr(hub, "backup_urls"):
-            urls = hub.backup_urls(channel_id)
-        if urls is None:
-            urls = fallback_stream_urls(cfg, channel)
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
         # also a change of address, because the route that suits the provider being played is not the one the
-        # session tuned on. Absent means "the session's own route", which the engine already has.
-        routes = (getattr(hub, "_backup_routes", None) or {}).get(str(channel_id)) or {}
+        # session tuned on. It comes back with its URL from the same call; absent means "the session's own route",
+        # which the engine already has.
+        if hub is not None and hasattr(hub, "backup_streams"):
+            pairs = hub.backup_streams(channel_id)
+        elif hub is not None and hasattr(hub, "backup_urls"):
+            pairs = [(u, None) for u in hub.backup_urls(channel_id)]
+        if pairs is None:
+            pairs = [(u, None) for u in fallback_stream_urls(cfg, channel)]
         out = []
-        for u in urls:
+        for u, route in pairs:
             if not u:
                 continue
             row = {"url": u}
-            if u in routes:
-                row["socks"] = routes[u]          # "" is direct, a real route the engine must honour
+            if route is not None:
+                row["socks"] = route              # "" is direct, a real route the engine must honour
             out.append(row)
         return out
 

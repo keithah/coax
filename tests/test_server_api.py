@@ -703,6 +703,29 @@ class InternalAndStream(ApiTestCase):
         status, body, _ = self.request("GET", "/internal/channels/1/streams")
         self.assertEqual(body, [{"url": "http://host:80/live/u/secret/5.ts"}])
 
+    def test_internal_streams_send_each_route_from_the_same_call_as_its_url(self):
+        # A route must travel with its URL from one call: a shared map read afterwards can already hold another
+        # request's answer (here: emptied by it), and the engine then gets no route or the wrong one.
+        hub = self.app.hub
+
+        class RoutedHub:
+            _backup_routes = {}
+
+            def backup_streams(self, channel_id):
+                RoutedHub._backup_routes = {}          # what a concurrent request for the channel leaves behind
+                return [("http://backup/a", "warp:1080"), ("http://backup/b", "")]
+
+            def backup_urls(self, channel_id):
+                return [u for u, _ in self.backup_streams(channel_id)]
+
+        self.app.hub = RoutedHub()
+        try:
+            status, body, _ = self.request("GET", "/internal/channels/1/streams")
+        finally:
+            self.app.hub = hub
+        self.assertEqual(body, [{"url": "http://backup/a", "socks": "warp:1080"},
+                                {"url": "http://backup/b", "socks": ""}])
+
     def test_internal_rejects_non_local(self):
         saved = servermod.LOCAL_ADDRESSES
         servermod.LOCAL_ADDRESSES = ()

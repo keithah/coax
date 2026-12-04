@@ -269,10 +269,10 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")                          # p1, direct
         t = h.open("uuid-2", "ip", "ua")                          # p2
         t.egress_socks = "gluetun-b:1080"
-        urls = h.backup_urls(1)
-        self.assertEqual(urls, ["fake://p1/l1/a", "fake://p2/l1/b"])
-        self.assertEqual(h._backup_routes["1"]["fake://p2/l1/b"], "gluetun-b:1080")
-        self.assertEqual(h._backup_routes["1"]["fake://p1/l1/a"], "", "the session's own provider: its own (direct) route")
+        pairs = h.backup_streams(1)
+        self.assertEqual([u for u, _ in pairs], ["fake://p1/l1/a", "fake://p2/l1/b"])
+        self.assertEqual(dict(pairs)["fake://p2/l1/b"], "gluetun-b:1080")
+        self.assertEqual(dict(pairs)["fake://p1/l1/a"], "", "the session's own provider: its own (direct) route")
         t.close()
         s.close()
 
@@ -297,8 +297,7 @@ class HubTests(unittest.TestCase):
         s.egress_socks, s.home_socks, s.cur_key = "B:1080", "A:1080", ("p2", "b")
         t = h.open("uuid-2", "ip", "ua")
         t.egress_socks = "Y:1080"
-        h.backup_urls(1)
-        self.assertEqual(h._backup_routes["1"]["fake://p1/l1/a"], "Y:1080")
+        self.assertEqual(dict(h.backup_streams(1))["fake://p1/l1/a"], "Y:1080")
         t.close()
         s.close()
 

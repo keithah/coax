@@ -2021,7 +2021,6 @@ class BackupRouteTest(unittest.TestCase):
                 self._lock = threading.Lock()
                 self._refs = {}
                 self._bad = {}
-                self._backup_routes = {}
                 self._ref_routes = {}
                 self.health = None
 
@@ -2075,10 +2074,10 @@ class BackupRouteTest(unittest.TestCase):
         scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
                   "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
         hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
-        hub.backup_urls(1)
-        self.assertEqual(hub._backup_routes["1"].get("http://one.example/live/u1/11.ts"), "coax-warp:1080",
+        routes = dict(hub.backup_streams(1))
+        self.assertEqual(routes.get("http://one.example/live/u1/11.ts"), "coax-warp:1080",
                          "a backup on the provider being played keeps the session's own address")
-        self.assertEqual(hub._backup_routes["1"].get("http://two.example/live/u2/22.ts"), "sf:1080",
+        self.assertEqual(routes.get("http://two.example/live/u2/22.ts"), "sf:1080",
                          "a backup on another provider must leave by that provider's own best route")
 
     def test_a_direct_backup_says_direct_rather_than_being_omitted(self):
@@ -2087,8 +2086,8 @@ class BackupRouteTest(unittest.TestCase):
         hub = self._hub("p2", None, scores, self._endpoints())
         from app import egress as e
         with mock.patch.object(e, "endpoint_for", lambda settings, pid=None: ("direct", None)):
-            hub.backup_urls(1)
-        self.assertEqual(hub._backup_routes["1"].get("http://one.example/live/u1/11.ts"), "",
+            routes = dict(hub.backup_streams(1))
+        self.assertEqual(routes.get("http://one.example/live/u1/11.ts"), "",
                          "\"\" is a real route (direct) and must not read as \"coax did not say\"")
 
 
@@ -2372,9 +2371,9 @@ class BackupRouteLiveTest(BackupRouteTest):
         other = type("S", (), {"channel_id": 2, "provider_id": "p2", "egress_socks": "coax-warp:1080",
                                "closed": False, "on_air": True, "cur_key": ("p2", "99")})()
         hub._sessions.append(other)
-        urls = hub.backup_urls(1)
-        self.assertIn("http://two.example/live/u2/22.ts", urls, "the backup is kept, not dropped")
-        self.assertEqual(hub._backup_routes["1"]["http://two.example/live/u2/22.ts"], "coax-warp:1080")
+        routes = dict(hub.backup_streams(1))
+        self.assertIn("http://two.example/live/u2/22.ts", routes, "the backup is kept, not dropped")
+        self.assertEqual(routes["http://two.example/live/u2/22.ts"], "coax-warp:1080")
 
     def test_the_hub_follows_a_failover_onto_another_route(self):
         scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
