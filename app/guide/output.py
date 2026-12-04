@@ -95,36 +95,23 @@ def find_lineup(config, lineup_id):
     return None
 
 
-def m3u(config, lineup_id):
-    """M3U text for one lineup. Raises KeyError if the lineup does not exist.
-
-    One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
-      #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
-        group-title=".." channel-number=".." tvc-guide-stationid="..",<name>
-      {base_url}/stream/{uuid}.ts
-    tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
-    gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
-    An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
-    named by its slot label ("NFL Game Pass 01"). A team channel (events.team_state) is left out the same way
-    while its team has no game today, and keeps its own name.
-    """
+def _entries(config, lineup_id):
+    """(channel, position, name) for each channel m3u() lists for a lineup, in its order: [] when the lineup is
+    switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes event channels
+    hidden right now, so their neighbors keep their numbers. name is the slot label for a slot channel, else the
+    channel's own name. An event slot channel (events.slot_state) is left out while it has no event today; a team
+    channel (events.team_state) the same way while its team has no game today."""
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
-    base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    if lineup.get("enabled", True) is False:
+        return []
     channels = {}
     for ch in config.get("channels") or []:
         channels.setdefault(str(ch.get("id")), ch)
-
-    lineup_guide = lineup.get("guide") or "per-channel"
-    lines = ["#EXTM3U"]
-    if lineup.get("enabled", True) is False:
-        # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-        return "\n".join(lines) + "\n"
     off = off_providers(config)
     seen = set()
-    start = lineup.get("start_number")
-    start = start if isinstance(start, int) and not isinstance(start, bool) else None
+    out = []
     position = 0
     now = events.clock()
     failed = False     # the event code failed once already in this call (logged once)
@@ -149,6 +136,40 @@ def m3u(config, lineup_id):
             name = slot["label"] or name
         if team is not None and not team["visible"]:
             continue     # a team channel keeps its own name; hidden with no game today
+        out.append((ch, position, name))
+    return out
+
+
+def listed_channels(config, lineup_id):
+    """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
+    if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
+    an event channel hidden right now is not in its collection either."""
+    return [ch for ch, _position, _name in _entries(config, lineup_id)]
+
+
+def m3u(config, lineup_id):
+    """M3U text for one lineup. Raises KeyError if the lineup does not exist.
+
+    One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
+      #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
+        group-title=".." channel-number=".." tvc-guide-stationid="..",<name>
+      {base_url}/stream/{uuid}.ts
+    tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
+    gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
+    An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
+    named by its slot label ("NFL Game Pass 01"). A team channel (events.team_state) is left out the same way
+    while its team has no game today, and keeps its own name.
+    """
+    lineup = find_lineup(config, lineup_id)
+    if lineup is None:
+        raise KeyError(f"unknown lineup: {lineup_id}")
+    base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    lineup_guide = lineup.get("guide") or "per-channel"
+    lines = ["#EXTM3U"]
+    # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
+    start = lineup.get("start_number")
+    start = start if isinstance(start, int) and not isinstance(start, bool) else None
+    for ch, position, name in _entries(config, lineup_id):
         coax_id = f"coax-{ch['id']}"
         attrs = [
             ("channel-id", coax_id),

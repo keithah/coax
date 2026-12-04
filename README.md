@@ -112,6 +112,10 @@ Channel names, providers and logos below are made up for the demo.
 - **One-click Add to Channels DVR**: each lineup becomes a Channels DVR source with your choice of guide data,
   stream limit, numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
   downloads the guide when it changes, so you never press *Refresh* in Channels DVR.
+- **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
+  its channels, adding and removing them as the group changes. coax never removes a channel you put in a
+  collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
+  to it.
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **Guide data for event channels**: the numbered sports and PPV channels whose name changes with each game
@@ -1038,6 +1042,29 @@ with the same commands; everything coax keeps is in `data`.
    the source and, when channels or guide ids changed, downloads the guide again. The same happens when a
    provider's channel list refresh renumbers a lineup sorted by provider number. There is no *Refresh* button to
    press in Channels DVR. *Sync now* on the lineup card forces it, and the card shows when it last synced.
+
+   **Channel collections.** Channels DVR's Channel collections are the channel tabs its apps show (Settings >
+   Channel Collections, applied to clients in Client Settings). Once a lineup is in Channels DVR, open *Channel
+   collections* on its card: it lists the lineup's groups (the provider's grouping, or your own group names) with
+   how many channels each has. Switch a group on and coax makes a collection with the group's name and keeps it
+   current with every sync: channels that join the group are added, channels that leave it or are switched off
+   are taken out. Two lineups that switch on the same group share one collection.
+
+   If Channels DVR already has a collection with that name (letter case and spaces aside), coax asks once:
+   **Add to your collection** (the default) or **Make a separate one**, named "<group> (coax)". It remembers the
+   answer, and you can change it later: *Make a separate one* on a group added to your collection, *Add to your
+   collection instead* on a separate one. In any collection, coax only ever removes the channels it added:
+   channels you put there by hand, coax's channels included, stay, and so do its name and rules. Switching a group
+   off takes coax's channels out; a collection coax made is deleted only when nothing of yours is in it. Renaming
+   a group is a new group: the old name stays switched on with 0 channels until you switch it off.
+
+   coax knows a collection by its id and by the name it had when coax linked it. If you rename a collection, or
+   coax is pointed at another Channels DVR, coax no longer treats it as its own: it leaves it alone and switches
+   that group off. It does the same when you delete your own collection, or when coax's was deleted and a
+   collection of yours now has its name. When the last lineup in Channels DVR that switches a group on leaves, the
+   group is switched off too. Switching a group on again asks again. One exception: if Channels DVR lists no
+   collections at all while groups are on, coax changes nothing (an empty answer is not proof they are gone);
+   switch those groups off to clear them. Backups include coax's record of the channels it added.
 
    To add a source by hand instead (for example on another DVR), use *Custom Channels* with stream format
    **MPEG-TS**, the source URL `http://<coax-host>:7780/output/m3u/<lineup>.m3u`, and, for XMLTV guide data,
