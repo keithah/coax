@@ -272,7 +272,7 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
-_visible_warned = False
+_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
 
 
 def _snapshot(cfg, lineup_id, m3u_func):
@@ -286,16 +286,22 @@ def _snapshot(cfg, lineup_id, m3u_func):
     off = output.off_providers(cfg)
     members = [] if lineup.get("enabled", True) is False else [
         cid for cid in lineup.get("channels") or [] if output.listed(by_id.get(cid) or {}, off)]
-    visible = set(members)
-    try:
-        from app.guide import events
-        memo = {}   # team schedules, asked once per league and day
-        visible = {cid for cid in members if events.visible(cfg, by_id.get(cid) or {}, memo=memo)}
-    except Exception:  # noqa: BLE001 - visibility never stops the syncer
-        global _visible_warned
-        if not _visible_warned:
-            _visible_warned = True
-            log.exception("could not tell which event channels of lineup %s are visible", lineup_id)
+    from app.guide import events
+    visible = set()
+    memo = {}   # team schedules, asked once per league and day
+    for cid in members:
+        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
+        try:
+            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
+            _visible_failing.discard(cid)
+        except Exception:  # noqa: BLE001 - visibility never stops the syncer
+            shown = True
+            if cid not in _visible_failing:
+                _visible_failing.add(cid)
+                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
+                              cid, lineup_id)
+        if shown:
+            visible.add(cid)
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}

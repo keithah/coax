@@ -401,6 +401,8 @@ class TickTests(DvrTestCase):
     def setUp(self):
         super().setUp()
         self.hidden = set()       # channel ids the fake visibility hides
+        dvr._visible_failing.clear()                  # failures logged once per channel: start each test fresh
+        self.addCleanup(dvr._visible_failing.clear)
         self.xmltv_calls, self.events_calls = [], []
 
         def add_slot(cfg):
@@ -527,6 +529,19 @@ class TickTests(DvrTestCase):
     def test_visibility_failure_does_not_raise(self):
         with mock.patch.object(events, "visible", side_effect=ZeroDivisionError):
             self.syncer.sync_all()    # no exception; members count as visible
+
+    def test_one_failing_channel_does_not_show_the_hidden_ones(self):
+        self.hidden.add(2)
+
+        def visible(cfg, ch, now=None, memo=None):
+            if ch.get("id") == 1:
+                raise ZeroDivisionError
+            return ch.get("id") not in self.hidden
+        with mock.patch.object(events, "visible", visible), self.assertLogs("coax.dvr", "ERROR") as logs:
+            snap = dvr._snapshot(self.store.get(), "sports", self.syncer.m3u_func)
+            dvr._snapshot(self.store.get(), "sports", self.syncer.m3u_func)    # logged once, not every pass
+        self.assertEqual(snap["channels"], {1})        # the failing one counts as listed; slot 2 stays hidden
+        self.assertEqual(len(logs.records), 1)
 
     def test_run_ticks_without_a_wake(self):
         self.hidden.add(2)
