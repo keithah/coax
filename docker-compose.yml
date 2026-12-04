@@ -22,6 +22,9 @@ services:
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
+    networks:
+      - default
+      - egress # Settings > VPN and WARP only: reaches the endpoint containers of docker-compose.endpoints.yml by name. Unused without them
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
   # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
@@ -48,3 +51,13 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
+
+networks:
+  # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
+  # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to
+  # create or edit by hand; it does nothing until those containers exist.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # Its name. docker-compose.endpoints.yml must use the same name
+    ipam:
+      config:
+        - subnet: ${EGRESS_SUBNET:-172.31.250.0/24} # Gluetun only lets this subnet use its exit (SOCKS5_ALLOWED_CIDRS). Change it only if it clashes with another network on this host, and set the same value for docker-compose.endpoints.yml

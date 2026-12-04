@@ -2,7 +2,9 @@
 #
 # coax never starts or stops these containers. It only talks to each one's SOCKS port (and, for Gluetun, its
 # control server), measures every provider against every endpoint, and keeps each provider on its own best path.
-# Bring them up here, then add one row per container in coax Settings with the matching port.
+# Bring them up here, then add one row per container in coax Settings with the matching port. Start coax first:
+# its compose file creates the network these containers join. Put your values in .env (.env.endpoints.example);
+# this file needs no editing.
 #
 #   docker compose -f docker-compose.endpoints.yml up -d
 #
@@ -50,9 +52,9 @@ services:
       # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      # Who may use this exit: the coax-egress network's own subnet (see the bottom of this file). Not the private
+      # Who may use this exit: the subnet of coax's egress network (see the bottom of this file). Not the private
       # ranges: any other container on a Docker bridge would match those and get a free VPN exit.
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.31.250.0/24}
+      - SOCKS5_ALLOWED_CIDRS=${EGRESS_SUBNET:-172.31.250.0/24} # The same value as in coax's .env (EGRESS_SUBNET)
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
@@ -64,7 +66,7 @@ services:
       - BLOCK_ADS=${BLOCK_ADS:-off} # Ad block list. Can block ad-inserted (SSAI) streams and some guide and logo servers
     restart: unless-stopped
     networks:
-      - coax-egress
+      - egress
 
   # --- A second VPN endpoint: copy the block above -----------------------------------------------------
   # gluetun-b:
@@ -100,30 +102,16 @@ services:
     volumes:
       - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again
     networks:
-      - coax-egress
+      - egress
 
 networks:
-  # One shared network, so coax (in its own compose project) can reach the sidecars by service name.
-  # Create it once, with the subnet SOCKS5_ALLOWED_CIDRS expects:
+  # The network coax's own docker-compose.yml creates (its `egress` network), so coax reaches these containers by
+  # service name. Start coax first; nothing needs to be created by hand. Gluetun lets only its subnet use the exit
+  # (SOCKS5_ALLOWED_CIDRS above). Every container on it can use these exits (WARP's proxy has no allow list at all),
+  # so put only coax and its endpoints on it.
   #
-  #   docker network create --subnet 172.31.250.0/24 coax-egress
-  #
-  # Every container on this network can use these exits (WARP's proxy has no allow list at all), so put only coax
-  # and its endpoints on it. If that subnet is taken on your host, pick another and set SOCKS5_ALLOWED_CIDRS to match.
-  #
-  # coax must join it too, or these names do not resolve inside its container. In coax's own compose file:
-  #
-  #   services:
-  #     coax:
-  #       networks: [default, coax-egress]
-  #   networks:
-  #     coax-egress:
-  #       external: true
-  #
-  # then `docker compose up -d` in coax's directory to recreate it on both networks.
-  #
-  # That recipe is for the regular docker-compose.yml. docker-compose.vpn.yml already sends all of coax's traffic
-  # through its own Gluetun, so it has no use for these endpoints (and Compose refuses `networks` next to its
-  # network_mode: service:gluetun).
-  coax-egress:
+  # docker-compose.vpn.yml already sends all of coax's traffic through its own Gluetun, so it has no use for these
+  # endpoints and does not create this network.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # The same name as in coax's .env (EGRESS_NETWORK)
     external: true

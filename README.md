@@ -177,6 +177,9 @@ services:
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
+    networks:
+      - default
+      - egress # Settings > VPN and WARP only: reaches the endpoint containers of docker-compose.endpoints.yml by name. Unused without them
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
   # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
@@ -203,6 +206,16 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
+
+networks:
+  # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
+  # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to
+  # create or edit by hand; it does nothing until those containers exist.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # Its name. docker-compose.endpoints.yml must use the same name
+    ipam:
+      config:
+        - subnet: ${EGRESS_SUBNET:-172.31.250.0/24} # Gluetun only lets this subnet use its exit (SOCKS5_ALLOWED_CIDRS). Change it only if it clashes with another network on this host, and set the same value for docker-compose.endpoints.yml
 ```
 
 </details>
@@ -373,6 +386,15 @@ JELLYFIN_FOLDER=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 EMBY_FOLDER=
+
+
+# ----- EGRESS_NETWORK and EGRESS_SUBNET (Settings > VPN and WARP) ------------------------------------
+# The network coax creates for the VPN and WARP endpoint containers of docker-compose.endpoints.yml, and
+# its subnet. It does nothing until those containers exist. Change the subnet only if it clashes with
+# another network on this machine, and then set the same values in the endpoints' own .env.
+# Defaults: coax-egress and 172.31.250.0/24
+EGRESS_NETWORK=
+EGRESS_SUBNET=
 ```
 
 </details>
@@ -899,9 +921,10 @@ This is a setting, not a second compose file. Endpoints are sidecars you run; co
 so adding a path never means changing how coax itself is deployed.
 
 1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
-   location, each with its own provider credentials) and a WARP block. They share one Docker network with coax,
-   `coax-egress`, created once with a fixed subnet (`docker network create --subnet 172.31.250.0/24 coax-egress`),
-   and coax reaches them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
+   location, each with its own provider credentials) and a WARP block. They join a Docker network that coax's own
+   `docker-compose.yml` creates, `coax-egress` with a fixed subnet (`EGRESS_NETWORK` and `EGRESS_SUBNET`, the same in
+   both `.env` files if you change them), so start coax first; nothing is created or edited by hand. coax reaches
+   them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
    proxy there would be an open relay; WARP's port is published on the host loopback only, for a coax that runs on
    the host. Gluetun's SOCKS server is off by default; the file switches it on (`SOCKS5_ENABLED=on`) and limits it to
    that subnet (`SOCKS5_ALLOWED_CIDRS`). Every container on `coax-egress` can use the exits, so keep only coax and
@@ -970,6 +993,7 @@ TZ=America/New_York   # your time zone
 PLEX=1                # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 
 docker network create coax
+docker network create --subnet 172.31.250.0/24 coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
   -p 7780:7780 -p 32499:32499 \
@@ -978,6 +1002,7 @@ docker run -d --name coax --network coax --restart unless-stopped \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
   -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/keithah/coax:latest
+docker network connect coax-egress coax
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
   -p 33400:32400 \
