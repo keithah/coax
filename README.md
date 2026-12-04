@@ -982,9 +982,11 @@ services:
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
       # Who may use this exit, by source address. The port is published nowhere and Docker keeps bridge networks
-      # apart, so only containers on coax's egress network (see the bottom of this file) can reach it at all; its
-      # subnet is Docker's pick, so the allow list is the private ranges it picks from.
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16} # Narrow it to the egress network's subnet (docker network inspect coax-egress) if you want
+      # apart, so containers on other Docker networks cannot reach it; this host and containers with
+      # network_mode: host can (from the network's gateway). The egress network's subnet is Docker's pick, so the
+      # default is Docker's first address pools (172.16.0.0/12), which leaves out the usual 192.168.x and 10.x LAN
+      # addresses.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12} # If Docker gave coax-egress a subnet outside it (docker network inspect coax-egress), Test this endpoint fails: set this to that subnet
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
@@ -1156,6 +1158,15 @@ VPN_A_DNS_ADDRESSES=
 COAX_CONTROL_KEY=
 
 
+# ----- SOCKS5_ALLOWED_CIDRS (optional) ---------------------------------------------------------------
+# The addresses Gluetun lets use its exit. The default, 172.16.0.0/12, covers the subnets Docker hands out
+# first. If Test this endpoint in coax says the sidecar did not answer, check which subnet Docker gave the
+# network (docker network inspect coax-egress, under IPAM) and put that subnet here, for example
+# 192.168.32.0/20. Never a whole LAN range: anything in it could use this VPN exit.
+# Default: 172.16.0.0/12
+SOCKS5_ALLOWED_CIDRS=
+
+
 # ----- LAN_SUBNETS (optional) ------------------------------------------------------------------------
 # coax only uses this container's SOCKS and control ports, so nothing here needs your LAN. Set it only
 # if something in this container's network must reach a LAN address, as a range like 192.168.1.0/24.
@@ -1192,9 +1203,11 @@ TZ=
    them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
    proxy there would be an open relay; WARP's port is published on the host loopback only, for a coax that runs on
    the host. Gluetun's SOCKS server is off by default; the file switches it on (`SOCKS5_ENABLED=on`) and limits it to
-   private addresses (`SOCKS5_ALLOWED_CIDRS`); since no port is published and Docker keeps bridge networks apart, only
-   containers on `coax-egress` can reach it. Every one of them can use the exits, so keep only coax and its endpoints
-   on it.
+   Docker's first address pools (`SOCKS5_ALLOWED_CIDRS`, default `172.16.0.0/12`). No port is published and Docker keeps
+   bridge networks apart, so containers on other Docker networks cannot reach it; containers on `coax-egress`, this
+   host and containers with `network_mode: host` can, so keep only coax and its endpoints on `coax-egress`. If Docker
+   gave `coax-egress` a subnet outside that range, *Test this endpoint* fails: set `SOCKS5_ALLOWED_CIDRS` to the
+   network's subnet (`docker network inspect coax-egress`).
 2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
    Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
    needs only its SOCKS address, because WARP has no control server.
@@ -1246,7 +1259,8 @@ key leaves it alone. A container still needs to exist per VPN provider: the prov
 cannot be changed from coax. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its
 container, which needs its data folder deleted to register again). A new pick for a provider applies at its next
 tune. A playing stream changes address only when it moves to another provider's stream (a Switch, or an HLS
-failover), and then leaves by that provider's route; coming back to its own provider takes its own route again. The
+failover), and then leaves by that provider's route; coming back to its own provider takes its own route again.
+The
 MPEG-TS engine cannot change address on a failover: it reaches a backup on another provider by its own route, and
 skips backups on a provider that is playing elsewhere by another route.
 
