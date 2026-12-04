@@ -500,6 +500,30 @@ class TickTests(DvrTestCase):
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
         self.assertEqual(len(self.events_calls), 1)
 
+    def test_tick_leaves_an_untagged_event_change_for_the_next_config_change(self):
+        # An untagged channel's dated name aged out: the tick does not start a full rebuild (it downloads every
+        # provider's XMLTV); the next config-change sync still sees the difference and does.
+        aged = [(2, "event", "k", "", True, True), (1, "event", "old", "", True, False)]
+        with mock.patch.object(events, "fingerprint", lambda cfg, lid: aged):
+            self.syncer.baseline = {lid: dvr._snapshot(self.store.get(), lid, self.syncer.m3u_func)
+                                    for lid in ("cable", "sports")}
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])
+        self.assertEqual(self.xmltv_calls + self.events_calls, [])
+        self.syncer.sync_all()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertEqual(len(self.xmltv_calls), 1)
+
+    def test_tick_still_pushes_a_tagged_change_beside_an_untagged_one(self):
+        aged = [(2, "event", "k", "", True, True), (1, "event", "old", "", True, False)]
+        with mock.patch.object(events, "fingerprint", lambda cfg, lid: aged):
+            self.syncer.baseline = {lid: dvr._snapshot(self.store.get(), lid, self.syncer.m3u_func)
+                                    for lid in ("cable", "sports")}
+        self.hidden.add(2)
+        self.syncer.sync_all(tick=True)
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertEqual(len(self.xmltv_calls), 1)     # the untagged change needs the full rebuild, done once
+
     def test_visibility_failure_does_not_raise(self):
         with mock.patch.object(events, "visible", side_effect=ZeroDivisionError):
             self.syncer.sync_all()    # no exception; members count as visible

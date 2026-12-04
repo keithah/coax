@@ -380,7 +380,7 @@ class Syncer:
             if self._stop:
                 return
             if not woken:
-                self.sync_all()      # the tick: an event started or ended, or a day rolled over
+                self.sync_all(tick=True)   # the tick: an event started or ended, or a day rolled over
                 continue
             self._wake.clear()
             # Wait until no change arrived for `debounce` seconds.
@@ -409,8 +409,9 @@ class Syncer:
         with self.lock:
             self.baseline[lineup_id] = _snapshot(cfg, lineup_id, self.m3u_func)
 
-    def sync_all(self):
-        """Compare every DVR lineup with its last synced state and push what changed. Never raises."""
+    def sync_all(self, tick=False):
+        """Compare every DVR lineup with its last synced state and push what changed. Never raises. tick: the
+        five-minute pass with no config change, which never starts a full guide rebuild for untagged channels."""
         try:
             cfg = self.store.get()
             lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
@@ -422,7 +423,7 @@ class Syncer:
                 self.baseline.pop(lineup_id, None)
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         for lineup_id in lineups:
-            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt)
+            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick)
 
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away. Returns the result dict."""
@@ -430,7 +431,7 @@ class Syncer:
         _find_lineup(cfg, lineup_id)
         return self._sync(cfg, lineup_id, force=True)
 
-    def _sync(self, cfg, lineup_id, force, rebuilt=None):
+    def _sync(self, cfg, lineup_id, force, rebuilt=None, tick=False):
         with self.lock:
             result = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True, "error": "",
                       "refreshed": False, "guide_started": False, "source_updated": False}
@@ -459,6 +460,14 @@ class Syncer:
                 events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
                 guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed):
+                    return None
+                if tick and untagged_event and not (
+                        settings_changed or playlist_changed or bool(new["listed"] - old.get("listed", set()))
+                        or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden
+                        or any(_in_event_group(e) for e in changed_events)):
+                    # Only an untagged channel's event entry moved with the clock (a dated name aging out): a full
+                    # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
+                    # the tick existed. The baseline stays, so that change still sees the difference.
                     return None
                 if settings_changed and lineup.get("dvr"):
                     # Guide mode or URLs changed: rewrite the source with the stored options.

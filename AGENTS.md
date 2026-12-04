@@ -311,7 +311,8 @@ downloads the guide.
 The syncer also ticks every 300 s (`TICK_SECONDS`) with no change, so event slots that start or end move in and
 out of the M3U. A change that touches only event entries or slot visibility rebuilds just the event channels'
 XMLTV (`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide; any other
-guide change still does the full `xmltv.refresh`. The snapshot's M3U half hashes only listed members, so a slot going
+guide change still does the full `xmltv.refresh`, except on a tick whose only difference is an untagged channel's
+event entry (a dated name aging out): that waits for the next config change, as before the tick. The snapshot's M3U half hashes only listed members, so a slot going
 on or off the M3U is a change; `events.fingerprint` also holds each slot's listed flag.
 
 ## Event channels (app/guide/events.py)
