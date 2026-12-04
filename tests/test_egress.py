@@ -239,10 +239,17 @@ class MeasureTest(unittest.TestCase):
                         "an unmeasurable headroom must not be charged as a failed one")
 
     def test_the_score_is_worse_when_the_path_is_slower(self):
-        fast = egressmod.measure(None, self.url)["score"]
+        # Two whole measurements differ by timing noise in every part (consistency and headroom on a local panel moved
+        # the total by more than a 50 ms delay did, so comparing totals failed about one run in five). The delay is
+        # what changed, so the test follows it: slower first bytes, a lower first-byte part, and a worse score with
+        # every other part held where this measurement found it.
+        fast = egressmod.measure(None, self.url)
         FakePanel.delay = 0.05
-        slow = egressmod.measure(None, self.url)["score"]
-        self.assertLess(fast, slow)
+        slow = egressmod.measure(None, self.url)
+        self.assertGreater(slow["ttfb_ms"], fast["ttfb_ms"])
+        self.assertLess(slow["parts"]["first_byte"], fast["parts"]["first_byte"])
+        held = dict(fast["parts"], first_byte=slow["parts"]["first_byte"])
+        self.assertLess(egressmod._score(fast["parts"]), egressmod._score(held))
 
     def test_a_dead_endpoint_raises_path_error(self):
         dead = "http://127.0.0.1:1/"       # nothing listens here
