@@ -603,6 +603,40 @@ class RouteTests(DvrTestCase):
             status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
         self.assertEqual(status, 200, out)
 
+    def test_switch_on_refuses_a_group_the_lineup_does_not_have(self):
+        self.in_dvr()
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "Nope", "on": True})
+        self.assertEqual(status, 400, out)
+        self.assertFalse([c for c in self.fake.calls() if c[0] == "POST"])
+        self.assertEqual(self.store.get()["dvr_collections"], {})
+
+    def test_switch_on_takes_back_a_collection_it_could_not_record(self):
+        self.in_dvr()
+        real = self.store.update
+        def failing(mutate):
+            if "find_lineup" in mutate.__code__.co_names and "target" in mutate.__code__.co_varnames:
+                raise configmod.ConfigError("lineup deleted meanwhile")
+            return real(mutate)
+        self.store.update = failing
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.store.update = real
+        self.assertEqual(status, 400, out)
+        self.assertEqual(self.fake.collections, [])                    # made, then deleted again
+        self.assertIn("DELETE", [c[0] for c in self.fake.calls()])
+
+    def test_collections_list_says_when_another_lineup_keeps_a_group(self):
+        self.in_dvr()
+        def two(cfg):
+            cfg["lineups"].append({"id": "b", "name": "B", "guide": "per-channel", "channels": [1],
+                                   "dvr": {"x": 1}, "collections": ["News"]})
+            cfg["dvr_collections"] = {"News": {"mode": "mine", "slug": "7", "separate": True,
+                                               "name": "News (coax)"}}
+        self.store.update(two)
+        status, out = self.call("GET", "/api/lineups/cable/collections")
+        news = next(g for g in out["groups"] if g["name"] == "News")
+        self.assertEqual((news["on"], news["elsewhere"], news["separate"], news["target"]),
+                         (False, True, True, "News (coax)"))
+
     def test_dvr_down_on_switch_on_is_dvr_error(self):
         self.in_dvr()
         self.fake.collections_fail = 500

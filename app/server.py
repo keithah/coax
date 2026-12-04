@@ -2734,25 +2734,32 @@ class Handler(BaseHTTPRequestHandler):
         return self._dvr_call(syncer.add, lineup_id, body)
 
     # ------------------------------------------------------------ Channel collections (app/dvr_collections.py)
-    def h_lineup_collections(self, lineup_id):
-        """The lineup's groups (from its playlist, plus any switched on that has no channels now) with counts, whether
-        each is switched on, and the collection coax writes it to."""
-        _module, syncer = self._dvr()
-        cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)
+    def _lineup_groups(self, cfg, lineup_id):
+        """Group name -> channel count in the lineup's playlist (groups with no name left out)."""
         output = lazy("app.guide.output")
         counts = collections.Counter(ch.get("group") or "" for ch in output.listed_channels(cfg, lineup_id))
         counts.pop("", None)
+        return counts
+
+    def h_lineup_collections(self, lineup_id):
+        """The lineup's groups (from its playlist, plus any switched on that has no channels now) with counts, whether
+        each is switched on here and in another lineup in Channels DVR, and the collection coax writes it to."""
+        _module, syncer = self._dvr()
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        counts = self._lineup_groups(cfg, lineup_id)
         on = set(lineup.get("collections") or [])
+        elsewhere = {g for l in cfg.get("lineups") or [] if l.get("id") != lineup_id and l.get("dvr")
+                     for g in l.get("collections") or []}
         records = cfg.get("dvr_collections") or {}
         groups = []
         for name in sorted(set(counts) | on, key=lambda n: n.casefold()):
             rec = records.get(name)
-            target = None
-            if rec:
-                target = "%s (coax)" % name if rec.get("separate") else name
             groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
-                           "mode": rec.get("mode") if rec else None, "target": target})
+                           "elsewhere": name in elsewhere, "mode": rec.get("mode") if rec else None,
+                           "separate": bool(rec and rec.get("separate")),
+                           "target": (rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
+                           if rec else None})
         return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
                 "syncing": syncer.busy()}
 
@@ -2774,9 +2781,11 @@ class Handler(BaseHTTPRequestHandler):
         lineup = find_lineup(cfg, lineup_id)
         if on and not lineup.get("dvr"):
             raise bad_request("add the lineup to Channels DVR first")
+        if on and name not in (lineup.get("collections") or []) and name not in self._lineup_groups(cfg, lineup_id):
+            raise bad_request("%s is not a group of this lineup" % name)
         rec = None
+        colls = lazy("app.dvr_collections")
         if on and name not in (cfg.get("dvr_collections") or {}):
-            colls = lazy("app.dvr_collections")
             self._dvr_call(module.dvr_url, cfg)
             try:
                 rec = self._dvr_call(colls.new_record, cfg, name, clash)
@@ -2793,7 +2802,15 @@ class Handler(BaseHTTPRequestHandler):
             target["collections"] = groups
             if rec is not None:
                 c.setdefault("dvr_collections", {})[name] = rec
-        self.app.store.update(mutate)
+        try:
+            self.app.store.update(mutate)
+        except Exception:
+            if rec is not None and rec.get("mode") == "mine":   # made just now and recorded nowhere: take it back
+                try:
+                    module._call(cfg, "DELETE", "%s/%s" % (colls.PATH, rec["slug"]), missing_ok=True)
+                except module.DvrError:
+                    log.warning("could not delete the unrecorded Channel collection %s", rec["slug"])
+            raise
         return self.h_lineup_collections(lineup_id)
 
     def h_collection_mode(self):
