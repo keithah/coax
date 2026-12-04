@@ -160,6 +160,12 @@ class ReconcileTests(FcCase):
         self.assertEqual(sync["enabled"], 0)
         self.assertEqual(fastchannels.load_state("p9")["owned"], [])
 
+    def test_card_count_leaves_out_ids_fc_no_longer_lists(self):
+        fastchannels.save_state("p9", {"owned": ["99999"]})       # FC dropped it; coax keeps it in case it returns
+        sync = fcsync.reconcile(self.provider, self.cfg(COOKING, "99999"))
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [COOKING, "99999"])
+        self.assertEqual(sync["owned"], 1)
+
     def test_in_use_written(self):
         fcsync.reconcile(self.provider, self.cfg(COOKING, AETV))
         self.assertEqual(sorted(fastchannels.load_state("p9")["in_use"]), [AETV, COOKING])
@@ -400,6 +406,14 @@ class ProviderViewTests(ApiTestCase):
         status, view, _ = self.request("GET", "/api/providers/%s" % data["id"])
         self.assertEqual(status, 200, view)
         self.assertEqual(view["fc_sync"], dict(sync, owned=2))
+
+    def test_card_count_comes_from_the_last_sync(self):
+        status, data, _ = self.request("POST", "/api/providers",
+                                       {"name": "FC", "type": "fastchannels", "server": "http://fc.local:5523"})
+        sync = {"at": "2026-12-03T10:00:00Z", "error": "", "enabled": 0, "disabled": 0, "owned": 1}
+        fastchannels.save_state(data["id"], {"owned": [COOKING, "99999"], "sync": sync})
+        status, view, _ = self.request("GET", "/api/providers/%s" % data["id"])
+        self.assertEqual(view["fc_sync"]["owned"], 1)
 
     def test_pointing_at_another_fc_server_forgets_owned_and_resolved(self):
         status, data, _ = self.request("POST", "/api/providers",

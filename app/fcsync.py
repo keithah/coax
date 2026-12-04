@@ -100,6 +100,9 @@ def reconcile(provider, cfg):
                 new_owned.add(fc_id)           # still on: try again next time
             else:
                 sync["disabled"] += 1
+        # The card counts what coax has on in FC now: an owned id FC does not list (kept in case it comes back) is
+        # not a channel turned on there.
+        sync["owned"] = len({i for i in new_owned if i in by_id})
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))

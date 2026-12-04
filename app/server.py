@@ -1231,7 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
             sync = state["sync"]
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
-                               "owned": len(state["owned"])}
+                               "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
         return view
 
     def h_providers_list(self):
