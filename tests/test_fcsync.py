@@ -170,6 +170,13 @@ class ReconcileTests(FcCase):
         fcsync.reconcile(self.provider, self.cfg(COOKING, AETV))
         self.assertEqual(sorted(fastchannels.load_state("p9")["in_use"]), [AETV, COOKING])
 
+    def test_in_use_includes_switched_off_and_disabled(self):
+        cfg = {"providers": [self.provider],
+               "channels": [channel(1, ("p9", COOKING, {}), enabled=False), channel(2, ("p9", LOCAL, {"disabled": True}))]}
+        fcsync.reconcile(self.provider, cfg)
+        self.assertEqual(sorted(fastchannels.load_state("p9")["in_use"]), [LOCAL, COOKING])
+        self.assertEqual(self.patches(), [])          # still nothing turned on for them
+
     def test_desired_are_resolved_again(self):
         fastchannels.save_state("p9", {"resolved": {AETV: {"play_url": "/old.m3u8", "xmltv_id": "x"}}})
         fcsync.reconcile(self.provider, self.cfg(AETV))

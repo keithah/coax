@@ -33,6 +33,13 @@ def desired(cfg, provider_id):
     return wanted
 
 
+def used(cfg, provider_id):
+    """FC ids any channel refers to on this provider, switched off or disabled included: the catalog keeps those
+    listed even when FC stops offering them, so the channel shows FC's reason instead of a vanished stream."""
+    return {str(ref["stream_id"]) for channel in cfg.get("channels") or [] for ref in channel.get("streams") or []
+            if ref.get("provider") == provider_id and ref.get("stream_id") is not None}
+
+
 def plan(desired, fc_enabled, owned):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
     sent, and an owned id it does not list stays owned. Returns {"enable", "disable", "owned"} (owned: what coax owns
@@ -124,7 +131,7 @@ def reconcile(provider, cfg):
             state = fastchannels.load_state(pid)
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
-            state["in_use"] = sorted(wanted)
+            state["in_use"] = sorted(used(cfg, pid))
             state["provider"], state["server"] = str(pid), fastchannels.base(provider)
             state["sync"] = sync
             fastchannels.save_state(pid, state)
