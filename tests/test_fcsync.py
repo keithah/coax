@@ -230,6 +230,24 @@ class SyncerTests(FcCase):
         self.syncer.reconcile_all()
         self.assertEqual(self.fake.requests, [])
 
+    def test_failed_sync_is_retried_soon(self):
+        self.store.update(lambda cfg: cfg["channels"].append(channel(1, ("p9", COOKING, {}))))
+        self.fake.set("/api/channels", (500, {}, b"boom"))
+        self.syncer = fcsync.FcSync(self.store, debounce=0)
+        self.syncer.reconcile_all()
+        self.assertIsNotNone(self.syncer._due)
+        self.assertLessEqual(self.syncer._due - time.monotonic(), fcsync.RETRY)
+        self.syncer._schedule(1)                   # a change meanwhile keeps its sooner time
+        due = self.syncer._due
+        self.syncer.reconcile_all()
+        self.assertEqual(self.syncer._due, due)
+
+    def test_good_sync_schedules_nothing(self):
+        self.store.update(lambda cfg: cfg["channels"].append(channel(1, ("p9", COOKING, {}))))
+        self.syncer = fcsync.FcSync(self.store, debounce=0)
+        self.syncer.reconcile_all()
+        self.assertIsNone(self.syncer._due)
+
     def test_unrelated_change_does_not_reconcile(self):
         self.syncer = fcsync.FcSync(self.store, debounce=0).register()
         self.store.update(lambda cfg: cfg["server"].update({"base_url": "http://coax:7780"}))

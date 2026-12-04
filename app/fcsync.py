@@ -17,6 +17,7 @@ from app.providers.net import ProviderError
 log = logging.getLogger("coax.fcsync")
 
 PERIOD = 6 * 3600   # reconcile every 6 hours even without a change (FC may have turned channels off)
+RETRY = 60          # after a failed sync, try again this soon (channels not yet turned on or resolved wait on it)
 
 
 def desired(cfg, provider_id):
@@ -223,9 +224,11 @@ class FcSync:
         """Reconcile now (after a catalog refresh of a FastChannels provider)."""
         self._schedule(0)
 
-    def _schedule(self, delay):
+    def _schedule(self, delay, sooner_only=False):
         with self._lock:
-            self._due = time.monotonic() + delay
+            due = time.monotonic() + delay
+            if not (sooner_only and self._due is not None and self._due <= due):
+                self._due = due
         self._wake.set()
 
     def start(self):
@@ -264,11 +267,14 @@ class FcSync:
         except Exception:  # noqa: BLE001
             log.exception("FastChannels sync could not read the config")
             return
+        failed = False
         for provider in providers:
             if self._stop:
                 return
-            reconcile(provider, cfg)
+            failed |= bool(reconcile(provider, cfg).get("error"))
             try:
                 fill_guides(self.store, provider.get("id"))
             except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer
                 log.exception("could not fill the FastChannels guide of provider %s", provider.get("id"))
+        if failed:
+            self._schedule(RETRY, sooner_only=True)
