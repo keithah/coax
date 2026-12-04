@@ -986,7 +986,7 @@ services:
       # network_mode: host can (from the network's gateway). The egress network's subnet is Docker's pick, so the
       # default is Docker's first address pools (172.16.0.0/12), which leaves out the usual 192.168.x and 10.x LAN
       # addresses.
-      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12} # If Docker gave coax-egress a subnet outside it (docker network inspect coax-egress), Test this endpoint fails: set this to that subnet
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12} # If Docker gave coax-egress a subnet outside it (hosts with many networks get 192.168.x), Test this endpoint shows the exit IP but every provider unreachable: set this to that subnet (docker network inspect coax-egress), and check it again after coax's network is recreated
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
       - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
       # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
@@ -1160,9 +1160,11 @@ COAX_CONTROL_KEY=
 
 # ----- SOCKS5_ALLOWED_CIDRS (optional) ---------------------------------------------------------------
 # The addresses Gluetun lets use its exit. The default, 172.16.0.0/12, covers the subnets Docker hands out
-# first. If Test this endpoint in coax says the sidecar did not answer, check which subnet Docker gave the
-# network (docker network inspect coax-egress, under IPAM) and put that subnet here, for example
-# 192.168.32.0/20. Never a whole LAN range: anything in it could use this VPN exit.
+# first; a host with many Docker networks gives later ones from 192.168.x. If Test this endpoint in coax
+# shows the exit IP but every provider unreachable, check which subnet Docker gave the network
+# (docker network inspect coax-egress, under IPAM) and put that subnet here, for example 192.168.32.0/20.
+# Check it again whenever coax's network is recreated (a docker compose down in coax's folder): Docker may
+# hand out another one. Never a whole LAN range: anything in it could use this VPN exit.
 # Default: 172.16.0.0/12
 SOCKS5_ALLOWED_CIDRS=
 
@@ -1206,8 +1208,9 @@ TZ=
    Docker's first address pools (`SOCKS5_ALLOWED_CIDRS`, default `172.16.0.0/12`). No port is published and Docker keeps
    bridge networks apart, so containers on other Docker networks cannot reach it; containers on `coax-egress`, this
    host and containers with `network_mode: host` can, so keep only coax and its endpoints on `coax-egress`. If Docker
-   gave `coax-egress` a subnet outside that range, *Test this endpoint* fails: set `SOCKS5_ALLOWED_CIDRS` to the
-   network's subnet (`docker network inspect coax-egress`).
+   gave `coax-egress` a subnet outside that range (a host with many Docker networks gets 192.168.x), *Test this
+   endpoint* shows the exit IP but every provider unreachable: set `SOCKS5_ALLOWED_CIDRS` to the network's subnet
+   (`docker network inspect coax-egress`), and check it again whenever coax's network is recreated.
 2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
    Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
    needs only its SOCKS address, because WARP has no control server.
