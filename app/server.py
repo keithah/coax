@@ -1328,13 +1328,19 @@ class Handler(BaseHTTPRequestHandler):
         entry = self.app.catalogs.get(provider_id)
         selected = set(provider["groups"])
         tags = provider.get("event_groups") or {}
+        # A tag on a deselected group the catalog no longer lists is listed too, so the dialog sends it back on
+        # save (the save replaces every tag) and the group keeps its tag if it comes back.
         if not entry:
             groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
+            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g]}
+                       for g in sorted(tags) if g not in selected]
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
         names += sorted(g for g in entry["group_counts"] if g not in seen)
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
+        known = set(names)
+        names += sorted(g for g in tags if g not in known)
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
                    "event": tags.get(g)} for g in names]
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}

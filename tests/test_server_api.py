@@ -225,6 +225,14 @@ class EventGroupRoutes(ApiTestCase):
         by_name = {g["name"]: g["event"] for g in groups["groups"]}
         self.assertEqual(by_name, {"US| NEWS": {"kind": "slots", "zone": "America/Chicago"}, "US| SPORTS": None})
 
+    def test_get_groups_lists_tag_on_group_gone_from_catalog(self):
+        tag = {"kind": "slots", "zone": "America/Chicago"}
+        self.put_groups(tags={"US| NEWS": tag, "US| GONE": tag})
+        status, groups, _ = self.request("GET", "/api/providers/p1/groups")
+        self.assertEqual(status, 200)
+        gone = [g for g in groups["groups"] if g["name"] == "US| GONE"]
+        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag}])
+
     def test_save_stores_event_groups(self):
         status, out, _ = self.put_groups(tags={"US| NEWS": {"kind": "teams", "league": "nfl"}, "": {}})
         self.assertEqual(status, 200, out)
