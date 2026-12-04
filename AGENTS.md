@@ -361,7 +361,8 @@ pass record every one of them).
 
 A provider's `event_groups` tag makes the group's channels slot channels (`events.event_group`: main stream's catalog
 group is tagged and selected; no catalog, or a renamed group, means an ordinary channel). Saving the Groups dialog
-(`PUT .../groups`, `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
+(`PUT .../groups`; `event_groups` is a change set, a tag per changed group and `null` to remove one, merged into the
+saved tags; `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
 the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
 channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
 `slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and

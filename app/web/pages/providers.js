@@ -324,11 +324,13 @@ async function groupsModal(p) {
   const el = m.el;
   let groups = [], sel = new Set();
   const ls = { list: null, error: "", started: false };   // league list for team groups, loaded when first needed
-  const tags = new Map();   // group name -> event tag; sent for every group, so a deselected group keeps its tag
+  const tags = new Map();   // group name -> event tag, as edited here
+  let loaded = new Map();   // the tags as the server gave them: a save sends only what changed (lesson 46)
   try {
     const data = await api.getGroups(p.id);
     ({ groups, selected: sel } = normalizeGroups(data, p));
     for (const g of (data && data.groups) || []) if (g && g.event) tags.set(g.name, g.event);
+    loaded = new Map(tags);
   } catch (err) {
     $("#gList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p><p class="small faint">Refresh the provider to download its categories.</p></div>`;
     return;
@@ -373,8 +375,11 @@ async function groupsModal(p) {
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
-      // Every tag, selected or not: a tag on a group that is not selected is kept but has no effect.
-      const eventGroups = Object.fromEntries(tags);
+      // Only the tags changed here (null removes one), so a tag saved meanwhile elsewhere is kept. A tag on a group
+      // that is not selected is kept but has no effect.
+      const eventGroups = {};
+      for (const [n, t] of tags) if (JSON.stringify(loaded.get(n)) !== JSON.stringify(t)) eventGroups[n] = t;
+      for (const n of loaded.keys()) if (!tags.has(n)) eventGroups[n] = null;
       const noLeague = ordered.filter((n) => tags.has(n) && tags.get(n).kind === "teams" && !tags.get(n).league);
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
       // Always asked: the save switches every event channel in the config, other providers' included.

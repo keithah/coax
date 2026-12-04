@@ -261,10 +261,22 @@ class EventGroupRoutes(ApiTestCase):
 
     def test_untag_changes_no_channel(self):
         self.put_groups(tags=self.TAG)
-        status, out, _ = self.put_groups(tags={})
+        status, out, _ = self.put_groups(tags={"US| NEWS": None})
         self.assertEqual(status, 200, out)
         self.assertEqual(out["switched_to_xmltv"], 0)
         self.assertEqual(self.guides(), [("xmltv", ""), ("xmltv", "")])
+
+    def test_tags_are_merged_not_replaced(self):
+        # Two dialogs: one saved NEWS as slots, the other (opened earlier) changes only SPORTS.
+        self.put_groups(tags=self.TAG)
+        status, out, _ = self.put_groups(tags={"US| SPORTS": {"kind": "teams", "league": "nfl"}})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"],
+                         {"US| NEWS": {"kind": "slots", "zone": "America/Chicago"},
+                          "US| SPORTS": {"kind": "teams", "league": "nfl"}})
+        self.put_groups(tags={"US| NEWS": None})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"],
+                         {"US| SPORTS": {"kind": "teams", "league": "nfl"}})
 
     def test_untagged_group_channels_keep_station(self):
         self.put_groups(tags={"US| SPORTS": {"kind": "slots"}})

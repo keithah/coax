@@ -136,16 +136,14 @@ list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
 const html = list.innerHTML;
 list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
 list.listeners.change({ target: { dataset: { g: "Gone" }, checked: false } });
+list.listeners.change({ target: { dataset: { ev: "Teams" }, value: "off" } });
 await els["[data-save]"].onclick({ currentTarget: {} });
 const out = { calls, html };"""
         got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
         self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
         self.assertEqual(got["calls"][1]["g"], ["PPV", "News", "Teams"])
-        # A tag on a group that is not selected is kept (the server gives it no effect).
-        self.assertEqual(got["calls"][1]["ev"], {"PPV": {"kind": "slots", "zone": "America/Denver"},
-                                                 "Teams": {"kind": "teams", "league": "nfl"},
-                                                 "Old": {"kind": "slots", "zone": "UTC"},
-                                                 "Gone": {"kind": "slots", "zone": "UTC"}})
+        # Only what changed is sent: unchanged tags (selected or not) stay as the server has them.
+        self.assertEqual(got["calls"][1]["ev"], {"PPV": {"kind": "slots", "zone": "America/Denver"}, "Teams": None})
         for label in ("Eastern", "Central", "Mountain", "Pacific", "UK", "Central Europe", "UTC"):
             self.assertIn(">%s<" % label, got["html"])
         self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint

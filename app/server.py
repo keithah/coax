@@ -1328,8 +1328,8 @@ class Handler(BaseHTTPRequestHandler):
         entry = self.app.catalogs.get(provider_id)
         selected = set(provider["groups"])
         tags = provider.get("event_groups") or {}
-        # A tag on a deselected group the catalog no longer lists is listed too, so the dialog sends it back on
-        # save (the save replaces every tag) and the group keeps its tag if it comes back.
+        # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
+        # remove it; a save that leaves it alone keeps it for when the group comes back.
         if not entry:
             groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
             groups += [{"name": g, "count": 0, "selected": False, "event": tags[g]}
@@ -1353,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
 
         tagged = body.get("event_groups")
         if tagged is not None and not isinstance(tagged, dict):
-            raise bad_request("event_groups must be an object of group name to tag")
+            raise bad_request("event_groups must be an object of group name to tag (null removes a tag)")
 
         def apply(cfg):
             """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return
@@ -1362,7 +1362,15 @@ class Handler(BaseHTTPRequestHandler):
             provider = find_provider(cfg, provider_id)
             provider["groups"] = list(dict.fromkeys(groups))
             if tagged is not None:
-                provider["event_groups"] = configmod.normalize_event_groups(tagged)
+                # A change set, not the whole map: a tag the dialog did not change stays as saved, so a dialog
+                # opened before another save never drops that save's tags.
+                merged = dict(provider.get("event_groups") or {})
+                for name, tag in tagged.items():
+                    if tag is None:
+                        merged.pop(name, None)
+                    else:
+                        merged[name] = tag
+                provider["event_groups"] = configmod.normalize_event_groups(merged)
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):
