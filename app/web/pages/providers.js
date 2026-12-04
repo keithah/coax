@@ -373,11 +373,10 @@ async function groupsModal(p) {
       const eventGroups = Object.fromEntries(tags);
       const noLeague = ordered.filter((n) => tags.has(n) && tags.get(n).kind === "teams" && !tags.get(n).league);
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
-      if (ordered.some((n) => tags.has(n))) {
-        const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
-        const n = (dry && dry.switch_to_xmltv) || 0;
-        if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;
-      }
+      // Always asked: the save switches every event channel in the config, other providers' included.
+      const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
+      const n = (dry && dry.switch_to_xmltv) || 0;
+      if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;
       await api.setGroups(p.id, ordered, eventGroups);
       invalidate("providers");
       toast("Groups saved", `${ordered.length} group${ordered.length === 1 ? "" : "s"} selected`, "ok");
