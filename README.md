@@ -912,9 +912,9 @@ Everything else about Gluetun (options, health checks, troubleshooting) is in th
 
 coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
 can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider
-uses that provider's own endpoint, and a stream keeps the address it was tuned on. The one exception is a failover
-onto another provider's stream: that leaves by the other provider's route, so no provider is reached from two
-addresses at once.
+uses that provider's own endpoint or, while one of its streams is playing, that stream's route, so no provider is
+reached from two addresses at once. A stream keeps the address it was tuned on until it moves to another provider's
+stream: a Switch or an HLS failover takes that provider's route, and an MPEG-TS failover keeps its own (see below).
 
 This is a setting, not a second compose file. Endpoints are sidecars you run; coax only talks to their SOCKS port,
 so adding a path never means changing how coax itself is deployed.
@@ -1245,9 +1245,10 @@ can then be changed at runtime through its control server by **Apply location no
 key leaves it alone. A container still needs to exist per VPN provider: the provider name and the tunnel type
 cannot be changed from coax. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its
 container, which needs its data folder deleted to register again). A new pick for a provider applies at its next
-tune. A playing stream changes address only when it fails over onto another provider's stream (HLS), and then
-leaves by that provider's route; an MPEG-TS stream cannot change address, so it skips backups on a provider that is
-playing elsewhere by another route.
+tune. A playing stream changes address only when it moves to another provider's stream (a Switch, or an HLS
+failover), and then leaves by that provider's route; coming back to its own provider takes its own route again. The
+MPEG-TS engine cannot change address on a failover: it reaches a backup on another provider by its own route, and
+skips backups on a provider that is playing elsewhere by another route.
 
 ## Run it without Compose
 
@@ -1455,7 +1456,7 @@ section. Everything is saved in `data/config.json`.
 | VOD | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | VOD | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | VOD | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
-| VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address unless it fails over onto another provider's stream, which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
+| VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
