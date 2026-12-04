@@ -13,7 +13,8 @@ def embeds(readme):
     for m in BLOCK.finditer(readme):
         name = m.group(1)
         if name == ".env":
-            name = ".env.vpn.example" if last == "docker-compose.vpn.yml" else ".env.example"
+            name = {"docker-compose.vpn.yml": ".env.vpn.example",
+                    "docker-compose.endpoints.yml": ".env.endpoints.example"}.get(last, ".env.example")
         last = name
         out.append((name, m.group(2)))
     return out
@@ -24,7 +25,8 @@ class ReadmeEmbedsTest(unittest.TestCase):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             found = embeds(fh.read())
         self.assertEqual(sorted(n for n, _ in found),
-                         sorted(["docker-compose.yml", ".env.example", "docker-compose.vpn.yml", ".env.vpn.example"]))
+                         sorted(["docker-compose.yml", ".env.example", "docker-compose.vpn.yml", ".env.vpn.example",
+                                 "docker-compose.endpoints.yml", ".env.endpoints.example"]))
         for name, text in found:
             with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
                 self.assertEqual(text, fh.read(), "README embed of %s differs from the file" % name)

@@ -920,6 +920,272 @@ uses that provider's own endpoint, and every stream keeps the address it was tun
 This is a setting, not a second compose file. Endpoints are sidecars you run; coax only talks to their SOCKS port,
 so adding a path never means changing how coax itself is deployed.
 
+Make a folder for the endpoints (not coax's own folder), save `docker-compose.endpoints.yml` and `.env` in it, fill
+in `.env`, keep it private (`chmod 600 .env`), and once coax is running, run
+`docker compose -f docker-compose.endpoints.yml up -d` there. The compose file needs no editing.
+
+<details>
+<summary><code>docker-compose.endpoints.yml</code></summary>
+
+```yaml
+# Endpoints for coax's Settings > VPN and WARP page.
+#
+# coax never starts or stops these containers. It only talks to each one's SOCKS port (and, for Gluetun, its
+# control server), measures every provider against every endpoint, and keeps each provider on its own best path.
+# Bring them up here, then add one row per container in coax Settings with the matching port. Start coax first:
+# its compose file creates the network these containers join. Put your values in .env (.env.endpoints.example);
+# this file needs no editing.
+#
+#   docker compose -f docker-compose.endpoints.yml up -d
+#
+# One Gluetun per VPN provider or location. Repeat the whole `gluetun-a` block as `gluetun-b`, `gluetun-c`, ...
+# with that provider's credentials. Every copy keeps SOCKS on 1080 and control on 8000 inside its own container;
+# coax tells them apart by name (gluetun-a:1080, gluetun-b:1080). Each is a separate exit, so coax can keep one
+# IPTV panel on Mullvad NL and another on WARP.
+#
+# Ports are bound to 0.0.0.0 inside this file's network, NOT published to the LAN: coax reaches them by service
+# name (gluetun-a:1080), although its container is in another compose project. Publish one on the host's loopback
+# instead only if coax runs on the host rather than in Docker.
+#
+# A SOCKS proxy listening on the LAN is an open relay, so this file never publishes these ports to the LAN. The one
+# exception is WARP's SOCKS port on the host's loopback (127.0.0.1), for a coax that runs on the host.
+# Gluetun's SOCKS5 server is off by default and must be switched on with SOCKS5_ENABLED=on.
+
+services:
+  # --- VPN endpoint A: any provider Gluetun supports ---------------------------------------------------
+  gluetun-a:
+    image: qmcgaw/gluetun:latest # Not pinned on purpose: this is your VPN and firewall, so take its security fixes
+    container_name: coax-gluetun-a
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      # ---- the VPN itself ------------------------------------------------------------------------------
+      - VPN_SERVICE_PROVIDER=${VPN_A_PROVIDER:?set VPN_A_PROVIDER, for example mullvad}
+      - VPN_TYPE=${VPN_A_TYPE:-wireguard}      # wireguard (recommended) or openvpn
+      - WIREGUARD_PRIVATE_KEY=${VPN_A_WG_KEY}
+      - WIREGUARD_ADDRESSES=${VPN_A_WG_ADDRESS}
+      - OPENVPN_USER=${VPN_A_OVPN_USER}
+      - OPENVPN_PASSWORD=${VPN_A_OVPN_PASSWORD}
+      # ---- where it connects (this is the "country / city / server" coax shows) -------------------------
+      - SERVER_COUNTRIES=${VPN_A_COUNTRY:-Netherlands}
+      - SERVER_CITIES=${VPN_A_CITY:-}
+      - SERVER_HOSTNAMES=${VPN_A_SERVER:-}
+      # ---- DNS, inside the tunnel ------------------------------------------------------------------------
+      # coax sends provider names to this container to resolve (socks5h), so this is the DNS your providers are
+      # looked up with.
+      - DNS_UPSTREAM_RESOLVER_TYPE=${VPN_A_DNS_TYPE} # plain to use VPN_A_DNS_ADDRESSES. Empty means Gluetun's encrypted DNS (DNS over TLS to Cloudflare)
+      - DNS_UPSTREAM_PLAIN_ADDRESSES=${VPN_A_DNS_ADDRESSES} # Your VPN provider's DNS server WITH the port, IP:53, for example 10.64.0.1:53. Gluetun refuses a bare IP. Never a LAN address: that leaks DNS outside the tunnel
+      # ---- coax's access --------------------------------------------------------------------------------
+      # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
+      - SOCKS5_ENABLED=on
+      - SOCKS5_LISTENING_ADDRESS=:1080
+      # Who may use this exit: the subnet of coax's egress network (see the bottom of this file). Not the private
+      # ranges: any other container on a Docker bridge would match those and get a free VPN exit.
+      - SOCKS5_ALLOWED_CIDRS=${EGRESS_SUBNET:-172.31.250.0/24} # The same value as in coax's .env (EGRESS_SUBNET)
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
+      # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
+      # nothing here needs the LAN; set it only if something in this namespace must reach a LAN address.
+      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:-}
+      # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback.
+      - BLOCK_MALICIOUS=${BLOCK_MALICIOUS:-off} # Malware and phishing block list. Gluetun's own default is on; coax turns it off because it can block IPTV hosts
+      - BLOCK_SURVEILLANCE=${BLOCK_SURVEILLANCE:-off} # Tracking and telemetry block list
+      - BLOCK_ADS=${BLOCK_ADS:-off} # Ad block list. Can block ad-inserted (SSAI) streams and some guide and logo servers
+    restart: unless-stopped
+    networks:
+      - egress
+
+  # --- A second VPN endpoint: copy the block above -----------------------------------------------------
+  # gluetun-b:
+  #   ... same, with the same network and VPN_B_* variables
+
+  # --- Cloudflare WARP ----------------------------------------------------------------------------------
+  # Official Cloudflare client (MASQUE), exposing SOCKS5. No account needed; WARP_LICENSE_KEY is optional and
+  # only unlocks WARP+. It has no control server: coax measures its SOCKS path directly, and the path's own
+  # score is the evidence that it works.
+  warp:
+    image: caomingjun/warp:2026.6.880.0-2.12.0
+    container_name: coax-warp
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'      # the tun device, for runc versions that drop the rule
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 127.0.0.1:1082:1080  # SOCKS5 on the host loopback, only for a coax running on the host (not in Docker)
+    environment:
+      - WARP_SLEEP=2
+      - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}   # optional, WARP+ only
+      - GOST_ARGS=-L :1080
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      # IPv4 only. With IPv6 on, WARP sends a dual-stack host (a provider's panel) over IPv6 and an IPv4-only one
+      # (its video CDN) over IPv4, so one account is seen from two addresses at once while it is being watched.
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again
+    networks:
+      - egress
+
+networks:
+  # The network coax's own docker-compose.yml creates (its `egress` network), so coax reaches these containers by
+  # service name. Start coax first; nothing needs to be created by hand. Gluetun lets only its subnet use the exit
+  # (SOCKS5_ALLOWED_CIDRS above). Every container on it can use these exits (WARP's proxy has no allow list at all),
+  # so put only coax and its endpoints on it.
+  #
+  # docker-compose.vpn.yml already sends all of coax's traffic through its own Gluetun, so it has no use for these
+  # endpoints and does not create this network.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # The same name as in coax's .env (EGRESS_NETWORK)
+    external: true
+```
+
+</details>
+
+<details>
+<summary><code>.env</code></summary>
+
+```sh
+# =====================================================================================================
+# Endpoint settings for docker-compose.endpoints.yml (Settings > VPN and WARP)
+# =====================================================================================================
+# How to use this file:
+#   1. Make a folder for the endpoints (not coax's own folder: coax has its own .env), save
+#      docker-compose.endpoints.yml and this file in it, and name this file exactly .env (with the dot).
+#   2. Fill in the REQUIRED values (VPN_A_PROVIDER, COAX_CONTROL_KEY) and the values your VPN needs.
+#   3. Keep it private, it holds your VPN keys and passwords:  chmod 600 .env
+#   4. Start coax first (its compose file creates the network these containers join), then start these
+#      from this folder with:  docker compose -f docker-compose.endpoints.yml up -d
+#   5. In coax, open Settings > VPN and WARP and add one row per container (see the README).
+#
+# Gluetun (https://github.com/qdm12/gluetun) is the VPN container. VPN values left empty are ignored by
+# Gluetun, so only fill in what your VPN provider needs. If it will not start, run
+#   docker logs coax-gluetun-a
+# and Gluetun says exactly which value is wrong.
+# =====================================================================================================
+
+
+# #####################################################################################################
+# PART 1: the network shared with coax
+# #####################################################################################################
+
+# ----- EGRESS_NETWORK and EGRESS_SUBNET --------------------------------------------------------------
+# The network coax's docker-compose.yml creates for these containers, and its subnet. Gluetun lets only
+# this subnet use its exit. Leave both empty unless you changed them in coax's own .env: they must be the
+# same in both files.
+# Defaults: coax-egress and 172.31.250.0/24
+EGRESS_NETWORK=
+EGRESS_SUBNET=
+
+
+# #####################################################################################################
+# PART 2: VPN endpoint A (REQUIRED)
+# #####################################################################################################
+# Find your provider on this list and open its page. It lists exactly which values below it needs:
+#   https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers
+# A second VPN provider or location is a copy of the gluetun-a block in the compose file, with VPN_B_ values.
+
+# ----- VPN_A_PROVIDER (REQUIRED) ---------------------------------------------------------------------
+# Your VPN, written exactly as on its Gluetun page, in lowercase. Examples:
+#   mullvad, protonvpn, nordvpn, surfshark, private internet access, windscribe, ivpn, airvpn
+# The container refuses to start if this is empty.
+VPN_A_PROVIDER=
+
+
+# ----- VPN_A_TYPE ------------------------------------------------------------------------------------
+# wireguard (recommended, usually faster) or openvpn. Fill in the matching section below.
+# Default: wireguard
+VPN_A_TYPE=
+
+
+# ----- VPN_A_WG_KEY and VPN_A_WG_ADDRESS (WireGuard only) --------------------------------------------
+# From a WireGuard config file made on your provider's website (often under "manual setup"):
+#   [Interface] PrivateKey  ->  VPN_A_WG_KEY      (keep it secret)
+#   [Interface] Address     ->  VPN_A_WG_ADDRESS  (with the /32; only the IPv4 one if two are listed)
+VPN_A_WG_KEY=
+VPN_A_WG_ADDRESS=
+
+
+# ----- VPN_A_OVPN_USER and VPN_A_OVPN_PASSWORD (OpenVPN only) ----------------------------------------
+# Your provider's OpenVPN login. Many providers use a separate "service" or "manual setup" username and
+# password for this, NOT the login for their website. Your provider's Gluetun page says where to find it.
+VPN_A_OVPN_USER=
+VPN_A_OVPN_PASSWORD=
+
+
+# ----- VPN_A_COUNTRY, VPN_A_CITY, VPN_A_SERVER -------------------------------------------------------
+# Where this endpoint connects, using the exact names on your provider's Gluetun page. This is only the
+# starting point: coax's "Apply location now" can change it later without a restart.
+#   VPN_A_COUNTRY  for example Netherlands or United States (default: Netherlands)
+#   VPN_A_CITY     for example Amsterdam (empty = any city)
+#   VPN_A_SERVER   one exact server, for example nl-ams-wg-001 (empty = any server)
+VPN_A_COUNTRY=
+VPN_A_CITY=
+VPN_A_SERVER=
+
+
+# ----- VPN_A_DNS_TYPE and VPN_A_DNS_ADDRESSES (optional) ---------------------------------------------
+# The DNS your providers' names are looked up with (coax resolves them through this container). Both
+# choices keep DNS inside the VPN tunnel:
+#   A. Leave both empty: Gluetun's built-in encrypted DNS (DNS over TLS to Cloudflare).
+#   B. Your VPN provider's own DNS server: set BOTH lines.
+#        VPN_A_DNS_TYPE=plain
+#        VPN_A_DNS_ADDRESSES=10.64.0.1:53
+# For B, the address MUST end in :53. Gluetun refuses a bare IP address ("not an ip:port").
+# The IP is the DNS line of your WireGuard config file, or in your provider's help pages.
+# NEVER use your router or any LAN address (like 192.168.1.1:53): that is a DNS leak.
+# Gluetun then warns "DNS server address ... is not in local subnets"; ignore it, the server is reached
+# through the tunnel, which is what you want.
+VPN_A_DNS_TYPE=
+VPN_A_DNS_ADDRESSES=
+
+
+# #####################################################################################################
+# PART 3: coax's access (REQUIRED)
+# #####################################################################################################
+
+# ----- COAX_CONTROL_KEY (REQUIRED) -------------------------------------------------------------------
+# The API key for Gluetun's control server. coax uses it to read the tunnel state and exit IP and to
+# change the location. Make up a long random string (for example: openssl rand -hex 24) and type the
+# same key into the endpoint's row in coax Settings. The container refuses to start if this is empty.
+COAX_CONTROL_KEY=
+
+
+# ----- LAN_SUBNETS (optional) ------------------------------------------------------------------------
+# coax only uses this container's SOCKS and control ports, so nothing here needs your LAN. Set it only
+# if something in this container's network must reach a LAN address, as a range like 192.168.1.0/24.
+LAN_SUBNETS=
+
+
+# #####################################################################################################
+# PART 4: Cloudflare WARP (optional)
+# #####################################################################################################
+
+# ----- WARP_LICENSE_KEY ------------------------------------------------------------------------------
+# Only for WARP+. Free WARP needs no account and no key. After changing it, delete the warp-data folder
+# next to the compose file so WARP registers again.
+WARP_LICENSE_KEY=
+
+
+# #####################################################################################################
+# PART 5: other
+# #####################################################################################################
+
+# ----- TZ --------------------------------------------------------------------------------------------
+# Your timezone, for log timestamps, for example America/New_York.
+# Default: Etc/UTC
+TZ=
+```
+
+</details>
+
 1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
    location, each with its own provider credentials) and a WARP block. They join a Docker network that coax's own
    `docker-compose.yml` creates, `coax-egress` with a fixed subnet (`EGRESS_NETWORK` and `EGRESS_SUBNET`, the same in
