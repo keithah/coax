@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import time
 from urllib.parse import quote
 
 from . import catalog
@@ -24,6 +25,12 @@ log = logging.getLogger("coax.providers")
 PER_PAGE = 500
 MAX_PAGES = 200   # a runaway "pages" value must not loop forever
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
+# A tune or a backup lookup that meets a channel coax has not resolved yet asks FC itself, but only briefly: the engine
+# reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
+# alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
+TUNE_DEADLINE = 3.0
+DOWN_FOR = 30.0
+_down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
 # runs under that provider's lock, held only around the file, never across a call to FC.
@@ -69,9 +76,13 @@ def save_state(provider_id, state):
     catalog.atomic_write_json(state_path(provider_id), merged)
 
 
-def _get_json(provider, path, label, params=None):
+class NoPlayUrl(ProviderError):
+    """FC answered, but gave no play address for the channel."""
+
+
+def _get_json(provider, path, label, params=None, deadline=None):
     try:
-        resp = get(base(provider) + path, provider, params=params, label=label)
+        resp = get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
@@ -172,14 +183,15 @@ def fetch_catalog(provider):
     return {"groups": groups, "streams": streams}
 
 
-def resolve(provider, fc_id):
+def resolve(provider, fc_id, deadline=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state."""
     fc_id = str(fc_id)
     data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
-                     params={"detect": 0})
+                     params={"detect": 0}, deadline=deadline)
+    _down.pop(str(provider.get("id")), None)
     play = data.get("play_url") if isinstance(data, dict) else ""
     if not isinstance(play, str) or not play:
-        raise ProviderError("FastChannels gave no play address for channel %s" % fc_id)
+        raise NoPlayUrl("FastChannels gave no play address for channel %s" % fc_id)
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
     entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
@@ -191,9 +203,21 @@ def resolve(provider, fc_id):
 
 
 def stream_url(provider, stream_id):
-    """The playable address of one channel; resolves it first when coax has not yet."""
+    """The playable address of one channel; resolves it first when coax has not yet (briefly, see TUNE_DEADLINE)."""
     entry = load_state(provider.get("id"))["resolved"].get(str(stream_id)) or {}
-    play = entry.get("play_url") or resolve(provider, stream_id)["play_url"]
+    play = entry.get("play_url")
+    if not play:
+        pid = str(provider.get("id"))
+        if _down.get(pid, 0) > time.monotonic():
+            raise ProviderError("FastChannels did not answer a moment ago; channel %s has no play address yet"
+                                % stream_id)
+        try:
+            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE)["play_url"]
+        except NoPlayUrl:
+            raise
+        except ProviderError:
+            _down[pid] = time.monotonic() + DOWN_FOR
+            raise
     return play if "://" in play else base(provider) + play
 
 

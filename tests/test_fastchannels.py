@@ -198,6 +198,8 @@ class ResolveTests(unittest.TestCase):
         self.provider = {"id": "p9", "type": "fastchannels", "server": self.fake.url + "/", "groups": [],
                          "lines": [{"id": "l1", "username": "", "password": "", "max_streams": 0}]}
         self.line = self.provider["lines"][0]
+        fastchannels._down.clear()
+        self.addCleanup(fastchannels._down.clear)
 
     def tearDown(self):
         catalog.DATA_DIR = self._data_dir
@@ -251,6 +253,28 @@ class ResolveTests(unittest.TestCase):
         self.fake.set(self.PATH, (500, {}, b"boom"))
         with self.assertRaises(ProviderError):
             providers.stream_url(self.provider, self.line, "2709")
+
+    def test_stream_url_waits_on_fc_only_briefly(self):
+        """A tune or backup lookup of an unresolved channel never holds the engine's 5 s read of its backups."""
+        import time
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.fake.delays[self.PATH] = 6
+        started = time.monotonic()
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        self.assertLess(time.monotonic() - started, fastchannels.TUNE_DEADLINE + 1)
+
+    def test_stream_url_leaves_a_down_fc_alone_for_a_while(self):
+        self.fake.set(self.PATH, (500, {}, b"boom"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        asked = len(self.fake.requests)
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2728")
+        self.assertEqual(len(self.fake.requests), asked)         # the second stream did not ask FC again
+        fastchannels._down["p9"] = 0                           # the pause is over
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.assertTrue(providers.stream_url(self.provider, self.line, "2709").endswith("/aetv.m3u8"))
 
     def test_stream_url_raises_without_play_url(self):
         self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))
