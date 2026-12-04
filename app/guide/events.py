@@ -280,12 +280,13 @@ def _peel_notes(body, notes):
         body = body[:p.start()].strip()
 
 
-def _identity(league, label, day, body, notes):
+def _identity(league, label, day, body, notes, game=""):
     """One id per event: the league (or label), the day in coax's zone, the sides in sorted order (or the name),
-    and the notes that make it a different event."""
+    the notes that make it a different event, and the schedule's game id when there is one (two games of a
+    doubleheader share everything else)."""
     sides = sorted(_key(side) for side in _SIDES.split(body)) if _SIDES.search(body) else [_key(body)]
     other = [_key(n) for n in notes if DISTINCT.search(n)]
-    key = "|".join([league or _key(label), day.isoformat()] + sides + other)
+    key = "|".join([league or _key(label), day.isoformat()] + sides + other + (["game:" + game] if game else []))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1337,8 +1338,9 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
 
 
 def _team_airing(team, zone, logo):
-    """A team channel's game as an airing. The id comes from the league, the day and the two sides, so the home
-    and the away team's channels share one listing."""
+    """A team channel's game as an airing. The id comes from the league, the day, the two sides and the
+    schedule's game id, so the home and the away team's channels share one listing (both read the same league
+    schedule) and the two games of a doubleheader get two."""
     g, league = team["game"], team["league"]
     key = TEAM_LEAGUES.get(league)
     teams = (list(g.get("teams") or []) + ["", ""])[:2]
@@ -1352,7 +1354,8 @@ def _team_airing(team, zone, logo):
             "image": g.get("home_logo") or logo, "kickoff": g["start"], "start": g["start"] - START_PAD,
             "stop": team["end"], "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True,
             "new": True, "teams": [],
-            "key": _identity(key or league, "", g["start"].astimezone(zone).date(), name, [])}
+            "key": _identity(key or league, "", g["start"].astimezone(zone).date(), name, [],
+                             str(g.get("id") or ""))}
 
 
 def _airing(p, game, guide, zone):

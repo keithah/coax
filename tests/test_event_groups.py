@@ -608,6 +608,13 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(len(ids), 2)
         self.assertEqual(ids[0], ids[1])
 
+    def test_doubleheader_games_have_their_own_ids(self):
+        one = game("m1", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 17, tzinfo=UTC), league="MLB")
+        two = game("m2", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 23, tzinfo=UTC), league="MLB")
+        keys = [events._team_airing({"game": g, "league": "baseball/mlb", "end": g["start"]}, NY, "")["key"]
+                for g in (one, two)]
+        self.assertNotEqual(keys[0], keys[1])
+
     def test_missing_catalog_team_shown(self):
         # No catalog (fresh install, failed first refresh): listed under the channel's own name, nothing raises.
         text = self.m3u(["Liverpool"], streams={})
