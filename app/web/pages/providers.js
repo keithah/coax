@@ -283,6 +283,7 @@ const SLOT_ZONES = [["America/New_York", "Eastern"], ["America/Chicago", "Centra
 const SLOT_HINT = "Event names update when the provider refreshes; every 4 hours or less keeps slots current.";
 
 // The league list for team groups, loaded once per dialog open: {list, error}. `ls` is that state.
+// Returns [the select, its hints]: the hints go on their own line under the row (eventHtml).
 function leagueSelectHtml(g, tag, ls) {
   const list = ls.list || [];
   const known = list.some((l) => l.id === tag.league);
@@ -290,19 +291,22 @@ function leagueSelectHtml(g, tag, ls) {
     + (tag.league && !known ? `<option value="${esc(tag.league)}" selected>${esc(tag.league)}</option>` : "")
     + list.map((l) => `<option value="${esc(l.id)}"${l.id === tag.league ? " selected" : ""}>${esc(l.name)}</option>`).join("");
   const note = ls.error ? `Could not load leagues: ${esc(ls.error)}` : (!ls.list ? "Loading leagues..." : "");
-  return `<select class="input input-sm" data-league="${esc(g.name)}" aria-label="League for ${esc(g.name)}"${ls.list || tag.league ? "" : " disabled"}>${opts}</select>`
-    + (note ? `<div class="ghint small" style="color:${ls.error ? "var(--bad)" : "var(--muted)"}">${note}</div>` : "")
-    + (!tag.league ? `<div class="ghint small" style="color:var(--bad)">Choose a league to save this group.</div>` : "");
+  return [`<select class="input input-sm" data-league="${esc(g.name)}" aria-label="League for ${esc(g.name)}"${ls.list || tag.league ? "" : " disabled"}>${opts}</select>`,
+    (note ? `<div class="ghint small" style="color:${ls.error ? "var(--bad)" : "var(--muted)"}">${note}</div>` : "")
+    + (!tag.league ? `<div class="ghint small" style="color:var(--bad)">Choose a league to save this group.</div>` : "")];
 }
 
 function eventHtml(g, tag, p, ls) {
   const kind = tag ? tag.kind : "off";
   const stale = p.refresh_hours != null && (p.refresh_hours === 0 || p.refresh_hours > 4);
   const kinds = [["off", "Off"], ["slots", "Slots"], ["teams", "Teams"]];
+  const [league, leagueHints] = kind === "teams" ? leagueSelectHtml(g, tag, ls) : ["", ""];
+  // Hints sit after the controls as a full-width line of the row: inside .gevent their width pushed the controls
+  // under the group name.
   return `<div class="gevent"><select class="input input-sm" data-ev="${esc(g.name)}" aria-label="Event type for ${esc(g.name)}">${kinds.map(([k, l]) => `<option value="${k}"${k === kind ? " selected" : ""}>${l}</option>`).join("")}</select>`
     + (kind === "slots" ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
-    + (kind === "teams" ? leagueSelectHtml(g, tag, ls) : "")
-    + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "") + `</div>`;
+    + league + `</div>` + leagueHints
+    + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "");
 }
 
 async function groupsModal(p) {

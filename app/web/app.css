@@ -401,7 +401,7 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .group-item .gpick { display: flex; align-items: center; gap: 12px; flex: 1 1 220px; min-width: 0; cursor: pointer; }
 .group-item .gevent { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; flex: 0 1 auto; margin-left: auto; }
 .group-item .gevent .input { width: auto; }
-.group-item .ghint { flex-basis: 100%; }
+.group-row > .ghint { flex-basis: 100%; padding-left: 30px; }
 .group-item .vod-pick { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; cursor: pointer; }
 .vod-row .switch span { font-size: 12px; }
 /* Phones: the In library switch goes under the group's name, so the name keeps the row's width. */
