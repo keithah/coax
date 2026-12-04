@@ -273,6 +273,32 @@ class ScheduleTests(unittest.TestCase):
         schedule.refresh(cfg, get_json=lambda url: tsdb(url) if "thesportsdb" in url else up(url))
         self.assertEqual(schedule.cached_games("soccer/eng.1", "20261203")[0]["source"], "espn")
 
+    def test_filled_copy_refreshed_while_espn_down(self):
+        # TheSportsDB first has no game today, then adds one: the empty filled copy must not stick while ESPN is down.
+        down, _ = board_source(fail=True)
+        tsdb, _ = tsdb_source()
+        today = {"events": []}
+
+        def fetch(url):
+            if "thesportsdb" not in url:
+                return down(url)
+            if "eventsday" in url and "d=2026-12-03" in url:
+                return today
+            return tsdb(url)
+        cfg = {"thesportsdb_key": KEY, "providers": [{"id": "p1", "groups": ["EPL"], "event_groups": {
+            "EPL": {"kind": "teams", "league": "soccer/eng.1"}}}]}
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=fetch)
+        self.assertEqual(schedule.cached_games("soccer/eng.1", "20261203"), [])
+        today = {"events": [dict(e, strTimestamp="2026-12-03T20:00:00")
+                            for e in tsdb("x/json/k/eventsday.php")["events"]]}
+        self.now = NOW + datetime.timedelta(minutes=61)    # ESPN's backoff and TheSportsDB's cached day both over
+        with self.assertLogs("coax.guide.schedule", "WARNING"):
+            schedule.refresh(cfg, get_json=fetch)
+        games = schedule.cached_games("soccer/eng.1", "20261203")
+        self.assertEqual([(g["source"], g["start"]) for g in games],
+                         [("thesportsdb", datetime.datetime(2026, 12, 3, 20, tzinfo=UTC))])
+
     def test_fallback_never_overwrites_cached_espn(self):
         up, _ = board_source()
         cfg = {"thesportsdb_key": KEY, "providers": [{"id": "p1", "groups": ["A", "B"], "event_groups": {

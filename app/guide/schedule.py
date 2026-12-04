@@ -139,10 +139,14 @@ def _games(league, day, fetch, failure, get_json=None):
     return games
 
 
-def _keep(path, stamp, games):
+def _keep(path, stamp, games, filled=False):
+    """Cache games; filled marks a copy TheSportsDB filled in for ESPN (an empty one included), which the next
+    refresh asks TheSportsDB for again while ESPN still does not answer."""
+    stored = {"fetched_at": stamp.isoformat(), "games": [dict(g, start=g["start"].isoformat()) for g in games]}
+    if filled:
+        stored["filled"] = True
     try:
-        atomic_write_json(path, {"fetched_at": stamp.isoformat(),
-                                 "games": [dict(g, start=g["start"].isoformat()) for g in games]})
+        atomic_write_json(path, stored)
     except OSError as exc:
         log.warning("could not keep a schedule: %s", exc)
 
@@ -283,6 +287,15 @@ def _sportsdb_teams(key, league_id, name, get_json, now):
     _failed.pop((league, "teams"), None)
 
 
+def _filled(league, day):
+    """Whether the cached copy of a league and day is one TheSportsDB filled in for ESPN."""
+    try:
+        with open(_cache_path(league, day), encoding="utf-8") as f:
+            return json.load(f).get("filled") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def cached_games(league, day):
     """The league's cached games on `day` whatever their age, or None when there is no cached copy. No network."""
     cached = _read(_cache_path(league, day))
@@ -367,10 +380,12 @@ def refresh(config, get_json=None):
             continue
         try:
             for day in days:
-                if espn_stop:    # a cached copy, however old, is ESPN's answer still
-                    if cached_games(league, day) is None:
+                # A cached copy, however old, is ESPN's answer still, unless TheSportsDB filled it in: that one is
+                # asked for again (it may have the game now, or a new time) until ESPN answers and replaces it.
+                if espn_stop:
+                    if cached_games(league, day) is None or _filled(league, day):
                         missing.append((league, day))
-                elif espn_games(league, day, espn) is None:
+                elif espn_games(league, day, espn) is None or _filled(league, day):
                     missing.append((league, day))
             if espn_stop or _backing_off((league, "teams"), now):
                 continue
@@ -407,7 +422,7 @@ def _refresh_sportsdb(key, tsdb, missing, days, now, guard):
             lid = sportsdb_match(ESPN_LEAGUES[league], names)
             games = sportsdb_games(key, lid, day, fetch) if lid and not stop else None
             if games is not None:    # stamped stale, so ESPN is asked again once its backoff is over
-                _keep(_cache_path(league, day), now - datetime.timedelta(seconds=REFRESH_SECONDS), games)
+                _keep(_cache_path(league, day), now - datetime.timedelta(seconds=REFRESH_SECONDS), games, True)
     except Exception:  # noqa: BLE001 - a schedule never stops the guide refresh
         log.exception("could not refresh the TheSportsDB schedules")
     if stop:
