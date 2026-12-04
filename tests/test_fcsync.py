@@ -230,6 +230,62 @@ class SyncerTests(FcCase):
         self.syncer.reconcile_all()
         self.assertEqual(self.fake.requests, [])
 
+    def turned_on_in_fc(self, *ids):
+        """FC's listing after coax turned these on (the fake does not remember a PATCH)."""
+        page = json.loads(fixture_bytes("fc_channels_p1.json"))
+        page["pages"] = 1
+        for c in page["channels"]:
+            if str(c["id"]) in ids:
+                c["is_enabled"] = True
+        self.fake.set("/api/channels", (200, JSON, json.dumps(page).encode()))
+
+    def use_cooking_and_aetv(self):
+        self.store.update(lambda cfg: cfg["channels"].extend([channel(1, ("p9", COOKING, {})),
+                                                              channel(2, ("p9", AETV, {}))]))
+        self.syncer = fcsync.FcSync(self.store, debounce=0)
+        self.syncer.reconcile_all()
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [COOKING])
+        self.turned_on_in_fc(COOKING)
+        self.fake.requests.clear()
+
+    def test_deleted_provider_turns_off_what_coax_turned_on(self):
+        self.use_cooking_and_aetv()
+        def mutate(cfg):
+            cfg["providers"] = []
+            for c in cfg["channels"]:          # what deleting it with ?force=1 does
+                c["streams"] = []
+                c["guide"].update({"xmltv_provider": "", "xmltv_id": ""})
+        self.store.update(mutate)
+        self.syncer.reconcile_all()
+        self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
+                                           "body": {"is_enabled": False}}])   # A&E, on by hand, stays on
+        self.assertFalse(os.path.exists(fastchannels.state_path("p9")))
+        self.fake.requests.clear()
+        self.syncer.reconcile_all()
+        self.assertEqual(self.fake.requests, [])
+
+    def test_switched_off_provider_turns_off_what_coax_turned_on(self):
+        self.use_cooking_and_aetv()
+        self.store.update(lambda cfg: cfg["providers"][0].update({"enabled": False}))
+        self.syncer.reconcile_all()
+        self.assertEqual([p["key"] for p in self.patches()], ["/api/channels/" + COOKING])
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [])
+        self.store.update(lambda cfg: cfg["providers"][0].update({"enabled": True}))
+        self.turned_on_in_fc()
+        self.fake.requests.clear()
+        self.syncer.reconcile_all()                # back on: coax turns it on again and owns it
+        self.assertEqual([p["body"] for p in self.patches()], [{"is_enabled": True}])
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [COOKING])
+
+    def test_release_that_fails_is_kept_and_retried(self):
+        self.use_cooking_and_aetv()
+        self.store.update(lambda cfg: cfg["providers"][0].update({"enabled": False}))
+        self.fake.set("/api/channels/" + COOKING, (500, {}, b"no"))
+        self.syncer._due = None
+        self.syncer.reconcile_all()
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [COOKING])
+        self.assertIsNotNone(self.syncer._due)
+
     def test_failed_sync_is_retried_soon(self):
         self.store.update(lambda cfg: cfg["channels"].append(channel(1, ("p9", COOKING, {}))))
         self.fake.set("/api/channels", (500, {}, b"boom"))

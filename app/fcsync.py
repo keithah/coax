@@ -122,11 +122,59 @@ def reconcile(provider, cfg):
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
             state["in_use"] = sorted(wanted)
+            state["provider"], state["server"] = str(pid), fastchannels.base(provider)
             state["sync"] = sync
             fastchannels.save_state(pid, state)
     except Exception:  # noqa: BLE001
         log.exception("could not save the FastChannels state of provider %s", pid)
     return sync
+
+
+def release(provider_id, forget=False):
+    """Turn off in FC every channel coax turned on for a provider that is gone or switched off: nothing in coax plays
+    from it any more. A channel turned on by hand was never coax's and stays on. Uses the address the last sync saw.
+    forget: the provider was deleted, so its state file goes once nothing is left to turn off. Returns an error text."""
+    pid = str(provider_id)
+    with fastchannels.state_lock(pid):
+        state = fastchannels.load_state(pid)
+    owned = {str(i) for i in state["owned"]}
+    if not owned or not state["server"]:
+        if forget:
+            with fastchannels.state_lock(pid):
+                fastchannels.forget(pid)
+        return ""
+    provider = {"id": pid, "type": "fastchannels", "server": state["server"]}
+    errors, left, done = [], set(), 0
+    try:
+        by_id = {str(c.get("id")): c for c in fastchannels.list_channels(provider)}
+    except ProviderError as exc:
+        errors.append(str(exc))
+        left = owned
+    else:
+        for fc_id in sorted(owned):
+            if not by_id.get(fc_id, {}).get("is_enabled"):
+                continue                       # gone from FC, or already off: nothing to undo
+            error = _patch(provider, fc_id, False, by_id[fc_id].get("name") or fc_id)
+            if error:
+                errors.append(error)
+                left.add(fc_id)
+            else:
+                done += 1
+    if done:
+        log.info("FastChannels provider %s is gone or switched off: turned off %d channel(s) coax had turned on",
+                 pid, done)
+    if errors:
+        log.warning("FastChannels release of provider %s: %s", pid, "; ".join(errors))
+    with fastchannels.state_lock(pid):
+        if forget and not left:
+            fastchannels.forget(pid)
+        else:
+            state = fastchannels.load_state(pid)
+            state["owned"], state["in_use"] = sorted(left), []
+            state["sync"] = {"at": _now(), "error": "; ".join(errors), "enabled": 0, "disabled": done,
+                             "owned": len(left)}
+            fastchannels.save_state(pid, state)
+    return "; ".join(errors)
 
 
 def _main_ref(channel):
@@ -276,5 +324,16 @@ class FcSync:
                 fill_guides(self.store, provider.get("id"))
             except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer
                 log.exception("could not fill the FastChannels guide of provider %s", provider.get("id"))
+        # FC providers deleted or switched off (or no longer FastChannels) since their last sync.
+        active = {str(p.get("id")) for p in providers}
+        present = {str(p.get("id")) for p in cfg.get("providers") or []}
+        for pid in fastchannels.known_ids():
+            if self._stop:
+                return
+            if pid not in active:
+                try:
+                    failed |= bool(release(pid, forget=pid not in present))
+                except Exception:  # noqa: BLE001 - the syncer must keep running
+                    log.exception("could not release the FastChannels channels of provider %s", pid)
         if failed:
             self._schedule(RETRY, sooner_only=True)

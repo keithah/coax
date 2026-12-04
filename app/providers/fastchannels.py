@@ -6,7 +6,8 @@ coax already uses stays in the catalog with a short reason in "fc_state" so the 
 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
-   "sync": {"at": iso, "error": str, "enabled": int, "disabled": int}}
+   "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
+   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes)}
 """
 
 import json
@@ -53,7 +54,7 @@ def state_lock(provider_id):
 
 
 def _empty_state():
-    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}}
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": ""}
 
 
 def load_state(provider_id):
@@ -68,6 +69,33 @@ def load_state(provider_id):
             if isinstance(saved.get(key), type(default)):
                 state[key] = saved[key]
     return state
+
+
+def known_ids():
+    """Provider ids that have a state file naming them (written by the syncer)."""
+    folder = os.path.join(catalog.data_dir(), "cache")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    ids = []
+    for name in sorted(names):
+        if name.startswith("fastchannels-") and name.endswith(".json"):
+            try:
+                with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
+                    pid = json.load(handle).get("provider")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(pid, str) and pid and state_path(pid) == os.path.join(folder, name):
+                ids.append(pid)
+    return ids
+
+
+def forget(provider_id):
+    try:
+        os.remove(state_path(provider_id))
+    except OSError:
+        pass
 
 
 def save_state(provider_id, state):
