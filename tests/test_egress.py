@@ -2389,6 +2389,30 @@ class BackupRouteLiveTest(BackupRouteTest):
         self.assertEqual(own.home_socks, "coax-warp:1080", "and a failover back to p1 still uses p1's route")
         self.assertEqual(hub._backup_route_locked(own, {"id": "p1"}, hub._config()), "coax-warp:1080")
 
+    def test_a_failover_stops_a_probe_of_the_backup_provider_on_another_exit(self):
+        # A round is measuring p2 through warp when the engine fails over onto p2 through sf: the probe must stop,
+        # or p2 is reached from two exits until it finishes.
+        scores = {"p1": {"warp": {"score": 0.10, "history": [0.10]}, "sf": {"score": 0.40, "history": [0.40]}},
+                  "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
+        hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
+        hub.backup_urls(1)
+        from app.hub import url_refs
+        url = "http://two.example/live/u2/22.ts"
+        for ref in url_refs(url):
+            hub._refs[ref] = ("p2", "l2", "22")
+        own = hub._sessions[0]
+        own.stream_no = 1
+        probe = egressmod._claim("p2")
+        try:
+            egressmod._aim(probe, "coax-warp:1080")
+            with mock.patch.object(type(hub), "_health", lambda *a, **k: None, create=True), \
+                    mock.patch.object(type(hub), "_drop_locked", lambda *a, **k: None), \
+                    mock.patch.object(type(hub), "_hold_locked", lambda *a, **k: None):
+                hub._follow(own, next(iter(url_refs(url))))
+            self.assertTrue(probe.cancel.is_set(), "the probe of p2 through warp stops")
+        finally:
+            egressmod._release(probe)
+
 
 class ReviewRoundTwoTest(unittest.TestCase):
     """Regression tests for the adversarial review of 24a5dc0..88f7d08."""

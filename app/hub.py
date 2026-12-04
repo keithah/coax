@@ -823,6 +823,13 @@ class Hub:
             if pid != session.provider_id and session in self._sessions:
                 self._hold_locked(session, (pid, lid))
                 session.extra_slots.append((pid, lid))
+            # The engine is now fetching this provider by the session's route, so a probe of it through another
+            # exit stops here, as it does at a tune: otherwise the provider sees both addresses until the probe ends.
+            try:
+                from app import egress as egressmod
+                egressmod.yield_to(pid, session.egress_socks)
+            except Exception:  # noqa: BLE001 - a probe that is not stopped only costs one request
+                pass
         channel = next((c for c in self._config().get("channels") or []
                         if str(c.get("id")) == str(session.channel_id)), None)
         for i, st in enumerate((channel or {}).get("streams") or []):
