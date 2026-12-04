@@ -1,5 +1,9 @@
 # Channel Collections Implementation Plan
 
+> **Superseded.** This is the plan the work started from; the code moved on (dict ops, `plan(cfg, dvr_cols, state)`,
+> `sync(store, state_path)`, hand entries kept in `mine` collections, Python 3.13). See AGENTS.md and the spec's
+> "After review" section for what is built.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the maintainer switch on a lineup's groups so each becomes a Channels DVR Channel Collection that coax keeps current.

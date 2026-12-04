@@ -230,9 +230,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
   titles there).
 - **Channel collections are channel lists, not category rules** (Dec 3). coax writes `coax-<id>` entries into the
-  collection; a `categories` rule would pull in other sources' channels. In a collection of the maintainer's
-  (the default answer when a name already exists) coax only ever removes entries it added; coax channels put
-  there by hand are never claimed.
+  collection; a `categories` rule would pull in other sources' channels. In any collection, the maintainer's (the
+  default answer when a name already exists) or coax's own, coax only ever removes entries it added; coax channels
+  put there by hand are never claimed, and a collection coax made is deleted only when nothing of the user's is in
+  it. A collection whose name changed since coax linked it (renamed, or another Channels DVR) is never touched.
 - **On demand goes to Plex first** (Oct 31): coax serves a virtual Plex server ("Coax", WonkVOD's design,
   MIT, credited in the README and THIRD_PARTY_NOTICES.md) with identity, certificate and access checks from the
   `coax-plex` sidecar (official `plexinc/pms-docker`, never patched) and its two control libraries *Coax Movies*

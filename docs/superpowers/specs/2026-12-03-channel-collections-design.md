@@ -1,6 +1,7 @@
 # Channel collections: a lineup's groups as Channels DVR Channel Collections
 
-Status: design, awaiting approval. Date: 2026-12-03.
+Status: implemented (keithah/coax PR 3), with the changes listed in "After review" at the end. Date: 2026-12-03.
+AGENTS.md (Syncer, Channel collections) describes the code as it is.
 
 ## Why
 
@@ -113,7 +114,7 @@ switch-off from the UI), once per run for all collections, not per lineup:
      slug; `shared` → the maintainer deleted their collection: drop coax's record and state for it, log it, and
      the next switch-on asks again.
    - `items = (current items − added) + desired`, keeping the current order and appending new entries.
-     For `mine`, `added = desired`. For `shared`, `added` holds only entries coax itself put in: an entry that
+     For `mine` and `shared` alike (see "After review"), `added` holds only entries coax itself put in: an entry that
      was already in the maintainer's collection before coax added it (for example a `coax-<id>` the maintainer
      added by hand) is never claimed, so coax never removes it, even when that channel leaves the group or the
      group is switched off (maintainer's decision, 2026-12-03). PUT only when `items` changed. All other fields
@@ -164,4 +165,22 @@ Channels DVR · 12 channels", "Added to your collection", or an error. Matches e
 - Where the `added` state file lives and its format.
 - Tests: unit tests for the sync arithmetic (shared/mine, removals, missing slug, untouched fields) with a fake
   `_call`, plus server tests for the 409 clash flow; follow tests/ conventions.
-- Docs: README section and AGENTS.md/CLAUDE.md notes per project rules; HISTORY.md decision entry.
+- Docs: README section and AGENTS.md/CLAUDE.md notes per project rules. (HISTORY.md is the frozen original
+  record; the decision is in CLAUDE.md section 4.)
+
+## After review
+
+Three reviews of PR 3 (an adversarial read, CodeRabbit, rev-engine) changed these points:
+
+- `added` is tracked the same way for `mine` as for `shared`: entries the user adds by hand to a collection coax
+  made stay. Switching such a group off takes coax's entries out and deletes the collection only when every entry
+  in it is coax's.
+- A record keeps the collection's name as linked (`name`). A slug whose collection has another name (renamed, or
+  another Channels DVR) is forgotten with no DVR call.
+- A deleted `mine` collection is made again only when no collection of the user's has its name; otherwise the
+  group is switched off and a new switch-on asks.
+- A lost answer to a create is found again by listing, so a retry never makes a second collection.
+- The collection list is checked (a list of objects with slugs); anything else changes nothing.
+- A failed PUT keeps claimed only the entries a fresh GET shows landed.
+- The answer can be changed both ways in the UI; switch-on accepts only the lineup's groups.
+- `data/dvr_collections.json` is in backups.
