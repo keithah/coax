@@ -450,6 +450,15 @@ class SlotGuideTests(unittest.TestCase):
         self.assertNotEqual(on, off)
         self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
 
+    def test_fingerprint_follows_untimed_title(self):
+        # Same slot, no time either way: only the text the guide shows changes.
+        prints = []
+        for name in ("NFL Game Pass 03: MNF Field Pass", "NFL Game Pass 03: College GameDay"):
+            cfg, streams = slot_config([name])
+            with finder(streams), at_ny(3, 9):
+                prints.append(events.fingerprint(cfg, "L"))
+        self.assertNotEqual(prints[0], prints[1])
+
 
 UTC = datetime.timezone.utc
 

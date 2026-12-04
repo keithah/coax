@@ -1214,7 +1214,8 @@ def fingerprint(config, lineup_id):
     is listed: the DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a
     slot came on or went off the M3U, a team's game was found or ended). The last field says whether the channel is
     in an event group: only those entries can be rewritten by xmltv.refresh_events, an untagged event channel needs
-    a full refresh."""
+    a full refresh. A slot with no time (or a name that cannot be read) adds the text its guide entry is titled
+    with: it has no key or start, and its M3U name is the slot label, so a new title shows nowhere else."""
     out = []
     for ch, p, state, team in _lineup_events(config, lineup_id):
         if team is not None:
@@ -1222,9 +1223,14 @@ def fingerprint(config, lineup_id):
             out.append((ch.get("id"), "team:" + team["status"], g.get("id") or "",
                         g["start"].isoformat() if g.get("start") else "", team["visible"], True))
             continue
+        text = ""
+        if p is not None and p.get("kind") == "untimed":
+            text = p.get("event") or ""
+        elif p is None and state is not None:
+            text = state.get("name") or ""
         p = p or {}
         out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
-                    state["visible"] if state is not None else True, state is not None))
+                    state["visible"] if state is not None else True, state is not None, text))
     return out
 
 
