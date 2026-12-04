@@ -104,7 +104,7 @@ function render() {
       </div></section>`}
 
     <section class="card"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
-      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Leave empty to keep the saved key." : ""}</span>
+      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Type a new key to replace the saved one, or leave it empty to keep it." : ""}</span>
         ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
     </div></section>
 
@@ -554,7 +554,7 @@ async function save() {
     else if (tclear) tclear.checked = false;   // a new key replaced the saved one: the Remove box starts clear again
     else $("#sTsdb", root)?.closest(".field")?.insertAdjacentHTML("beforeend", tsdbClearHtml(false));   // the first key
     const tkey = $("#sTsdb", root);
-    if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved (type a new key to replace it)" : "Optional"; }
+    if (tkey) { tkey.value = ""; tkey.placeholder = cfg.thesportsdb_key ? "Saved" : "Optional"; }
     d.jellyfin.api_key = "";
     const key = $("#sJfKey", root);
     if (key) { key.value = ""; key.placeholder = keyHint("jellyfin"); }
