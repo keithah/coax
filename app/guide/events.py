@@ -165,7 +165,7 @@ PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|
                          r"stand ?by|(?:channel |event |stream )?will be updated.*)\.?$", re.I)
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
-                    r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?)?", re.I)
+                    r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
 _DATE = (r"(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<m1>%(mon)s)|(?P<m2>%(mon)s)\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?"
          r"|(?P<y3>\d{4})[ -](?P<m3>\d{2})[ -](?P<d3>\d{2})|(?P<m4>\d{1,2})[./-](?P<d4>\d{1,2})"
          r"(?:[./-](?P<y4>\d{2,4}))?)(?:,?\s+(?P<y>\d{4}))?") % {"mon": _MON}
@@ -362,17 +362,19 @@ def _untimed(base, rest, notes):
 
 
 def _window(base, rest, w, zone, now, group_zone):
-    """A "start: ... stop: ..." name in an event group: the start, on the group's clock."""
+    """A "start: ... stop: ..." name in an event group: the start, on its own clock if it names one, else the
+    group's."""
     notes = []
     body = _LEAD_DATE.sub("", _peel_notes(rest[:w.start()].strip(" -|:@"), notes)).strip()
     if w.group("h") is None:
         return _untimed(base, body, notes)
+    tz = zoneinfo.ZoneInfo(ZONES[w.group("tz").upper()]) if w.group("tz") else group_zone
     try:
         start = datetime.datetime(int(w.group("y")), int(w.group("mo")), int(w.group("d")),
-                                  int(w.group("h")), int(w.group("mi")), tzinfo=group_zone)
+                                  int(w.group("h")), int(w.group("mi")), tzinfo=tz)
     except ValueError:
         return None
-    if not body or abs((start.date() - now.astimezone(group_zone).date()).days) > FAR_DAYS:
+    if not body or abs((start.date() - now.astimezone(tz).date()).days) > FAR_DAYS:
         return None
     return _event(base, body, notes, start, zone)
 

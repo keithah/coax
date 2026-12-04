@@ -216,6 +216,11 @@ class GroupZoneParseTests(unittest.TestCase):
         self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 25, tzinfo=NY))
         self.assertEqual(p["sides"], ["Yankees", "Red Sox"])
 
+    def test_window_own_zone_wins(self):
+        p = self.gparse("MLB 04: Dodgers vs Giants start: 2026 12 03 19:00 PT stop: 2026 12 03 22:30 PT")
+        self.assertEqual((p["kind"], p["event"]), ("event", "Dodgers vs Giants"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 0, tzinfo=self.LA))
+
     def test_untimed_slot(self):
         p = self.gparse("NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show")
         self.assertEqual(p, {"kind": "untimed", "label": "NFL Game Pass", "slot": "03", "league": "",
