@@ -68,6 +68,7 @@ GENERIC_HOURS = 3.0          # an event of no known league
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
+ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
 
 # League words in slot labels, with what Gracenote calls their airings, the genre, and how long a game runs.
 LEAGUES = {
@@ -295,7 +296,7 @@ def _sides(body):
     return [part.strip() for part in parts] if len(parts) == 2 and all(p.strip() for p in parts) else []
 
 
-def parse(name, zone, now, group_zone=None, day=None):
+def parse(name, zone, now, group_zone=None, day=None, seen=None):
     """What a stream's name says is on.
 
     Returns None for a name that is not an event channel's, {"kind": "idle", ...} for one that says nothing is
@@ -309,6 +310,8 @@ def parse(name, zone, now, group_zone=None, day=None):
     now's date in group_zone), a date and time is that moment, a "start: ... stop:" window starts at its start (its
     stop is ignored). A name's own zone still wins. A slot name that is not idle and has no time to read is
     {"kind": "untimed", "label", "slot", "league", "event", "notes"}: something is on, when is unknown.
+    seen (an aware datetime) is when the name first appeared: a time of day already over by then, whose next-day
+    start is at most ROLL_HOURS after it, is the next day's ("1am" seen at 10pm is tonight's 1am).
     """
     name = _clean(name)
     m = SLOT.match(name)
@@ -340,7 +343,7 @@ def parse(name, zone, now, group_zone=None, day=None):
         s = SCHEDULE.match(rest)
     if not s:
         if group_zone is not None:
-            return _bare(base, rest, notes, zone, now, group_zone, day)
+            return _bare(base, rest, notes, zone, now, group_zone, day, seen)
         return _undated(base, rest, notes)
     start = _when(s, now, group_zone)
     if start is None:
@@ -380,10 +383,12 @@ def _window(base, rest, w, zone, now, group_zone):
     return _event(base, body, notes, start, zone)
 
 
-def _bare(base, rest, notes, zone, now, group_zone, day):
+def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
     """A name with no date in an event group: a time of day (12- or 24-hour) is an event on day, on the name's own
     clock if it names one, else the group's. A time with no name is None. No time at all is "untimed". An ambiguous or skipped local time (a DST change)
-    takes fold 0."""
+    takes fold 0. With seen (when the name first appeared), a time that had already ended by then is the next
+    day's when that start is at most ROLL_HOURS after seen: providers post a late-night card in the evening. A time
+    further off stays on day (a name left up from an event already over)."""
     if any(c.match(rest) for c in _CLOCK_ONLY):
         return None    # a time and no name
     m = None
@@ -408,6 +413,11 @@ def _bare(base, rest, notes, zone, now, group_zone, day):
     tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if m.group("tz") else group_zone
     day = day or now.astimezone(group_zone).date()
     start = datetime.datetime.combine(day, datetime.time(hour, minute), tz)
+    if seen is not None:
+        hours = LEAGUES[base["league"]][2] if base.get("league") in LEAGUES else GENERIC_HOURS
+        later = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(hour, minute), tz)
+        if start + datetime.timedelta(hours=hours) <= seen and later - seen <= datetime.timedelta(hours=ROLL_HOURS):
+            start = later
     return _event(base, body, notes, start, zone)
 
 
@@ -908,12 +918,12 @@ def _slot(config, ch, tag, stream, now):
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
     try:
-        day = seen_day(tag["provider"], tag["stream_id"], name, zone_name)
+        day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
     except Exception:  # noqa: BLE001 - a damaged names file must not take the playlist down
         log.exception("could not read the day a slot name was first seen")
-        day = None
+        day, at = None, None
     zone = _zone(config)
-    parsed = parse(name, zone, now, group_zone=group_zone, day=day)
+    parsed = parse(name, zone, now, group_zone=group_zone, day=day, seen=at)
     state["parsed"] = parsed
     if parsed and parsed.get("label") and parsed.get("slot"):
         state["label"] = "%s %s" % (parsed["label"], parsed["slot"])
@@ -1092,22 +1102,27 @@ def _read_names():
         return {}
 
 
-def _today(zone):
-    return clock().astimezone(zoneinfo.ZoneInfo(zone)).date()
-
-
 def _note(names, provider_id, stream_id, name, zone):
-    """Record today for a name that is new on its stream (in names); return the day it was first seen."""
+    """Record now for a name that is new on its stream (in names); return (the day it was first seen, the moment
+    or None). An entry written before the moment was kept has no moment: its day still counts."""
     key = "%s/%s" % (provider_id, stream_id)
     entry = names.get(key)
     if isinstance(entry, dict) and entry.get("name") == name:
         try:
-            return datetime.date.fromisoformat(entry.get("day"))
+            day = datetime.date.fromisoformat(entry.get("day"))
         except (TypeError, ValueError):
-            pass
-    day = _today(zone)
-    names[key] = {"name": name, "day": day.isoformat()}
-    return day
+            day = None
+        if day is not None:
+            try:
+                at = datetime.datetime.fromisoformat(entry["at"])
+                at = at if at.tzinfo else None
+            except (KeyError, TypeError, ValueError):
+                at = None
+            return day, at
+    at = clock()
+    day = at.astimezone(zoneinfo.ZoneInfo(zone)).date()
+    names[key] = {"name": name, "day": day.isoformat(), "at": at.isoformat()}
+    return day, at
 
 
 def _write_names(names):
@@ -1119,17 +1134,22 @@ def seen_day(provider_id, stream_id, name, zone):
     """The day (a date in zone) this exact name was first seen on the stream. A slot's name carries a time and
     no date, and providers leave yesterday's name up, so the day is when the name appeared, not today. An unseen
     or changed name records today."""
+    return seen(provider_id, stream_id, name, zone)[0]
+
+
+def seen(provider_id, stream_id, name, zone):
+    """(seen_day's answer, the moment the name was first seen or None for an entry kept before moments were)."""
     key = "%s/%s" % (provider_id, stream_id)
     with _NAMES_LOCK:
         names = _read_names()
         before = dict(names.get(key) or {})
-        day = _note(names, provider_id, stream_id, name, zone)
+        found = _note(names, provider_id, stream_id, name, zone)
         if names.get(key) != before:
             try:
                 _write_names(names)
             except OSError as exc:
                 log.warning("could not keep the slot names: %s", exc)
-        return day
+        return found
 
 
 def record_names(config, provider_id):

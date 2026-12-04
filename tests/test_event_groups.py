@@ -107,7 +107,8 @@ class SeenDayTests(unittest.TestCase):
             self.assertEqual(events.seen_day("p1", "10", "LIVE EVENT 04 - 8pm UFC", "America/Chicago"),
                              datetime.date(2026, 12, 3))
         with open(names_path(), encoding="utf-8") as f:
-            self.assertEqual(json.load(f), {"p1/10": {"name": "LIVE EVENT 04 - 8pm UFC", "day": "2026-12-03"}})
+            self.assertEqual(json.load(f), {"p1/10": {"name": "LIVE EVENT 04 - 8pm UFC", "day": "2026-12-03",
+                                                      "at": "2026-12-03T12:00:00+00:00"}})
 
     def test_today_is_in_the_zone(self):
         with at(3, hour=2):   # 02:00 UTC is still the 2nd in Chicago
@@ -125,7 +126,7 @@ class SeenDayTests(unittest.TestCase):
         with at(3):
             self.assertEqual(events.seen_day("p1", "10", "B 9pm", "America/Chicago"), datetime.date(2026, 12, 3))
         with open(names_path(), encoding="utf-8") as f:
-            self.assertEqual(json.load(f), {"p1/10": {"name": "B 9pm", "day": "2026-12-03"}})
+            self.assertEqual(json.load(f), {"p1/10": {"name": "B 9pm", "day": "2026-12-03", "at": "2026-12-03T12:00:00+00:00"}})
 
     def test_corrupt_file_starts_fresh(self):
         with open(names_path(), "w", encoding="utf-8") as f:
@@ -159,8 +160,8 @@ class RecordNamesTests(unittest.TestCase):
                           tags={"NHL": {"kind": "slots", "zone": "America/Chicago"},
                                 "NHL Plus": {"kind": "teams", "league": "nhl"}})
         self.run_record(cfg)
-        self.assertEqual(self.stored(), {"p1/10": {"name": "Slot 1", "day": "2026-12-03"},
-                                         "p1/13": {"name": "Slot 4", "day": "2026-12-03"}})
+        self.assertEqual(self.stored(), {"p1/10": {"name": "Slot 1", "day": "2026-12-03", "at": "2026-12-03T12:00:00+00:00"},
+                                         "p1/13": {"name": "Slot 4", "day": "2026-12-03", "at": "2026-12-03T12:00:00+00:00"}})
 
     def test_unselected_group_not_recorded(self):
         self.run_record(make_config(groups=("Movies",)))
@@ -223,13 +224,13 @@ class SlotStateTests(unittest.TestCase):
         if os.path.exists(names_path()):
             os.remove(names_path())
 
-    def visible(self, name, day=3, hour=12, seen=None):
+    def visible(self, name, day=3, hour=12, seen=None, seen_hour=12):
         """Whether a slot named name is listed at HH:00 New York on 2026-12-DD; seen is the day it was first
-        seen (default the same day)."""
+        seen (default the same day), at seen_hour."""
         cfg, streams = slot_config([name])
         with finder(streams):
             if seen is not None:
-                with at_ny(seen):
+                with at_ny(seen, seen_hour):
                     events.seen_day("p1", "1", name, "America/New_York")
             with at_ny(day, hour):
                 return events.visible(cfg, by_id(cfg, 1))
@@ -261,6 +262,26 @@ class SlotStateTests(unittest.TestCase):
     def test_stale_name_hidden(self):
         self.assertTrue(self.visible("LIVE EVENT 04 - 8pm UFC", day=2, hour=21))
         self.assertFalse(self.visible("LIVE EVENT 04 - 8pm UFC", day=3, hour=12))
+
+    def test_late_night_card_posted_the_evening_before(self):
+        # "1am" first seen at 10pm is tonight's 1am: hidden before midnight (a later day), shown from midnight and
+        # while it airs.
+        name = "LIVE EVENT 05 - 1am ONE Championship: Rodtang vs Takeru"
+        self.assertFalse(self.visible(name, day=2, hour=23, seen=2, seen_hour=22))
+        self.assertTrue(self.visible(name, day=3, hour=0, seen=2, seen_hour=22))
+        self.assertTrue(self.visible(name, day=3, hour=1, seen=2, seen_hour=22))
+        self.assertFalse(self.visible(name, day=3, hour=5, seen=2, seen_hour=22))
+
+    def test_leftover_name_first_seen_after_its_end_stays_hidden(self):
+        # "8pm" first seen at 11pm (already over, next one 21 h away): a leftover, not tomorrow's event.
+        self.assertFalse(self.visible("LIVE EVENT 04 - 8pm UFC", day=3, hour=20, seen=2, seen_hour=23))
+
+    def test_name_kept_without_a_moment_keeps_its_day(self):
+        name = "LIVE EVENT 05 - 1am ONE Championship: Rodtang vs Takeru"
+        os.makedirs(os.path.dirname(names_path()), exist_ok=True)
+        with open(names_path(), "w", encoding="utf-8") as f:
+            json.dump({"p1/1": {"name": name, "day": "2026-12-02"}}, f)
+        self.assertFalse(self.visible(name, day=3, hour=1))
 
     def test_regular_channel_never_hidden(self):
         cfg, streams = slot_config(["NFL Game Pass 01: NO EVENT"])

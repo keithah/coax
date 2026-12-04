@@ -1433,7 +1433,9 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   the start of a `start: ... stop:` window all count. A zone in the name itself still wins. A bare time has no
   day, so its day is the day coax first saw that exact name on that slot (kept in
   `data/cache/event-names.json`): last week's name does not turn into tonight's game, and a slot that keeps a
-  stale name stays on its old day. A name that changes is a new event and starts again from today.
+  stale name stays on its old day. A name that changes is a new event and starts again from today. A time that
+  was already over when the name appeared, and comes round again within 12 hours, is the next day's: `1am` posted
+  at 10pm is tonight's 1am, not last night's.
 - **Slots show up only when something is on.** The M3U lists a slot only when it has an event today (by coax's
   own time zone) or one airing now. `NO EVENT`, finished events, events on a later day and slots with no name
   are left out, so Channels DVR shows the ones worth looking at. A name coax cannot read, or one with no time

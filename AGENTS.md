@@ -69,8 +69,9 @@ suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), per provider `event_groups` (group name -> `{kind: slots, zone}` or
 `{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save; only `slots` has a UI so far,
 zones in `config.SLOT_ZONES`, default Eastern; a tag is keyed by the catalog group's name, so a provider that renames
-a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day}`: the
-day a slot's exact name first appeared, written by `events.seen_day` and after each refresh by `events.record_names`),
+a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day, at}`: the
+day and moment a slot's exact name first appeared, written by `events.seen` and after each refresh by
+`events.record_names`; a bare time already over at `at` whose next start is within `ROLL_HOURS` is the next day's),
 `next_provider_id` (provider ids are never reused), and per channel `number_stream` (the stream whose provider
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
