@@ -69,6 +69,15 @@ const vals = [1, 2, 3];
 console.log(JSON.stringify(toChannels));""" % line
         self.assertEqual(run(script), 3)
 
+    def test_an_empty_measure_interval_saves_the_default(self):
+        # Clearing "Measure every (minutes)" must save the server's default, not a far shorter interval that logs in
+        # to every panel from every exit many times more often.
+        from app import egress
+        line = re.search(r"^\s*interval_minutes: (Number\(d\.egress\.interval_minutes\) \|\| \d+),$",
+                         source("settings.js"), re.M).group(1)
+        got = run("const d = { egress: { interval_minutes: '' } }; console.log(JSON.stringify(%s));" % line)
+        self.assertEqual(got, egress.default_settings()["interval_minutes"])
+
 
 if __name__ == "__main__":
     unittest.main()

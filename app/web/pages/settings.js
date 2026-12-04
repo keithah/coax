@@ -1013,7 +1013,7 @@ async function save() {
       egress: {
         enabled: !!d.egress.enabled,
         mode: d.egress.mode || "auto",
-        interval_minutes: Number(d.egress.interval_minutes) || 30,
+        interval_minutes: Number(d.egress.interval_minutes) || 360,
         default_endpoint: d.egress.default_endpoint || "",
         endpoints: (d.egress.endpoints || []).map((e) => ({
           id: String(e.id || "").trim(), kind: e.kind || "gluetun", name: String(e.name || "").trim(),
