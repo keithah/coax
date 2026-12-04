@@ -13,6 +13,8 @@ DVR endpoints used (all JSON, values are strings):
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
+
+After each pass the Syncer also brings the Channel collections in line (app/dvr_collections.py).
 """
 
 import copy
@@ -309,20 +311,29 @@ def _default_xmltv_refresh(cfg):
     return xmltv.refresh(cfg)
 
 
+def _default_collections_sync(store):
+    from app import dvr_collections
+    return dvr_collections.sync(store, dvr_collections.state_path(store))
+
+
 class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
-    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True):
+    def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, collections_sync=None):
         self.store = store
+        self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
         self.m3u_func = m3u_func or _default_m3u
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
         self.lock = threading.RLock()        # one DVR conversation at a time (sync or add)
+        self.collections_lock = threading.RLock()   # Channel collections: the pass and the API's switches
         self._state_lock = threading.Lock()
         self._wake = threading.Event()
         self._due = None
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
+        self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
+        self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
         try:
             self._mark_all(store.get())
@@ -364,8 +375,13 @@ class Syncer:
             if self._stop:
                 return
             with self._state_lock:
+                self._running += 1             # before _due is cleared, so busy() has no false gap
                 self._due = None
-            self.sync_all()
+            try:
+                self.sync_all()
+            finally:
+                with self._state_lock:
+                    self._running -= 1
 
     # -- syncing
     def _mark_all(self, cfg):
@@ -380,6 +396,15 @@ class Syncer:
 
     def sync_all(self):
         """Compare every DVR lineup with its last synced state and push what changed. Never raises."""
+        with self._state_lock:
+            self._running += 1
+        try:
+            self._sync_all()
+        finally:
+            with self._state_lock:
+                self._running -= 1
+
+    def _sync_all(self):
         try:
             cfg = self.store.get()
             lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
@@ -392,12 +417,45 @@ class Syncer:
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (each rebuild downloads every source)
         for lineup_id in lineups:
             self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt)
+        self._collections(lineups)
+
+    def _collections(self, lineups):
+        """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
+        as collections_error; it never fails the source sync. It has its own lock, so a switch in the UI waits for
+        a collections pass but never for a long source refresh or guide download."""
+        with self.collections_lock:
+            try:
+                outcome = self.collections_sync(self.store)   # reads the config now, under the lock
+            except Exception as exc:  # noqa: BLE001 - the syncer must never raise
+                log.exception("Channel collections sync failed")
+                outcome = {"ok": False, "error": str(exc)}
+            error = "" if outcome.get("ok") else outcome.get("error") or "failed"
+            for lineup_id in lineups:
+                self.collection_errors[lineup_id] = error
+                if lineup_id in self.results:      # never make a "last synced" time of the source from this pass
+                    self.results[lineup_id]["collections_error"] = error
+
+    def collections_error(self, lineup_id):
+        return self.collection_errors.get(lineup_id, "")
+
+    def busy(self):
+        """True while a sync is due or running, so the UI knows a result is still coming."""
+        with self._state_lock:
+            return self._due is not None or self._running > 0
 
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away. Returns the result dict."""
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
-        return self._sync(cfg, lineup_id, force=True)
+        with self._state_lock:
+            self._running += 1
+        try:
+            result = self._sync(cfg, lineup_id, force=True)
+            self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+        finally:
+            with self._state_lock:
+                self._running -= 1
+        return self.last_result(lineup_id) if result is not None else result
 
     def _sync(self, cfg, lineup_id, force, rebuilt=None):
         with self.lock:

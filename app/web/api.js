@@ -67,6 +67,8 @@ export const routes = {
   lineup: (id) => `/api/lineups/${enc(id)}`,
   lineupDvr: (id) => `/api/lineups/${enc(id)}/dvr`,
   lineupDvrSync: (id) => `/api/lineups/${enc(id)}/dvr/sync`,
+  lineupCollections: (id) => `/api/lineups/${enc(id)}/collections`,
+  collectionMode: () => "/api/collections/mode",
   status: () => "/api/status",
   network: () => "/api/network",
   backups: () => "/api/backups",
@@ -217,6 +219,11 @@ export const api = {
   // body {guide, limit, numbering, start_number, logos, name}
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
+  // Channel collections: the lineup's groups, and switching one on or off. A first switch-on of a name the DVR
+  // already has answers 409 with err.body.clash = {name, items}; send it again with clash "shared" or "mine".
+  lineupCollections: (id) => get(routes.lineupCollections(id), { timeout: 15000 }),
+  setLineupCollection: (id, body) => post(routes.lineupCollections(id), body, { timeout: 30000 }),
+  setCollectionMode: (body) => post(routes.collectionMode(), body, { timeout: 30000 }),
 
   status: () => get(routes.status(), { timeout: 8000 }),
   // {ip, country, region, city, checked_at, error}

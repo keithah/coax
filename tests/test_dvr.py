@@ -30,6 +30,8 @@ class FakeDvr:
         self.sources = {}
         self.lineups = {}
         self.fail = None          # status code to answer every request with
+        self.collections = []     # Channel collections
+        self.collections_fail = None
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,6 +56,9 @@ class FakeDvr:
 
             def do_POST(self):
                 self._handle("POST")
+
+            def do_DELETE(self):
+                self._handle("DELETE")
 
             def log_message(self, *args):
                 pass
@@ -85,6 +90,27 @@ class FakeDvr:
                 if rest in self.sources:
                     return 200, self.sources[rest]
                 return 404, {"error": "not found"}
+        if path.startswith("/dvr/collections/channels"):
+            if self.collections_fail:
+                return self.collections_fail, {"error": "collections are unhappy"}
+            if path == "/dvr/collections/channels" and method == "GET":
+                return 200, self.collections
+            if path.endswith("/new") and method == "POST":
+                made = dict(body, slug=str(100 + len(self.collections)))
+                self.collections.append(made)
+                return 200, made
+            slug = path.rsplit("/", 1)[1]
+            for c in self.collections:
+                if c["slug"] == slug:
+                    if method == "GET":
+                        return 200, c
+                    if method == "PUT":
+                        c.update(body)
+                        return 200, c
+                    if method == "DELETE":
+                        self.collections.remove(c)
+                        return 200, True
+            return 404, False
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
         if path.startswith("/dvr/lineups/") and method == "PUT":
@@ -290,6 +316,39 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(len(self.xmltv_calls), 1)   # both lineup: XMLTV rebuilt first
         self.assertTrue(self.syncer.last_result("cable")["guide_started"])
 
+    def switch_on_news(self, cfg):
+        cfg["channels"][0]["group"] = "News"
+        cfg["lineups"][0]["collections"] = ["News"]
+        cfg["dvr_collections"] = {"News": {"mode": "mine", "slug": ""}}
+
+    def test_switched_on_group_becomes_a_collection(self):
+        self.store.update(self.switch_on_news)
+        self.wait_idle()
+        self.wait_idle()
+        self.assertIn(("POST", "/dvr/collections/channels/new"), self.fake.calls())
+        self.assertEqual([(c["name"], c["items"]) for c in self.fake.collections], [("News", ["coax-1"])])
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["slug"], "100")
+        self.assertEqual(self.syncer.last_result("cable")["collections_error"], "")
+
+    def test_collection_failure_keeps_source_ok(self):
+        self.fake.collections_fail = 500
+        def change(cfg):
+            self.switch_on_news(cfg)
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(change)
+        self.wait_idle()
+        result = self.syncer.last_result("cable")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshed"])
+        self.assertIn("500", result["collections_error"])
+
+    def test_nothing_switched_on_makes_no_collection_calls(self):
+        def rename(cfg):
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(rename)
+        self.wait_idle()
+        self.assertFalse([c for c in self.fake.calls() if "collections" in c[1]])
+
     def test_adding_a_disabled_channel_does_nothing(self):
         def add_disabled(cfg):
             cfg["channels"][1]["enabled"] = False
@@ -360,6 +419,34 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.store.get()["channels"][0]["name"], "CNN HD")
 
 
+class CollectionStatusTests(DvrTestCase):
+    def test_collection_error_makes_no_source_sync_time(self):
+        syncer = dvr.Syncer(self.store, start=False, collections_sync=lambda store: {"ok": False, "error": "boom"})
+        syncer._collections(["cable"])
+        self.assertIsNone(syncer.last_result("cable"))       # no "Last synced" time from a collections pass
+        self.assertEqual(syncer.collections_error("cable"), "boom")
+
+    def test_busy_from_due_to_done(self):
+        seen = []
+        syncer = dvr.Syncer(self.store, debounce=0.05, collections_sync=lambda store: seen.append(syncer.busy()) or {"ok": True})
+        try:
+            syncer.on_change(None, None)
+            for _ in range(100):
+                if seen:
+                    break
+                self.assertTrue(syncer.busy())        # never a false gap between the debounce and the pass
+                time.sleep(0.01)
+            self.assertEqual(seen, [True])
+        finally:
+            syncer.stop()
+
+    def test_busy_while_a_sync_is_due(self):
+        syncer = dvr.Syncer(self.store, start=False)
+        self.assertFalse(syncer.busy())
+        syncer.on_change(None, None)
+        self.assertTrue(syncer.busy())
+
+
 class RouteTests(DvrTestCase):
     def setUp(self):
         super().setUp()
@@ -399,6 +486,173 @@ class RouteTests(DvrTestCase):
         status, result = self.call("POST", "/api/lineups/cable/dvr/sync", {})
         self.assertEqual(status, 200)
         self.assertTrue(result["refreshed"])
+
+    def in_dvr(self, groups=("News",)):
+        def mutate(cfg):
+            cfg["lineups"][0]["dvr"] = {"added_at": "x"}
+            cfg["lineups"][0]["channels"] = [1, 2]
+            cfg["channels"][0]["group"] = "News"
+            cfg["channels"][1]["group"] = "Sports"
+        self.store.update(mutate)
+
+    def test_collections_list_counts(self):
+        self.in_dvr()
+        def renamed(cfg):
+            cfg["lineups"][0]["collections"] = ["Old name"]
+            cfg["dvr_collections"] = {"Old name": {"mode": "mine", "slug": "7"}}
+        self.store.update(renamed)
+        status, out = self.call("GET", "/api/lineups/cable/collections")
+        self.assertEqual(status, 200, out)
+        self.assertIs(out["syncing"], False)
+        self.assertEqual([(g["name"], g["count"], g["on"], g["mode"]) for g in out["groups"]],
+                         [("News", 1, False, None), ("Old name", 0, True, "mine"), ("Sports", 1, False, None)])
+
+    def test_switch_on_needs_lineup_in_dvr(self):
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 400)
+
+    def test_switch_on_clash_returns_409(self):
+        self.in_dvr()
+        self.fake.collections = [{"slug": "4", "name": "news", "items": ["fnc", "cnn"]}]
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 409, out)
+        self.assertEqual(out["clash"], {"name": "news", "items": 2})
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], [])
+
+    def test_switch_on_clash_shared_records_their_slug(self):
+        self.in_dvr()
+        self.fake.collections = [{"slug": "4", "name": "News", "items": ["fnc"]}]
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True, "clash": "shared"})
+        self.assertEqual(status, 200, out)
+        cfg = self.store.get()
+        self.assertEqual(cfg["dvr_collections"]["News"], {"mode": "shared", "slug": "4", "name": "News"})
+        self.assertEqual(cfg["lineups"][0]["collections"], ["News"])
+        self.assertEqual(self.fake.collections[0]["items"], ["fnc"])     # items come with the sync, not here
+
+    def test_switch_on_clash_mine_makes_separate(self):
+        self.in_dvr()
+        self.fake.collections = [{"slug": "4", "name": "News", "items": ["fnc"]}]
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True, "clash": "mine"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.fake.collections[1]["name"], "News (coax)")
+        self.assertEqual(self.store.get()["dvr_collections"]["News"],
+                         {"mode": "mine", "slug": self.fake.collections[1]["slug"], "separate": True,
+                          "name": "News (coax)"})
+
+    def test_switch_on_without_clash_creates(self):
+        self.in_dvr()
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([c["name"] for c in self.fake.collections], ["News"])
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["mode"], "mine")
+
+    def test_switch_on_known_group_asks_nothing(self):
+        self.in_dvr()
+        def known(cfg):
+            cfg["dvr_collections"] = {"News": {"mode": "shared", "slug": "4"}}
+        self.store.update(known)
+        self.fake.collections = [{"slug": "4", "name": "News", "items": []}]
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 200, out)
+        self.assertNotIn(("GET", "/dvr/collections/channels"), self.fake.calls())
+
+    def test_switch_off_keeps_record_until_sync(self):
+        self.in_dvr()
+        self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": False})
+        self.assertEqual(status, 200, out)
+        cfg = self.store.get()
+        self.assertEqual(cfg["lineups"][0]["collections"], [])
+        self.assertIn("News", cfg["dvr_collections"])
+
+    def test_mode_change_moves_entries(self):
+        self.in_dvr()
+        def shared(cfg):
+            cfg["lineups"][0]["collections"] = ["News"]
+            cfg["dvr_collections"] = {"News": {"mode": "shared", "slug": "4"}}
+        self.store.update(shared)
+        self.fake.collections = [{"slug": "4", "name": "News", "items": ["fnc", "coax-1"]}]
+        state = os.path.join(self.tmp, "dvr_collections.json")
+        configmod.atomic_write(state, json.dumps({"4": ["coax-1"]}).encode())
+        status, out = self.call("POST", "/api/collections/mode", {"group": "News", "mode": "mine"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.fake.collections[0]["items"], ["fnc"])
+        self.assertEqual(self.fake.collections[1]["name"], "News (coax)")
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["mode"], "mine")
+        with open(state) as f:
+            self.assertNotIn("4", json.load(f))
+
+    def test_switch_on_waits_for_the_syncer(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")      # makes the syncer
+        syncer = self.app.dvr
+        done = []
+        with syncer.collections_lock:
+            t = threading.Thread(target=lambda: done.append(
+                self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})))
+            t.start()
+            time.sleep(0.4)
+            self.assertEqual(done, [])
+        t.join(10)
+        self.assertEqual(done[0][0], 200)
+
+    def test_switch_does_not_wait_for_a_source_sync(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")
+        with self.app.dvr.lock:                       # a long source refresh or guide download in progress
+            status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 200, out)
+
+    def test_switch_on_refuses_a_group_the_lineup_does_not_have(self):
+        self.in_dvr()
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "Nope", "on": True})
+        self.assertEqual(status, 400, out)
+        self.assertFalse([c for c in self.fake.calls() if c[0] == "POST"])
+        self.assertEqual(self.store.get()["dvr_collections"], {})
+
+    def test_switch_on_takes_back_a_collection_it_could_not_record(self):
+        self.in_dvr()
+        real = self.store.update
+        def failing(mutate):
+            if "find_lineup" in mutate.__code__.co_names and "target" in mutate.__code__.co_varnames:
+                raise configmod.ConfigError("lineup deleted meanwhile")
+            return real(mutate)
+        self.store.update = failing
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.store.update = real
+        self.assertEqual(status, 400, out)
+        self.assertEqual(self.fake.collections, [])                    # made, then deleted again
+        self.assertIn("DELETE", [c[0] for c in self.fake.calls()])
+
+    def test_collections_list_says_when_another_lineup_keeps_a_group(self):
+        self.in_dvr()
+        def two(cfg):
+            cfg["lineups"].append({"id": "b", "name": "B", "guide": "per-channel", "channels": [1],
+                                   "dvr": {"x": 1}, "collections": ["News"]})
+            cfg["dvr_collections"] = {"News": {"mode": "mine", "slug": "7", "separate": True,
+                                               "name": "News (coax)"}}
+        self.store.update(two)
+        status, out = self.call("GET", "/api/lineups/cable/collections")
+        news = next(g for g in out["groups"] if g["name"] == "News")
+        self.assertEqual((news["on"], news["elsewhere"], news["separate"], news["target"]),
+                         (False, True, True, "News (coax)"))
+
+    def test_busy_while_sync_now_runs(self):
+        self.in_dvr()
+        self.call("GET", "/api/lineups/cable/collections")
+        syncer = self.app.dvr
+        seen = []
+        syncer.collections_sync = lambda store: (seen.append(syncer.busy()), {"ok": True})[1]
+        syncer.sync_now("cable")
+        self.assertEqual(seen, [True])
+        self.assertFalse(syncer.busy())
+
+    def test_dvr_down_on_switch_on_is_dvr_error(self):
+        self.in_dvr()
+        self.fake.collections_fail = 500
+        status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True})
+        self.assertEqual(status, 502)
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], [])
 
     def test_errors(self):
         status, err = self.call("POST", "/api/lineups/cable/dvr", {"guide": "bogus"})

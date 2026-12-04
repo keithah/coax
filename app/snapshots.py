@@ -7,6 +7,8 @@ A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords
   history/*.jsonl        each channel's 10-minute stream history (cache/history)
   plex-viewstate.json    Plex resume points and watched marks (cache/plex-viewstate.json)
   plex-client-id         the id plex.tv knows coax by (cache/plex-client-id)
+  dvr_collections.json   the Channel collection entries coax added (without it, a restore would leave coax's old
+                         entries in Channels DVR for good, unknown as coax's)
 Caches coax rebuilds on its own (catalogs, guides, Gracenote index, Plex details and pictures) are left out, and so
 is what coax keeps about the titles it put into Channels DVR, Jellyfin and Emby: that follows what those servers
 hold now, and an older copy would make coax add titles again that are already there.
@@ -46,7 +48,8 @@ def _extras(store):
     """(name in the archive, path on disk) for the data files that go with the config."""
     d = store.data_dir
     out = [("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
-           ("notifications.json", os.path.join(d, "notifications.json"))]
+           ("notifications.json", os.path.join(d, "notifications.json")),
+           ("dvr_collections.json", os.path.join(d, "dvr_collections.json"))]
     out += [(name, os.path.join(d, "cache", name)) for name in CACHE_FILES]
     hist = os.path.join(d, "cache", "history")
     try:
@@ -163,7 +166,7 @@ def restore(store, name, on_data_restored=None, writers=None):
                 arc = m.name
                 if not m.isfile():
                     continue
-                if arc in ("feedhealth.json", "notifications.json") + CACHE_FILES or \
+                if arc in ("feedhealth.json", "notifications.json", "dvr_collections.json") + CACHE_FILES or \
                         re.match(r"^history/[0-9A-Za-z_-]+\.jsonl$", arc):
                     extras[arc] = tar.extractfile(m).read()
     safety = create(store, "pre-restore")
@@ -172,8 +175,8 @@ def restore(store, name, on_data_restored=None, writers=None):
     for arc, blob in extras.items():
         if arc == "feedhealth.json":
             target = os.path.join(d, "cache", "feedhealth.json")
-        elif arc == "notifications.json":
-            target = os.path.join(d, "notifications.json")
+        elif arc in ("notifications.json", "dvr_collections.json"):
+            target = os.path.join(d, arc)
         else:
             target = os.path.join(d, "cache", arc)
         try:

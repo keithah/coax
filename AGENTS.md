@@ -25,6 +25,7 @@ app/
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync
+  dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups)
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files and orphaned caches
@@ -73,7 +74,8 @@ changed server-side only through `App.edit_held` (bumps `rev`, so an open page t
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `cache/` (catalogs, XMLTV,
+Other files: `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
 Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
@@ -302,6 +304,17 @@ are not in the M3U and do not count as members. Sources must never need a manual
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
 downloads the guide.
+
+Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
+`cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every
+`sync_all` / `sync_now` the Syncer calls `dvr_collections.sync` once: GET `/dvr/collections/channels`, `plan()`
+computes the calls, then POST `/new`, PUT `{"items": [...]}` (PUT merges, so other fields are never sent) or
+DELETE. Entries are `coax-<channel id>` from `output.listed_channels` (exactly what the lineup M3U lists). Ownership
+is by slug plus `data/dvr_collections.json` ({slug: [entries coax added]}), never by name: in a shared collection
+coax removes only what it added and never claims an entry that was already there. A failure is the lineup's
+`last_sync.collections_error`; the source sync is unaffected. The first switch-on of a name the DVR already has
+answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the UI asks and posts again with
+`clash: "shared"|"mine"`. `POST /api/collections/mode` moves a group between the user's collection and coax's own. Dropping a record (the user's collection is gone, or no lineup in the DVR switches the group on) also takes the group out of every lineup's `collections`. An empty or broken collection list while records exist is an error: nothing is changed that pass. Collections have their own `Syncer.collections_lock`, so a switch never waits for a source sync. Safety rules: a slug whose collection now has another name (renamed, or another Channels DVR) is forgotten with no DVR call; a collection coax made is deleted only while every entry is coax's, otherwise coax PUTs its own entries out; a deleted coax collection is made again only if no collection of the user's has its name; a list that is not a list of objects with slugs is an error; a create whose answer is lost is found again by listing (`create()`); a PUT that fails keeps claimed only the entries a fresh GET shows landed. Switch-on accepts only the lineup's groups, and deletes a collection it made if the config save fails. `Syncer.busy()` counts background passes and Sync now.
 
 ## Event channels (app/guide/events.py)
 
