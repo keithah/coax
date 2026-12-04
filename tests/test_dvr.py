@@ -525,7 +525,7 @@ class RouteTests(DvrTestCase):
         status, out = self.call("POST", "/api/lineups/cable/collections", {"group": "News", "on": True, "clash": "shared"})
         self.assertEqual(status, 200, out)
         cfg = self.store.get()
-        self.assertEqual(cfg["dvr_collections"]["News"], {"mode": "shared", "slug": "4"})
+        self.assertEqual(cfg["dvr_collections"]["News"], {"mode": "shared", "slug": "4", "name": "News"})
         self.assertEqual(cfg["lineups"][0]["collections"], ["News"])
         self.assertEqual(self.fake.collections[0]["items"], ["fnc"])     # items come with the sync, not here
 
@@ -536,7 +536,8 @@ class RouteTests(DvrTestCase):
         self.assertEqual(status, 200, out)
         self.assertEqual(self.fake.collections[1]["name"], "News (coax)")
         self.assertEqual(self.store.get()["dvr_collections"]["News"],
-                         {"mode": "mine", "slug": self.fake.collections[1]["slug"], "separate": True})
+                         {"mode": "mine", "slug": self.fake.collections[1]["slug"], "separate": True,
+                          "name": "News (coax)"})
 
     def test_switch_on_without_clash_creates(self):
         self.in_dvr()

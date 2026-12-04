@@ -1,11 +1,15 @@
 """Channel collections: a lineup's groups as Channels DVR Channel Collections, kept current by coax.
 
 A lineup lists the groups it puts in Channels DVR (lineup["collections"]); cfg["dvr_collections"] records, per group
-name, the DVR collection coax writes to: "mine" (coax made it, its items are all coax's) or "shared" (the user's, coax
-adds to it). A collection holds `coax-<channel id>` entries, the channel ids of the lineup M3U.
+name, the DVR collection coax writes to: "mine" (coax made it) or "shared" (the user's, coax adds to it). A collection
+holds `coax-<channel id>` entries, the channel ids of the lineup M3U.
 
-Ownership is by slug and by the entries coax added (the state file, {slug: [entries]}), never by name. In a shared
+Ownership is by slug and by the entries coax added (the state file, {slug: [entries]}), never by name. In any
 collection coax only ever removes what it added: an entry that was there before coax would add it is never claimed.
+A record also keeps the collection's name as it was when coax linked it ("name"). A slug whose collection now has
+another name is not coax's to touch (the user renamed it, or Channels DVR is another server whose slug happens to
+match): coax forgets the record and makes no call on it. A collection coax made is deleted only while every entry in
+it is coax's; otherwise coax takes out its own entries and leaves the collection to the user.
 
 DVR endpoints (probed 2026-12-03; PUT merges, so coax sends {"items": [...]} only and never rewrites other fields):
   GET    /dvr/collections/channels            [{slug, name, items, keywords?, categories?, genres?, ...}]
@@ -36,6 +40,16 @@ def _same(a, b):
     return (a or "").strip().casefold() == (b or "").strip().casefold()
 
 
+def label(name, rec):
+    """The name of the DVR collection a record writes to."""
+    return "%s (coax)" % name if rec.get("separate") else name
+
+
+def linked(cur, name, rec):
+    """True while the DVR collection under a record's slug is still the one coax linked (the same name)."""
+    return _same(cur.get("name"), rec.get("name") or label(name, rec))
+
+
 def desired(cfg):
     """Group name -> coax entries, over every lineup in Channels DVR that switches the group on (lineups in config
     order, then M3U order, no duplicates). A group switched on with no channels maps to []."""
@@ -62,6 +76,45 @@ def find_clash(dvr_cols, name):
     return None
 
 
+def theirs(cfg, dvr_cols):
+    """The DVR collections that no group of coax writes to."""
+    ours = {str(r.get("slug")) for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")}
+    return [c for c in dvr_cols or [] if str(c.get("slug")) not in ours]
+
+
+def listing(cfg, call):
+    """GET the Channel collections, checked: a list of objects that each have a slug. Anything else raises DvrError,
+    so a broken answer is never read as "these collections are gone" or "there is no clash"."""
+    cols = call(cfg, "GET", PATH)
+    if not isinstance(cols, list) or not all(isinstance(c, dict) and str(c.get("slug") or "") for c in cols):
+        raise channels_dvr.DvrError("Channels DVR answered the Channel collections list with something coax cannot "
+                                    "read; nothing was changed")
+    return cols
+
+
+def create(cfg, call, name, items, before):
+    """POST a new collection and return its slug. If the answer is lost, list again and adopt the collection with
+    that name that was not there before (`before`: the slugs listed before the POST), so a retry never makes a
+    second one."""
+    try:
+        made = call(cfg, "POST", PATH + "/new", {"name": name, "items": list(items)})
+    except channels_dvr.DvrError:
+        try:
+            cols = listing(cfg, call)
+        except channels_dvr.DvrError:
+            cols = []
+        for c in cols:
+            if str(c.get("slug")) not in before and _same(c.get("name"), name):
+                log.info("Channel collection %r created in Channels DVR (its answer was lost)", name)
+                return str(c.get("slug"))
+        raise
+    slug = str(made.get("slug") or "") if isinstance(made, dict) else ""
+    if not slug:
+        raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
+    log.info("Channel collection %r created in Channels DVR (%d channels)", name, len(items))
+    return slug
+
+
 def merge(current, added, want):
     """(items, entries coax owns afterwards) for one collection. Entries coax did not add stay; coax's own stay while
     wanted; wanted ones missing go at the end. Order is kept, so an unchanged group never rewrites the collection."""
@@ -70,29 +123,36 @@ def merge(current, added, want):
     return items, [e for e in added if e in want and e in current] + appended
 
 
-def plan(cfg, dvr_cols, state):
+def plan(cfg, dvr_cols, state, want=None):
     """The DVR calls that bring every recorded collection in line with the config, and the state after them.
 
     Ops, in order: {"op": "create", "name", "body"}, {"op": "put", "slug", "body", "added": [..] or None (forget the
     slug)}, {"op": "delete", "slug"}, {"op": "forget", "name"} (drop the record; no DVR call). A group switched on
     with no record is skipped: the record is made when the user switches it on, after the name clash question."""
-    want = desired(cfg)
+    want = desired(cfg) if want is None else want
     records = cfg.get("dvr_collections") or {}
     by_slug = {str(c.get("slug")): c for c in dvr_cols or []}
+    others = theirs(cfg, dvr_cols)
     new_state = {k: list(v) for k, v in (state or {}).items()}
     ops = []
     for name, rec in records.items():
         slug = rec.get("slug") or ""
         mine = rec.get("mode") == "mine"
         cur = by_slug.get(slug) if slug else None
+        if cur is not None and not linked(cur, name, rec):
+            # Renamed, or another Channels DVR: not the collection coax linked. Leave it alone and forget it.
+            new_state.pop(slug, None)
+            ops.append({"op": "forget", "name": name})
+            continue
         added = new_state.get(slug, [])
         if name not in want:                      # switched off everywhere
             if cur is not None:
-                if mine:
+                current = cur.get("items") or []
+                if mine and all(e in added for e in current):
                     ops.append({"op": "delete", "slug": slug})
-                else:
-                    items, _ = merge(cur.get("items") or [], added, [])
-                    if items != (cur.get("items") or []):
+                else:                             # the user's, or coax's with entries the user added: take out ours
+                    items, _ = merge(current, added, [])
+                    if items != current:
                         ops.append({"op": "put", "slug": slug, "body": {"items": items}, "added": None,
                                     "prev": list(added), "want": []})
             new_state.pop(slug, None)
@@ -100,10 +160,9 @@ def plan(cfg, dvr_cols, state):
             continue
         if cur is None:
             new_state.pop(slug, None)
-            if mine:                              # coax's collection is gone: make it again
-                label = "%s (coax)" % name if rec.get("separate") else name
-                ops.append({"op": "create", "name": name, "body": {"name": label, "items": list(want[name])}})
-            else:                                 # the user deleted theirs: forget it, a new switch-on asks again
+            if mine and find_clash(others, label(name, rec)) is None:   # coax's collection is gone: make it again
+                ops.append({"op": "create", "name": name, "body": {"name": label(name, rec), "items": list(want[name])}})
+            else:   # the user deleted theirs, or made one by that name: forget it, a new switch-on asks again
                 ops.append({"op": "forget", "name": name})
             continue
         current = list(cur.get("items") or [])
@@ -135,11 +194,22 @@ def _set_record(store, name, rec, expect=None):
     """Write (or with rec None drop) a group's record. With `expect`, only while the record is still that one: an
     answer the user gave meanwhile wins over what the sync planned from the config it read. Dropping a record also
     switches the group off in every lineup, so a switch never shows on with nothing behind it (switching it on
-    again asks again)."""
-    def mutate(c):
-        records = c.setdefault("dvr_collections", {})
+    again asks again). Returns False, writing nothing, when the record is not `expect` or nothing would change."""
+    def unchanged(c):
+        records = c.get("dvr_collections") or {}
         if expect is not None and records.get(name) != expect:
+            return True
+        if rec is None:
+            return name not in records and not any(name in (l.get("collections") or []) for l in c.get("lineups") or [])
+        return records.get(name) == rec
+
+    if unchanged(store.get()):
+        return False
+
+    def mutate(c):
+        if unchanged(c):
             return False
+        records = c.setdefault("dvr_collections", {})
         if rec is None:
             records.pop(name, None)
             for lineup in c.get("lineups") or []:
@@ -151,6 +221,26 @@ def _set_record(store, name, rec, expect=None):
     return store.update(mutate)
 
 
+def _put(cfg, call, state_path, state, slug, prev, current, items):
+    """PUT a collection's items. Coax's new entries are claimed before the write, so a write that lands but whose
+    answer is lost still leaves them coax's; if the write fails, the collection is read again and only what landed
+    stays claimed (an entry that never reached the DVR is never coax's, or a later hand entry would be taken out)."""
+    new = [e for e in items if e not in current]
+    state[slug] = list(dict.fromkeys(list(prev) + new))
+    _save_state(state_path, state)
+    try:
+        call(cfg, "PUT", "%s/%s" % (PATH, slug), {"items": items})
+    except channels_dvr.DvrError:
+        try:
+            after = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
+            landed = set(after.get("items") or []) if isinstance(after, dict) else set()
+        except channels_dvr.DvrError:
+            landed = set()
+        state[slug] = list(dict.fromkeys(list(prev) + [e for e in new if e in landed]))
+        _save_state(state_path, state)
+        raise
+
+
 def sync(store, state_path, call=None):
     """Run plan() on the current config against the DVR. State and records are saved after each call, so a failure
     halfway leaves nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises.
@@ -158,35 +248,34 @@ def sync(store, state_path, call=None):
     call = call or channels_dvr._call
     cfg = store.get()
     result = {"ok": True, "error": "", "changed": 0}
-    if not cfg.get("dvr_collections") and not desired(cfg):
+    wanted = desired(cfg)
+    if not cfg.get("dvr_collections") and not wanted:
         return result
     state = load_state(state_path)
     try:
-        listed = call(cfg, "GET", PATH)
-        wanted = desired(cfg)
+        listed = listing(cfg, call)
         on = [n for n, r in (cfg.get("dvr_collections") or {}).items() if r.get("slug") and n in wanted]
-        if not isinstance(listed, list) or (on and not listed):
-            # An empty or broken answer while groups are on is not "they are all gone": acting on it would forget
-            # every record and make duplicates. Change nothing and try again next pass. Once those groups are
-            # switched off, an empty list is believed, so a real "deleted them all" can always be cleared.
+        if on and not listed:
+            # An empty answer while groups are on is not "they are all gone": acting on it would forget every
+            # record and make duplicates. Change nothing and try again next pass. Once those groups are switched
+            # off, an empty list is believed, so a real "deleted them all" can always be cleared.
             raise channels_dvr.DvrError("Channels DVR listed no Channel collections; nothing was changed. If you "
                                         "deleted them, switch those groups off")
-        ops, final = plan(cfg, listed, state)
+        before = {str(c.get("slug")) for c in listed}
+        ops, final = plan(cfg, listed, state, want=wanted)
         records = cfg.get("dvr_collections") or {}
         for op in ops:
             kind = op["op"]
             if kind == "create":
-                made = call(cfg, "POST", PATH + "/new", op["body"]) or {}
-                slug = str(made.get("slug") or "")
-                if not slug:
-                    raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
-                if not _set_record(store, op["name"], dict(records[op["name"]], slug=slug), expect=records[op["name"]]):
+                name = op["body"]["name"]
+                slug = create(cfg, call, name, op["body"]["items"], before)
+                before.add(slug)
+                new = dict(records[op["name"]], slug=slug, name=name)
+                if not _set_record(store, op["name"], new, expect=records[op["name"]]):
                     call(cfg, "DELETE", "%s/%s" % (PATH, slug), missing_ok=True)   # the user answered meanwhile
                     continue
                 state[slug] = list(op["body"]["items"])
                 final[slug] = list(op["body"]["items"])
-                log.info("Channel collection %r created in Channels DVR (%d channels)", op["body"]["name"],
-                         len(op["body"]["items"]))
             elif kind == "put":
                 slug = op["slug"]
                 # Merge against the collection as it is now, not as the pass read it, so an entry added by hand
@@ -202,11 +291,7 @@ def sync(store, state_path, call=None):
                 current = list(fresh.get("items") or [])
                 items, owned = merge(current, op["prev"], op["want"])
                 if items != current:
-                    # Claim what coax is about to add before writing it: a write that lands but whose answer is
-                    # lost still leaves coax's entries recorded as coax's (never one that was already there).
-                    state[slug] = list(dict.fromkeys(list(op["prev"]) + [e for e in items if e not in current]))
-                    _save_state(state_path, state)
-                    call(cfg, "PUT", "%s/%s" % (PATH, slug), {"items": items})
+                    _put(cfg, call, state_path, state, slug, op["prev"], current, items)
                 if op["added"] is None:
                     state.pop(slug, None)
                     final.pop(slug, None)
@@ -247,64 +332,60 @@ def state_path(store):
     return os.path.join(os.path.dirname(store.path), STATE_FILE)
 
 
-def _create(cfg, call, label):
-    made = call(cfg, "POST", PATH + "/new", {"name": label, "items": []}) or {}
-    slug = str(made.get("slug") or "")
-    if not slug:
-        raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
-    log.info("Channel collection %r created in Channels DVR", label)
-    return slug
-
-
 def new_record(cfg, name, clash=None, call=None):
     """The dvr_collections record for a group switched on with no record yet. A collection of the user's with the
     same name raises Clash unless `clash` answers it: "shared" adds to theirs, "mine" makes "<name> (coax)".
     Without a clash, coax makes a collection named after the group. Items come with the next sync."""
     call = call or channels_dvr._call
-    ours = {str(r.get("slug")) for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")}
+    cols = listing(cfg, call)
+    before = {str(c.get("slug")) for c in cols}
     # A collection another group already writes to is never "yours": two names sharing one would fight over it.
-    theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) not in ours], name)
-    if theirs is not None:
+    found = find_clash(theirs(cfg, cols), name)
+    if found is not None:
         if clash == "shared":
-            return {"mode": "shared", "slug": str(theirs.get("slug"))}
+            return {"mode": "shared", "slug": str(found.get("slug")), "name": found.get("name") or name}
         if clash != "mine":
-            raise Clash(theirs)
-        return {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
-    return {"mode": "mine", "slug": _create(cfg, call, name)}
+            raise Clash(found)
+        sep = "%s (coax)" % name
+        return {"mode": "mine", "slug": create(cfg, call, sep, [], before), "separate": True, "name": sep}
+    return {"mode": "mine", "slug": create(cfg, call, name, [], before), "name": name}
 
 
 def change_mode(cfg, store, path, name, mode, call=None):
     """Move a group from the user's collection to coax's own, or back: take coax's entries out of the old one
-    (delete it when it was coax's), then record the new one. Returns the new record."""
+    (delete it when coax made it and nothing of the user's is in it), then record the new one. Returns the record."""
     call = call or channels_dvr._call
     rec = (cfg.get("dvr_collections") or {}).get(name)
     if rec is None or rec.get("mode") == mode:
         return rec
     slug = rec.get("slug") or ""
+    cols = listing(cfg, call)
+    before = {str(c.get("slug")) for c in cols}
     new = None
     if mode == "shared":
-        ours = {str(r.get("slug")) for r in (cfg.get("dvr_collections") or {}).values() if r.get("slug")}
-        theirs = find_clash([c for c in call(cfg, "GET", PATH) or [] if str(c.get("slug")) not in ours], name)
-        if theirs is None:                    # no collection of the user's by that name: nothing to add to
+        found = find_clash(theirs(cfg, cols), name)
+        if found is None:                     # no collection of the user's by that name: nothing to add to
             raise channels_dvr.DvrError("Channels DVR has no collection of yours named %s" % name, 400)
-        new = {"mode": "shared", "slug": str(theirs.get("slug"))}
+        new = {"mode": "shared", "slug": str(found.get("slug")), "name": found.get("name") or name}
     # The old collection is cleaned up before anything new is made, so a failure here leaves no orphan: the record
     # stays as it was and the next sync puts coax's entries back where they were.
     state = load_state(path)
     if slug:
-        if rec.get("mode") == "mine":
-            call(cfg, "DELETE", "%s/%s" % (PATH, slug), missing_ok=True)
-        else:
-            cur = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
-            if isinstance(cur, dict):
-                added = state.get(slug, [])
-                items = [e for e in cur.get("items") or [] if e not in added]
-                if items != (cur.get("items") or []):
+        cur = call(cfg, "GET", "%s/%s" % (PATH, slug), missing_ok=True)
+        if isinstance(cur, dict) and linked(cur, name, rec):
+            added = state.get(slug, [])
+            current = cur.get("items") or []
+            if rec.get("mode") == "mine" and all(e in added for e in current):
+                call(cfg, "DELETE", "%s/%s" % (PATH, slug), missing_ok=True)
+            else:
+                items = [e for e in current if e not in added]
+                if items != current:
                     call(cfg, "PUT", "%s/%s" % (PATH, slug), {"items": items})
         if slug in state:
             state.pop(slug)
             _save_state(path, state)
     if new is None:
-        new = {"mode": "mine", "slug": _create(cfg, call, "%s (coax)" % name), "separate": True}
+        sep = "%s (coax)" % name
+        new = {"mode": "mine", "slug": create(cfg, call, sep, [], before), "separate": True, "name": sep}
     _set_record(store, name, new)
     return new

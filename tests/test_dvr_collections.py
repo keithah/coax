@@ -197,7 +197,7 @@ class NewRecordTest(unittest.TestCase):
         cfg = with_groups(base_config(), [], {"Sports": {"mode": "mine", "slug": "4"}})
         call = FakeCall([col("4", "Sports", ["coax-1"])])
         rec = dc.new_record(cfg, "SPORTS", call=call)
-        self.assertEqual(rec, {"mode": "mine", "slug": "77"})
+        self.assertEqual(rec, {"mode": "mine", "slug": "77", "name": "SPORTS"})
 
     def test_duplicate_slug_is_invalid(self):
         cfg = configmod.fill_defaults(configmod.default_config())
@@ -232,6 +232,11 @@ class FakeCall:
     def __call__(self, cfg, method, path, body=None, **kw):
         self.calls.append((method, path, body))
         if self.fail and self.fail(method, path):
+            if method == "PUT" and getattr(self, "land", False):
+                slug = path.rsplit("/", 1)[1]
+                next(c for c in self.cols if c["slug"] == slug)["items"] = list(body["items"])
+            if method == "POST" and getattr(self, "land", False):
+                self.cols.append(dict(body, slug="77"))
             raise channels_dvr.DvrError("Channels DVR is down")
         if method == "GET" and path == dc.PATH:
             return self.cols
@@ -276,8 +281,8 @@ class SyncTest(unittest.TestCase):
         result = dc.sync(self.store, self.state_path, call=call)
         self.assertFalse(result["ok"])
         self.assertIn("down", result["error"])
-        with open(self.state_path) as f:   # coax's earlier entry, plus what it was adding (claimed before the write)
-            self.assertEqual(json.load(f), {"2": ["coax-9", "coax-1", "coax-5"]})
+        with open(self.state_path) as f:   # the write did not land: only coax's earlier entry stays claimed
+            self.assertEqual(json.load(f), {"2": ["coax-9"]})
 
     def test_nothing_switched_on_makes_no_calls(self):
         self.save(base_config())
@@ -287,7 +292,7 @@ class SyncTest(unittest.TestCase):
 
     def test_create_does_not_overwrite_a_newer_answer(self):
         self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}}))
-        call = FakeCall([col("2", "News", ["fnc"])])
+        call = FakeCall([col("2", "Other", ["fnc"])])
         real = call.__call__
         def during_create(c, method, path, body=None, **kw):
             if method == "POST":    # the user picks "add to my collection" while coax recreates its own
@@ -306,7 +311,8 @@ class SyncTest(unittest.TestCase):
 
     def test_write_that_fails_after_landing_still_claims_coax_entries(self):
         self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
-        call = FakeCall([col("2", "News", ["amc"])], fail=lambda m, p: m == "PUT")   # landed, but the answer was lost
+        call = FakeCall([col("2", "News", ["amc"])], fail=lambda m, p: m == "PUT")
+        call.land = True                                         # the write landed, but its answer was lost
         self.assertFalse(dc.sync(self.store, self.state_path, call=call)["ok"])
         with open(self.state_path) as f:
             self.assertEqual(json.load(f), {"2": ["coax-1", "coax-5"]})
@@ -402,6 +408,102 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(sent["/dvr/collections/channels/3"], {"items": ["x", "coax-2"]})
         with open(self.state_path, encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"77": ["coax-1"], "3": ["coax-2"]})
+
+
+class SafetyTest(unittest.TestCase):
+    """Review findings on PR 3: each test fails on the code before the fix."""
+
+    setUp, tearDown, save = SyncTest.setUp, SyncTest.tearDown, SyncTest.save
+
+    def puts_posts_deletes(self, call):
+        return [(c[0], c[1]) for c in call.calls if c[0] != "GET"]
+
+    def test_lost_create_answer_is_adopted_not_made_twice(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}}))
+        call = FakeCall([col("3", "Other", [])], fail=lambda m, p: m == "POST")
+        call.land = True                                   # the POST landed, its answer was lost
+        self.assertTrue(dc.sync(self.store, self.state_path, call=call)["ok"])
+        self.assertEqual(self.store.get()["dvr_collections"]["News"]["slug"], "77")
+        call.fail = None
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual([c["name"] for c in call.cols], ["Other", "News"])
+        self.assertEqual([c for c in call.calls if c[0] == "POST"].__len__(), 1)
+
+    def test_lost_create_answer_at_switch_on_is_adopted(self):
+        cfg = with_groups(base_config(), [], {})
+        call = FakeCall([], fail=lambda m, p: m == "POST")
+        call.land = True
+        self.assertEqual(dc.new_record(cfg, "News", call=call), {"mode": "mine", "slug": "77", "name": "News"})
+
+    def test_deleted_coax_collection_is_not_remade_beside_one_of_yours(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": "9"}}))
+        call = FakeCall([col("2", "News", ["amc"])])       # coax's 9 is gone; the user made their own "News"
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual(self.puts_posts_deletes(call), [])
+        cfg = self.store.get()
+        self.assertNotIn("News", cfg["dvr_collections"])
+        self.assertEqual(cfg["lineups"][0]["collections"], [])
+
+    def test_slug_with_another_name_is_never_touched(self):
+        # Another Channels DVR (or a rename): slug 9 is now the user's "Movies". Switching off must not delete it.
+        self.save(with_groups(base_config(), [], {"News": {"mode": "mine", "slug": "9", "name": "News"}}))
+        configmod.atomic_write(self.state_path, json.dumps({"9": ["coax-1"]}).encode())
+        call = FakeCall([col("9", "Movies", ["coax-1", "amc"])])
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual(self.puts_posts_deletes(call), [])
+        self.assertEqual(self.store.get()["dvr_collections"], {})
+        # and switched on, coax adds nothing to it
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "9", "name": "News"}}))
+        call = FakeCall([col("9", "Movies", ["amc"])])
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual(self.puts_posts_deletes(call), [])
+
+    def test_switching_off_keeps_a_coax_collection_with_your_entries(self):
+        self.save(with_groups(base_config(), [], {"News": {"mode": "mine", "slug": "9"}}))
+        configmod.atomic_write(self.state_path, json.dumps({"9": ["coax-1"]}).encode())
+        call = FakeCall([col("9", "News", ["coax-1", "amc"])])
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual([(c[0], c[2]) for c in call.calls if c[0] != "GET"], [("PUT", {"items": ["amc"]})])
+
+    def test_unreadable_listing_changes_nothing(self):
+        recs = {"News": {"mode": "shared", "slug": "2"}}
+        self.save(with_groups(base_config(), ["News"], recs))
+        for answer in ([{}], {"x": 1}, [col("2", "News", []), "junk"]):
+            call = FakeCall(answer)
+            self.assertFalse(dc.sync(self.store, self.state_path, call=call)["ok"])
+            self.assertEqual(self.store.get()["dvr_collections"], recs)
+            self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News"])
+        for answer in ({}, None):
+            with self.assertRaises(channels_dvr.DvrError):
+                dc.new_record(with_groups(base_config(), [], {}), "News", call=FakeCall(answer))
+
+    def test_forget_that_lost_the_race_writes_nothing(self):
+        self.save(with_groups(base_config(), ["News"], {"News": {"mode": "shared", "slug": "2"}}))
+        writes = []
+        self.store.listeners.append(lambda old, new: writes.append(1))
+        self.assertFalse(dc._set_record(self.store, "News", None, expect={"mode": "shared", "slug": "other"}))
+        self.assertEqual(writes, [])
+
+    def test_change_mode_back_to_your_collection(self):
+        recs = {"News": {"mode": "mine", "slug": "8", "separate": True, "name": "News (coax)"}}
+        self.save(with_groups(base_config(), ["News"], recs))
+        configmod.atomic_write(self.state_path, json.dumps({"8": ["coax-1"]}).encode())
+        call = FakeCall([col("8", "News (coax)", ["coax-1"]), col("2", "News", ["amc"])])
+        rec = dc.change_mode(self.store.get(), self.store, self.state_path, "News", "shared", call=call)
+        self.assertEqual(rec, {"mode": "shared", "slug": "2", "name": "News"})
+        self.assertIn(("DELETE", "/dvr/collections/channels/8"), [(c[0], c[1]) for c in call.calls])
+        self.assertEqual(self.store.get()["dvr_collections"]["News"], rec)
+        with open(self.state_path) as f:
+            self.assertNotIn("8", json.load(f))
+
+    def test_change_mode_back_needs_a_collection_of_yours(self):
+        recs = {"News": {"mode": "mine", "slug": "8", "separate": True}}
+        self.save(with_groups(base_config(), ["News"], recs))
+        call = FakeCall([col("8", "News (coax)", [])])
+        with self.assertRaises(channels_dvr.DvrError) as cm:
+            dc.change_mode(self.store.get(), self.store, self.state_path, "News", "shared", call=call)
+        self.assertEqual(cm.exception.status, 400)
+        self.assertEqual(self.store.get()["dvr_collections"], recs)
 
 
 if __name__ == "__main__":
