@@ -25,6 +25,29 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(len(stored["lines"]), 1)
         self.assertEqual(stored["lines"][0]["max_streams"], 0)
 
+    def test_xtream_switched_to_fastchannels_loses_its_hidden_limits(self):
+        status, data, _ = self.request("POST", "/api/providers", {
+            "name": "X", "type": "xtream", "server": "http://panel.example", "format": "ts", "max_streams": 2,
+            "lines": [{"name": "A", "username": "u", "password": "p", "max_streams": 1},
+                      {"name": "B", "username": "v", "password": "q", "max_streams": 1}]})
+        self.assertEqual(status, 200, data)
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"],
+                                       {"type": "fastchannels", "server": "http://fc.local:5523"})
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["max_streams"], stored["format"]), (0, "hls"))
+        self.assertEqual([(l["name"], l["max_streams"], l["username"]) for l in stored["lines"]], [("Default", 0, "")])
+
+    def test_fastchannels_line_keeps_its_id_and_has_no_limit(self):
+        status, data, _ = self.request("POST", "/api/providers", FC)
+        line_id = self.store.get()["providers"][0]["lines"][0]["id"]
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"],
+                                       {"max_streams": 3, "lines": [{"id": line_id, "name": "Default", "max_streams": 2}]})
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["max_streams"], stored["lines"][0]["id"], stored["lines"][0]["max_streams"]),
+                         (0, line_id, 0))
+
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
         self.assertEqual(status, 200, data)

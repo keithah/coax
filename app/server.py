@@ -1261,6 +1261,15 @@ class Handler(BaseHTTPRequestHandler):
                 line["server"] = fix_url(line["server"])
         if provider.get("type") in ("m3u", "fastchannels") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
+        if provider.get("type") == "fastchannels":
+            # One line with no limit, HLS, no provider-wide cap: the dialog hides these, so values left from another
+            # type (an Xtream provider switched to FastChannels) must not cap FastChannels unseen.
+            provider["max_streams"], provider["format"] = 0, "hls"
+            keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
+            if (existing or {}).get("type") != "fastchannels" or not keep:
+                keep = [dict(configmod.default_line(), name="Default")]
+            keep[0]["max_streams"] = 0
+            provider["lines"] = keep
         lines = provider.get("lines")
         if not isinstance(lines, list):
             raise bad_request("lines must be a list")
