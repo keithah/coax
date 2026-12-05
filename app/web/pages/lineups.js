@@ -5,6 +5,8 @@ import { invalidate, loadConfig } from "../state.js";
 
 let root, lineups = [], channels = [], base = "";
 let dvr = {}; // lineup id -> GET /api/lineups/<id>/dvr result (or {error})
+let cols = {}; // lineup id -> GET /api/lineups/<id>/collections result (or {error})
+const openCols = new Set(); // lineups whose Channel collections list is open
 
 // Guide options for the Channels DVR source.
 const DVR_GUIDES = [
@@ -28,7 +30,11 @@ export async function mount(el) {
     <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}New lineup</button></div></div>
     <div class="grid grid-auto" id="lList">${skeletonCards(2, 220)}</div>`;
   root.onclick = onClick;
-  root.onchange = onPower;
+  root.onchange = (e) => (e.target.closest("[data-col]") ? onColSwitch(e) : onPower(e));
+  root.addEventListener("toggle", (e) => {
+    const id = e.target.matches?.("[data-cols-list]") && e.target.closest("[data-id]")?.dataset.id;
+    if (id) (e.target.open ? openCols.add(id) : openCols.delete(id));
+  }, true);
   await load();
 }
 export function unmount() {}
@@ -51,7 +57,119 @@ async function loadDvr() {
     if (slot) slot.innerHTML = dvrBlock(l);
     const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr-badge]`, root);
     if (badge) badge.innerHTML = dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : "";
+    if (dvr[l.id]?.in_dvr) await loadCols(l);
   }));
+}
+
+// Channel collections: the lineup's groups, each switchable into a Channels DVR Channel collection.
+async function loadCols(l) {
+  try { cols[l.id] = await api.lineupCollections(l.id); } catch (e) { cols[l.id] = { error: e.message }; }
+  paintCols(l);
+}
+function paintCols(l) {
+  const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-cols]`, root);
+  if (!slot) return;
+  // The block is rebuilt every 2 s while a sync runs: put keyboard focus back on the same control.
+  const f = slot.contains(document.activeElement) ? document.activeElement : null;
+  const sel = f?.dataset.col !== undefined ? `[data-col="${CSS.escape(f.dataset.col)}"]`
+    : f?.dataset.colMode ? `[data-col-mode="${CSS.escape(f.dataset.colMode)}"][data-group="${CSS.escape(f.dataset.group)}"]`
+    : f?.matches("summary") ? "summary" : null;
+  slot.innerHTML = collectionsBlock(l);
+  if (sel) $(sel, slot)?.focus();
+}
+
+function collectionsBlock(l) {
+  const c = cols[l.id];
+  if (c && c.error && !c.groups) {
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px">
+      <p class="small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Channel collections could not load: ${esc(String(c.error).split("\n")[0].slice(0, 160))}</p>
+      <button class="btn btn-ghost btn-sm" data-cols-retry>${icon("refresh")}Retry</button></div>`;
+  }
+  if (!c || !c.in_dvr || !c.groups) return "";
+  const on = c.groups.filter((g) => g.on).length;
+  const rows = c.groups.map((g) => {
+    let state = "";
+    const modeBtn = (mode, text) => ` · <button class="btn btn-ghost btn-sm" style="padding:0 4px;height:auto;vertical-align:baseline" data-col-mode="${mode}" data-group="${esc(g.name)}">${text}</button>`;
+    if (g.on && g.mode === "shared") state = `Added to your collection “${esc(g.target)}”${modeBtn("mine", "Make a separate one")}`;
+    else if (g.on && g.mode === "mine") state = `In Channels DVR as “${esc(g.target)}”${g.separate ? modeBtn("shared", "Add to your collection instead") : ""}`;
+    else if (!g.on && g.mode && g.elsewhere) state = "Off here; another lineup still puts it in Channels DVR";
+    else if (!g.on && g.mode === "mine") state = "Off: coax deletes its collection at the next sync, or only takes its channels out if you added your own";
+    else if (!g.on && g.mode) state = "Off: coax takes its channels out of your collection at the next sync";
+    return `<div class="row" style="justify-content:space-between;gap:12px;align-items:center">
+      <div style="min-width:0"><div class="ellip" data-pop="${esc(g.name)}">${esc(g.name)}</div>
+        <div class="faint small">${fmtInt(g.count)} channel${g.count === 1 ? "" : "s"}${state ? ` · ${state}` : ""}</div></div>
+      ${switchHtml("", g.on, "", `data-col="${esc(g.name)}" aria-label="${esc(g.name)} as a Channel collection"`)}</div>`;
+  }).join("");
+  const err = c.error ? `<p class="small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${esc(String(c.error).split("\n")[0].slice(0, 160))}</p>` : "";
+  return `<details data-cols-list ${openCols.has(l.id) ? "open" : ""} style="border-top:1px solid var(--border);padding-top:12px">
+    <summary class="small" style="cursor:pointer"><b>Channel collections</b> · ${fmtInt(on)} group${on === 1 ? "" : "s"} in Channels DVR</summary>
+    <div class="stack" style="gap:10px;margin-top:10px">
+      <p class="faint small">Switch a group on and coax keeps a Channel collection with its channels in Channels DVR. In a collection of yours, coax only ever removes channels it added.</p>
+      ${err}${rows || `<p class="faint small">This lineup has no groups.</p>`}</div></details>`;
+}
+
+// Switch a group on or off. The first switch-on of a name Channels DVR already has asks which collection to use.
+async function setCollection(l, group, on, clash) {
+  const body = { group, on };
+  if (clash) body.clash = clash;
+  try {
+    cols[l.id] = Object.assign({}, cols[l.id], await api.setLineupCollection(l.id, body));
+    return true;
+  } catch (err) {
+    if (err.status === 409 && err.body?.clash && !clash) {
+      const pick = await askClash(group, err.body.clash);
+      return pick ? setCollection(l, group, on, pick) : false;
+    }
+    throw err;
+  }
+}
+
+function askClash(group, clash) {
+  return new Promise((resolve) => {
+    let pick = null;
+    const m = openModal({
+      title: `“${clash.name}” is already a collection in Channels DVR`,   // openModal escapes the title
+      body: `<p class="muted">It has ${esc(clash.items)} channel${clash.items === 1 ? "" : "s"}. coax can add the ${esc(group)} channels to it, or make its own collection named “${esc(group)} (coax)”. In your collection, coax only ever removes channels it added. coax remembers your answer.</p>`,
+      foot: `<button class="btn" data-close>Cancel</button><button class="btn" data-mine>Make a separate one</button><button class="btn btn-primary" data-shared>Add to your collection</button>`,
+      onClose: () => resolve(pick),
+    });
+    m.el.querySelector("[data-mine]").onclick = () => { pick = "mine"; m.close(); };
+    const add = m.el.querySelector("[data-shared]");
+    add.onclick = () => { pick = "shared"; m.close(); };
+    setTimeout(() => add.focus(), 30);
+  });
+}
+
+async function onColSwitch(e) {
+  const t = e.target.closest("[data-col]");
+  const l = lineups.find((x) => x.id === t.closest("[data-id]")?.dataset.id);
+  if (!l) return;
+  t.disabled = true;
+  try {
+    if (await setCollection(l, t.dataset.col, t.checked)) {
+      toast(t.checked ? "Channel collection on" : "Channel collection off",
+        t.checked ? `${t.dataset.col} goes to Channels DVR in a few seconds.` : `coax takes the ${t.dataset.col} channels out of Channels DVR in a few seconds.`, "ok");
+    }
+  } catch (err) { toastError("Could not change the Channel collection", err); }
+  paintCols(l);
+  watchCols(l);
+}
+
+// Read the status again every 2 s while a sync is due or running (it starts a few seconds after a change), for
+// at most 2 minutes, so the outcome of the change shows when it is known. One watcher per lineup: another change
+// while it runs only gives it its 2 minutes again.
+const watching = new Map(); // lineup id -> tries left
+async function watchCols(l) {
+  const running = watching.has(l.id);
+  watching.set(l.id, 60);
+  if (running) return;
+  try {
+    while (watching.get(l.id) > 0) {
+      await new Promise((done) => setTimeout(done, 2000));
+      await loadCols(l);
+      watching.set(l.id, cols[l.id]?.syncing ? watching.get(l.id) - 1 : 0);
+    }
+  } finally { watching.delete(l.id); }
 }
 
 function dvrBlock(l) {
@@ -104,6 +222,7 @@ function render() {
         <div class="copy-field"><span class="tag">XMLTV</span><code title="${esc(xml)}">${esc(xml)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(xml)}" aria-label="Copy XMLTV URL">${icon("copy")}</button></div>
         <p class="faint small">${icon("info", 'style="width:13px;height:13px;vertical-align:-2px"')} ${hint}</p>
         <div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:12px" data-dvr>${dvrBlock(l)}</div>
+        <div data-cols>${collectionsBlock(l)}</div>
       </div></article>`;
   }).join("");
 }
@@ -111,6 +230,23 @@ function render() {
 async function onClick(e) {
   const cp = e.target.closest("[data-copy]");
   if (cp) { copyText(cp.dataset.copy); return; }
+  const modeBtn = e.target.closest("[data-col-mode]");
+  if (modeBtn) {
+    const ml = lineups.find((x) => x.id === modeBtn.closest("[data-id]")?.dataset.id);
+    await busy(modeBtn, async () => {
+      const toMine = modeBtn.dataset.colMode === "mine";
+      try { await api.setCollectionMode({ group: modeBtn.dataset.group, mode: modeBtn.dataset.colMode }); toast("Channel collection moved", toMine ? `${modeBtn.dataset.group} now has its own collection.` : `${modeBtn.dataset.group} now goes into your collection.`, "ok"); }
+      catch (err) { toastError("Could not move the Channel collection", err); }
+    });
+    if (ml) watchCols(ml);
+    return;
+  }
+  const retry = e.target.closest("[data-cols-retry]");
+  if (retry) {
+    const rl = lineups.find((x) => x.id === retry.closest("[data-id]")?.dataset.id);
+    if (rl) await busy(retry, () => loadCols(rl));
+    return;
+  }
   const a = e.target.closest("[data-act]");
   if (!a) return;
   const l = lineups.find((x) => x.id === a.closest("[data-id]")?.dataset.id);

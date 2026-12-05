@@ -40,6 +40,12 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
+    def test_settings_can_remove_the_tsdb_key(self):
+        js = source("settings.js")
+        self.assertIn("data-tsdbclear", js)
+        self.assertRegex(js, r"d\.thesportsdb_clear \? \{ thesportsdb_key: \"\" \}")    # empty = remove
+        self.assertRegex(js, r"tsdbKey \? \{ thesportsdb_key: tsdbKey \}")                 # typed = replace; neither = keep
+
     def test_the_second_switches_follow_convert(self):
         block = re.search(r"\} else if \(t\.dataset\.plx\) \{\n(.*?)\n    \} else if", source("settings.js"), re.S).group(1)
         script = """
@@ -78,6 +84,278 @@ console.log(JSON.stringify(toChannels));""" % line
         got = run("const d = { egress: { interval_minutes: '' } }; console.log(JSON.stringify(%s));" % line)
         self.assertEqual(got, egress.default_settings()["interval_minutes"])
 
+    def test_an_event_channel_is_not_counted_as_unmatched(self):
+        src = source("channels.js")
+        grab = lambda pat: re.search(pat, src, re.S | re.M).group(0)
+        pieces = "".join([grab(r"^const leftAsIs = .*?;$"), grab(r"^function guideNeed\(.*?^}\n"),
+                          grab(r"^const hasGuide = .*?^};\n"), grab(r"^const unmatched = .*?;$"),
+                          grab(r"^function currentGuide\(.*?^}\n")])
+        script = """
+const S = { lineups: [], pending: new Map() };
+const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
+%s
+const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };
+const plain = { id: 2, name: "CNN", guide: { mode: "xmltv", xmltv_id: "" } };
+console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev)]));""" % pieces
+        got = run(script)
+        self.assertEqual(got[:2], [False, True])
+        self.assertIn("XMLTV · event", got[2])
+
+    GROUPS_HARNESS = """
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const icon = () => ""; const fmtInt = (n) => String(n); const debounce = (f) => f;
+const switchHtml = (n, c, label, attrs) => `<label class="switch"><input type="checkbox" ${c ? "checked" : ""} ${attrs}>${label}</label>`;
+const checkHtml = (c, attrs) => `<span class="check"><input type="checkbox" ${c ? "checked" : ""} ${attrs}></span>`;
+const calls = [], toasts = [], confirms = [];
+let dryResult = { switch_to_xmltv: 0 }, answer = true, leagueCalls = 0, leaguesFail = false;
+const LEAGUES = [{ id: "nfl", name: "NFL", source: "espn" }, { id: "tsdb:4328", name: \"English <Premier> League\", source: "tsdb" }];
+const api = {
+  getGroups: async () => (GROUPS),
+  eventLeagues: async () => { leagueCalls++; if (leaguesFail) throw new Error("boom"); return LEAGUES; },
+  setGroups: async (id, g, ev, opts) => { calls.push({ g, ev, dry: !!(opts && opts.dryRun) }); return opts && opts.dryRun ? dryResult : {}; },
+};
+const normalizeGroups = (d, p) => ({ groups: d.groups.map((x) => ({ name: x.name, count: x.count })), selected: new Set(d.groups.filter((x) => x.selected).map((x) => x.name)) });
+const confirmDialog = async (o) => { confirms.push(o); return answer; };
+const toast = (...a) => toasts.push(a); const toastError = (...a) => toasts.push(["ERR", String(a[1])]);
+const invalidate = () => {}; const busy = (b, fn) => fn(); const load = async () => {};
+const els = {};
+const mk = (id) => (els[id] = els[id] || { innerHTML: "", textContent: "", value: "", scrollTop: 0, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+const m = { el: { }, close() {} };
+m.el.querySelector = null;
+const $ = (sel) => mk(sel);
+const openModal = () => m;
+"""
+
+    def groups_script(self, groups, provider, steps):
+        src = source("providers.js")
+        body = re.search(r"^const SLOT_ZONES = .*?(?=^// ---------- Video on demand)", src, re.S | re.M).group(0)
+        return (self.GROUPS_HARNESS.replace("GROUPS", json.dumps({"groups": groups}))
+                + body + "(async () => { const p = %s;\nawait groupsModal(p);\n%s return out; })().then((out) => console.log(JSON.stringify(out)));"
+                % (json.dumps(provider), steps))
+
+    def test_groups_dialog_sends_event_groups(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": None},
+                  {"name": "News", "count": 9, "selected": True, "event": None},
+                  {"name": "Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}},
+                  {"name": "Old", "count": 3, "selected": False, "event": {"kind": "slots", "zone": "UTC"}},
+                  {"name": "Gone", "count": 4, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
+        steps = """
+const list = els["#gList"];
+list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
+const html = list.innerHTML;
+list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
+list.listeners.change({ target: { dataset: { g: "Gone" }, checked: false } });
+list.listeners.change({ target: { dataset: { ev: "Teams" }, value: "off" } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, html };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
+        self.assertEqual(got["calls"][1]["g"], ["PPV", "News", "Teams"])
+        # Only what changed is sent: unchanged tags (selected or not) stay as the server has them.
+        self.assertEqual(got["calls"][1]["ev"], {"PPV": {"kind": "slots", "zone": "America/Denver"}, "Teams": None})
+        for label in ("Eastern", "Central", "Mountain", "Pacific", "UK", "Central Europe", "UTC"):
+            self.assertIn(">%s<" % label, got["html"])
+        self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint
+
+    def test_groups_dialog_hints_when_provider_refreshes_slowly(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
+        steps = "const out = { html: els['#gList'].innerHTML };"
+        for hours, hinted in ((24, True), (0, True), (4, False)):
+            got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": hours}, steps))
+            self.assertEqual("Event names update when the provider refreshes; every 4 hours or less keeps slots current."
+                             in got["html"], hinted, hours)
+
+    def test_groups_dialog_confirms_station_loss(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
+        steps = """
+dryResult = { switch_to_xmltv: 3 }; answer = false;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const declined = calls.length;
+answer = true;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { declined, calls, msg: confirms[0].message };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["declined"], 1)           # only the dry run; nothing saved
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, True, False])
+        self.assertEqual(got["msg"], "3 channels will switch to XMLTV and lose their Gracenote station.")
+
+    def test_teams_kind_sends_league(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": None}]
+        steps = """
+const list = els["#gList"];
+list.listeners.change({ target: { dataset: { ev: "NFL Teams" }, value: "teams" } });
+await Promise.resolve(); await Promise.resolve();
+const html = list.innerHTML;
+list.listeners.change({ target: { dataset: { league: "NFL Teams" }, value: "tsdb:4328" } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, html, leagueCalls };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 24}, steps))
+        self.assertEqual(got["calls"][-1]["ev"], {"NFL Teams": {"kind": "teams", "league": "tsdb:4328"}})
+        self.assertEqual(got["leagueCalls"], 1)                  # loaded once
+        self.assertIn(">NFL<", got["html"])
+        self.assertIn("English &lt;Premier> League", got["html"])    # league names are escaped
+        self.assertNotIn("Event names update", got["html"])          # the refresh hint is for slots only
+
+    def test_teams_requires_league(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": ""}},
+                  {"name": "News", "count": 9, "selected": True, "event": None}]
+        steps = """
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, toasts, html: els["#gList"].innerHTML };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["calls"], [])                           # nothing sent, not even the dry run
+        self.assertIn("Choose a league", got["toasts"][0][1])
+        self.assertIn("Choose a league to save this group.", got["html"])
+
+    def test_teams_league_load_failure_blocks_only_that_row(self):
+        groups = [{"name": "A", "count": 2, "selected": True, "event": {"kind": "teams", "league": ""}},
+                  {"name": "B", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+        steps = """
+await Promise.resolve(); await Promise.resolve();
+const html = els["#gList"].innerHTML;
+await els["[data-save]"].onclick({ currentTarget: {} });
+const blocked = calls.length;
+const out = { html, blocked };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps).replace("leaguesFail = false", "leaguesFail = true", 1))
+        self.assertIn("Could not load leagues: boom", got["html"])
+        self.assertEqual(got["blocked"], 0)
+
+    def test_dry_run_runs_for_a_teams_tag_only(self):
+        groups = [{"name": "NFL Teams", "count": 2, "selected": True, "event": {"kind": "teams", "league": "nfl"}}]
+        steps = """
+dryResult = { switch_to_xmltv: 2 };
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, msg: confirms[0] && confirms[0].message };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
+        self.assertIn("2 channels will switch to XMLTV", got["msg"])
+
+    def test_event_control_hidden_for_unselected_group(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}},
+                  {"name": "News", "count": 9, "selected": False, "event": None}]
+        steps = """
+const list = els["#gList"];
+const shown = list.innerHTML;
+list.listeners.change({ target: { dataset: { g: "PPV" }, checked: false } });
+const hidden = list.innerHTML;
+list.listeners.change({ target: { dataset: { g: "PPV" }, checked: true } });
+const out = { shown, hidden, back: list.innerHTML };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
+        self.assertEqual(got["shown"].count('data-ev="'), 1)
+        self.assertNotIn("data-ev=", got["hidden"])
+        self.assertIn('<option value="UTC" selected>', got["back"])    # the tag survived the deselect
+
+
+    # -- Lineups page: Channel collections
+    def lineups_fn(self, name):
+        return re.search(r"^(async )?function %s\(.*?^}\n" % name, source("lineups.js"), re.S | re.M).group(0)
+
+    def test_collections_list_renders_switches(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = (n, on, l, attrs) => `<sw ${on ? 'on' : 'off'} ${attrs}>`;"
+                 "const openCols = new Set();")
+        cols = {"main": {"in_dvr": True, "error": "", "groups": [
+            {"name": "News", "count": 3, "on": True, "mode": "shared", "target": "News"},
+            {"name": "Sports \u26bd", "count": 2, "on": True, "mode": "mine", "target": "Sports \u26bd"},
+            {"name": "Kids", "count": 5, "on": False, "mode": None, "target": None}]}}
+        got = run(stubs + "const cols = %s;" % json.dumps(cols) + self.lineups_fn("collectionsBlock")
+                  + "console.log(JSON.stringify([collectionsBlock({id: 'main'}), collectionsBlock({id: 'x'})]))")
+        html = got[0]
+        self.assertIn("2 groups in Channels DVR", html)
+        self.assertEqual(html.count("<sw on"), 2)
+        self.assertEqual(html.count("<sw off"), 1)
+        self.assertIn('data-col="Kids"', html)
+        self.assertIn("Added to your collection", html)
+        self.assertIn("In Channels DVR", html)
+        self.assertEqual(got[1], "")     # not loaded yet: nothing
+
+    def test_collections_load_error_shows_with_retry(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = () => ''; const openCols = new Set();")
+        got = run(stubs + "const cols = {main: {error: 'Channels DVR answered 500'}};" + self.lineups_fn("collectionsBlock")
+                  + "console.log(JSON.stringify(collectionsBlock({id: 'main'})))")
+        self.assertIn("Channels DVR answered 500", got)
+        self.assertIn("data-cols-retry", got)
+
+    def test_status_is_refreshed_until_the_sync_is_done(self):
+        script = """
+const cols = {}; let reads = 0;
+const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 3 }; };
+const setTimeout = (f) => { f(); };
+const watching = new Map();
+%s
+watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % self.lineups_fn("watchCols")
+        self.assertEqual(run(script), 3)
+
+    def test_collection_rows_offer_both_ways_and_say_what_off_does(self):
+        stubs = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = (n) => String(n);"
+                 "const switchHtml = () => ''; const openCols = new Set();")
+        cols = {"main": {"in_dvr": True, "error": "", "groups": [
+            {"name": "A", "count": 1, "on": True, "mode": "mine", "separate": True, "target": "A (coax)"},
+            {"name": "B", "count": 1, "on": True, "mode": "mine", "separate": False, "target": "B"},
+            {"name": "C", "count": 1, "on": False, "mode": "shared", "elsewhere": True, "target": "C"},
+            {"name": "D", "count": 1, "on": False, "mode": "mine", "elsewhere": False, "target": "D"}]}}
+        html = run(stubs + "const cols = %s;" % json.dumps(cols) + self.lineups_fn("collectionsBlock")
+                   + "console.log(JSON.stringify(collectionsBlock({id: 'main'})))")
+        self.assertEqual(html.count('data-col-mode="shared"'), 1)          # only the separate one can go back
+        self.assertIn("Add to your collection instead", html)
+        self.assertIn("another lineup still puts it in Channels DVR", html)
+        self.assertIn("coax deletes its collection", html)
+
+    def test_clash_title_is_escaped_once(self):
+        fn = self.lineups_fn("askClash")
+        self.assertIn("title: `“${clash.name}”", fn)
+
+    def test_one_status_watcher_per_lineup(self):
+        script = """
+const cols = {}; let reads = 0; const timers = [];
+const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 4 }; };
+const setTimeout = (f) => { timers.push(f); };
+const watching = new Map();
+%s
+const tick = async () => { while (timers.length) { timers.shift()(); await new Promise((r) => queueMicrotask(r)); await null; await null; } };
+watchCols({id: 'main'}); watchCols({id: 'main'}); watchCols({id: 'main'});
+(async () => { for (let i = 0; i < 20; i++) await tick(); console.log(JSON.stringify(reads)); })();""" % self.lineups_fn("watchCols")
+        self.assertEqual(run(script), 4)
+
+    def test_switch_posts_group_and_on(self):
+        script = """
+const sent = [];
+const api = { setLineupCollection: async (id, body) => { sent.push([id, body]); return { groups: [] }; } };
+const cols = {}; const askClash = async () => 'shared';
+%s
+setCollection({id: 'main'}, 'News', true).then((ok) => console.log(JSON.stringify([ok, sent])));""" % self.lineups_fn("setCollection")
+        self.assertEqual(run(script), [True, [["main", {"group": "News", "on": True}]]])
+
+    def test_clash_answer_is_sent_again(self):
+        script = """
+const sent = [];
+const api = { setLineupCollection: async (id, body) => {
+  sent.push(body);
+  if (!body.clash) { const e = new Error('clash'); e.status = 409; e.body = { clash: { name: 'news', items: 4 } }; throw e; }
+  return { groups: [] }; } };
+const cols = {}; const askClash = async (group, clash) => (clash.items === 4 ? 'shared' : null);
+%s
+setCollection({id: 'main'}, 'News', true).then((ok) => console.log(JSON.stringify([ok, sent])));""" % self.lineups_fn("setCollection")
+        self.assertEqual(run(script), [True, [{"group": "News", "on": True},
+                                              {"group": "News", "on": True, "clash": "shared"}]])
+
+    def test_clash_dialog_defaults_to_add(self):
+        script = """
+const esc = (s) => String(s); let opened;
+const openModal = (o) => { opened = o; const btns = {};
+  const el = { querySelector: (sel) => (btns[sel] = btns[sel] || { sel, focus() { opened.focused = sel; } }) };
+  return { el, close: () => o.onClose && o.onClose() }; };
+const setTimeout = (f) => f();
+%s
+askClash('Sports', { name: 'sports', items: 12 });
+console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % self.lineups_fn("askClash")
+        title, foot, focused = run(script)
+        self.assertIn("sports", title)
+        self.assertIn("Add to your collection", foot)
+        self.assertIn("Make a separate one", foot)
+        self.assertLess(foot.index("Make a separate one"), foot.index("Add to your collection"))
+        self.assertEqual(focused, "[data-shared]")
 
 if __name__ == "__main__":
     unittest.main()

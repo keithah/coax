@@ -169,6 +169,100 @@ class ParseTests(unittest.TestCase):
                          "The Rich Eisen Show")
 
 
+class GroupZoneParseTests(unittest.TestCase):
+    """Slot names in an event group: the group's zone reads times that name no zone."""
+
+    DAY = datetime.date(2026, 12, 3)
+    NOW = datetime.datetime(2026, 12, 3, 9, 0, tzinfo=NY)
+    LA = zoneinfo.ZoneInfo("America/Los_Angeles")
+
+    def gparse(self, name, group_zone=NY, now=None, day=None):
+        return events.parse(name, NY, now or self.NOW, group_zone=group_zone, day=day)
+
+    def test_bare_time_is_day_in_group_zone(self):
+        p = self.gparse("LIVE EVENT 01 - 10:30am Snowball Derby Five Flags", day=self.DAY)
+        self.assertEqual((p["kind"], p["label"], p["slot"], p["event"]),
+                         ("event", "LIVE EVENT", "01", "Snowball Derby Five Flags"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 10, 30, tzinfo=NY))
+        self.assertEqual(p["key"], events._identity("", "LIVE EVENT", self.DAY, "Snowball Derby Five Flags", []))
+        # day defaults to now's date in the group zone
+        late = datetime.datetime(2026, 12, 4, 3, 0, tzinfo=datetime.timezone.utc)   # Dec 3, 10 pm in New York
+        self.assertEqual(self.gparse("LIVE EVENT 01 - 10:30am Snowball Derby Five Flags", now=late)["start"],
+                         datetime.datetime(2026, 12, 3, 10, 30, tzinfo=NY))
+
+    def test_bare_time_pacific_zone(self):
+        p = self.gparse("LIVE EVENT 04 - 8pm UFC BJJ14 Tackett v Wojcik", group_zone=self.LA, day=self.DAY)
+        self.assertEqual((p["kind"], p["event"]), ("event", "UFC BJJ14 Tackett v Wojcik"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 20, 0, tzinfo=self.LA))
+        self.assertEqual(p["sides"], ["UFC BJJ14 Tackett", "Wojcik"])
+
+    def test_date_without_zone_uses_group_zone(self):
+        chicago = zoneinfo.ZoneInfo("America/Chicago")
+        p = self.gparse("NBA 02: Knicks vs Nets 12/03 19:30", group_zone=chicago)
+        self.assertEqual((p["kind"], p["event"]), ("event", "Knicks vs Nets"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 30, tzinfo=chicago))
+        p = self.gparse("US (Peacock 002) | Breeders` Cup: Day 1 (2026-12-03 13:00:00)")
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 13, 0, tzinfo=NY))
+
+    def test_own_zone_wins(self):
+        p = self.gparse("LIVE EVENT 05 - UFC Fight Night @ 3 Dec 06:00 PM PT")
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 18, 0, tzinfo=self.LA))
+        p = self.gparse("LIVE EVENT 06 - 7:05 PM PT Padres vs Giants", day=self.DAY)
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 5, tzinfo=self.LA))
+
+    def test_window_start_read(self):
+        p = self.gparse("MLB 04: Yankees vs Red Sox start: 2026 12 03 19:25:15 stop: 2026 12 04 02:38:35")
+        self.assertEqual((p["kind"], p["event"], p["league"]), ("event", "Yankees vs Red Sox", "MLB"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 25, tzinfo=NY))
+        self.assertEqual(p["sides"], ["Yankees", "Red Sox"])
+
+    def test_window_own_zone_wins(self):
+        p = self.gparse("MLB 04: Dodgers vs Giants start: 2026 12 03 19:00 PT stop: 2026 12 03 22:30 PT")
+        self.assertEqual((p["kind"], p["event"]), ("event", "Dodgers vs Giants"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 0, tzinfo=self.LA))
+
+    def test_untimed_slot(self):
+        p = self.gparse("NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show")
+        self.assertEqual(p, {"kind": "untimed", "label": "NFL Game Pass", "slot": "03", "league": "",
+                             "event": "MNF Field Pass with The Pat McAfee Show", "notes": []})
+        p = self.gparse("ESPN+ 07: College GameDay (Simulcast)")
+        self.assertEqual((p["kind"], p["event"], p["notes"]), ("untimed", "College GameDay", ["Simulcast"]))
+        self.assertIsNone(self.gparse("NHL Network HD"))     # not a slot name
+
+    def test_idle_still_idle(self):
+        self.assertEqual(self.gparse("LIVE EVENT 07 - NO EVENT")["kind"], "idle")
+        self.assertEqual(self.gparse("NFL 05: (2098 12 31 08:00:17)")["kind"], "idle")
+
+    def test_dst_fall_back_bare_time(self):
+        # 1:30 am happens twice in New York on Nov 1, 2026: the first (EDT) is taken.
+        p = self.gparse("LIVE EVENT 01 - 1:30am X", day=datetime.date(2026, 11, 1))
+        self.assertEqual(p["start"].fold, 0)
+        self.assertEqual(p["start"].utcoffset(), datetime.timedelta(hours=-4))
+        # 2:30 am does not exist on Mar 8, 2026: still one instant, no exception.
+        p = self.gparse("LIVE EVENT 01 - 2:30am X", day=datetime.date(2026, 3, 8))
+        self.assertEqual(p["kind"], "event")
+
+    def test_bare_24_hour_time(self):
+        p = self.gparse("LIVE EVENT 01 - 19:30 Snowball Derby", day=self.DAY)
+        self.assertEqual((p["kind"], p["event"]), ("event", "Snowball Derby"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 30, tzinfo=NY))
+        p = self.gparse("LIVE EVENT 02 - Snowball Derby 07:05 PT", day=self.DAY)
+        self.assertEqual((p["kind"], p["event"]), ("event", "Snowball Derby"))
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 7, 5, tzinfo=self.LA))
+        self.assertEqual(self.gparse("LIVE EVENT 03 - 25:30 Snowball Derby")["kind"], "untimed")
+        self.assertIsNone(events.parse("LIVE EVENT 01 - 19:30 Snowball Derby", NY, self.NOW))
+
+    def test_bare_time_with_no_name(self):
+        self.assertIsNone(self.gparse("LIVE EVENT 01 - 10:30am -"))
+        self.assertIsNone(self.gparse("LIVE EVENT 01 - 19:30 -"))
+
+    def test_no_group_zone_unchanged(self):
+        self.assertIsNone(events.parse("LIVE EVENT 01 - 10:30am Snowball Derby Five Flags", NY, self.NOW))
+        self.assertIsNone(events.parse("NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show", NY, self.NOW))
+        self.assertIsNone(events.parse(
+            "MLB 04: Yankees vs Red Sox start: 2026 12 03 19:25:15 stop: 2026 12 04 02:38:35", NY, self.NOW))
+
+
 class GuideSourceTests(unittest.TestCase):
     def test_rules(self):
         station = {"mode": "gracenote", "station_id": "123"}
@@ -288,6 +382,7 @@ class EntriesTests(unittest.TestCase):
         cfg = make_config()
         first = events.fingerprint(cfg, "main")
         self.assertEqual(len(first), 3)
+        self.assertFalse(any(entry[5] for entry in first))   # untagged: only a full refresh rewrites them
         self.assertEqual(first, events.fingerprint(cfg, "main"))
         with mock.patch.dict(STREAMS, {("p1", "3"): "NHL 06: Rangers vs Bruins @ 31 Oct 07:00 PM ET"}):
             self.assertNotEqual(events.fingerprint(cfg, "main"), first)
@@ -491,6 +586,18 @@ class EspnScoreboardTests(unittest.TestCase):
         self.assertEqual((g["league"], g["start"]), ("Australian A-League Men",
                                                      datetime.datetime(2026, 10, 30, 9, 0, tzinfo=datetime.timezone.utc)))
         self.assertEqual(len(self.calls), len(events.ESPN_BOARDS))      # one day, asked once
+
+    def test_offline_reads_the_kept_scoreboards_and_never_asks(self):
+        name = "ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"
+        online = self.espn.game(parse(name))
+        asked = mock.Mock(side_effect=AssertionError("ESPN asked offline"))
+        offline = events.Espn(get_json=asked, offline=True)
+        g = offline.game(parse(name))
+        self.assertEqual((g["id"], g["league"], g["start"]), (online["id"], online["league"], online["start"]))
+        self.assertIsNone(events.Espn(get_json=asked, offline=True).game(
+            parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Nov 1 7:00PM ET")))   # a day never kept: no game
+        offline.teams("NHL")                             # a team list kept or not: read from disk, never asked
+        asked.assert_not_called()
 
     def test_same_school_other_sport_is_told_apart_by_time(self):
         self.assertEqual(self.espn.game(parse("ESPN+ 20: Tulsa vs. Temple @ Oct 30 7:00PM ET"))["league"],

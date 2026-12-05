@@ -28,6 +28,10 @@ DATA_DIR = "/data"
 TRANSCODE_VALUES = ("off", "1080p60", "1080p30", "720p60", "720p30", "1080p50", "1080p25", "720p50", "720p25")
 PROVIDER_TYPES = ("xtream", "m3u")
 STREAM_FORMATS = ("hls", "ts")
+# Time zones an event group of kind "slots" can read its channel times in; the first is the default.
+SLOT_ZONES = ("America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London",
+              "Europe/Berlin", "UTC")
+EVENT_GROUP_KINDS = ("slots", "teams")
 GUIDE_MODES = ("gracenote", "xmltv", "none")  # a channel's guide is one source, never both
 LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
 LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's M3U
@@ -92,6 +96,11 @@ def default_config():
                      "jellyfin_folder": "/media/coax"},
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
+        "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
+        # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
+        # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
+        # Which groups a lineup puts there is lineup["collections"].
+        "dvr_collections": {},
         "next_channel_id": 1,
         "next_provider_id": 1,
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
@@ -104,7 +113,9 @@ def default_provider():
     return {
         "id": "", "name": "", "type": "xtream", "server": "", "m3u_url": "", "xmltv_url": "",
         "user_agent": "", "format": "hls", "refresh_hours": 24, "lines": [], "auto_add": False, "groups": [],
-        "max_streams": 0, "enabled": True, "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
+        "max_streams": 0, "enabled": True,
+        # group name -> {"kind": "slots", "zone": zone} or {"kind": "teams", "league": league}
+        "event_groups": {}, "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
                                                     "picks": {"movies": [], "series": []},
                                                     "plex_all": {"movies": [], "series": []},
                                                     "plex_picks": {"movies": [], "series": []},
@@ -113,6 +124,29 @@ def default_provider():
                                                     "emby_all": {"movies": [], "series": []},
                                                     "emby_picks": {"movies": [], "series": []}},
     }
+
+
+def normalize_event_groups(value):
+    """Return a clean event_groups dict: malformed entries are dropped, kind defaults to slots, an unknown slot
+    zone becomes the default zone (logged), and a teams entry without a league is dropped."""
+    out = {}
+    if not isinstance(value, dict):
+        return out
+    for name, entry in value.items():
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind") or "slots"
+        if kind == "teams":
+            league = entry.get("league")
+            if isinstance(league, str) and league.strip():
+                out[name] = {"kind": "teams", "league": league.strip()}
+            continue
+        zone = entry.get("zone") or SLOT_ZONES[0]
+        if zone not in SLOT_ZONES:
+            log.warning("event group %r: unknown zone %r, using %s", name, zone, SLOT_ZONES[0])
+            zone = SLOT_ZONES[0]
+        out[name] = {"kind": "slots", "zone": zone}
+    return out
 
 
 def default_line():
@@ -192,6 +226,7 @@ def fill_defaults(cfg):
                 # is an Add all group now and nothing in Channels DVR changes.
                 vod["all"] = {"movies": list(vod.get("movies") or []), "series": list(vod.get("series") or [])}
             _fill(provider, default_provider())
+            provider["event_groups"] = normalize_event_groups(provider.get("event_groups"))
             for line in provider.get("lines") or []:
                 if isinstance(line, dict):
                     _fill(line, default_line())
@@ -211,6 +246,7 @@ def fill_defaults(cfg):
                 lineup["sort"] = "manual"
             lineup.setdefault("start_number", None)
             lineup.setdefault("enabled", True)
+            lineup.setdefault("collections", [])
     guides = {}   # channel id -> the guides of the lineups it is in
     for lineup in cfg.get("lineups") or []:
         if isinstance(lineup, dict):
@@ -229,6 +265,8 @@ def fill_defaults(cfg):
     cfg["gracenote"].setdefault("regions", [])
     if not isinstance(cfg.get("backups"), dict):
         cfg["backups"] = {}
+    if not isinstance(cfg.get("thesportsdb_key"), str):
+        cfg["thesportsdb_key"] = ""
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
     if not isinstance(cfg.get("plex"), dict):
@@ -397,6 +435,7 @@ def validate(cfg):
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
     _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
+    _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
@@ -441,6 +480,7 @@ def validate(cfg):
         groups = provider.get("groups")
         _require(isinstance(groups, list) and all(isinstance(g, str) for g in groups),
                  label + ": groups must be a list of names")
+        _require(isinstance(provider.get("event_groups", {}), dict), label + ": event_groups must be an object")
         vod = provider.get("vod", {"movies": [], "series": []})
         _require(isinstance(vod, dict) and all(isinstance(vod.get(k, []), list) and all(isinstance(g, str) for g in vod.get(k, []))
                                                for k in ("movies", "series")),
@@ -563,6 +603,22 @@ def validate(cfg):
         _require(len(set(members)) == len(members), "lineup %s: a channel is listed twice" % lid)
         # Optional Channels DVR source settings written by app.channels_dvr (kept as is).
         _require(isinstance(lineup.get("dvr", {}), dict), "lineup %s: dvr must be an object" % lid)
+        groups = lineup.get("collections", [])
+        _require(isinstance(groups, list) and all(isinstance(g, str) and g.strip() for g in groups),
+                 "lineup %s: collections must be a list of group names" % lid)
+        _require(len(set(groups)) == len(groups), "lineup %s: a collection group is listed twice" % lid)
+    records = cfg.get("dvr_collections", {})
+    _require(isinstance(records, dict), "dvr_collections must be an object")
+    for name, rec in records.items():
+        _require(isinstance(rec, dict), "collection %s must be an object" % name)
+        _require(rec.get("mode") in ("mine", "shared"), "collection %s: mode must be mine or shared" % name)
+        slug = rec.get("slug")
+        _require(isinstance(slug, str) and (slug or rec.get("mode") == "mine"),
+                 "collection %s: slug must be the DVR collection id" % name)
+        _require(isinstance(rec.get("separate", False), bool), "collection %s: separate must be true or false" % name)
+        _require(isinstance(rec.get("name", ""), str), "collection %s: name must be text" % name)
+    slugs = [r.get("slug") for r in records.values() if isinstance(r, dict) and r.get("slug")]
+    _require(len(set(slugs)) == len(slugs), "two collection groups use the same Channels DVR collection")
     return cfg
 
 
@@ -584,13 +640,15 @@ def plex_available():
 
 
 def mask(cfg):
-    """Deep copy with every line password and the Jellyfin and Emby API keys replaced by MASK (empty ones stay
+    """Deep copy with every line password and the Jellyfin and Emby API keys and the TheSportsDB key replaced by MASK (empty ones stay
     empty)."""
     out = copy.deepcopy(cfg)
     for provider in out.get("providers") or []:
         for line in provider.get("lines") or []:
             if line.get("password"):
                 line["password"] = MASK
+    if out.get("thesportsdb_key"):
+        out["thesportsdb_key"] = MASK
     for dest in ("jellyfin", "emby"):
         for key in ("api_key", "token"):
             if isinstance(out.get(dest), dict) and out[dest].get(key):
@@ -671,6 +729,8 @@ def unmask(new_cfg, old_cfg):
                     raise ConfigError("line %s of provider %s has a masked password but no stored password; "
                                       "enter the password again" % (line.get("id"), provider.get("id")))
                 line["password"] = previous.get("password", "")
+    if new_cfg.get("thesportsdb_key") == MASK:
+        new_cfg["thesportsdb_key"] = old_cfg.get("thesportsdb_key", "")
     for dest in ("jellyfin", "emby"):
         server = new_cfg.get(dest)
         for key in ("api_key", "token"):

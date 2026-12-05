@@ -15,6 +15,7 @@ function qs(params) {
 
 export const routes = {
   config: () => "/api/config",
+  eventLeagues: () => "/api/event-leagues",
   providers: () => "/api/providers",
   provider: (id, force) => `/api/providers/${enc(id)}${qs({ force: force ? 1 : "" })}`,
   providerTestDraft: () => "/api/providers/test",
@@ -67,6 +68,8 @@ export const routes = {
   lineup: (id) => `/api/lineups/${enc(id)}`,
   lineupDvr: (id) => `/api/lineups/${enc(id)}/dvr`,
   lineupDvrSync: (id) => `/api/lineups/${enc(id)}/dvr/sync`,
+  lineupCollections: (id) => `/api/lineups/${enc(id)}/collections`,
+  collectionMode: () => "/api/collections/mode",
   status: () => "/api/status",
   egress: () => "/api/egress",
   egressTest: () => "/api/egress/test",
@@ -136,6 +139,7 @@ export function list(data, key) {
 
 export const api = {
   getConfig: () => get(routes.config()),
+  eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),
 
   listProviders: async () => list(await get(routes.providers()), "providers"),
@@ -146,7 +150,8 @@ export const api = {
   testProvider: (id) => post(routes.providerTest(id), {}, { timeout: 60000 }),
   refreshProvider: (id) => post(routes.providerRefresh(id), { wait: true }, { timeout: 300000 }),
   getGroups: (id) => get(routes.providerGroups(id), { timeout: 120000 }),
-  setGroups: (id, groups) => put(routes.providerGroups(id), { groups }),
+  setGroups: (id, groups, eventGroups, { dryRun = false } = {}) =>
+    put(routes.providerGroups(id) + (dryRun ? '?dry_run=1' : ''), eventGroups === undefined ? { groups } : { groups, event_groups: eventGroups }),
   getVod: (id, refresh = false) => get(routes.providerVod(id, refresh), { timeout: 600000 }),
   setVod: (id, picks) => put(routes.providerVod(id), picks, { timeout: 600000 }),
   syncVod: (id) => post(routes.providerVodSync(id), {}),
@@ -221,6 +226,11 @@ export const api = {
   // body {guide, limit, numbering, start_number, logos, name}
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
+  // Channel collections: the lineup's groups, and switching one on or off. A first switch-on of a name the DVR
+  // already has answers 409 with err.body.clash = {name, items}; send it again with clash "shared" or "mine".
+  lineupCollections: (id) => get(routes.lineupCollections(id), { timeout: 15000 }),
+  setLineupCollection: (id, body) => post(routes.lineupCollections(id), body, { timeout: 30000 }),
+  setCollectionMode: (body) => post(routes.collectionMode(), body, { timeout: 30000 }),
 
   status: () => get(routes.status(), { timeout: 8000 }),
   getEgress: () => get(routes.egress()),

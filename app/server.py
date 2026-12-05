@@ -72,10 +72,11 @@ def _expiry(value):
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, data=None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.data = data or {}     # extra fields for the JSON error body (a 409's details)
 
 
 def bad_request(message):
@@ -396,6 +397,10 @@ class App:
             if server is not None:
                 server.request()          # new on-demand titles get their files (written in that server's thread)
         try:
+            lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
+        except Exception:  # noqa: BLE001 - never break a refresh
+            log.exception("could not record slot names for provider %s", provider.get("id"))
+        try:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
@@ -470,7 +475,8 @@ class App:
                 ref = (provider_id, str(stream.get("stream_id")))
                 if ref in used:
                     continue
-                channel = configmod.new_channel(cfg, channel_fields_from_stream(provider_id, stream))
+                event = in_event_group(find_provider(cfg, provider_id), stream)
+                channel = configmod.new_channel(cfg, channel_fields_from_stream(provider_id, stream, event=event))
                 channel["enabled"] = False
                 channel["number"] = next_free_number(cfg)
                 cfg["channels"].append(channel)
@@ -579,9 +585,26 @@ def check_base_url(url):
     raise bad_request("%s answered, but it is not this coax" % url)
 
 
-def channel_fields_from_stream(provider_id, stream):
+def in_event_group(provider, stream):
+    """Whether the stream's group is tagged as an event group on the provider (config dict) and selected: a tag
+    kept on a deselected group has no effect, as in events.event_group."""
+    provider = provider or {}
+    group = stream.get("group")
+    return bool(provider.get("event_groups", {}).get(group)) and group in (provider.get("groups") or [])
+
+
+def channel_fields_from_stream(provider_id, stream, event=False):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
+    if event:   # XMLTV mode, but the guide is coax's event entries, never the provider's XMLTV (build_plan skips it)
+        return {
+            "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
+            "group": clean_name(stream.get("group")),
+            "logo": stream.get("logo") or "",
+            "streams": [{"provider": provider_id, "stream_id": str(stream.get("stream_id"))}],
+            "guide": {"mode": "xmltv", "station_id": "", "xmltv_id": tvg_id,
+                      "xmltv_provider": provider_id if tvg_id else ""},
+        }
     return {
         "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
         "group": clean_name(stream.get("group")),
@@ -654,6 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
         ("GET", r"/api/config", "h_config_get"),
         ("PUT", r"/api/config", "h_config_put"),
+        ("GET", r"/api/event-leagues", "h_event_leagues"),
         ("GET", r"/api/providers", "h_providers_list"),
         ("POST", r"/api/providers", "h_providers_create"),
         ("POST", r"/api/providers/test", "h_providers_test_unsaved"),
@@ -715,6 +739,9 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set"),
+        ("POST", r"/api/collections/mode", "h_collection_mode"),
         ("GET", r"/api/status", "h_status"),
         ("GET", r"/api/network", "h_network"),
         ("GET", r"/api/version", "h_version"),
@@ -810,7 +837,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_static(path, head_only=(method == "HEAD"))
             raise ApiError(405, "method not allowed")
         except ApiError as exc:
-            self._send_error(exc.status, exc.message, is_api)
+            if exc.data and is_api:
+                self._send_json(exc.status, dict(exc.data, error=exc.message))
+            else:
+                self._send_error(exc.status, exc.message, is_api)
         except configmod.ConfigError as exc:
             self._send_error(400, str(exc), is_api)
         except DISCONNECT_ERRORS:
@@ -1077,6 +1107,18 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError:
             pass
         return cfg
+
+    def h_event_leagues(self):
+        """The leagues a team group can follow: ESPN's, and TheSportsDB's when its key is set (the key never
+        leaves the server). The league list is cached; a first ask waits at most a few seconds for TheSportsDB."""
+        schedule = lazy("app.guide.schedule")
+        out = [{"id": league, "name": name, "source": "espn"} for league, name in schedule.ESPN_LEAGUES.items()]
+        key = str(self.app.store.get().get("thesportsdb_key") or "").strip()
+        if key:
+            found = schedule.sportsdb_leagues(key)
+            out += [{"id": "tsdb:%s" % lid, "name": name, "source": "thesportsdb"}
+                    for lid, name in sorted(found.items(), key=lambda kv: (kv[1].lower(), kv[0]))]
+        return out
 
     def h_config_put(self):
         body = self._body_object()
@@ -1364,14 +1406,22 @@ class Handler(BaseHTTPRequestHandler):
         provider = find_provider(self.app.store.get(), provider_id)
         entry = self.app.catalogs.get(provider_id)
         selected = set(provider["groups"])
+        tags = provider.get("event_groups") or {}
+        # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
+        # remove it; a save that leaves it alone keeps it for when the group comes back.
         if not entry:
-            groups = [{"name": g, "count": 0, "selected": True} for g in provider["groups"]]
+            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
+            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g]}
+                       for g in sorted(tags) if g not in selected]
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
         names += sorted(g for g in entry["group_counts"] if g not in seen)
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
-        groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected} for g in names]
+        known = set(names)
+        names += sorted(g for g in tags if g not in known)
+        groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
+                   "event": tags.get(g)} for g in names]
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
     def h_provider_groups_save(self, provider_id):
@@ -1380,12 +1430,52 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
             raise bad_request("groups must be a list of group names")
 
-        def mutate(cfg):
+        tagged = body.get("event_groups")
+        if tagged is not None and not isinstance(tagged, dict):
+            raise bad_request("event_groups must be an object of group name to tag (null removes a tag)")
+        if tagged and any(t is not None for t in tagged.values()) and not self.app.catalogs.get(provider_id):
+            # Which channels are in a group comes from the catalog: without one nothing would switch to XMLTV now,
+            # and after the next refresh those channels would be event channels still holding a station.
+            raise bad_request("Refresh the provider first: coax needs its categories to tag an event group")
+
+        def apply(cfg):
+            """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return
+            (tagged count, switched count, channels that lose a station)."""
+            from app.guide import events
             provider = find_provider(cfg, provider_id)
             provider["groups"] = list(dict.fromkeys(groups))
-        self.app.store.update(mutate)
-        log.info("provider %s: %d groups selected", provider_id, len(groups))
-        return self.h_provider_groups(provider_id)
+            if tagged is not None:
+                # A change set, not the whole map: a tag the dialog did not change stays as saved, so a dialog
+                # opened before another save never drops that save's tags.
+                merged = dict(provider.get("event_groups") or {})
+                for name, tag in tagged.items():
+                    if tag is None:
+                        merged.pop(name, None)
+                    else:
+                        merged[name] = tag
+                provider["event_groups"] = configmod.normalize_event_groups(merged)
+            switched = lost = 0
+            for ch in cfg["channels"]:
+                if not events.event_group(cfg, ch):
+                    continue
+                guide = ch.setdefault("guide", {})
+                if guide.get("station_id"):
+                    lost += 1
+                if guide.get("mode") != "xmltv" or guide.get("station_id"):
+                    switched += 1
+                guide["mode"] = "xmltv"
+                configmod.one_guide(guide)
+            return len(provider.get("event_groups") or {}), switched, lost
+
+        if self.query.get("dry_run") in ("1", "true"):
+            lost = apply(copy.deepcopy(self.app.store.get()))[2]
+            return {"switch_to_xmltv": lost}
+        counts = self.app.store.update(apply)
+        log.info("provider %s: %d groups selected, %d event groups, %d channels switched to XMLTV",
+                 provider_id, len(groups), counts[0], counts[1])
+        out = self.h_provider_groups(provider_id)
+        out["switched_to_xmltv"] = counts[1]
+        return out
 
     def h_provider_vod(self, provider_id):
         """The provider's movie and series groups with counts and picks, and the state of its Channels DVR library.
@@ -1961,8 +2051,12 @@ class Handler(BaseHTTPRequestHandler):
     def h_channels_list(self):
         cfg = self.app.store.get()
         lineup_map = self._lineup_map(cfg)
-        return {"channels": [self._channel_view(c, cfg, lineup_map) for c in cfg["channels"]],
-                "next_id": cfg["next_channel_id"]}
+        event = self._event_ids(cfg, cfg["channels"])
+        views = [self._channel_view(c, cfg, lineup_map) for c in cfg["channels"]]
+        for view in views:
+            if view["id"] in event:
+                view["event"] = True
+        return {"channels": views, "next_id": cfg["next_channel_id"]}
 
     def h_channel_get(self, channel_id):
         cfg = self.app.store.get()
@@ -2094,7 +2188,8 @@ class Handler(BaseHTTPRequestHandler):
                 stream = entry["by_id"].get(ref["stream_id"]) if entry else None
                 if stream is None:
                     stream = {"stream_id": ref["stream_id"], "name": body.get("name") or ""}
-                fields = channel_fields_from_stream(ref["provider"], stream)
+                fields = channel_fields_from_stream(
+                    ref["provider"], stream, event=in_event_group(find_provider(cfg, ref["provider"]), stream))
                 fields["enabled"] = enabled
                 if guide_mode is not None:
                     fields["guide"]["mode"] = guide_mode
@@ -2676,10 +2771,30 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         return self._automatch_compute(body, self._ids(body), None)
 
+    def _event_ids(self, cfg, channels):
+        """Ids of the channels in an event group, each looked up once. A lookup that raises makes that channel an
+        ordinary one (logged once)."""
+        events = lazy("app.guide.events")
+        found, failed = set(), False
+        for c in channels:
+            try:
+                if events.event_group(cfg, c):
+                    found.add(c["id"])
+            except Exception:  # noqa: BLE001 - an unreadable lookup means an ordinary channel
+                if not failed:
+                    log.exception("event group lookup failed")
+                    failed = True
+        return found
+
     def _automatch_compute(self, body, ids, job):
         cfg = self.app.store.get()
         channels = [find_channel(cfg, cid) for cid in ids]
         out = {str(c["id"]): {"guide": [], "backups": []} for c in channels}
+        # Event channels (slots and teams) carry an XMLTV guide coax writes itself: no station, no backups.
+        event_ids = self._event_ids(cfg, channels)
+        for cid in event_ids:
+            out[str(cid)].update(guide_status="event")
+        channels_all, channels = channels, [c for c in channels if c["id"] not in event_ids]
 
         # Gracenote suggestions (one batch; Channels DVR URL optional so backups still work without it).
         cdvr = (cfg["channels_dvr"].get("url") or "").strip().rstrip("/")
@@ -2702,8 +2817,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 - guide problems never block backup matching
             message = exc.message if isinstance(exc, ApiError) else str(exc)
             log.warning("automatch: gracenote suggestions failed: %s", message)
-            for item in out.values():
-                item["guide_error"] = message
+            for cid, item in out.items():
+                if int(cid) not in event_ids:
+                    item["guide_error"] = message
 
         # Backup stream suggestions across every provider's catalog.
         try:
@@ -2729,10 +2845,12 @@ class Handler(BaseHTTPRequestHandler):
                                                      if (s.get("group") or "") in selected])
                     catalogs[provider["id"]] = catalog
             if job:
-                job["phase"], job["done"] = "backups", len(channels)
-            for n, channel in enumerate(channels, 1):
+                job["phase"], job["done"] = "backups", len(channels_all)
+            for n, channel in enumerate(channels_all, 1):
                 if job:
-                    job["done"] = len(channels) + n
+                    job["done"] = len(channels_all) + n
+                if channel["id"] in event_ids:
+                    continue
                 try:
                     out[str(channel["id"])]["backups"] = list(
                         suggest(copy.deepcopy(channel), catalogs) or [])
@@ -2906,6 +3024,101 @@ class Handler(BaseHTTPRequestHandler):
         _module, syncer = self._dvr()
         find_lineup(self.app.store.get(), lineup_id)
         return self._dvr_call(syncer.add, lineup_id, body)
+
+    # ------------------------------------------------------------ Channel collections (app/dvr_collections.py)
+    def _lineup_groups(self, cfg, lineup_id):
+        """Group name -> channel count in the lineup's playlist (groups with no name left out)."""
+        output = lazy("app.guide.output")
+        counts = collections.Counter(ch.get("group") or "" for ch in output.listed_channels(cfg, lineup_id))
+        counts.pop("", None)
+        return counts
+
+    def h_lineup_collections(self, lineup_id):
+        """The lineup's groups (from its playlist, plus any switched on that has no channels now) with counts, whether
+        each is switched on here and in another lineup in Channels DVR, and the collection coax writes it to."""
+        _module, syncer = self._dvr()
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        counts = self._lineup_groups(cfg, lineup_id)
+        on = set(lineup.get("collections") or [])
+        elsewhere = {g for l in cfg.get("lineups") or [] if l.get("id") != lineup_id and l.get("dvr")
+                     for g in l.get("collections") or []}
+        records = cfg.get("dvr_collections") or {}
+        groups = []
+        for name in sorted(set(counts) | on, key=lambda n: n.casefold()):
+            rec = records.get(name)
+            groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
+                           "elsewhere": name in elsewhere, "mode": rec.get("mode") if rec else None,
+                           "separate": bool(rec and rec.get("separate")),
+                           "target": (rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
+                           if rec else None})
+        return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
+                "syncing": syncer.busy()}
+
+    def h_lineup_collection_set(self, lineup_id):
+        body = self._body_object()
+        name, on, clash = body.get("group"), body.get("on"), body.get("clash")
+        if not isinstance(name, str) or not name.strip():
+            raise bad_request("group must be a group name")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        if clash not in (None, "shared", "mine"):
+            raise bad_request("clash must be shared or mine")
+        module, syncer = self._dvr()
+        with syncer.collections_lock:   # never between a collections pass's read of the config and its writes
+            return self._lineup_collection_set(module, lineup_id, name, on, clash)
+
+    def _lineup_collection_set(self, module, lineup_id, name, on, clash):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        if on and not lineup.get("dvr"):
+            raise bad_request("add the lineup to Channels DVR first")
+        if on and name not in (lineup.get("collections") or []) and name not in self._lineup_groups(cfg, lineup_id):
+            raise bad_request("%s is not a group of this lineup" % name)
+        rec = None
+        colls = lazy("app.dvr_collections")
+        if on and name not in (cfg.get("dvr_collections") or {}):
+            self._dvr_call(module.dvr_url, cfg)
+            try:
+                rec = self._dvr_call(colls.new_record, cfg, name, clash)
+            except colls.Clash as exc:
+                theirs = exc.collection
+                raise ApiError(409, str(exc), {"clash": {"name": theirs.get("name") or name,
+                                                         "items": len(theirs.get("items") or [])}})
+
+        def mutate(c):
+            target = find_lineup(c, lineup_id)
+            groups = [g for g in target.get("collections") or [] if g != name]
+            if on:
+                groups.append(name)
+            target["collections"] = groups
+            if rec is not None:
+                c.setdefault("dvr_collections", {})[name] = rec
+        try:
+            self.app.store.update(mutate)
+        except Exception:
+            if rec is not None and rec.get("mode") == "mine":   # made just now and recorded nowhere: take it back
+                try:
+                    module._call(cfg, "DELETE", "%s/%s" % (colls.PATH, rec["slug"]), missing_ok=True)
+                except module.DvrError:
+                    log.warning("could not delete the unrecorded Channel collection %s", rec["slug"])
+            raise
+        return self.h_lineup_collections(lineup_id)
+
+    def h_collection_mode(self):
+        body = self._body_object()
+        name, mode = body.get("group"), body.get("mode")
+        if mode not in ("shared", "mine"):
+            raise bad_request("mode must be shared or mine")
+        module, syncer = self._dvr()
+        with syncer.collections_lock:
+            cfg = self.app.store.get()
+            if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
+                raise not_found("no Channel collection for group %r" % (name,))
+            colls = lazy("app.dvr_collections")
+            self._dvr_call(module.dvr_url, cfg)
+            rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
+        return {"group": name, "record": rec}
 
     def h_lineup_dvr_sync(self, lineup_id):
         module, syncer = self._dvr()

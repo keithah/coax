@@ -186,9 +186,104 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(configmod.ConfigError, "regular expression"):
             configmod.validate(cfg)
 
+    def test_collections_defaults(self):
+        cfg = configmod.fill_defaults({"lineups": [{"id": "main", "name": "Main", "channels": []}]})
+        self.assertEqual(cfg["lineups"][0]["collections"], [])
+        self.assertEqual(cfg["dvr_collections"], {})
+
+    def test_collections_validation(self):
+        def check(mutate, pattern):
+            cfg = configmod.fill_defaults(configmod.default_config())
+            mutate(cfg)
+            with self.assertRaisesRegex(configmod.ConfigError, pattern):
+                configmod.validate(cfg)
+        ok = configmod.fill_defaults(configmod.default_config())
+        ok["lineups"][0]["collections"] = ["Sports \u26bd"]
+        ok["dvr_collections"] = {"Sports \u26bd": {"mode": "mine", "slug": ""},
+                                 "News": {"mode": "shared", "slug": "2"},
+                                 "Kids/Family": {"mode": "mine", "slug": "9", "separate": True}}
+        configmod.validate(ok)
+        check(lambda c: c["lineups"][0].update(collections="News"), "lineup main: collections")
+        check(lambda c: c["lineups"][0].update(collections=[3]), "lineup main: collections")
+        check(lambda c: c["lineups"][0].update(collections=["News", "News"]), "lineup main: .*twice")
+        check(lambda c: c.update(dvr_collections=[]), "dvr_collections must be an object")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "x", "slug": "2"}}), "News.*mode")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "shared", "slug": ""}}), "News.*slug")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "mine", "slug": 2}}), "News.*slug")
+        check(lambda c: c.update(dvr_collections={"News": {"mode": "mine", "slug": "", "separate": 1}}),
+              "News.*separate")
+
     def test_next_id(self):
         self.assertEqual(configmod.next_id("p", {"p1", "p3", "x"}), "p4")
         self.assertEqual(configmod.next_id("l", set()), "l1")
+
+
+class EventGroupsConfigTest(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(configmod.default_provider()["event_groups"], {})
+        self.assertEqual(configmod.default_config()["thesportsdb_key"], "")
+        self.assertEqual(configmod.SLOT_ZONES[0], "America/New_York")
+
+    def test_normalize_fills_kind_and_zone(self):
+        self.assertEqual(configmod.normalize_event_groups({"A": {}}),
+                         {"A": {"kind": "slots", "zone": "America/New_York"}})
+
+    def test_normalize_bad_zone_falls_back(self):
+        out = configmod.normalize_event_groups({"A": {"zone": "Mars/Base"}})
+        self.assertEqual(out["A"]["zone"], "America/New_York")
+        out = configmod.normalize_event_groups({"A": {"kind": "slots", "zone": "Europe/Berlin"}})
+        self.assertEqual(out["A"]["zone"], "Europe/Berlin")
+
+    def test_normalize_teams_and_malformed(self):
+        self.assertEqual(configmod.normalize_event_groups({"T": {"kind": "teams", "league": "nfl"}}),
+                         {"T": {"kind": "teams", "league": "nfl"}})
+        out = configmod.normalize_event_groups({"T": {"kind": "teams"}, "U": {"kind": "teams", "league": ""},
+                                                "V": "x", "": {}, "W": {"kind": "other"}})
+        self.assertEqual(list(out), ["W"])
+        self.assertEqual(configmod.normalize_event_groups(None), {})
+        self.assertEqual(configmod.normalize_event_groups([1]), {})
+
+    def test_normalize_teams_without_league_dropped(self):
+        self.assertEqual(configmod.normalize_event_groups({"T": {"kind": "teams"}}), {})
+
+    def test_fill_defaults_runs_normalize(self):
+        cfg = configmod.default_config()
+        prov = provider()
+        prov["event_groups"] = {"A": {"zone": "Mars/Base"}, "T": {"kind": "teams"}}
+        cfg["providers"].append(prov)
+        other = provider("p2")
+        cfg["providers"].append(other)
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["providers"][0]["event_groups"], {"A": {"kind": "slots", "zone": "America/New_York"}})
+        self.assertEqual(other["event_groups"], {})
+
+    def test_validate_types(self):
+        cfg = configmod.fill_defaults(configmod.default_config())
+        configmod.validate(cfg)
+        cfg["thesportsdb_key"] = 5
+        with self.assertRaises(configmod.ConfigError):
+            configmod.validate(cfg)
+        cfg["thesportsdb_key"] = ""
+        cfg["providers"].append(provider())
+        configmod.fill_defaults(cfg)
+        configmod.validate(cfg)
+        cfg["providers"][0]["event_groups"] = []
+        with self.assertRaises(configmod.ConfigError):
+            configmod.validate(cfg)
+
+    def test_mask_hides_thesportsdb_key(self):
+        cfg = configmod.default_config()
+        self.assertEqual(configmod.mask(cfg)["thesportsdb_key"], "")
+        cfg["thesportsdb_key"] = "k3y"
+        self.assertEqual(configmod.mask(cfg)["thesportsdb_key"], configmod.MASK)
+        self.assertEqual(cfg["thesportsdb_key"], "k3y")
+
+    def test_unmask_keeps_stored_key(self):
+        old = {"thesportsdb_key": "k3y"}
+        new = {"thesportsdb_key": configmod.MASK}
+        self.assertEqual(configmod.unmask(new, old)["thesportsdb_key"], "k3y")
+        new = {"thesportsdb_key": "other"}
+        self.assertEqual(configmod.unmask(new, old)["thesportsdb_key"], "other")
 
 
 if __name__ == "__main__":

@@ -264,5 +264,76 @@
     ]
    }
   ]
+ },
+ "soccer/eng.1": {
+  "leagues": [
+   {
+    "name": "English Premier League"
+   }
+  ],
+  "events": [
+   {
+    "id": "740001",
+    "name": "Arsenal at Chelsea",
+    "date": "2026-12-03T19:30Z",
+    "competitions": [
+     {
+      "venue": {
+       "fullName": "Stamford Bridge",
+       "address": {
+        "city": "London"
+       }
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "team": {
+         "displayName": "Chelsea",
+         "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/740001.png"
+        }
+       },
+       {
+        "homeAway": "away",
+        "team": {
+         "displayName": "Arsenal",
+         "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/x.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "740002",
+    "name": "Wolverhampton Wanderers at Everton",
+    "date": "2026-12-03T20:00Z",
+    "competitions": [
+     {
+      "venue": {
+       "fullName": "Goodison Park",
+       "address": {
+        "city": "Liverpool"
+       }
+      },
+      "competitors": [
+       {
+        "homeAway": "home",
+        "team": {
+         "displayName": "Everton",
+         "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/740002.png"
+        }
+       },
+       {
+        "homeAway": "away",
+        "team": {
+         "displayName": "Wolverhampton Wanderers",
+         "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/x.png"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
  }
 }
