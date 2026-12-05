@@ -227,6 +227,7 @@ class App:
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
+        self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
@@ -713,6 +714,10 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
         ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
         ("POST", r"/api/status/stop", "h_status_stop"),
+        ("POST", r"/api/egress/test", "h_egress_test"),
+        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
+        ("POST", r"/api/egress/apply", "h_egress_apply"),
+        ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -1065,13 +1070,27 @@ class Handler(BaseHTTPRequestHandler):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
         channel = find_channel(cfg, channel_id)
-        urls = None
+        pairs = None
         hub = self.app.hub
-        if hub is not None and hasattr(hub, "backup_urls"):
-            urls = hub.backup_urls(channel_id)
-        if urls is None:
-            urls = fallback_stream_urls(cfg, channel)
-        return [{"url": u} for u in urls if u]
+        # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
+        # also a change of address, because the route that suits the provider being played is not the one the
+        # session tuned on. It comes back with its URL from the same call; absent means "the session's own route",
+        # which the engine already has.
+        if hub is not None and hasattr(hub, "backup_streams"):
+            pairs = hub.backup_streams(channel_id)
+        elif hub is not None and hasattr(hub, "backup_urls"):
+            pairs = [(u, None) for u in hub.backup_urls(channel_id)]
+        if pairs is None:
+            pairs = [(u, None) for u in fallback_stream_urls(cfg, channel)]
+        out = []
+        for u, route in pairs:
+            if not u:
+                continue
+            row = {"url": u}
+            if route is not None:
+                row["socks"] = route              # "" is direct, a real route the engine must honour
+            out.append(row)
+        return out
 
     def h_internal_channel(self, channel_id):
         channel = find_channel(self.app.store.get(), int(channel_id))
@@ -1143,6 +1162,59 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
+                elif key == "egress" and isinstance(value, dict):
+                    # The form owns the settings; the prober owns the measurements. Merging keeps the measured
+                    # scores, their history and the last run, so saving Settings does not throw away evidence the
+                    # next automatic decision depends on.
+                    stored = merged.get("egress") if isinstance(merged.get("egress"), dict) else {}
+                    keep = {k: stored[k] for k in ("scores", "checks", "panels", "last_run", "last_error", "automatic")
+                            if k in stored}
+                    merged["egress"] = dict(value, **keep)
+                    # An endpoint the user just removed may still be named by the prober's own `automatic` pick or
+                    # by a score. Keeping a dangling reference makes the whole save fail validation, so the form
+                    # could not remove an endpoint at all; prune them instead, and the next round re-picks.
+                    block = merged["egress"]
+                    # A row saved with a new SOCKS or control address keeps its id but is another path: what was
+                    # measured belongs to the old listener, so its scores, check, automatic picks and strikes go,
+                    # and the next round measures the new one before anything is routed to it on that evidence.
+                    from app.egress import _path_of
+                    before = {e.get("id"): _path_of(e) for e in (stored.get("endpoints") or []) if isinstance(e, dict)}
+                    moved, recheck = set(), set()
+                    for e in block.get("endpoints") or []:
+                        if not isinstance(e, dict) or e.get("id") not in before:
+                            continue
+                        socks_now, control_now = _path_of(e)
+                        socks_was, control_was = before[e.get("id")]
+                        if socks_now != socks_was:
+                            # The traffic goes somewhere else: nothing measured on the old listener applies.
+                            moved.add(e.get("id"))
+                            e["strikes"], e["cooldown_until"] = 0, 0.0
+                        else:
+                            # Strikes and cooldown are the prober's: the page posts them as they were when it loaded,
+                            # so a save would otherwise lift a cooldown a round set since and route tunes into a dead
+                            # tunnel. Same path, so the stored values stand.
+                            was = next((x for x in stored.get("endpoints") or []
+                                        if isinstance(x, dict) and x.get("id") == e.get("id")), {})
+                            e["strikes"] = was.get("strikes", 0)
+                            e["cooldown_until"] = was.get("cooldown_until", 0.0)
+                            if control_now != control_was:
+                                recheck.add(e.get("id"))     # another status server: only the check is stale
+                    if moved or recheck:
+                        block["checks"] = {k: v for k, v in (block.get("checks") or {}).items()
+                                           if k not in moved | recheck}
+                    if moved:
+                        block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items() if e not in moved}
+                        block["scores"] = {p: {e: d for e, d in (row or {}).items() if e not in moved}
+                                           for p, row in (block.get("scores") or {}).items()}
+                    live = {e.get("id") for e in (block.get("endpoints") or []) if isinstance(e, dict)}
+                    from app.egress import DIRECT as _DIRECT
+                    allowed = live | {_DIRECT}
+                    block["automatic"] = {p: e for p, e in (block.get("automatic") or {}).items()
+                                          if e in allowed}
+                    block["scores"] = {p: {e: d for e, d in (row or {}).items() if e in allowed}
+                                       for p, row in (block.get("scores") or {}).items()}
+                    # A hand-made choice naming a removed endpoint is the user's mistake, not the prober's: it
+                    # still fails validation so the message can say which provider needs attention.
                 elif key in ("version", "next_channel_id", "next_provider_id"):
                     continue
                 else:
@@ -2257,6 +2329,115 @@ class Handler(BaseHTTPRequestHandler):
         except (LookupError, ValueError, TypeError) as exc:
             raise bad_request(str(exc))
         return {"ok": True, "text": text}
+
+    def h_egress_test(self):
+        """Measure every (provider, endpoint) pair now and report the scores.
+
+        Runs in this request on purpose: the user pressed the button and wants the answer. Endpoints are probed
+        one at a time and a playing stream is never touched, so a test during playback is safe.
+        """
+        prober = self.app.egress
+        if prober is None:
+            raise bad_request("egress probes are not running; restart coax and try again")
+        body = self._body_object()
+        wanted = body.get("providers")
+        provider_ids = [p for p in wanted if isinstance(p, str)] if isinstance(wanted, list) else None
+        try:
+            report = prober.run_once(provider_ids)
+        except Exception as exc:  # noqa: BLE001 - report the failure instead of a 500
+            raise bad_request("the measurement failed: %s" % exc)
+        # Masked like every other response a page can read: this carries the whole egress block, including every
+        # endpoint's control-server key and WARP+ licence, and pressing a button must not hand those to the browser.
+        stored = dict(self.app.store.get().get("egress") or {})
+        stored["endpoints"] = [configmod.mask_endpoint(e) for e in stored.get("endpoints") or []]
+        return {"ok": True, "report": report, "egress": stored}
+
+    def h_egress_endpoint_test(self):
+        """Test one endpoint: its Gluetun control server (credentials, tunnel, exit IP) and each provider's path.
+
+        Accepts the row as it stands in the form, so credentials can be tested before they are saved.
+        """
+        from app import egress as egressmod
+
+        prober = self.app.egress
+        if prober is None:
+            raise bad_request("egress probes are not running; restart coax and try again")
+        body = self._body_object()
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, dict):
+            raise bad_request("send the endpoint to test")
+        problem = egressmod.validate_endpoint(endpoint)
+        if problem:
+            raise bad_request(problem)
+        endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
+        cfg = self.app.store.get()
+        providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True)]
+        try:
+            return {"ok": True, "result": prober.test(endpoint, providers)}
+        except egressmod.PathError as exc:
+            raise bad_request(str(exc))
+        except Exception as exc:  # noqa: BLE001 - report, do not 500
+            raise bad_request("the test failed: %s" % exc)
+
+    def h_egress_apply(self):
+        """Point one Gluetun endpoint at a country, city or server now, without restarting its container.
+
+        Only server selection is ever written: the provider and the VPN type are read back from the container and
+        repeated, never invented. The result is then read again from the control server so the GUI shows what the
+        container actually reports rather than what was asked for.
+        """
+        from app import egress as egressmod
+
+        body = self._body_object()
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, dict):
+            raise bad_request("send the endpoint to apply")
+        problem = egressmod.validate_endpoint(endpoint)
+        if problem:
+            raise bad_request(problem)
+        if endpoint.get("kind") != "gluetun":
+            raise bad_request("only a Gluetun endpoint can be re-pointed; WARP has no location setting")
+        # A new server is a new exit IP and a few seconds without a tunnel, under every stream already on this
+        # endpoint: the provider would see a playing stream jump address, which is what a stream's fixed route exists
+        # to prevent. So it waits until nothing is playing through it.
+        hub = self.app.hub
+        # The submitted row may carry an edited, unsaved SOCKS address; the container being re-pointed is the one
+        # the saved row names, so streams on either address count.
+        stored = next((e for e in ((self.app.store.get().get("egress") or {}).get("endpoints") or [])
+                       if isinstance(e, dict) and e.get("id") == endpoint.get("id")), {})
+        addresses = {a for a in (endpoint.get("socks"), stored.get("socks")) if a}
+        playing = sum(hub.streams_on_route(a, egress=(self.app.store.get().get("egress") or {}))
+                      for a in addresses) if hub is not None else 0
+        # A loopback SOCKS address is a Gluetun coax shares a network with (docker-compose.vpn.yml): there every
+        # stream, "direct" ones included, already leaves through that tunnel, so all of them would be moved.
+        if hub is not None and any(egressmod._is_loopback_socks(a) for a in addresses):
+            playing = max(playing, hub.streams_on_route(None, everything=True))
+        if playing:
+            raise bad_request("%d stream(s) or on demand play(s) are going through this endpoint; changing its "
+                              "location would move their exit address. Apply it when they have stopped." % playing)
+        endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
+        try:
+            applied = egressmod.apply_location(endpoint)
+            return {"ok": True, "result": applied,
+                    "confirmed": egressmod.probe_control(endpoint)}
+        except egressmod.PathError as exc:
+            raise bad_request(str(exc))
+
+    def h_egress_get(self):
+        """The endpoints, the stored scores and the current pick per provider, for the Settings page."""
+        from app import egress as egressmod
+
+        cfg = self.app.store.get()
+        settings = egressmod.default_settings()
+        settings.update(cfg.get("egress") or {})
+        # Masked like `/api/config` does it. An endpoint's `api_key` is a Gluetun control-server credential and
+        # `license_key` is a WARP+ key, and this response is read by a browser page, so it carries the same shape
+        # rather than the stored secrets.
+        settings["endpoints"] = [configmod.mask_endpoint(e) for e in settings.get("endpoints") or []]
+        providers = [{"id": p.get("id"), "name": p.get("name")} for p in cfg.get("providers") or []]
+        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"])[0] for p in providers}
+        return {"ok": True, "egress": settings, "providers": providers, "chosen": chosen,
+                "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 
     def h_status_stop(self):
         """The Status page's Stop button: end a live channel's session, or one viewer's play of an on demand title

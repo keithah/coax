@@ -1,4 +1,4 @@
-// Settings: server addresses, transcode preset (help text from the engine settings block), timings, XMLTV sources.
+// Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
 import { api } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -15,12 +15,34 @@ const PRESETS = [
   ["720p25", "720p25", "50 Hz countries"],
 ];
 
+// Settings tabs. Every card stays in the page (one form, one save bar); a tab only shows its own cards.
+const TABS = [
+  ["general", "General", "Addresses, region, XMLTV sources, sports schedules, backups"],
+  ["transcode", "Transcode", "Format, Dolby, audio language"],
+  ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
+  ["vpn", "VPN", "VPN and WARP for provider traffic"],
+];
+let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
+
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
+// The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
+const WEIGHTS = { stream: 0.70, consistency: 0.135, first_byte: 0.075, headroom: 0.06, recovery: 0.03 };
+const STREAM_MIN_RATIO = 1.5;   // app/egress.py: below this a path's video segments cannot keep a stream fed
+let egReport = null;   // the last measurement, shown under the endpoint list
+let egProviders = [];  // [{id, name}] the providers a path can be chosen for
+let egOne = {};        // {endpoint id: {text}} last per-endpoint test line, keyed by id so reordering rows
+                       // cannot show one endpoint's result under another
+let egChecks = {};     // {endpoint id: check}: tunnel state and where the endpoint really leaves from (`exit`)
+let egPanels = {};     // {provider id: {host, ip, city, region, country, org, anycast}}: where each panel is
+let egDirect = null;   // where direct traffic leaves from: this host's own public IP (GET /api/network)
+
 export async function mount(el) {
   root = el;
+  const asked = askedTab();
+  if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
     <div class="stack">${'<div class="card card-pad"><span class="skel" style="width:30%;height:16px"></span><span class="skel" style="margin-top:16px;height:38px"></span><span class="skel" style="margin-top:12px;height:38px"></span></div>'.repeat(2)}</div>`;
   try { cfg = await api.getConfig(); } catch (e) { toastError("Could not load settings", e); cfg = {}; }
@@ -42,7 +64,23 @@ export async function mount(el) {
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
     jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
     emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
+    // Where provider traffic leaves by. Endpoints are sidecars the user runs (Gluetun or WARP); coax only uses
+    // their SOCKS port, so nothing here starts a container.
+    egress: {
+      enabled: cfg.egress?.enabled === true,
+      mode: cfg.egress?.mode || "auto",
+      interval_minutes: cfg.egress?.interval_minutes ?? 360,
+      endpoints: JSON.parse(JSON.stringify(cfg.egress?.endpoints || [])),
+      assignments: JSON.parse(JSON.stringify(cfg.egress?.assignments || {})),
+      default_endpoint: cfg.egress?.default_endpoint || "",
+    },
   };
+  egProviders = (cfg.providers || []).map((p) => ({ id: p.id, name: p.name || p.id }));
+  egChecks = cfg.egress?.checks || {};
+  egPanels = cfg.egress?.panels || {};
+  // The last round's scores, so the table is there on load rather than only after pressing Test paths.
+  egReport = Object.keys(cfg.egress?.scores || {}).length ? shapeReport(cfg.egress) : null;
+  api.network().then((n) => { egDirect = n && !n.error ? n : null; drawEgReport(); }).catch(() => {});
   savedPlex = JSON.stringify(draft.plex);
   dirty = false;
   render();
@@ -53,18 +91,83 @@ export function unmount() {
   jfc = null;
 }
 
+function showTab() {
+  $$("[data-stab]", root).forEach((b) => {
+    const on = b.dataset.stab === tab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;   // one tab stop for the menu; arrow keys move within it
+  });
+  $("#sForm", root)?.setAttribute("aria-labelledby", `sTab-${tab}`);
+  $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
+}
+// The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
+function askedTab() {
+  const t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
+  return TABS.some(([id]) => id === t) ? t : null;
+}
+// The open section, remembered for this browser session (plain #/settings opens it again).
+function setTab(id) {
+  tab = id;
+  try { sessionStorage.setItem("coax.settings.tab", tab); } catch {}
+}
+// The router calls this when the address changes while Settings is open (the sidebar's Settings link, a link to a
+// section). With unsaved edits, follow it here: a remount would drop them. Without, return false and let the router
+// remount, so the page loads the config again (after a failed load, or a change made elsewhere).
+export function reroute() {
+  if (!dirty) return false;
+  goTab(askedTab() || tab);
+}
+// Show one section.
+function goTab(id) {
+  if (!TABS.some(([t]) => t === id)) return;
+  const changed = id !== tab;
+  setTab(id);
+  // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
+  try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
+  showTab();
+  // A warning in the open section must not scroll its field away: only a section change scrolls.
+  if (!changed) return;
+  // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
+  const top = $(".set-layout", root);
+  if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+}
+// A Save check that fails names a field that may be in another section: show that section with the warning.
+function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
+
+// Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
+function railBadges() {
+  const d = draft;
+  const vod = [cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
+  return {
+    transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
+    vod: vod.length ? ["badge-ok", vod.join(", ")] : ["", "Off"],
+    vpn: d.egress.enabled ? ["badge-ok", `On · ${n}`] : ["", "Off"],
+  };
+}
+function drawRail() {
+  const b = railBadges();
+  $$("[data-sbadge]", root).forEach((el) => {
+    const [cls, text] = b[el.dataset.sbadge] || ["", ""];
+    const html = text ? `<span class="badge ${cls}">${esc(text)}</span>` : "";
+    if (el.innerHTML !== html) el.innerHTML = html;
+  });
+}
+
 function render() {
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
-  <div class="stack" id="sForm">
-    <section class="card"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
+  <div class="set-layout">
+  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
+  <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
+    <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
       <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
       <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
 
-    <section class="card"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
+    <section class="card" data-tab="transcode"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
       <div><div class="preset-grid">${PRESETS.map(([v, n, desc]) => `<label class="preset"><input type="radio" name="tc" value="${v}" ${d.transcode === v ? "checked" : ""}><span class="p-name">${n}</span><span class="p-desc">${desc}</span></label>`).join("")}</div>
         <div class="stack" style="gap:12px;margin-top:18px">
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
@@ -83,7 +186,7 @@ function render() {
       </div></div></section>
 
 
-    ${cfg?.plex_available === false ? "" : `<section class="card"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="vod"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
@@ -103,12 +206,7 @@ function render() {
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
 
-    <section class="card"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
-      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Type a new key to replace the saved one, or leave it empty to keep it." : ""}</span>
-        ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
-    </div></section>
-
-    <section class="card"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
@@ -122,7 +220,7 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <div class="form-grid">
@@ -135,10 +233,18 @@ function render() {
         <div class="small" id="emStatus"><span class="faint">Checking Emby…</span></div>
       </div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
       <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
+      <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
+
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
+      <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Type a new key to replace the saved one, or leave it empty to keep it." : ""}</span>
+        ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
+    </div></section>
+
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
       <div class="card-body stack" style="gap:12px">
         <div class="row row-wrap" style="gap:16px;align-items:end">
           <label class="switch"><input type="checkbox" data-bk="enabled" ${d.backups.enabled ? "checked" : ""}><span class="track"></span><span>Daily backup</span></label>
@@ -147,12 +253,50 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
-      <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
+    <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
+      <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <div class="row row-wrap" style="gap:16px;align-items:center">
+          <label class="switch"><input type="checkbox" data-eg="enabled" ${d.egress.enabled ? "checked" : ""}><span class="track"></span><span>Use a VPN or WARP for provider traffic</span></label>
+          <div class="field"><label>Choosing</label><select class="input input-sm" data-eg="mode"><option value="auto" ${d.egress.mode === "auto" ? "selected" : ""}>Automatic (measure and pick)</option><option value="fixed" ${d.egress.mode === "fixed" ? "selected" : ""}>Fixed (I choose per provider)</option></select></div>
+          <div class="field"><label>Measure every (minutes)</label><input class="input input-sm mono" type="number" min="5" max="1440" data-eg="interval_minutes" value="${esc(d.egress.interval_minutes)}"></div>
+          <div class="field"><label>Send every provider through</label><select class="input input-sm" data-eg="default_endpoint">
+            <option value="" ${!d.egress.default_endpoint ? "selected" : ""}>My own choice per provider (or automatic)</option>
+            <option value="direct" ${d.egress.default_endpoint === "direct" ? "selected" : ""}>Direct, no VPN</option>
+            ${(d.egress.endpoints || []).map((e) => `<option value="${esc(e.id)}" ${d.egress.default_endpoint === e.id ? "selected" : ""}>${esc(e.name || e.id)}</option>`).join("")}
+          </select><span class="hint">One path for everything, unless a provider is given its own below.</span></div>
+        </div>
+        <div class="stack" id="egList" style="gap:10px">${egHtml()}</div>
+        <button class="btn btn-sm" data-egadd>${icon("plus")}Add endpoint</button>
+        ${egAssignHtml()}
+        <div id="egReport" class="stack" style="gap:8px"></div>
+        <p class="faint small">A path is scored on five things, weighted: <b>video</b> ${Math.round(WEIGHTS.stream * 100)}% (how many times faster than real time the provider's own video segments arrive through it; under ${STREAM_MIN_RATIO}x it can never be picked), <b>consistency</b> ${Math.round(WEIGHTS.consistency * 100)}% (steady fetch times; IPTV stalls come from jitter, not from peak speed), <b>first byte</b> ${Math.round(WEIGHTS.first_byte * 100)}% (what you wait for at a tune), <b>headroom</b> ${Math.round(WEIGHTS.headroom * 100)}% (burst speed against that provider's own stream bitrate) and <b>recovery</b> ${Math.round(WEIGHTS.recovery * 100)}% (how fast the path answers after a broken request). A new pick applies to the next tune. A playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route.</p></div></section>
+
+  </div>
   </div>
   <div id="saveSlot"></div>`;
+  showTab();
+  drawRail();
+  $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
+  // The tab pattern: arrow keys (either axis: the menu is a column or a grid), Home and End open a section.
+  $(".set-rail", root).addEventListener("keydown", (e) => {
+    // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;
+    if (!next) return;
+    e.preventDefault();      // a menu key never scrolls the page, held or not
+    if (e.repeat) return;    // a held key is one press, not a run of sections (and address updates)
+    goTab(next);
+    $(`#sTab-${next}`, root)?.focus();
+  });
   wire();
   wireExtra();
+  // The menu's badges follow the form as it is edited. Added after wire() and wireExtra() on the same element, so
+  // it runs after their handlers have updated the draft (listeners on one element run in the order they were added).
+  for (const ev of ["input", "change", "click"]) $("#sForm", root).addEventListener(ev, () => drawRail());
+  drawEgReport();      // after the markup is in place: the report container must exist before it is filled
   drawSave();
   loadPlexStatus();
   loadJellyfinStatus();
@@ -338,6 +482,7 @@ async function disconnectJellyfin() {
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VOD badge follows here
   invalidate("config");
   jfc = null;
   drawJfConnect();
@@ -420,6 +565,297 @@ function langOptions(sel) {
     <optgroup label="Most spoken">${all.slice(0, langs.top).map(opt).join("")}</optgroup>
     <optgroup label="All languages, A to Z">${all.slice(langs.top).map(opt).join("")}</optgroup>`;
 }
+function egHtml() {
+  const list = draft.egress.endpoints || [];
+  if (!list.length) return `<p class="faint small">No endpoints yet. Add one for each Gluetun container (one per VPN provider or location) and one for WARP.</p>`;
+  return list.map((e, i) => `
+    <div class="stack" style="gap:6px;padding:10px 0;border-top:1px solid var(--line)" data-egi="${i}">
+      <div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field"><label>Kind</label><select class="input input-sm" data-egf="kind">
+          <option value="gluetun" ${e.kind === "gluetun" ? "selected" : ""}>Gluetun</option>
+          <option value="warp" ${e.kind === "warp" ? "selected" : ""}>WARP</option>
+          <option value="direct" ${e.kind === "direct" ? "selected" : ""}>Other SOCKS</option></select></div>
+        <div class="field" style="flex:1;min-width:150px"><label>Name</label><input class="input input-sm" data-egf="name" value="${esc(e.name || "")}" placeholder="${e.kind === "warp" ? "WARP" : "Mullvad NL"}"></div>
+        <div class="field" style="flex:1;min-width:150px"><label>SOCKS address</label><input class="input input-sm mono" data-egf="socks" value="${esc(e.socks || "")}" placeholder="127.0.0.1:1080"></div>
+        <label class="switch"><input type="checkbox" data-egf="enabled" ${e.enabled !== false ? "checked" : ""}><span class="track"></span><span>On</span></label>
+      </div>
+      <div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://gluetun-a:8000"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
+        <div class="field" style="flex:1;min-width:130px"><label>API key</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
+        <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:130px"><span class="hint">ISO or name, comma-separated. Auto leaves it to Gluetun.</span></div>
+        <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:120px"></div>
+        <div class="field"><label>One server</label><input class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:140px"></div>
+      </div>
+      ${e.kind === "gluetun" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:150px"><label>VPN provider in that container</label><input class="input input-sm mono" data-egf="vpn_provider" value="${esc(e.vpn_provider || "")}" placeholder="mullvad"><span class="hint">Only checked against the container, never sent: the provider cannot be changed from coax.</span></div>
+        <button class="btn btn-sm" data-egapply="${i}">${icon("refresh")}Apply location now</button>
+        <span class="faint small" id="ega${i}" aria-live="polite">${esc((egOne[e.id + ":apply"] && egOne[e.id + ":apply"].text) || "")}</span>
+      </div>` : ""}
+      ${e.kind === "warp" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
+        <div class="field" style="flex:1;min-width:200px"><label>WARP+ license key (optional)</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
+      </div>` : ""}
+      <div class="row row-wrap" style="gap:8px;align-items:center">
+        <button class="btn btn-sm" data-egtest1="${i}">${icon("refresh")}Test this endpoint</button>
+        <button class="btn btn-sm btn-ghost" data-egdel="${i}" title="Remove">${icon("trash")}Remove</button>
+        <span class="faint small" id="egr${i}" aria-live="polite">${esc((egOne[e.id] && egOne[e.id].text) || "")}</span>
+      </div>
+      <div class="stack" id="egx${i}" style="gap:2px">${exitHtml(egChecks[e.id])}</div>
+    </div>`).join("");
+}
+
+// A place as far as it resolved: city, then the state in the US (a region elsewhere says little), then the country.
+// `short` keeps the country as its code, for table headers.
+const REGION_NAMES = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();
+function countryName(code) {
+  if (!code) return "";
+  if (/^[A-Z]{2}$/.test(code) && REGION_NAMES) { try { return REGION_NAMES.of(code) || code; } catch { return code; } }
+  return code;
+}
+function isUS(loc) { return ["US", "United States"].includes(loc?.country); }
+function place(loc, short = false) {
+  if (!loc) return "";
+  const country = short && isUS(loc) ? "US" : (short ? (loc.country || "") : countryName(loc.country));
+  return [loc.city, isUS(loc) ? loc.region : null, country].filter(Boolean).join(", ");
+}
+function exitHtml(check) {
+  if (!check) return "";
+  if (check.error) return `<span class="small" style="color:var(--warn)">${esc(check.error)}</span>`;
+  const x = check.exit;
+  if (!x) return "";
+  const where = place(x) || "location unknown";
+  const lines = [`<span class="small">Leaves from <b>${esc(where)}</b>${x.ip ? ` <span class="faint mono">${esc(x.ip)}</span>` : ""}${x.org ? ` <span class="faint">${esc(x.org)}</span>` : ""}</span>`];
+  if (x.warp) {
+    lines.push(`<span class="faint small">Cloudflare data center <b class="mono">${esc(x.warp.colo || "?")}</b>, warp=${esc(x.warp.state || "?")}</span>`);
+  }
+  if (x.gluetun) {
+    const g = x.gluetun;
+    const asked = [].concat(g.connected_to?.countries || [], g.connected_to?.cities || [], g.connected_to?.hostnames || []).join(", ") || "auto";
+    lines.push(`<span class="faint small">Gluetun: ${esc(g.status || "?")}${g.provider ? `, ${esc(g.provider)}` : ""}${g.vpn_type ? ` (${esc(g.vpn_type)})` : ""}, server choice ${esc(asked)}</span>`);
+  }
+  if (x.source && x.source !== "ipinfo") lines.push(`<span class="faint small">Location from ${esc(x.source)}</span>`);
+  return lines.join("");
+}
+// Where a provider's video comes from (the CDN host its stream was fetched from, which is what a viewer's stream
+// depends on), with its panel's place underneath.
+function videoFromHtml(panel) {
+  const cdn = panel?.cdn;
+  const under = panel ? `<div class="faint small">panel: ${panelHtml(panel)}</div>` : "";
+  if (!cdn) return `<span class="faint small">not sampled yet</span>${under}`;
+  const tip = [cdn.host, cdn.ip, cdn.org, (cdn.hosts || []).length > 1 ? `also ${cdn.hosts.filter((h) => h !== cdn.host).join(", ")}` : ""].filter(Boolean).join(" · ");
+  const where = cdn.city || cdn.country ? place(cdn, true) : "location unknown";
+  const any = cdn.anycast ? ` <span class="faint small">anycast</span>` : "";
+  return `<span title="${esc(tip)}" style="white-space:nowrap">${esc(where)}</span>${any}<div class="faint small mono">${esc(cdn.host || "")}</div>${under}`;
+}
+function panelHtml(panel) {
+  if (!panel) return `<span class="faint small">-</span>`;
+  if (!panel.city && !panel.country) return `<span class="faint small" title="${esc(panel.error || "")}">${esc(panel.host || "unknown")}</span>`;
+  const tip = [panel.host, (panel.ips || [panel.ip]).filter(Boolean).join(", "), panel.org].filter(Boolean).join(" · ");
+  const any = panel.anycast ? ` <span class="faint small" title="Anycast: the panel answers from whichever Cloudflare-style data center is nearest, so the city is only where this host is served from">anycast</span>` : "";
+  return `<span title="${esc(tip)}" style="white-space:nowrap">${esc(place(panel, true))}</span>${any}`;
+}
+
+function egAssignHtml() {
+  // Fixed mode without these was a dead end: the table showed the picked path but nothing could set one.
+  const providers = egProviders || [];
+  const endpoints = draft.egress.endpoints || [];
+  if (!providers.length) return "";
+  if (!endpoints.length) return `<p class="faint small">Add an endpoint above to choose a path per provider.</p>`;
+  const options = (current) => [
+    `<option value="" ${!current ? "selected" : ""}>Automatic</option>`,
+    `<option value="direct" ${current === "direct" ? "selected" : ""}>Direct, no VPN</option>`,
+    ...endpoints.map((e) => `<option value="${esc(e.id)}" ${current === e.id ? "selected" : ""}>${esc(e.name || e.id)}</option>`),
+  ].join("");
+  return `<div class="stack" style="gap:6px;padding-top:6px">
+    <div class="faint small">Path per provider (overrides the choice above; Automatic follows the measurement).</div>
+    ${providers.map((p) => `<div class="row row-wrap" style="gap:8px;align-items:center">
+      <span style="min-width:140px">${esc(p.name || p.id)}</span>
+      <select class="input input-sm" data-egp="${esc(p.id)}">${options((draft.egress.assignments || {})[p.id])}</select>
+    </div>`).join("")}
+  </div>`;
+}
+
+function egReportHtml() {
+  if (!egReport) return "";
+  const providers = egReport.providers || [];
+  const rows = egReport.rows || [];
+  if (!providers.length || !rows.length) return `<p class="faint small">${esc(egReport.note || "Nothing measured yet.")}</p>`;
+  const exitOf = (id) => (id === "direct" ? egDirect : egChecks[id]?.exit) || null;
+  const head = `<tr><th>Provider</th><th>Video from</th>${rows.map((r) => {
+    const at = place(exitOf(r.id), true);
+    return `<th>${esc(r.name)}${at ? `<div class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(at)}</div>` : ""}</th>`;
+  }).join("")}<th>Chosen</th></tr>`;
+  const body = providers.map((p) => {
+    const cells = rows.map((r) => {
+      const cell = p.cells?.[r.id] || {};
+      if (cell.error) return `<td class="faint small" title="${esc(cell.error)}">no answer</td>`;
+      if (cell.score == null) return `<td class="faint small">-</td>`;
+      const best = cell.best ? " style=\"font-weight:600\"" : "";
+      const speed = cell.headroom_known === false ? "throughput not measurable" : `${cell.mbps} Mbit/s`;
+      const st = cell.stream || {};
+      const video = st.ratio != null
+        ? `video segments ${st.ratio}x real time (slowest of ${(st.segments || []).length}) from ${st.host || "the CDN"}`
+        : `video not sampled${st.error ? `: ${st.error}` : ""}`;
+      // A score is the median of recent rounds, so say how many back it and what this round alone said: that is
+      // the difference between a steady path and one whose numbers swing.
+      const n = (cell.history || []).length;
+      const spread = n > 1
+        ? `, median of ${n} rounds (latest ${Number(cell.sample ?? cell.score).toFixed(3)})`
+        : ", one round so far";
+      const slow = cell.keeps_up === false
+        ? `<div class="small" style="color:var(--warn)">video ${esc(String(st.ratio))}x: too slow</div>` : "";
+      return `<td${best} title="${esc(`${video}, first byte ${cell.ttfb_ms} ms, jitter ${cell.jitter_ms} ms, ${speed}, recovery ${cell.recovery_ms} ms${spread}`)}">${cell.score.toFixed(3)}${slow}</td>`;
+    }).join("");
+    // The server's label already names where that provider will leave by, whatever mode produced it.
+    const pick = p.chosen_label || p.chosen || "direct";
+    const at = place(exitOf(p.chosen || "direct"), true);
+    return `<tr><td>${esc(p.name || p.id)}</td><td>${videoFromHtml(egPanels[p.id])}</td>${cells}<td style="white-space:nowrap">${esc(pick)}${at ? `<div class="faint small">${esc(at)}</div>` : ""}</td></tr>`;
+  }).join("");
+  return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+    <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;
+}
+
+function drawEgReport() {
+  const box = $("#egReport", root);
+  if (box) box.innerHTML = egReportHtml();
+}
+
+async function testOneEndpoint(i, btn) {
+  const endpoint = draft.egress.endpoints[i];
+  if (!endpoint) return;
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Testing...";
+  try {
+    const r = await api.egressTestEndpoint({ endpoint });
+    const res = r.result || {};
+    let text;
+    if (res.error) text = res.error;
+    else {
+      const ip = res.public_ip ? `exit IP ${res.public_ip}` : "";
+      const provs = Object.entries(res.providers || {});
+      const scored = provs.filter(([, v]) => v && v.score != null);
+      const failed = provs.filter(([, v]) => v && v.error);
+      const best = scored.length ? `, best path ${Math.min(...scored.map(([, v]) => v.score)).toFixed(3)}` : "";
+      text = `${ip || res.note || "tunnel answered"}${best}${failed.length ? `, ${failed.length} provider(s) unreachable` : ""}`;
+    }
+    egOne[endpoint.id] = { text };
+    const slot = $(`#egr${i}`, root);
+    if (slot) slot.textContent = text;
+    egChecks[endpoint.id] = res.error ? { error: res.error } : { ...res, exit: res.exit };
+    const where = $(`#egx${i}`, root);
+    if (where) where.innerHTML = exitHtml(egChecks[endpoint.id]);
+    drawEgReport();
+    toast(res.error ? "Endpoint problem" : "Endpoint works", text, res.error ? "warn" : "ok");
+  } catch (e) {
+    const text = e?.message || "the test failed";
+    egOne[endpoint.id] = { text };
+    const slot = $(`#egr${i}`, root);
+    if (slot) slot.textContent = text;
+    toastError("Could not test the endpoint", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+async function applyOneLocation(i, btn) {
+  const endpoint = draft.egress.endpoints[i];
+  if (!endpoint) return;
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Applying...";
+  const slot = $(`#ega${i}`, root);
+  try {
+    const r = await api.egressApply({ endpoint });
+    const res = r.result || {};
+    const loc = res.location || {};
+    const wanted = [].concat(loc.countries || [], loc.cities || [], loc.hostnames || []).join(", ") || "auto";
+    const text = res.status ? `${wanted}: ${res.status}` : `moved to ${wanted}`;
+    if (slot) slot.textContent = text;
+    egOne[endpoint.id + ":apply"] = { text };
+    toast("Location applied", `${wanted}. New tunes through this endpoint use the new location.`, "ok");
+    // Read back what the container reports, so a location that silently did not take is visible here.
+    const check = await api.egressTestEndpoint({ endpoint });
+    const confirmed = check.result || {};
+    if (confirmed.connected_to) {
+      const actually = [].concat(confirmed.connected_to.countries || [], confirmed.connected_to.cities || [],
+        confirmed.connected_to.hostnames || []).join(", ") || "auto";
+      const note = confirmed.location_matches === false
+        ? `the container reports ${actually}` : `connected to ${actually}`;
+      if (slot) slot.textContent = note;
+      egOne[endpoint.id + ":apply"] = { text: note };
+      if (confirmed.location_matches === false) toast("Location did not take", note, "warn");
+    }
+  } catch (e) {
+    const text = e?.message || "the location change failed";
+    if (slot) slot.textContent = text;
+    egOne[endpoint.id + ":apply"] = { text };
+    toastError("Could not change the location", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+async function testEgress(btn) {
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "Measuring...";
+  // The measurement runs against the SAVED config, so what comes back must not overwrite rows the user is in the
+  // middle of editing: only strikes and cooldowns are taken from it, matched by id.
+  const editing = dirty;
+  const before = JSON.parse(JSON.stringify(draft.egress));
+  try {
+    const r = await api.egressTest({});
+    const egress = r.egress || {};
+    const health = {};
+    for (const e of egress.endpoints || []) {
+      health[e.id] = { strikes: e.strikes, cooldown_until: e.cooldown_until };
+    }
+    for (const e of draft.egress.endpoints || []) {
+      if (health[e.id]) Object.assign(e, health[e.id]);
+    }
+    if (!editing) {
+      draft.egress.assignments = JSON.parse(JSON.stringify(egress.assignments || {}));
+    }
+    egChecks = egress.checks || {};
+    egPanels = egress.panels || {};
+    egReport = shapeReport(egress);
+    render();
+    toast("Measured", editing
+      ? "Measured the saved settings; your unsaved edits are still here. Save and test again to include them."
+      : "Each provider is on its best reachable path. A playing stream keeps its address.", "ok");
+  } catch (e) {
+    toastError("Could not measure the paths", e);
+  } finally {
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+
+// The API returns scores keyed by provider and endpoint; the table wants rows of endpoints per provider.
+function shapeReport(egress) {
+  const endpoints = egress.endpoints || [];
+  const scores = egress.scores || {};
+  const assignments = egress.assignments || {};
+  const ids = Object.keys(scores);
+  if (!ids.length) return { rows: [], providers: [], note: egress.last_error || "Nothing measured yet." };
+  // Direct is measured like every endpoint, and an endpoint is only used when it clearly beats it.
+  const rows = [{ id: "direct", name: "Direct" }, ...endpoints.map((e) => ({ id: e.id, name: e.name || e.id }))];
+  const providers = ids.map((pid) => {
+    const cells = {};
+    let best = null;
+    for (const row of rows) {
+      const cell = (scores[pid] || {})[row.id] || {};
+      cells[row.id] = cell;
+      if (cell.score != null && (best == null || cell.score < best)) best = cell.score;
+    }
+    for (const row of rows) if (cells[row.id] && cells[row.id].score === best) cells[row.id].best = true;
+    // The effective pick, in the order the server resolves it: a per-provider choice, then the one path for
+    // everything, then the automatic pick, then direct. Showing only `assignments` reported "direct" for a
+    // provider that was leaving by the default endpoint or by its automatic pick.
+    const chosen = assignments[pid] || egress.default_endpoint || (egress.mode !== "fixed" && (egress.automatic || {})[pid]) || "direct";
+    const label = chosen === "direct" ? "Direct" : (rows.find((r) => r.id === chosen)?.name || chosen);
+    const known = (egProviders || []).find((p) => p.id === pid);
+    return { id: pid, name: known ? known.name : pid, cells, chosen, chosen_label: label };
+  });
+  return { rows, providers };
+}
+
 function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
@@ -441,6 +877,23 @@ function wire() {
       if (k === "convert") for (const name of ["convert_heavy", "convert_old_formats"]) t.closest(".card").querySelector(`[data-plx="${name}"]`).closest(".switch").hidden = !t.checked;
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
+    } else if (t.dataset.egf) {
+      const i = Number(t.closest("[data-egi]").dataset.egi);
+      const key = t.dataset.egf;
+      draft.egress.endpoints[i][key] = t.type === "checkbox" ? t.checked : t.value;
+      // The fields differ per kind, and the value read back above comes from this row's index, so re-render only
+      // after it has been stored: a kind change then shows that kind's fields instead of the previous one's.
+      if (key === "kind") { render(); markDirty(); return; }
+    } else if (t.dataset.egp) {
+      const pid = t.dataset.egp;
+      const chosen = t.value;
+      if (!draft.egress.assignments) draft.egress.assignments = {};
+      if (chosen) draft.egress.assignments[pid] = chosen;
+      else delete draft.egress.assignments[pid];     // Automatic: let the measurement decide
+      markDirty();
+    } else if (t.dataset.eg) {
+      const key = t.dataset.eg;
+      draft.egress[key] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.em) {
       draft.emby[t.dataset.em] = t.type === "checkbox" ? t.checked : t.value;
     } else if (t.name === "tc") {
@@ -466,6 +919,34 @@ function wire() {
     if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : jb.dataset.jfdisconnect != null ? disconnectJellyfin : checkJellyfinFolder); return; }
     const jr = e.target.closest("[data-jfremove]");
     if (jr) { busy(jr, () => removeServer("jellyfin")); return; }
+    const eg = e.target.closest("[data-egadd]");
+    if (eg) {
+      draft.egress.endpoints.push({ id: "ep" + Date.now().toString(36), kind: "gluetun", name: "", socks: "",
+        enabled: true, control_url: "", api_key: "", vpn_provider: "", country: "", city: "", servers: "",
+        license_key: "", strikes: 0, cooldown_until: 0 });
+      render(); markDirty(); return;
+    }
+    const ed = e.target.closest("[data-egdel]");
+    if (ed) {
+      const i = Number(ed.dataset.egdel);
+      const gone = draft.egress.endpoints[i];
+      draft.egress.endpoints.splice(i, 1);
+      // Anything still naming the removed endpoint would fail validation on save, so drop those references here
+      // rather than letting the save report an endpoint id the user can no longer see.
+      const id = gone && gone.id;
+      if (id) {
+        const a = draft.egress.assignments || {};
+        for (const pid of Object.keys(a)) if (a[pid] === id) delete a[pid];
+        if (draft.egress.default_endpoint === id) draft.egress.default_endpoint = "";
+      }
+      render(); markDirty(); return;
+    }
+    const et = e.target.closest("[data-egtest]");
+    if (et) { testEgress(et); return; }
+    const e1 = e.target.closest("[data-egtest1]");
+    if (e1) { testOneEndpoint(Number(e1.dataset.egtest1), e1); return; }
+    const ea = e.target.closest("[data-egapply]");
+    if (ea) { applyOneLocation(Number(ea.dataset.egapply), ea); return; }
     if (e.target.closest("[data-addsrc]")) {
       draft.xmltv_sources.push({ id: "", name: "", url: "", refresh_hours: 24 });
       $("#xsList", root).innerHTML = xsHtml(); markDirty();
@@ -487,26 +968,26 @@ const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return toast("Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780", "warn");
-  if (!urlOk(d.base_url)) return toast("Base URL looks wrong", "Use http://IP:PORT", "warn");
-  if (!urlOk(d.dvr)) return toast("DVR server URL looks wrong", "Use http://IP:8089", "warn");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return toast("Check XMLTV sources", "Every source needs an http(s) URL.", "warn");
+  if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
+  if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
+  if (!urlOk(d.dvr)) return warnAt("general", "DVR server URL looks wrong", "Use http://IP:8089");
+  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
-  if (d.regions.some((r) => !String(r.postal || "").trim())) return toast("Check the Auto-match region", "Every region needs a postal code, or remove it.", "warn");
+  if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
-    if (!urlOk(d.plex.identity_url)) return toast("Plex identity server URL looks wrong", "Use http://IP:33400", "warn");
-    if (d.plex.enabled && !d.plex.identity_url) return toast("Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400", "warn");
-    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return toast("Check the Plex port", "A port from 1 to 65535, not coax's own port.", "warn");
+    if (!urlOk(d.plex.identity_url)) return warnAt("vod", "Plex identity server URL looks wrong", "Use http://IP:33400");
+    if (d.plex.enabled && !d.plex.identity_url) return warnAt("vod", "Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("vod", "Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
-  if (!urlOk(jf.url)) return toast("Jellyfin URL looks wrong", "Use http://IP:8096", "warn");
-  if (jf.enabled && !jf.url) return toast("Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return toast("Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.", "warn");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return toast("Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.", "warn");
+  if (!urlOk(jf.url)) return warnAt("vod", "Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("vod", "Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("vod", "Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
@@ -516,10 +997,10 @@ async function save() {
   const em = d.emby;
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
-  if (!urlOk(em.url)) return toast("Emby URL looks wrong", "Use http://IP:8096", "warn");
-  if (em.enabled && !em.url) return toast("Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096", "warn");
-  if (em.enabled && !em.api_key && !keySaved("emby")) return toast("Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.", "warn");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return toast("Check the Emby folders", "Both are full paths, like /emby and /media/coax.", "warn");
+  if (!urlOk(em.url)) return warnAt("vod", "Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("vod", "Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("vod", "Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
@@ -540,6 +1021,22 @@ async function save() {
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
+      egress: {
+        enabled: !!d.egress.enabled,
+        mode: d.egress.mode || "auto",
+        interval_minutes: Number(d.egress.interval_minutes) || 360,
+        default_endpoint: d.egress.default_endpoint || "",
+        endpoints: (d.egress.endpoints || []).map((e) => ({
+          id: String(e.id || "").trim(), kind: e.kind || "gluetun", name: String(e.name || "").trim(),
+          socks: String(e.socks || "").trim(), enabled: e.enabled !== false,
+          control_url: String(e.control_url || "").trim(), api_key: String(e.api_key || "").trim(),
+          vpn_provider: String(e.vpn_provider || "").trim(), country: String(e.country || "").trim(),
+          city: String(e.city || "").trim(), servers: String(e.servers || "").trim(),
+          license_key: String(e.license_key || "").trim(),
+          strikes: Number(e.strikes) || 0, cooldown_until: Number(e.cooldown_until) || 0,
+        })),
+        assignments: d.egress.assignments || {},
+      },
       // A new key replaces the saved one; without one the field is left out and the server keeps the stored key.
       // An empty key (the Remove box, nothing typed) removes it.
       ...(tsdbKey ? { thesportsdb_key: tsdbKey } : d.thesportsdb_clear ? { thesportsdb_key: "" } : {}),

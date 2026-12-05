@@ -62,8 +62,11 @@ class FakeDownloads:
         self.mapping = mapping
         self.calls = []
 
-    def __call__(self, url, dest_path, user_agent=""):
+    def __call__(self, url, dest_path, user_agent="", provider=None):
+        # provider is recorded so a test can assert the guide followed that provider's egress path
         self.calls.append((url, user_agent))
+        self.providers = getattr(self, "providers", [])
+        self.providers.append((provider or {}).get("id"))
         source = self.mapping[url]
         if isinstance(source, Exception):
             raise source

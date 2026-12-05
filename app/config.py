@@ -103,6 +103,9 @@ def default_config():
         "dvr_collections": {},
         "next_channel_id": 1,
         "next_provider_id": 1,
+        # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
+        # Off by default, so an upgrade changes nothing until it is switched on in Settings.
+        "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
     }
 
 
@@ -299,6 +302,10 @@ def migrate(cfg):
     if version > CURRENT_VERSION:
         log.warning("config.json is version %s, newer than this build (%s); loading it as is",
                     version, CURRENT_VERSION)
+    # The egress block arrived after version 1 shipped: an older file simply has it off.
+    if not isinstance(cfg.get("egress"), dict):
+        from app import egress as egressmod
+        cfg["egress"] = egressmod.default_settings()
     return cfg
 
 
@@ -340,6 +347,58 @@ def _media_folders(settings, dest):
     folder = settings["folder"].rstrip("/")
     _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
              "%s.folder must not be coax's own data folder (%s)" % (dest, DATA_DIR))
+
+
+def _egress(cfg):
+    """The egress block: endpoints and the switches that decide whether any of them is used."""
+    from app import egress as egressmod
+
+    # A config written before this feature (or by a caller that omits the block) simply has it switched off:
+    # validate fills the defaults rather than rejecting a file that never mentioned egress.
+    block = cfg.get("egress")
+    if block is None:
+        cfg["egress"] = egressmod.default_settings()
+        block = cfg["egress"]
+    _require(isinstance(block, dict), "egress must be an object")
+    for key, value in egressmod.default_settings().items():
+        block.setdefault(key, value)
+    _require(isinstance(block.get("enabled"), bool), "egress.enabled must be true or false")
+    _require(block.get("mode") in ("auto", "fixed"), "egress.mode must be auto or fixed")
+    # A string here makes the prober's own interval arithmetic raise on every loop, which ends the timer thread
+    # and silently stops measuring; a number keeps the loop alive.
+    _int_in(block.get("interval_minutes"), 5, 1440,
+            "egress.interval_minutes (minutes between measurements, 5 to 1440)")
+    endpoints = block.get("endpoints")
+    _require(isinstance(endpoints, list), "egress.endpoints must be a list")
+    _require(len(endpoints) <= 20, "egress supports at most 20 endpoints")
+    seen = set()
+    for endpoint in endpoints:
+        _require(isinstance(endpoint, dict), "each egress endpoint must be an object")
+        problem = egressmod.validate_endpoint(endpoint)
+        _require(problem is None, "egress endpoint %s: %s" % (endpoint.get("name") or endpoint.get("id") or "?", problem))
+        _require(ID_PATTERN.match(str(endpoint.get("id") or "")) is not None,
+                 "an egress endpoint needs a simple id")
+        _require(endpoint["id"] not in seen, "two egress endpoints share the id %s" % endpoint["id"])
+        seen.add(endpoint["id"])
+    assignments = block.get("assignments")
+    _require(isinstance(assignments, dict), "egress.assignments must be an object")
+    for provider_id, endpoint_id in assignments.items():
+        _require(isinstance(endpoint_id, str), "egress.assignments[%s] must name an endpoint" % provider_id)
+        _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
+                 "egress.assignments[%s] must be direct or the id of one of the endpoints" % provider_id)
+    # What the last automatic round picked. Written by the prober, not the form, but validated the same way so a
+    # removed endpoint cannot leave a provider pointing at an id that no longer exists.
+    automatic = block.get("automatic")
+    _require(isinstance(automatic, dict), "egress.automatic must be an object")
+    for provider_id, endpoint_id in automatic.items():
+        _require(isinstance(endpoint_id, str), "egress.automatic[%s] must name an endpoint" % provider_id)
+        _require(endpoint_id == egressmod.DIRECT or endpoint_id in seen,
+                 "egress.automatic[%s] must be direct or the id of one of the endpoints" % provider_id)
+    default = block.get("default_endpoint")
+    _require(isinstance(default, str), "egress.default_endpoint must be the id of one of the endpoints")
+    _require(default in ("", egressmod.DIRECT) or default in seen,
+             "egress.default_endpoint must be empty, direct, or the id of one of the endpoints")
+
 
 
 def validate(cfg):
@@ -392,6 +451,7 @@ def validate(cfg):
     if emby["enabled"]:
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
+    _egress(cfg)
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")
@@ -593,11 +653,69 @@ def mask(cfg):
         for key in ("api_key", "token"):
             if isinstance(out.get(dest), dict) and out[dest].get(key):
                 out[dest][key] = MASK
+    # A Gluetun control-server key and a WARP+ licence are credentials too, and the egress block is returned by
+    # GET /api/config like everything else.
+    for endpoint in ((out.get("egress") or {}).get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        for key in ("api_key", "license_key"):
+            if endpoint.get(key):
+                endpoint[key] = MASK
     return out
 
 
 def mask_provider(provider):
     return mask({"providers": [provider]})["providers"][0]
+
+
+def mask_endpoint(endpoint):
+    """One endpoint with its secrets replaced by MASK. Empty stays empty, so the form can tell "unset" from "set"."""
+    if not isinstance(endpoint, dict):
+        return endpoint
+    out = dict(endpoint)
+    for key in ("api_key", "license_key"):
+        if out.get(key):
+            out[key] = MASK
+    return out
+
+
+def unmasked_endpoint(endpoint, stored_cfg):
+    """One endpoint with masked secrets replaced by the stored values.
+
+    `GET /api/config` masks `api_key` and `license_key`, and the Settings form posts the row back as it holds it,
+    so Test and Apply receive the mask itself. Without this, pressing either button on a saved endpoint sends
+    "********" as the key and the control server rejects it - which reads as a wrong credential rather than as a
+    masked field. A secret that is still masked and has no stored value stays empty: better to fail as unset than
+    to send the mask.
+    """
+    if not isinstance(endpoint, dict):
+        return endpoint
+    out = dict(endpoint)
+    previous = {e.get("id"): e for e in ((stored_cfg.get("egress") or {}).get("endpoints") or [])
+                if isinstance(e, dict)}
+    _restore_endpoint_secrets(out, previous.get(out.get("id")) or {})
+    return out
+
+
+# Each stored secret belongs to the address it was saved for: the control key to the control server, the WARP+
+# licence to the SOCKS listener. A row whose address was edited gets the mask back as empty, never the old secret,
+# or pressing Test after pointing a saved row somewhere else would send the stored key to the new host.
+_SECRET_BOUND_TO = {"api_key": "control_url", "license_key": "socks"}
+
+
+def _same_address(a, b):
+    return str(a or "").strip().rstrip("/").lower() == str(b or "").strip().rstrip("/").lower()
+
+
+def _restore_endpoint_secrets(endpoint, prior):
+    """Replace MASK secrets in `endpoint` (in place) with `prior`'s, only where the bound address is unchanged."""
+    for key, address in _SECRET_BOUND_TO.items():
+        if endpoint.get(key) != MASK:
+            continue
+        if prior and _same_address(endpoint.get(address), prior.get(address)):
+            endpoint[key] = prior.get(key, "")
+        else:
+            endpoint[key] = ""
 
 
 def unmask(new_cfg, old_cfg):
@@ -618,6 +736,14 @@ def unmask(new_cfg, old_cfg):
         for key in ("api_key", "token"):
             if isinstance(server, dict) and server.get(key) == MASK:
                 server[key] = (old_cfg.get(dest) or {}).get(key, "")
+    # An endpoint detail can be a brand new one, so fall back to matching by id; an unknown id with a masked
+    # secret cannot be recovered and is better empty than stored as the mask itself.
+    previous = {e.get("id"): e for e in ((old_cfg.get("egress") or {}).get("endpoints") or [])
+                if isinstance(e, dict)}
+    for endpoint in ((new_cfg.get("egress") or {}).get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        _restore_endpoint_secrets(endpoint, previous.get(endpoint.get("id")) or {})
     return new_cfg
 
 

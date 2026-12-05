@@ -116,6 +116,20 @@ if HSX.search(src):
     print("[hlsloop stream] input: provider stream URL is MPEG-TS; using its HLS form", file=sys.stderr, flush=True)
 FF = shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 s = requests.Session()
+# The endpoint this stream started on (COAX_PROXY, set by the hub at tune time from app/egress.py). A live
+# stream keeps its address for its whole life: the provider's session, redirects and segments belong to it.
+if os.environ.get("COAX_PROXY"):
+    # The chosen route, and only it: an inherited HTTP(S)_PROXY/ALL_PROXY in the container would otherwise be
+    # merged in and could win for one scheme, sending this stream out by an address coax never measured and
+    # never records - which is exactly the split the egress setting exists to prevent.
+    for _var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        os.environ.pop(_var, None)
+    s.proxies.update({"http": "socks5h://%s" % os.environ["COAX_PROXY"],
+                      "https": "socks5h://%s" % os.environ["COAX_PROXY"]})
+    # Keep `trust_env` on: it also carries REQUESTS_CA_BUNDLE, and turning it off would silently fall back to the
+    # public roots for a provider behind a private CA. The variables above are gone from the environment, so what
+    # `trust_env` re-reads per request can no longer name a different proxy than the route below.
 s.headers["User-Agent"] = ua
 PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Required (a line-wide hiccup, not one stream)
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)
@@ -794,17 +808,35 @@ bt = threading.Thread(target=beat, daemon=True)
 bt.start()
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
+ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
+RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)
+if "COAX_HOME_PROXY" in os.environ:
+    ROUTES[src] = os.environ["COAX_HOME_PROXY"]   # the tuned stream's own route, for a failback coax did not list
+
 def feeds():
     if not chid.isdigit():
         return [src]
     try:
-        urls = [hsu(u) for u in (x.get("url") for x in iapi("/internal/channels/%d/streams" % int(chid))) if u]
+        rows = iapi("/internal/channels/%d/streams" % int(chid)) or []
+        # The exit each backup must leave by, decided by coax per provider: failing over onto another provider's
+        # stream also changes the address, because the route that suits the provider being played is not the one
+        # this session tuned on. A row without the key means "keep the route this engine already runs on".
+        pairs = [(hsu(x.get("url")), (x.get("socks") or "") if "socks" in x else None)
+                 for x in rows if isinstance(x, dict) and x.get("url")]
     except Exception as x:
         log("could not read backup streams (%s)" % x)
         return [src]
     m = XC.search(src)
     if m:
-        urls = [XC.sub("/%s/%s/%s/" % (mm.group(1), m.group(2), m.group(3)), u, count=1) if (mm := XC.search(u)) and up.urlsplit(u).netloc == up.urlsplit(src).netloc else u for u in urls]
+        # A backup on the same host is played with this session's login; its route is keyed by the URL as played,
+        # so the rewrite and the route travel together (a key on the URL before the rewrite was never found).
+        pairs = [(XC.sub("/%s/%s/%s/" % (mm.group(1), m.group(2), m.group(3)), u, count=1)
+                  if (mm := XC.search(u)) and up.urlsplit(u).netloc == up.urlsplit(src).netloc else u, r)
+                 for u, r in pairs]
+    for u, r in pairs:
+        if r is not None:
+            ROUTES[u] = r
+    urls = [u for u, _ in pairs]
     # The playing stream first (the engine's position), then coax's order: best first, blocked streams left
     # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front.
     here = globals().get("cur") or src
@@ -836,10 +868,20 @@ def mark(u):
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
 
-def probe(u):
+def via(socks):
+    # requests proxies for one route: a SOCKS address, or {} for direct (the same as a stream tuned direct)
+    return {"http": "socks5h://%s" % socks, "https": "socks5h://%s" % socks} if socks else {}
+
+def probe(u, socks=None):
     BZ[0] = 0
     try:
-        r = s.get(u, timeout=(2, 3), stream=True)
+        # Through the route this backup will actually use, not the one the current stream is on: a stream that is
+        # unreachable from its own exit must not look healthy, and one only reachable from its exit must not look
+        # dead. `socks` is "" for direct, None when coax did not say (keep the engine's own route). The request
+        # still goes through `s`, so it carries the provider's user agent and the 407 hook like every other fetch;
+        # only the proxies are this backup's own, and the master playlist hop below uses the same ones.
+        px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None, "all": None}}
+        r = s.get(u, timeout=(2, 3), stream=True, **px)
         t = grab(r, 6, 2000000).decode("utf-8", "replace")
         if "#EXTM3U" not in t:
             return False
@@ -847,7 +889,7 @@ def probe(u):
             v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
             if not v:
                 return False
-            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True)
+            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
         return "#EXTINF" in t and "#EXT-X-ENDLIST" not in t
     except Exception as e:
@@ -881,7 +923,7 @@ def handoff(why, depth=None, fl=None):
     for u in cand:
         if mono() - pt > 6:
             break
-        if probe(u):
+        if probe(u, ROUTES.get(u)):
             nxt = u
             BZN.pop(u, None)
             break
@@ -906,6 +948,23 @@ def handoff(why, depth=None, fl=None):
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
     was = stalled
+    # A backup on another provider leaves by that provider's own route. Re-point here, before any fetch of the new
+    # stream: the old stream is being abandoned in this same moment, so this never puts one provider on two
+    # addresses at once, and it is the change that makes failing over actually reach the backup.
+    # The comparison is with the route the session really uses now (RT), not with what ROUTES says about the old
+    # stream, and the proxies are replaced rather than merged: updating with {} kept the old SOCKS proxy, so a
+    # failover onto a direct route went on leaving by the VPN.
+    if ROUTES.get(nxt) is not None and ROUTES.get(nxt) != RT[0]:
+        socks = ROUTES.get(nxt)
+        if socks:
+            # As at startup: an inherited HTTP(S)_PROXY/ALL_PROXY is merged in per request and would win over the
+            # session's proxies, so a session tuned direct would fetch this backup by that proxy, not its route.
+            for _var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                         "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+                os.environ.pop(_var, None)
+        s.proxies = via(socks)
+        RT[0] = socks
+        log("switching route to %s for this stream" % (socks or "direct"))
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
     media = None

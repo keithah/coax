@@ -48,8 +48,14 @@ class HealthcheckTests(unittest.TestCase):
 
 class SettingsReferenceTests(unittest.TestCase):
     def test_the_jellyfin_and_emby_rows_match_their_cards(self):
+        # The Settings reference starts each row with its section (General, VOD...), then the setting: key a row by
+        # either cell, so the lookup by setting name works with or without the Section column.
+        rows = {}
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-            rows = {line.split("|")[1].strip(): line for line in f if line.startswith("| ")}
+            for line in f:
+                if line.startswith("| "):
+                    for cell in line.split("|")[1:3]:
+                        rows.setdefault(cell.strip(), line)
         for words in ("Connect to Jellyfin", "Quick Connect", "Disconnect", "Check folder", "Sync now"):
             self.assertIn(words, rows["Jellyfin"])
         self.assertNotIn("both required", rows["Jellyfin"])   # Quick Connect needs no API key

@@ -151,6 +151,26 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - catalog calls then use the first line
             log.exception("could not tell the provider client which lines are streaming")
     app = servermod.App(store, hub)
+    # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
+    # started here so a switch happens without a restart. Switched off, every request is direct as before.
+    try:
+        egressmod = importlib.import_module("app.egress")
+        netmod = importlib.import_module("app.providers.net")
+        netmod.EGRESS = store
+        # A provider with a live stream keeps that stream's address: downloads follow it rather than re-deciding
+        # from a config saved since the tune, so the provider is never seen from two addresses at once.
+        if hub is not None:
+            netmod.LIVE_EGRESS = hub.live_egress
+        app.egress = egressmod.prober(store, hub)
+        app.egress.start()
+        # Said out loud on success, not only on failure: "is the egress path actually wired?" has to be answerable
+        # from the startup log, which is how the AttributeError that sent every request direct was found.
+        log.info("egress: %s, %d endpoint(s) configured, downloads follow a live stream's route",
+                 "enabled" if (store.get().get("egress") or {}).get("enabled") else "present but switched off",
+                 len((store.get().get("egress") or {}).get("endpoints") or []))
+    except Exception:  # noqa: BLE001 - coax streams without any egress choice
+        log.exception("egress endpoints failed to start; every request goes direct")
+        app.egress = None
     try:
         app.health = importlib.import_module("app.feedhealth").FeedHealth(store, os.path.dirname(os.path.abspath(path)))
         if hub is not None:

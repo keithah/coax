@@ -181,6 +181,9 @@ services:
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
     restart: unless-stopped
+    networks:
+      - default
+      - egress # Settings > VPN and WARP only: reaches the endpoint containers of docker-compose.endpoints.yml by name. Unused without them
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
   # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
@@ -207,6 +210,14 @@ services:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
+
+networks:
+  # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
+  # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to
+  # create or edit by hand; it does nothing until those containers exist. Docker picks its subnet, so it never
+  # clashes with another network on this host.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # Its name. docker-compose.endpoints.yml must use the same name
 ```
 
 </details>
@@ -377,6 +388,14 @@ JELLYFIN_FOLDER=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 EMBY_FOLDER=
+
+
+# ----- EGRESS_NETWORK (Settings > VPN and WARP) ------------------------------------------------------
+# The name of the network coax creates for the VPN and WARP endpoint containers of
+# docker-compose.endpoints.yml. It does nothing until those containers exist. Change it only if the name is
+# taken, and then set the same name in the endpoints' own .env.
+# Default: coax-egress
+EGRESS_NETWORK=
 ```
 
 </details>
@@ -889,6 +908,369 @@ Everything from the table above applies, plus:
 Everything else about Gluetun (options, health checks, troubleshooting) is in the
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki).
 
+## Choosing the path (VPN and WARP)
+
+> With `docker-compose.vpn.yml`, all of coax's traffic already leaves through that one Gluetun, so there is
+> nothing to choose and nothing to add here. Choosing a path per provider is for the regular `docker-compose.yml`
+> with the endpoints below.
+
+coax can send provider traffic through a VPN or Cloudflare WARP, and it decides **per provider**: one IPTV panel
+can be fast through Mullvad and hopeless through WARP, while another is the reverse. Every request for a provider
+uses that provider's own endpoint or, while one of its streams is playing, that stream's route, so no provider is
+reached from two addresses at once. A stream keeps the address it was tuned on until it moves to another provider's
+stream: a Switch or an HLS failover takes that provider's route, and an MPEG-TS failover keeps its own (see below).
+
+This is a setting, not a second compose file. Endpoints are sidecars you run; coax only talks to their SOCKS port,
+so adding a path never means changing how coax itself is deployed.
+
+Make a folder for the endpoints (not coax's own folder), save `docker-compose.endpoints.yml` and `.env` in it, fill
+in `.env`, keep it private (`chmod 600 .env`), and once coax is running, run
+`docker compose -f docker-compose.endpoints.yml up -d` there. The compose file needs no editing.
+
+<details>
+<summary><code>docker-compose.endpoints.yml</code></summary>
+
+```yaml
+# Endpoints for coax's Settings > VPN and WARP page.
+#
+# coax never starts or stops these containers. It only talks to each one's SOCKS port (and, for Gluetun, its
+# control server), measures every provider against every endpoint, and keeps each provider on its own best path.
+# Bring them up here, then add one row per container in coax Settings with the matching port. Start coax first:
+# its compose file creates the network these containers join. Put your values in .env (.env.endpoints.example);
+# this file needs no editing.
+#
+#   docker compose -f docker-compose.endpoints.yml up -d
+#
+# One Gluetun per VPN provider or location. Repeat the whole `gluetun-a` block as `gluetun-b`, `gluetun-c`, ...
+# with that provider's credentials. Every copy keeps SOCKS on 1080 and control on 8000 inside its own container;
+# coax tells them apart by name (gluetun-a:1080, gluetun-b:1080). Each is a separate exit, so coax can keep one
+# IPTV panel on Mullvad NL and another on WARP.
+#
+# Ports are bound to 0.0.0.0 inside this file's network, NOT published to the LAN: coax reaches them by service
+# name (gluetun-a:1080), although its container is in another compose project. Publish one on the host's loopback
+# instead only if coax runs on the host rather than in Docker.
+#
+# A SOCKS proxy listening on the LAN is an open relay, so this file never publishes these ports to the LAN. The one
+# exception is WARP's SOCKS port on the host's loopback (127.0.0.1), for a coax that runs on the host.
+# Gluetun's SOCKS5 server is off by default and must be switched on with SOCKS5_ENABLED=on.
+
+services:
+  # --- VPN endpoint A: any provider Gluetun supports ---------------------------------------------------
+  gluetun-a:
+    image: qmcgaw/gluetun:latest # Not pinned on purpose: this is your VPN and firewall, so take its security fixes
+    container_name: coax-gluetun-a
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      # ---- the VPN itself ------------------------------------------------------------------------------
+      - VPN_SERVICE_PROVIDER=${VPN_A_PROVIDER:?set VPN_A_PROVIDER, for example mullvad}
+      - VPN_TYPE=${VPN_A_TYPE:-wireguard}      # wireguard (recommended) or openvpn
+      - WIREGUARD_PRIVATE_KEY=${VPN_A_WG_KEY}
+      - WIREGUARD_ADDRESSES=${VPN_A_WG_ADDRESS}
+      - OPENVPN_USER=${VPN_A_OVPN_USER}
+      - OPENVPN_PASSWORD=${VPN_A_OVPN_PASSWORD}
+      # ---- where it connects (this is the "country / city / server" coax shows) -------------------------
+      - SERVER_COUNTRIES=${VPN_A_COUNTRY:-Netherlands}
+      - SERVER_CITIES=${VPN_A_CITY:-}
+      - SERVER_HOSTNAMES=${VPN_A_SERVER:-}
+      # ---- DNS, inside the tunnel ------------------------------------------------------------------------
+      # coax sends provider names to this container to resolve (socks5h), so this is the DNS your providers are
+      # looked up with.
+      - DNS_UPSTREAM_RESOLVER_TYPE=${VPN_A_DNS_TYPE} # plain to use VPN_A_DNS_ADDRESSES. Empty means Gluetun's encrypted DNS (DNS over TLS to Cloudflare)
+      - DNS_UPSTREAM_PLAIN_ADDRESSES=${VPN_A_DNS_ADDRESSES} # Your VPN provider's DNS server WITH the port, IP:53, for example 10.64.0.1:53. Gluetun refuses a bare IP. Never a LAN address: that leaks DNS outside the tunnel
+      # ---- coax's access --------------------------------------------------------------------------------
+      # Gluetun's SOCKS5 server, which is what coax sends provider traffic through. Off by default upstream.
+      - SOCKS5_ENABLED=on
+      - SOCKS5_LISTENING_ADDRESS=:1080
+      # Who may use this exit, by source address. The port is published nowhere and Docker keeps bridge networks
+      # apart, so containers on other Docker networks cannot reach it; this host and containers with
+      # network_mode: host can (from the network's gateway). The egress network's subnet is Docker's pick, so the
+      # default is Docker's first address pools (172.16.0.0/12), which leaves out the usual 192.168.x and 10.x LAN
+      # addresses.
+      - SOCKS5_ALLOWED_CIDRS=${SOCKS5_ALLOWED_CIDRS:-172.16.0.0/12} # If Docker gave coax-egress a subnet outside it (hosts with many networks get 192.168.x), Test this endpoint shows the exit IP but every provider unreachable: set this to that subnet (docker network inspect coax-egress), and check it again after coax's network is recreated
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${COAX_CONTROL_KEY:?set COAX_CONTROL_KEY}"}
+      # Optional. coax only uses this container's SOCKS and control ports (answers to those pass the firewall), so
+      # nothing here needs the LAN; set it only if something in this namespace must reach a LAN address.
+      - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:-}
+      # Gluetun's block lists can block IPTV hosts and CDNs, which breaks playback.
+      - BLOCK_MALICIOUS=${BLOCK_MALICIOUS:-off} # Malware and phishing block list. Gluetun's own default is on; coax turns it off because it can block IPTV hosts
+      - BLOCK_SURVEILLANCE=${BLOCK_SURVEILLANCE:-off} # Tracking and telemetry block list
+      - BLOCK_ADS=${BLOCK_ADS:-off} # Ad block list. Can block ad-inserted (SSAI) streams and some guide and logo servers
+    restart: unless-stopped
+    networks:
+      - egress
+
+  # --- A second VPN endpoint: copy the block above -----------------------------------------------------
+  # gluetun-b:
+  #   ... same, with the same network and VPN_B_* variables
+
+  # --- Cloudflare WARP ----------------------------------------------------------------------------------
+  # Official Cloudflare client (MASQUE), exposing SOCKS5. No account needed; WARP_LICENSE_KEY is optional and
+  # only unlocks WARP+. It has no control server: coax measures its SOCKS path directly, and the path's own
+  # score is the evidence that it works.
+  warp:
+    image: caomingjun/warp:2026.6.880.0-2.12.0
+    container_name: coax-warp
+    restart: unless-stopped
+    device_cgroup_rules:
+      - 'c 10:200 rwm'      # the tun device, for runc versions that drop the rule
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 127.0.0.1:1082:1080  # SOCKS5 on the host loopback, only for a coax running on the host (not in Docker)
+    environment:
+      - WARP_SLEEP=2
+      - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}   # optional, WARP+ only
+      - GOST_ARGS=-L :1080
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      # IPv4 only. With IPv6 on, WARP sends a dual-stack host (a provider's panel) over IPv6 and an IPv4-only one
+      # (its video CDN) over IPv4, so one account is seen from two addresses at once while it is being watched.
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./warp-data:/var/lib/cloudflare-warp   # its registration; delete it to register again
+    networks:
+      - egress
+
+networks:
+  # The network coax's own docker-compose.yml creates (its `egress` network), so coax reaches these containers by
+  # service name. Start coax first; nothing needs to be created by hand. Every container on it can use these exits
+  # (WARP's proxy has no allow list at all), so put only coax and its endpoints on it. A `docker compose down` in
+  # coax's folder removes the network while these containers are stopped: run up -d here again afterwards.
+  #
+  # docker-compose.vpn.yml already sends all of coax's traffic through its own Gluetun, so it has no use for these
+  # endpoints and does not create this network.
+  egress:
+    name: ${EGRESS_NETWORK:-coax-egress} # The same name as in coax's .env (EGRESS_NETWORK)
+    external: true
+```
+
+</details>
+
+<details>
+<summary><code>.env</code></summary>
+
+```sh
+# =====================================================================================================
+# Endpoint settings for docker-compose.endpoints.yml (Settings > VPN and WARP)
+# =====================================================================================================
+# How to use this file:
+#   1. Make a folder for the endpoints (not coax's own folder: coax has its own .env), save
+#      docker-compose.endpoints.yml and this file in it, and name this file exactly .env (with the dot).
+#   2. Fill in the REQUIRED values (VPN_A_PROVIDER, COAX_CONTROL_KEY) and the values your VPN needs.
+#   3. Keep it private, it holds your VPN keys and passwords:  chmod 600 .env
+#   4. Start coax first (its compose file creates the network these containers join), then start these
+#      from this folder with:  docker compose -f docker-compose.endpoints.yml up -d
+#   5. In coax, open Settings > VPN and WARP and add one row per container (see the README).
+#
+# Gluetun (https://github.com/qdm12/gluetun) is the VPN container. VPN values left empty are ignored by
+# Gluetun, so only fill in what your VPN provider needs. If it will not start, run
+#   docker logs coax-gluetun-a
+# and Gluetun says exactly which value is wrong.
+# =====================================================================================================
+
+
+# #####################################################################################################
+# PART 1: the network shared with coax
+# #####################################################################################################
+
+# ----- EGRESS_NETWORK --------------------------------------------------------------------------------
+# The network coax's docker-compose.yml creates for these containers. Leave it empty unless you changed it
+# in coax's own .env: it must be the same in both files.
+# Default: coax-egress
+EGRESS_NETWORK=
+
+
+# #####################################################################################################
+# PART 2: VPN endpoint A (REQUIRED)
+# #####################################################################################################
+# Find your provider on this list and open its page. It lists exactly which values below it needs:
+#   https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers
+# A second VPN provider or location is a copy of the gluetun-a block in the compose file, with VPN_B_ values.
+
+# ----- VPN_A_PROVIDER (REQUIRED) ---------------------------------------------------------------------
+# Your VPN, written exactly as on its Gluetun page, in lowercase. Examples:
+#   mullvad, protonvpn, nordvpn, surfshark, private internet access, windscribe, ivpn, airvpn
+# The container refuses to start if this is empty.
+VPN_A_PROVIDER=
+
+
+# ----- VPN_A_TYPE ------------------------------------------------------------------------------------
+# wireguard (recommended, usually faster) or openvpn. Fill in the matching section below.
+# Default: wireguard
+VPN_A_TYPE=
+
+
+# ----- VPN_A_WG_KEY and VPN_A_WG_ADDRESS (WireGuard only) --------------------------------------------
+# From a WireGuard config file made on your provider's website (often under "manual setup"):
+#   [Interface] PrivateKey  ->  VPN_A_WG_KEY      (keep it secret)
+#   [Interface] Address     ->  VPN_A_WG_ADDRESS  (with the /32; only the IPv4 one if two are listed)
+VPN_A_WG_KEY=
+VPN_A_WG_ADDRESS=
+
+
+# ----- VPN_A_OVPN_USER and VPN_A_OVPN_PASSWORD (OpenVPN only) ----------------------------------------
+# Your provider's OpenVPN login. Many providers use a separate "service" or "manual setup" username and
+# password for this, NOT the login for their website. Your provider's Gluetun page says where to find it.
+VPN_A_OVPN_USER=
+VPN_A_OVPN_PASSWORD=
+
+
+# ----- VPN_A_COUNTRY, VPN_A_CITY, VPN_A_SERVER -------------------------------------------------------
+# Where this endpoint connects, using the exact names on your provider's Gluetun page. This is only the
+# starting point: coax's "Apply location now" can change it later without a restart.
+#   VPN_A_COUNTRY  for example Netherlands or United States (default: Netherlands)
+#   VPN_A_CITY     for example Amsterdam (empty = any city)
+#   VPN_A_SERVER   one exact server, for example nl-ams-wg-001 (empty = any server)
+VPN_A_COUNTRY=
+VPN_A_CITY=
+VPN_A_SERVER=
+
+
+# ----- VPN_A_DNS_TYPE and VPN_A_DNS_ADDRESSES (optional) ---------------------------------------------
+# The DNS your providers' names are looked up with (coax resolves them through this container). Both
+# choices keep DNS inside the VPN tunnel:
+#   A. Leave both empty: Gluetun's built-in encrypted DNS (DNS over TLS to Cloudflare).
+#   B. Your VPN provider's own DNS server: set BOTH lines.
+#        VPN_A_DNS_TYPE=plain
+#        VPN_A_DNS_ADDRESSES=10.64.0.1:53
+# For B, the address MUST end in :53. Gluetun refuses a bare IP address ("not an ip:port").
+# The IP is the DNS line of your WireGuard config file, or in your provider's help pages.
+# NEVER use your router or any LAN address (like 192.168.1.1:53): that is a DNS leak.
+# Gluetun then warns "DNS server address ... is not in local subnets"; ignore it, the server is reached
+# through the tunnel, which is what you want.
+VPN_A_DNS_TYPE=
+VPN_A_DNS_ADDRESSES=
+
+
+# #####################################################################################################
+# PART 3: coax's access (REQUIRED)
+# #####################################################################################################
+
+# ----- COAX_CONTROL_KEY (REQUIRED) -------------------------------------------------------------------
+# The API key for Gluetun's control server. coax uses it to read the tunnel state and exit IP and to
+# change the location. Make up a long random string (for example: openssl rand -hex 24) and type the
+# same key into the endpoint's row in coax Settings. The container refuses to start if this is empty.
+COAX_CONTROL_KEY=
+
+
+# ----- SOCKS5_ALLOWED_CIDRS (optional) ---------------------------------------------------------------
+# The addresses Gluetun lets use its exit. The default, 172.16.0.0/12, covers the subnets Docker hands out
+# first; a host with many Docker networks gives later ones from 192.168.x. If Test this endpoint in coax
+# shows the exit IP but every provider unreachable, check which subnet Docker gave the network
+# (docker network inspect coax-egress, under IPAM) and put that subnet here, for example 192.168.32.0/20.
+# Check it again whenever coax's network is recreated (a docker compose down in coax's folder): Docker may
+# hand out another one. Never a whole LAN range: anything in it could use this VPN exit.
+# Default: 172.16.0.0/12
+SOCKS5_ALLOWED_CIDRS=
+
+
+# ----- LAN_SUBNETS (optional) ------------------------------------------------------------------------
+# coax only uses this container's SOCKS and control ports, so nothing here needs your LAN. Set it only
+# if something in this container's network must reach a LAN address, as a range like 192.168.1.0/24.
+LAN_SUBNETS=
+
+
+# #####################################################################################################
+# PART 4: Cloudflare WARP (optional)
+# #####################################################################################################
+
+# ----- WARP_LICENSE_KEY ------------------------------------------------------------------------------
+# Only for WARP+. Free WARP needs no account and no key. After changing it, delete the warp-data folder
+# next to the compose file so WARP registers again.
+WARP_LICENSE_KEY=
+
+
+# #####################################################################################################
+# PART 5: other
+# #####################################################################################################
+
+# ----- TZ --------------------------------------------------------------------------------------------
+# Your timezone, for log timestamps, for example America/New_York.
+# Default: Etc/UTC
+TZ=
+```
+
+</details>
+
+1. Start the endpoints. `docker-compose.endpoints.yml` has a Gluetun block (copy it once per VPN provider or
+   location, each with its own provider credentials) and a WARP block. They join a Docker network that coax's own
+   `docker-compose.yml` creates, `coax-egress` (`EGRESS_NETWORK`, the same in both `.env` files if you change it), so
+   start coax first; nothing is created or edited by hand. A `docker compose down` in coax's folder removes the
+   network while the endpoints are stopped; run their `up -d` again afterwards. coax reaches
+   them as `gluetun-a:1080` and `coax-warp:1080`. Nothing is published to the LAN, because a SOCKS
+   proxy there would be an open relay; WARP's port is published on the host loopback only, for a coax that runs on
+   the host. Gluetun's SOCKS server is off by default; the file switches it on (`SOCKS5_ENABLED=on`) and limits it to
+   Docker's first address pools (`SOCKS5_ALLOWED_CIDRS`, default `172.16.0.0/12`). No port is published and Docker keeps
+   bridge networks apart, so containers on other Docker networks cannot reach it; containers on `coax-egress`, this
+   host and containers with `network_mode: host` can, so keep only coax and its endpoints on `coax-egress`. If Docker
+   gave `coax-egress` a subnet outside that range (a host with many Docker networks gets 192.168.x), *Test this
+   endpoint* shows the exit IP but every provider unreachable: set `SOCKS5_ALLOWED_CIDRS` to the network's subnet
+   (`docker network inspect coax-egress`), and check it again whenever coax's network is recreated.
+2. Open *Settings* > *VPN and WARP* and add one row per container: its SOCKS address (`gluetun-a:1080`), and for
+   Gluetun its control server address (`http://gluetun-a:8000`) plus the API key from your compose file. A WARP row
+   needs only its SOCKS address, because WARP has no control server.
+3. Press **Test this endpoint** on a row to check that one path. For Gluetun it reads the tunnel state, the exit IP
+   and the provider it is really on, so a wrong API key or a bad country shows up as that, not as an unrelated
+   stream failure. For WARP it reads Cloudflare's own trace through the tunnel, where `warp=on` or `warp=plus`
+   means traffic is really leaving by WARP and `warp=off` means the container is up but not tunnelled. Either way it
+   then measures every provider through that path.
+4. Press **Test paths** to measure everything, then choose one of three ways to decide:
+   - **Automatic**: each provider is kept on whichever path measured best for it.
+   - **Fixed**: the per-provider choice is left exactly as set.
+   - **Send every provider through** one endpoint: the "just put everything on the one that won" case. It beats
+     automatic picking, because measuring and then pinning one path is a decision, not an input to a decision. Any
+     provider can still be given its own path, or kept direct, per provider.
+5. For Gluetun, **Apply location now** changes the country, city or server over the container's control server,
+   with no restart. Leaving a field empty sends an explicit empty list, which is how "Auto" clears an old country;
+   sending nothing at all would leave the previous location in place. The provider and tunnel type are read back
+   from the container and repeated, never invented: coax only ever changes server selection.
+
+### How a path is scored
+
+A path is not ranked by download speed. An IPTV panel publishes at 1.00x real time, so a stream breaks when the
+*fetch times wander*, not when bandwidth is low: a path averaging 40 Mbit/s that hitches every few seconds is worse
+than a steady 12 Mbit/s one. The score is therefore:
+
+| Part | Weight | What it measures |
+| --- | --- | --- |
+| Video | 70% | Real video segments of one of that provider's channels, fetched through the path and timed against their own length: how many times faster than real time they arrive (the slower of two counts). The panel and the video usually live on different hosts, so a path can answer the panel quickly and still starve the stream: measured in production, the path with the best panel score fetched 4-second segments at 0.2x to 0.8x real time, while direct and WARP fetched them at 6x to 22x. A path under 1.5x can never be picked. Direct is measured the same way every round, and it is the default: a provider only moves to a VPN or WARP endpoint when that endpoint's video is clearly faster than direct's (by 0.3x real time or more on its slower segment). When direct already gets the video at 4x real time or better, it stays direct, whatever the panel timings say. Only when no video can be sampled (an MPEG-TS provider) does the whole score decide, with a 12% margin. Video is most of the score on purpose: the CDN is what a viewer's stream is fetched from, so the panel's own timings only separate paths whose video is alike. The Settings table shows where each provider's video comes from (the CDN host the sample downloaded from, and its city and country), with the panel's place underneath. The sample borrows an idle line the way an on demand play does, so a tune that needs the line stops it and takes the line at once; with every line busy, video is left out of that round and the other parts are re-weighted. |
+| Consistency | 13.5% | Jitter between repeated small requests, in absolute milliseconds. Jitter near the time a segment takes to fetch is what drains the reserve. |
+| *History* | — | Each score is the median of the last few rounds, not one reading: measured against live panels, the same path scored 0.136 one round and 0.552 the next, so a single sample decides nothing. Hover a score to see how many rounds back it and what the latest round alone said. |
+| First byte | 7.5% | Time to first byte, including DNS and TLS, because that is what you wait for at a tune. |
+| Headroom | 6% | A burst read of the provider's own playlist, judged against that provider's stream bitrate when a channel is playing, so "enough for this panel" is the question, not "as much as possible". The read ignores its own first 128 KiB (at most half a second), because DNS, TCP, TLS and slow start are all in the head of a download and would otherwise be charged to the path: measured against a live panel, timing the head reported 3.1 Mbit/s for a path that sustained about 1980 Mbit/s. When a panel returns too little to judge, headroom is left out and the other parts are re-weighted, rather than scoring a path zero for an answer nobody measured. |
+| Recovery | 3% | How fast the path answers after a request is deliberately broken mid-flight. Providers do hiccup; the path that recovers in 200 ms costs no reserve. |
+
+The parts are shown with every score (hover a cell), so a ranking is explained rather than asserted. Two things the
+measurement never does: it never opens a second connection on a line you are watching (the video sample only uses a
+line nobody holds, and gives it up the moment a tune wants it); and it exercises one endpoint at a time, so no
+provider is ever reached from two addresses at once. While a provider is playing, only the route it plays on is
+measured. Rounds run every 6 hours (*Measure every* in Settings), since each one logs in to every panel from every
+exit.
+
+A failed path takes strikes and a doubling cooldown rather than being removed, endpoints that fail are skipped, and
+a provider with nothing reachable stays **direct** instead of being pinned to a path that has not answered.
+
+Gluetun's location starts from its own environment (`SERVER_COUNTRIES`, `SERVER_CITIES`, `SERVER_HOSTNAMES`), and
+can then be changed at runtime through its control server by **Apply location now**. That works because
+`PUT /v1/vpn/settings` merges only what is sent, and an explicitly empty list clears a filter while an absent
+key leaves it alone. A container still needs to exist per VPN provider: the provider name and the tunnel type
+cannot be changed from coax. WARP's only setting is its optional WARP+ license key (`WARP_LICENSE_KEY` on its
+container, which needs its data folder deleted to register again). A new pick for a provider applies at its next
+tune. A playing stream changes address only when it moves to another provider's stream (a Switch, or an HLS
+failover), and then leaves by that provider's route; coming back to its own provider takes its own route again (or,
+if that provider started playing elsewhere meanwhile, the route it plays on there). The
+MPEG-TS engine cannot change address on a failover: it reaches a backup on another provider by its own route, and
+skips backups on a provider that is playing elsewhere by another route.
+
 ## Run it without Compose
 
 Compose is the supported way to run coax. If you only have plain `docker`, these commands build exactly what the
@@ -903,6 +1285,7 @@ TZ=America/New_York   # your time zone
 PLEX=1                # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 
 docker network create coax
+docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
   -p 7780:7780 -p 32499:32499 \
@@ -911,6 +1294,7 @@ docker run -d --name coax --network coax --restart unless-stopped \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
   -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/keithah/coax:latest
+docker network connect coax-egress coax
 
 [ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
   -p 33400:32400 \
@@ -1096,23 +1480,27 @@ and tends to stay that way. Disable it and coax will not use it again.
 
 ## Settings reference
 
-The *Settings* page. Everything is saved in `data/config.json`.
+The *Settings* page, in four sections picked from the menu beside it (above it on narrower screens): **General**,
+**Transcode**, **VOD** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
+servers are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
+section. Everything is saved in `data/config.json`.
 
-| Setting | What it does |
-| --- | --- |
-| Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
-| DVR server URL | Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, video on demand and Add to Channels DVR. |
-| Time zone | For the backup schedule and log times. Empty means the `TZ` variable, else UTC. |
-| Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
-| Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
-| Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
-| Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
-| Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
-| Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
-| Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
-| Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
-| Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
+| Section | Setting | What it does |
+| --- | --- | --- |
+| General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
+| General | DVR server URL | Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, video on demand and Add to Channels DVR. |
+| General | Time zone | For the backup schedule and log times. Empty means the `TZ` variable, else UTC. |
+| General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
+| General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
+| General | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
+| Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
+| Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
+| VOD | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** claims the server for your Plex account and sets it up; the status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
+| VOD | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
+| VOD | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
+| VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).

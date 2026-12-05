@@ -370,6 +370,44 @@ class ConfigRoutes(ApiTestCase):
         self.assertEqual(status, 400)
 
 
+class EgressSaveRoutes(ApiTestCase):
+    """A Settings save keeps what the prober owns about an unchanged path, and drops it for a moved one."""
+
+    def _seed(self):
+        from app import egress as egressmod
+
+        def put(cfg):
+            cfg["egress"] = egressmod.default_settings() | {
+                "enabled": True,
+                "endpoints": [egressmod.default_endpoint() | {"id": "a", "socks": "a:1080", "strikes": 3,
+                                                              "cooldown_until": 9e9}],
+                "automatic": {"p1": "a"},
+                "scores": {"p1": {"a": {"score": 0.2}}},
+            }
+        self.store.update(put)
+
+    def _save(self, socks):
+        status, cfg, _ = self.request("GET", "/api/config")
+        row = dict(cfg["egress"]["endpoints"][0], socks=socks, strikes=0, cooldown_until=0.0)  # as the page loaded it
+        status, _, _ = self.request("PUT", "/api/config", {"egress": dict(cfg["egress"], endpoints=[row])})
+        self.assertEqual(status, 200)
+        return self.store.get()["egress"]
+
+    def test_an_unrelated_save_keeps_the_cooldown_a_round_set(self):
+        self._seed()
+        egress = self._save("a:1080")
+        self.assertEqual(egress["endpoints"][0]["strikes"], 3)
+        self.assertEqual(egress["endpoints"][0]["cooldown_until"], 9e9)
+        self.assertEqual(egress["scores"]["p1"]["a"]["score"], 0.2)
+
+    def test_a_new_socks_address_drops_the_old_listeners_evidence(self):
+        self._seed()
+        egress = self._save("b:1080")
+        self.assertEqual(egress["endpoints"][0]["strikes"], 0)
+        self.assertNotIn("a", egress["scores"].get("p1", {}))
+        self.assertNotIn("p1", egress["automatic"])
+
+
 class EventLeagueRoutes(ApiTestCase):
     def test_event_leagues_lists_tsdb_with_key(self):
         from app.guide import schedule
@@ -867,6 +905,29 @@ class InternalAndStream(ApiTestCase):
         self.app.hub = None
         status, body, _ = self.request("GET", "/internal/channels/1/streams")
         self.assertEqual(body, [{"url": "http://host:80/live/u/secret/5.ts"}])
+
+    def test_internal_streams_send_each_route_from_the_same_call_as_its_url(self):
+        # A route must travel with its URL from one call: a shared map read afterwards can already hold another
+        # request's answer (here: emptied by it), and the engine then gets no route or the wrong one.
+        hub = self.app.hub
+
+        class RoutedHub:
+            _backup_routes = {}
+
+            def backup_streams(self, channel_id):
+                RoutedHub._backup_routes = {}          # what a concurrent request for the channel leaves behind
+                return [("http://backup/a", "warp:1080"), ("http://backup/b", "")]
+
+            def backup_urls(self, channel_id):
+                return [u for u, _ in self.backup_streams(channel_id)]
+
+        self.app.hub = RoutedHub()
+        try:
+            status, body, _ = self.request("GET", "/internal/channels/1/streams")
+        finally:
+            self.app.hub = hub
+        self.assertEqual(body, [{"url": "http://backup/a", "socks": "warp:1080"},
+                                {"url": "http://backup/b", "socks": ""}])
 
     def test_internal_rejects_non_local(self):
         saved = servermod.LOCAL_ADDRESSES

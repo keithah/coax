@@ -71,6 +71,10 @@ export const routes = {
   lineupCollections: (id) => `/api/lineups/${enc(id)}/collections`,
   collectionMode: () => "/api/collections/mode",
   status: () => "/api/status",
+  egress: () => "/api/egress",
+  egressTest: () => "/api/egress/test",
+  egressEndpointTest: () => "/api/egress/endpoint/test",
+  egressApply: () => "/api/egress/apply",
   network: () => "/api/network",
   backups: () => "/api/backups",
   backup: (name) => `/api/backups/${encodeURIComponent(name)}`,
@@ -229,6 +233,12 @@ export const api = {
   setCollectionMode: (body) => post(routes.collectionMode(), body, { timeout: 30000 }),
 
   status: () => get(routes.status(), { timeout: 8000 }),
+  getEgress: () => get(routes.egress()),
+  // A measurement walks every provider against every endpoint, one at a time: give it room.
+  // A round also samples video through every path, so it can run well past five minutes with several endpoints.
+  egressTest: (body) => post(routes.egressTest(), body || {}, { timeout: 1200000 }),
+  egressTestEndpoint: (body) => post(routes.egressEndpointTest(), body || {}, { timeout: 180000 }),
+  egressApply: (body) => post(routes.egressApply(), body || {}, { timeout: 60000 }),
   // {ip, country, region, city, checked_at, error}
   backups: () => get(routes.backups()),
   backupNow: () => post(routes.backups(), {}),

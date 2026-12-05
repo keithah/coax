@@ -748,6 +748,13 @@ class Plays:
 
     def _open(self, play, my, url, range_header):
         """One provider request; busy answers are retried for a few seconds. Raises UpstreamError."""
+        from app.providers import net as netmod
+
+        # Through the provider's own endpoint, like every other provider request: a title read direct while the
+        # guide and the streams go through an exit would show that panel two addresses for one account, which is
+        # what gets a line flagged. `proxies_for` returns nothing when egress is off or unanswered, so this is
+        # direct exactly as before in that case.
+        proxies = netmod.proxies_for(play.provider_id) or None
         deadline = time.monotonic() + RETRY_FOR
         delay = 0.5
         while True:
@@ -756,7 +763,7 @@ class Plays:
             if range_header:
                 headers["Range"] = range_header
             try:
-                resp = self.http.get(url, headers=headers, stream=True, timeout=TIMEOUT)
+                resp = self.http.get(url, headers=headers, stream=True, timeout=TIMEOUT, proxies=proxies)
             except (requests.RequestException, ValueError):   # (a provider's malformed redirect is a ValueError)
                 status = 502
             else:

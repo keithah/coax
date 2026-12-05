@@ -287,7 +287,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings">Settings</a>.` : ""}</p>
+      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings/vod">Settings</a>.` : ""}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -345,9 +345,9 @@ function drawStatus() {
   const el = $("#odStatus", root);
   if (!el || !S.frame) return;
   const links = [];
-  if (S.linked.plex === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Plex is switched on but not connected yet, so the Plex apps cannot see the Coax server. <a href="#/settings">Connect it in Settings</a>.</div></div>`);
+  if (S.linked.plex === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Plex is switched on but not connected yet, so the Plex apps cannot see the Coax server. <a href="#/settings/vod">Connect it in Settings</a>.</div></div>`);
   for (const d of ["jellyfin", "emby"]) {
-    if (S.linked[d] === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>${DEST_NAME[d]} is switched on but coax cannot reach it. <a href="#/settings">Check it in Settings</a>.</div></div>`);
+    if (S.linked[d] === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>${DEST_NAME[d]} is switched on but coax cannot reach it. <a href="#/settings/vod">Check it in Settings</a>.</div></div>`);
   }
   el.innerHTML = links.join("") + providers().map((p) => statusHtml(p)).join("");
 }
@@ -712,7 +712,7 @@ function emptyPane(which) {
 // this device. With only Channels DVR there is nothing to choose, so no box.
 function destsHtml(which) {
   if (shown().length < 2) return "";
-  const box = (d) => `<label class="row od-dest" style="gap:6px" data-pop="${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${checkHtml(!!S.dests?.[d], `data-dest-box="${d}" data-pane="${which}" aria-label="${DEST_NAME[d]}"`)}<span class="small">${DEST_SHORT[d]}</span></label>${S.linked[d] === false ? `<a class="small od-setup-link" href="#/settings">Set up</a>` : ""}`;
+  const box = (d) => `<label class="row od-dest" style="gap:6px" data-pop="${DEST_NAME[d]}" data-pop-sub="${esc(DEST_HELP[d])}" data-pop-always>${checkHtml(!!S.dests?.[d], `data-dest-box="${d}" data-pane="${which}" aria-label="${DEST_NAME[d]}"`)}<span class="small">${DEST_SHORT[d]}</span></label>${S.linked[d] === false ? `<a class="small od-setup-link" href="#/settings/vod">Set up</a>` : ""}`;
   return `<span class="row row-wrap od-dests" role="group" aria-label="Destination">${shown().map(box).join("")}</span>`;
 }
 function footHtml(which) {

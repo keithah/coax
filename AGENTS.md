@@ -685,7 +685,10 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Compose: `docker-compose.yml` and `docker-compose.vpn.yml` need no editing; every setting is a
   `${VAR:-default}` read from `.env` (`TAG`, `CONTAINER_NAME`, `HOST_PORT`, `HOST_DIR` (coax appends `/data`), `TZ`, `GPU_DEVICE`,
   `DOCKER_RUNTIME`, plus the common Gluetun values; `LAN_SUBNETS` and `VPN_SERVICE_PROVIDER` are required). The README embeds these files and the
-  `.env` examples verbatim in collapsed blocks; change them together. The `coax-plex` identity container
+  `.env` examples verbatim in collapsed blocks (`tests/test_readme_embeds.py`); change them together. `docker-compose.yml`
+  also puts coax on an `egress` network it creates (`EGRESS_NETWORK`, default `coax-egress`, subnet picked by Docker);
+  `docker-compose.endpoints.yml` (Gluetun and WARP SOCKS sidecars for Settings > VPN and WARP, `.env.endpoints.example`)
+  joins it as external, so coax must be up first. coax never starts or stops those sidecars. The `coax-plex` identity container
   (`plexinc/pms-docker`, hostname Coax, admin `PLEX_IDENTITY_PORT` 33400, optional `ADVERTISE_IP`
   override, `ALLOWED_NETWORKS` set to the private ranges: an unclaimed PMS answers "Not authorized" to
   anything outside its own network, Docker NAT included, so Connect to Plex could not reach it; Plex also lets anyone on an allowed network in with any token, so Connect clears `allowedNetworks` and `auth.Authorizer` checks a made-up canary token every minute, clears it again if it gets in, and fails closed (503) if it still does) is off by default
