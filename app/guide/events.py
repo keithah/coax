@@ -40,7 +40,8 @@ Credits list them all):
   * A "start: ... stop: ..." window states no zone (epg3r found one provider's five hours off the others' for
     the same games) and its stop is the provider's block length, not the game's end, so it is never read. coax
     goes one step further: no time that names no zone ("19:30", "2026-10-30 13:00:00") is read as a date,
-    because a guessed zone puts the airing, and its recording, hours off.
+    because a guessed zone puts the airing, and its recording, hours off. The exception is a slot event group,
+    whose user names the zone its slots are on: there such times, and a window's start, are read in it (parse).
   * League airing titles like Gracenote's, each league's Gracenote series, and game lengths per league (NFL
     3 h 30 min, NBA 3 h, ...), from epg3r's league table (the only data taken from epg3r; its team roster is
     not used). An airing read from a name starts 15 minutes early.
@@ -50,8 +51,11 @@ Credits list them all):
 import datetime
 import difflib
 import hashlib
+import json
 import logging
+import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -64,6 +68,7 @@ GENERIC_HOURS = 3.0          # an event of no known league
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
+ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
 
 # League words in slot labels, with what Gracenote calls their airings, the genre, and how long a game runs.
 LEAGUES = {
@@ -160,7 +165,8 @@ PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|
                          r"offline|off ?air|not scheduled|no schedule|tba|tbd|to be announced|coming soon|"
                          r"stand ?by|(?:channel |event |stream )?will be updated.*)\.?$", re.I)
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
-WINDOW = re.compile(r"\bstart:\s*\d{4}[ -]\d{2}[ -]\d{2}\b", re.I)
+WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
+                    r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
 _DATE = (r"(?:(?P<d1>\d{1,2})(?:st|nd|rd|th)?\s+(?P<m1>%(mon)s)|(?P<m2>%(mon)s)\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?"
          r"|(?P<y3>\d{4})[ -](?P<m3>\d{2})[ -](?P<d3>\d{2})|(?P<m4>\d{1,2})[./-](?P<d4>\d{1,2})"
          r"(?:[./-](?P<y4>\d{2,4}))?)(?:,?\s+(?P<y>\d{4}))?") % {"mon": _MON}
@@ -183,6 +189,11 @@ _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<t
 _NIGHT = r"(?:(?:snf|mnf|tnf|sunday night|monday night|thursday night)\s+)?"
 CLOCK_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK, _NIGHT), re.I)
 CLOCK_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK, re.I)
+# The same on a 24-hour clock, read only in an event group: "19:30 Snowball Derby", "Snowball Derby 07:05 PT".
+_CLOCK24 = r"(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
+CLOCK24_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK24, _NIGHT), re.I)
+CLOCK24_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK24, re.I)
+_CLOCK_ONLY = (re.compile(r"^%s$" % _CLOCK, re.I), re.compile(r"^%s$" % _CLOCK24, re.I))
 _ALT_CAST = re.compile(r"\b(?:alt(?:ernate)?\s*cast|simulcast|megacast|manningcast|prime vision)\b", re.I)
 _LEAD_DATE = re.compile(r"^(?:%s\s+)?\d{1,2}/\d{1,2}\s+-\s+" % _WDAY, re.I)
 _SIDES = re.compile(r"\s+(?:vs\.?|v\.?|versus|x|at|@)\s+", re.I)
@@ -213,13 +224,16 @@ def _year(month, day, today):
     return best
 
 
-def _when(m, now):
+def _when(m, now, group_zone=None):
     """The kickoff a SCHEDULE match names, as an aware datetime, or None when it states no zone or is not a real
-    date."""
+    date. In an event group a time with no zone is on the group's clock (group_zone)."""
     g = m.groupdict()
-    if not g.get("tz"):
+    if g.get("tz"):
+        tz = zoneinfo.ZoneInfo(ZONES[g["tz"].upper()])
+    elif group_zone is not None:
+        tz = group_zone
+    else:
         return None   # the numbers alone do not say which clock they are on; a guessed zone misses the game
-    tz = zoneinfo.ZoneInfo(ZONES[g["tz"].upper()])
     today = now.astimezone(tz).date()
     try:
         if g["m1"] or g["m2"]:
@@ -267,12 +281,13 @@ def _peel_notes(body, notes):
         body = body[:p.start()].strip()
 
 
-def _identity(league, label, day, body, notes):
+def _identity(league, label, day, body, notes, game=""):
     """One id per event: the league (or label), the day in coax's zone, the sides in sorted order (or the name),
-    and the notes that make it a different event."""
+    the notes that make it a different event, and the schedule's game id when there is one (two games of a
+    doubleheader share everything else)."""
     sides = sorted(_key(side) for side in _SIDES.split(body)) if _SIDES.search(body) else [_key(body)]
     other = [_key(n) for n in notes if DISTINCT.search(n)]
-    key = "|".join([league or _key(label), day.isoformat()] + sides + other)
+    key = "|".join([league or _key(label), day.isoformat()] + sides + other + (["game:" + game] if game else []))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
@@ -281,7 +296,7 @@ def _sides(body):
     return [part.strip() for part in parts] if len(parts) == 2 and all(p.strip() for p in parts) else []
 
 
-def parse(name, zone, now):
+def parse(name, zone, now, group_zone=None, day=None, seen=None):
     """What a stream's name says is on.
 
     Returns None for a name that is not an event channel's, {"kind": "idle", ...} for one that says nothing is
@@ -289,6 +304,14 @@ def parse(name, zone, now):
     a date, a time and a zone, or {"kind": "undated", ..., "clock": (hour, minute), "tz"} for a matchup with a time
     of day and no date (it gets an airing only when Channels DVR's guide places it). Any other slot name returns
     None: it gets no airing.
+
+    group_zone (a ZoneInfo) is given only for a slot event group, whose user said which clock its names are on.
+    Then a time that names no zone is read in it: a time of day alone is an event on day (a datetime.date, default
+    now's date in group_zone), a date and time is that moment, a "start: ... stop:" window starts at its start (its
+    stop is ignored). A name's own zone still wins. A slot name that is not idle and has no time to read is
+    {"kind": "untimed", "label", "slot", "league", "event", "notes"}: something is on, when is unknown.
+    seen (an aware datetime) is when the name first appeared: a time of day already over by then, whose next-day
+    start is at most ROLL_HOURS after it, is the next day's ("1am" seen at 10pm is tonight's 1am).
     """
     name = _clean(name)
     m = SLOT.match(name)
@@ -305,8 +328,9 @@ def parse(name, zone, now):
     base = {"label": label, "slot": slot, "league": _league(label)}
     if not rest or PLACEHOLDER.match(rest) or SENTINEL.match(rest):
         return dict(base, kind="idle")
-    if WINDOW.search(rest):
-        return None
+    w = WINDOW.search(rest)
+    if w:
+        return _window(base, rest, w, zone, now, group_zone) if group_zone is not None else None
     notes = []
     s = SCHEDULE.match(rest)
     while not s and len(notes) < 3:
@@ -318,8 +342,10 @@ def parse(name, zone, now):
         rest = rest[:p.start()].strip()
         s = SCHEDULE.match(rest)
     if not s:
+        if group_zone is not None:
+            return _bare(base, rest, notes, zone, now, group_zone, day, seen)
         return _undated(base, rest, notes)
-    start = _when(s, now)
+    start = _when(s, now, group_zone)
     if start is None:
         return None
     body = _LEAD_DATE.sub("", _peel_notes(s.group("body").strip(" -|:@"), notes)).strip()
@@ -327,6 +353,72 @@ def parse(name, zone, now):
         return None
     return dict(base, kind="event", event=body, sides=_sides(body), notes=notes, start=start,
                 key=_identity(base["league"], label, start.astimezone(zone).date(), body, notes))
+
+
+def _event(base, body, notes, start, zone):
+    return dict(base, kind="event", event=body, sides=_sides(body), notes=notes, start=start,
+                key=_identity(base["league"], base["label"], start.astimezone(zone).date(), body, notes))
+
+
+def _untimed(base, rest, notes):
+    body = _peel_notes(rest.strip(" -|:@"), notes)
+    return dict(base, kind="untimed", event=body, notes=notes) if body else None
+
+
+def _window(base, rest, w, zone, now, group_zone):
+    """A "start: ... stop: ..." name in an event group: the start, on its own clock if it names one, else the
+    group's."""
+    notes = []
+    body = _LEAD_DATE.sub("", _peel_notes(rest[:w.start()].strip(" -|:@"), notes)).strip()
+    if w.group("h") is None:
+        return _untimed(base, body, notes)
+    tz = zoneinfo.ZoneInfo(ZONES[w.group("tz").upper()]) if w.group("tz") else group_zone
+    try:
+        start = datetime.datetime(int(w.group("y")), int(w.group("mo")), int(w.group("d")),
+                                  int(w.group("h")), int(w.group("mi")), tzinfo=tz)
+    except ValueError:
+        return None
+    if not body or abs((start.date() - now.astimezone(tz).date()).days) > FAR_DAYS:
+        return None
+    return _event(base, body, notes, start, zone)
+
+
+def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
+    """A name with no date in an event group: a time of day (12- or 24-hour) is an event on day, on the name's own
+    clock if it names one, else the group's. A time with no name is None. No time at all is "untimed". An ambiguous or skipped local time (a DST change)
+    takes fold 0. With seen (when the name first appeared), a time that had already ended by then is the next
+    day's when that start is at most ROLL_HOURS after seen: providers post a late-night card in the evening. A time
+    further off stays on day (a name left up from an event already over)."""
+    if any(c.match(rest) for c in _CLOCK_ONLY):
+        return None    # a time and no name
+    m = None
+    for first, last in ((CLOCK_FIRST, CLOCK_LAST), (CLOCK24_FIRST, CLOCK24_LAST)):
+        m = first.match(rest) or last.match(rest)
+        if m and m.re is last and rest[m.start("h") - 1].isdigit():
+            m = None   # "Game 110:30am" is not a time of 0:30
+        if m:
+            break
+    if m is None:
+        return _untimed(base, rest, notes)
+    hour, minute = int(m.group("h")), int(m.group("mi") or 0)
+    if "ap" in m.re.groupindex:
+        if hour > 12:
+            return _untimed(base, rest, notes)
+        hour = hour % 12 + (12 if m.group("ap").lower() == "p" else 0)
+    if hour > 23 or minute > 59:
+        return _untimed(base, rest, notes)
+    body = _peel_notes(m.group("body").strip(" -|:@"), notes)
+    if not body:
+        return None
+    tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if m.group("tz") else group_zone
+    day = day or now.astimezone(group_zone).date()
+    start = datetime.datetime.combine(day, datetime.time(hour, minute), tz)
+    if seen is not None:
+        hours = LEAGUES[base["league"]][2] if base.get("league") in LEAGUES else GENERIC_HOURS
+        later = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(hour, minute), tz)
+        if start + datetime.timedelta(hours=hours) <= seen and later - seen <= datetime.timedelta(hours=ROLL_HOURS):
+            start = later
+    return _event(base, body, notes, start, zone)
 
 
 def _undated(base, rest, notes):
@@ -527,12 +619,44 @@ class Guide:
         return known
 
 
+def board_games(path, data):
+    """The games on one ESPN scoreboard response (`path` is the scoreboard path, e.g. "soccer/eng.1"), as dicts:
+    id, league (the board's own name), name, start (UTC), teams (name, "") in ESPN's order, sides ([away, home]
+    names), logo (home team's), place, genre. Shared by Espn and schedule.espn_games."""
+    league = ((data.get("leagues") or [{}])[0].get("name")) or ""
+    sport = path.split("/")[0]
+    games = []
+    for event in data.get("events") or []:
+        comp = (event.get("competitions") or [{}])[0]
+        competitors = comp.get("competitors") or []
+        teams = [c.get("team") or {} for c in competitors]
+        home = next((c.get("team") or {} for c in competitors if c.get("homeAway") == "home"), {})
+        away = next((c.get("team") or {} for c in competitors if c.get("homeAway") == "away"), {})
+        try:
+            start = datetime.datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        venue = comp.get("venue") or {}
+        place = ", ".join(x for x in [venue.get("fullName"), (venue.get("address") or {}).get("city"),
+                                      (venue.get("address") or {}).get("state")] if x)
+        games.append({"id": str(event.get("id")), "league": league, "name": event.get("name") or "",
+                      "start": start, "teams": [(t.get("displayName") or "", "") for t in teams],
+                      "sides": [away.get("displayName") or "", home.get("displayName") or ""],
+                      "logo": home.get("logo") or "", "place": place,
+                      "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
+    return games
+
+
 class Espn:
     """ESPN's public team list per league (site.api.espn.com), for a game's team logo. Read only when a game needs a
-    logo, kept on disk for ESPN_DAYS (cache/espn-teams-<league>.json), the old copy used when ESPN does not answer."""
+    logo, kept on disk for ESPN_DAYS (cache/espn-teams-<league>.json), the old copy used when ESPN does not answer.
+    The scoreboard days a full guide rebuild reads are kept too (cache/espn-days.json). offline (the events-only
+    rebuild of the DVR sync) never asks ESPN: it reads those copies whatever their age, so its airings match the
+    last full rebuild's."""
 
-    def __init__(self, get_json=None):
+    def __init__(self, get_json=None, offline=False):
         self.get_json = get_json
+        self.offline = offline
         self._teams = {}
         self._days = {}
         self._down = False
@@ -556,6 +680,9 @@ class Espn:
     def _day(self, day):
         if day in self._days or self._down:
             return self._days.get(day, [])
+        if self.offline:
+            self._days[day] = _kept_days().get(day) or []
+            return self._days[day]
         get_json = self.get_json or _espn_json
         games = []
         if self._deadline is None:
@@ -574,25 +701,10 @@ class Espn:
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
                 self._down = True
                 break
-            league = ((data.get("leagues") or [{}])[0].get("name")) or ""
-            sport = path.split("/")[0]
-            for event in data.get("events") or []:
-                comp = (event.get("competitions") or [{}])[0]
-                teams = [c.get("team") or {} for c in comp.get("competitors") or []]
-                home = next((c.get("team") or {} for c in comp.get("competitors") or []
-                             if c.get("homeAway") == "home"), {})
-                try:
-                    start = datetime.datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                venue = comp.get("venue") or {}
-                place = ", ".join(x for x in [venue.get("fullName"), (venue.get("address") or {}).get("city"),
-                                              (venue.get("address") or {}).get("state")] if x)
-                games.append({"id": str(event.get("id")), "league": league, "name": event.get("name") or "",
-                              "start": start, "teams": [(t.get("displayName") or "", "") for t in teams],
-                              "logo": home.get("logo") or "", "place": place,
-                              "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
+            games.extend(board_games(path, data))
         self._days[day] = games
+        if not self._down:
+            _keep_day(day, games)    # every board answered or refused: the events-only rebuild reads this copy
         return games
 
     def logo(self, league, p):
@@ -623,16 +735,17 @@ class Espn:
     def _load(self, path):
         import json
         import os
-        from app import guide
-        cache = os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-"))
+        cache = teams_cache_path(path)
         try:
             with open(cache, encoding="utf-8") as f:
                 stored = json.load(f)
         except (OSError, ValueError):
             stored = None
         fresh = stored and _time_ok(stored.get("fetched_at"), ESPN_DAYS)
-        if fresh:
+        if fresh or (self.offline and stored):
             return stored["teams"]
+        if self.offline:
+            return []
         try:
             get_json = self.get_json or _espn_json
             data = get_json(ESPN_TEAMS % path) or {}
@@ -659,6 +772,58 @@ class Espn:
         except OSError as exc:
             log.warning("could not keep the ESPN team list %s: %s", path, exc)
         return teams
+
+
+def _days_path():
+    from app import guide
+    return os.path.join(guide.cache_dir(), "espn-days.json")
+
+
+_DAYS_LOCK = threading.Lock()
+
+
+def _kept_days():
+    """{day: [games]} from cache/espn-days.json (start times parsed); a missing or damaged file is empty."""
+    try:
+        with open(_days_path(), encoding="utf-8") as f:
+            stored = json.load(f)
+        return {day: [dict(g, start=datetime.datetime.fromisoformat(g["start"])) for g in games]
+                for day, games in stored.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        log.warning("could not read the kept ESPN scoreboards (%s); slot games use their names only", exc)
+        return {}
+
+
+def _keep_day(day, games):
+    """Keep one scoreboard day's games, dropping days more than a day before the Eastern today."""
+    oldest = (clock().astimezone(zoneinfo.ZoneInfo("America/New_York")).date()
+              - datetime.timedelta(days=1)).strftime("%Y%m%d")
+    with _DAYS_LOCK:
+        try:
+            with open(_days_path(), encoding="utf-8") as f:
+                stored = json.load(f)
+            if not isinstance(stored, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            stored = {}
+        except (OSError, ValueError) as exc:
+            log.warning("could not read the kept ESPN scoreboards (%s); starting fresh", exc)
+            stored = {}
+        stored = {d: g for d, g in stored.items() if d >= oldest}
+        stored[day] = [dict(g, start=g["start"].isoformat()) for g in games]
+        try:
+            from app.providers import catalog
+            catalog.atomic_write_json(_days_path(), stored)
+        except OSError as exc:
+            log.warning("could not keep the ESPN scoreboards: %s", exc)
+
+
+def teams_cache_path(path):
+    """Where ESPN's team list for a scoreboard path is kept."""
+    from app import guide
+    return os.path.join(guide.cache_dir(), "espn-teams-%s.json" % path.replace("/", "-").replace(":", "-"))
 
 
 def _time_now():
@@ -739,11 +904,356 @@ def _stream_name(ref):
     return (stream or {}).get("name") or ""
 
 
+# ----------------------------------------------------------------------
+# Event groups
+# ----------------------------------------------------------------------
+
+def main_ref(config, ch):
+    """The channel's main stream ref: the first one not disabled and not on a provider switched off, or None."""
+    from app.guide import output
+    off = output.off_providers(config)
+    return next((r for r in ch.get("streams") or []
+                 if not r.get("disabled") and str(r.get("provider")) not in off), None)
+
+
+def event_group(config, ch):
+    """The event group the channel's main stream is in: the normalized tag (kind and zone or league) plus
+    "provider" and "stream_id", or None. A group counts when the provider tags it and has it selected, and the
+    stream's catalog group still has the tag's name (a provider that renames a group makes them ordinary channels).
+    A missing catalog gives None."""
+    return _event_stream(config, ch)[0]
+
+
+def _event_stream(config, ch):
+    """(event_group's answer, the main stream's catalog entry), with one catalog read; (None, None) for an
+    ordinary channel."""
+    ref = main_ref(config, ch)
+    if ref is None:
+        return None, None
+    provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(ref.get("provider"))), None)
+    tags = (provider or {}).get("event_groups") or {}
+    if not tags:
+        return None, None
+    try:
+        from app.providers import catalog
+        stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
+    except Exception:  # noqa: BLE001 - no catalog means an ordinary channel
+        log.exception("could not read the catalog for an event group")
+        return None, None
+    group = (stream or {}).get("group")
+    if not group or group not in tags or group not in (provider.get("groups") or []):
+        return None, None
+    return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}, stream
+
+
+DEFAULT_SLOT_ZONE = "America/New_York"
+
+
+def slot_state(config, ch, now=None):
+    """Whether a slot channel is listed in the M3U right now, and its M3U name. None for a channel that is not
+    in a slot event group (ordinary and team channels).
+
+    {"visible", "label", "parsed", "end", "name"}: name is the stream's catalog name; label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
+    channel's own name; parsed is parse's answer (None for no name or a name it rejects); end is an event's end.
+    Listed: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
+    parser rejects. Not listed: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
+    tag, stream = _event_stream(config, ch)
+    if tag is None or tag.get("kind") != "slots":
+        return None
+    return _slot(config, ch, tag, stream, now or clock())
+
+
+def _slot(config, ch, tag, stream, now):
+    """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream)."""
+    name = (stream or {}).get("name") or ""
+    state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name}
+    if not name.strip():
+        return state      # the stream is gone or nameless: nothing to show
+    zone_name = tag.get("zone") or DEFAULT_SLOT_ZONE
+    try:
+        group_zone = zoneinfo.ZoneInfo(zone_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
+    try:
+        day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
+    except Exception:  # noqa: BLE001 - a damaged names file must not take the playlist down
+        log.exception("could not read the day a slot name was first seen")
+        day, at = None, None
+    zone = _zone(config)
+    parsed = parse(name, zone, now, group_zone=group_zone, day=day, seen=at)
+    state["parsed"] = parsed
+    if parsed and parsed.get("label") and parsed.get("slot"):
+        state["label"] = "%s %s" % (parsed["label"], parsed["slot"])
+    kind = (parsed or {}).get("kind")
+    if kind == "idle":
+        return state
+    if kind == "event":
+        hours = LEAGUES[parsed["league"]][2] if parsed.get("league") in LEAGUES else GENERIC_HOURS
+        start = parsed["start"]
+        end = start + datetime.timedelta(hours=hours)
+        state["end"] = end
+        today = start.astimezone(zone).date() == now.astimezone(zone).date()
+        state["visible"] = now < end and (start <= now or today)
+        return state
+    if parsed is None or kind == "untimed":
+        state["visible"] = True   # a slot name that does not say NO EVENT: something is on
+        return state
+    if kind == "undated":
+        # parse gives "undated" only without a group zone, so a slot never gets it; if it did, it is a matchup at
+        # a time with no day, so something is on: shown, like untimed.
+        state["visible"] = True
+        return state
+    state["visible"] = True       # a kind parse does not return today: never hide what cannot be read
+    return state
+
+
+# ESPN scoreboard paths that are a LEAGUES key, for a team game's title, genre and length.
+TEAM_LEAGUES = {
+    "football/nfl": "NFL", "basketball/nba": "NBA", "hockey/nhl": "NHL", "baseball/mlb": "MLB",
+    "basketball/wnba": "WNBA", "soccer/usa.1": "MLS", "football/college-football": "NCAAF",
+    "basketball/mens-college-basketball": "NCAAB",
+}
+SOCCER_HOURS = 2.0
+_WOMEN = re.compile(r"\b(?:women|womens|w|ladies)\b")
+
+
+def _women(name):
+    return bool(_WOMEN.search(_key(name)))
+
+
+def _team_hours(league):
+    if league in TEAM_LEAGUES:
+        return LEAGUES[TEAM_LEAGUES[league]][2]
+    return SOCCER_HOURS if league.startswith("soccer/") else GENERIC_HOURS
+
+
+def team_end(game, league):
+    """When a team game ends: its own stop, else its start plus the league's length."""
+    return game.get("stop") or game["start"] + datetime.timedelta(hours=_team_hours(league))
+
+
+def _team_days(league, now, memo):
+    """The league's cached games for yesterday, today and tomorrow (Eastern days), as {-1: games, 0: ..., 1: ...},
+    each None when nothing is cached. Cache only: the full guide refresh fetches them (schedule.refresh). memo holds
+    one call's answers (an M3U or a guide build), so each file is read once per call."""
+    from app.guide import schedule
+    out = {}
+    for offset, day in zip((-1, 0, 1), schedule.days_around(now)):
+        if (league, day) not in memo:
+            memo[(league, day)] = schedule.cached_games(league, day)
+        out[offset] = memo[(league, day)]
+    return out
+
+
+def _league_teams(league, memo):
+    from app.guide import schedule
+    if ("teams", league) not in memo:
+        memo[("teams", league)] = schedule.cached_teams(league)
+    return memo[("teams", league)]
+
+
+def team_state(config, ch, now=None, memo=None):
+    """Whether a team channel is listed in the M3U right now, and its game. None for a channel that is not in a
+    team event group. Reads cached schedules only, never the network.
+
+    {"visible", "game", "status", "name", "league", "end", "reason"}: name is the channel's own name (else the
+    stream's). The team is the one team of the league's team list (ESPN's) the name matches; with no team list
+    cached, the one side of the window's games it matches. status is "game" (a game today or airing now), "none"
+    (a known team with no game today: hidden), "unknown_team" (the name matches no team, or more than one, or no side
+    of a day TheSportsDB filled in for ESPN; reason "unknown" or "ambiguous") or "source_down" (no schedule cached for today). Listed: a game starting today in
+    coax's zone that has not ended, a game airing now, an unknown team, no schedule. memo as in _team_days."""
+    tag, stream = _event_stream(config, ch)
+    if tag is None or tag.get("kind") != "teams":
+        return None
+    return _team(config, ch, tag, stream, now or clock(), {} if memo is None else memo)
+
+
+def _team(config, ch, tag, stream, now, memo):
+    league = tag.get("league") or ""
+    name = _clean(ch.get("name") or (stream or {}).get("name") or "")
+    state = {"visible": True, "game": None, "status": "source_down", "name": name, "league": league, "end": None,
+             "reason": ""}
+
+    def unknown(found):
+        state.update(status="unknown_team", reason="ambiguous" if found else "unknown")
+        return state
+
+    women = _women(name)
+    teams = _league_teams(league, memo)
+    team = name
+    if teams is not None:
+        found = _hits(lambda level: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == women
+                                     and Espn._is(name, t, level)}) if name else set()
+        if len(found) != 1:
+            return unknown(found)
+        team = found.pop()
+    days = _team_days(league, now, memo)
+    if days[0] is None:
+        return state
+    games = {}
+    for day_games in days.values():
+        for g in day_games or []:
+            games.setdefault(g["id"], g)
+    def match(level, pool=games.values()):
+        return {side for g in pool for side in g.get("teams") or []
+                if side and _women(side) == women and _same_team(team, side, level)}
+    # A team from the list is matched to the boards' sides exactly (the two are ESPN's own names); with no list,
+    # the channel's name is matched as loosely as it needs. A day TheSportsDB filled in for an ESPN league names
+    # teams its own way ("Brighton and Hove Albion"), so its sides are matched as loosely as needed too.
+    filled = [g for g in games.values() if g.get("source") == "thesportsdb"] if not league.startswith("tsdb:") else []
+    filled_sides = _hits(lambda level: match(level, filled)) if team and filled else set()
+    sides = ((match(0) if teams is not None else _hits(match)) if team else set()) | filled_sides
+    if teams is None and len(sides) != 1:
+        return unknown(sides)    # no team list: the window's games decide which team it is
+    # Every game the team plays in, a derby (both sides match) included.
+    mine = sorted((g for g in games.values() if any(side in sides for side in g.get("teams") or [])),
+                  key=lambda g: g["start"])
+    zone = _zone(config)
+    state.update(status="none", visible=False)
+    for g in mine:
+        end = team_end(g, league)
+        if now >= end:
+            continue
+        today = g["start"].astimezone(zone).date() == now.astimezone(zone).date()
+        if g["start"] <= now or today:
+            state.update(visible=True, game=g, status="game", end=end)
+        break     # the earliest game not over decides: on today, or on a later day
+    if not state["visible"] and filled and not filled_sides:
+        state.update(visible=True)   # TheSportsDB's names did not match: listed rather than hidden on a guess
+        return unknown(set())
+    return state
+
+
+def visible(config, ch, now=None, memo=None):
+    """Whether the channel goes into the M3U as far as events go: always for an ordinary channel. memo as in
+    team_state."""
+    tag, stream = _event_stream(config, ch)
+    kind = (tag or {}).get("kind")
+    if kind == "slots":
+        return _slot(config, ch, tag, stream, now or clock())["visible"]
+    if kind == "teams":
+        return _team(config, ch, tag, stream, now or clock(), {} if memo is None else memo)["visible"]
+    return True
+
+
+_NAMES_LOCK = threading.Lock()
+
+
+def _names_path():
+    from app import guide
+    return os.path.join(guide.cache_dir(), "event-names.json")
+
+
+def _read_names():
+    """{"<provider>/<stream_id>": {"name", "day"}}; a missing or damaged file is an empty one."""
+    try:
+        with open(_names_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+        raise ValueError("not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning("could not read the slot names file (%s); starting fresh", exc)
+        return {}
+
+
+def _note(names, provider_id, stream_id, name, zone):
+    """Record now for a name that is new on its stream (in names); return (the day it was first seen, the moment
+    or None). An entry written before the moment was kept has no moment: its day still counts."""
+    key = "%s/%s" % (provider_id, stream_id)
+    entry = names.get(key)
+    if isinstance(entry, dict) and entry.get("name") == name:
+        try:
+            day = datetime.date.fromisoformat(entry.get("day"))
+        except (TypeError, ValueError):
+            day = None
+        if day is not None:
+            try:
+                at = datetime.datetime.fromisoformat(entry["at"])
+                at = at if at.tzinfo else None
+            except (KeyError, TypeError, ValueError):
+                at = None
+            return day, at
+    at = clock()
+    day = at.astimezone(zoneinfo.ZoneInfo(zone)).date()
+    names[key] = {"name": name, "day": day.isoformat(), "at": at.isoformat()}
+    return day, at
+
+
+def _write_names(names):
+    from app.providers import catalog
+    catalog.atomic_write_json(_names_path(), names)
+
+
+def seen_day(provider_id, stream_id, name, zone):
+    """The day (a date in zone) this exact name was first seen on the stream. A slot's name carries a time and
+    no date, and providers leave yesterday's name up, so the day is when the name appeared, not today. An unseen
+    or changed name records today."""
+    return seen(provider_id, stream_id, name, zone)[0]
+
+
+def seen(provider_id, stream_id, name, zone):
+    """(seen_day's answer, the moment the name was first seen or None for an entry kept before moments were)."""
+    key = "%s/%s" % (provider_id, stream_id)
+    with _NAMES_LOCK:
+        names = _read_names()
+        before = dict(names.get(key) or {})
+        found = _note(names, provider_id, stream_id, name, zone)
+        if names.get(key) != before:
+            try:
+                _write_names(names)
+            except OSError as exc:
+                log.warning("could not keep the slot names: %s", exc)
+        return found
+
+
+def record_names(config, provider_id):
+    """After a catalog refresh: note the name of every stream in the provider's selected slot groups, so the
+    day a name first appeared is the refresh that brought it. One file write. Never raises."""
+    try:
+        provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
+        tags = (provider or {}).get("event_groups") or {}
+        selected = set((provider or {}).get("groups") or [])
+        zones = {g: t.get("zone") for g, t in tags.items()
+                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected and t.get("zone")}
+        if not zones:
+            return
+        from app.providers import catalog
+        streams = (catalog.load(provider_id) or {}).get("streams") or []
+        with _NAMES_LOCK:
+            names = _read_names()
+            changed = False
+            for stream in streams:
+                zone = zones.get(stream.get("group"))
+                if zone is None or stream.get("stream_id") is None:
+                    continue
+                key = "%s/%s" % (provider_id, stream.get("stream_id"))
+                before = dict(names.get(key) or {})
+                _note(names, provider_id, stream.get("stream_id"), stream.get("name") or "", zone)
+                changed = changed or names.get(key) != before
+            if changed:
+                _write_names(names)
+    except Exception:  # noqa: BLE001 - never break a refresh
+        log.exception("could not record slot names for provider %s", provider_id)
+
+
 def lineup_events(config, lineup_id, now=None, covered=None):
-    """[(channel, parsed)] for the lineup's channels with no guide whose main stream's name is an event or says
+    """[(channel, parsed)] for the lineup's channels with an airing read from their name: every slot channel
+    (event_group kind "slots"), and the other channels with no guide whose main stream's name is an event or says
     nothing is on. A channel whose guide is an XMLTV id counts as having none when its provider's XMLTV gave it no
-    programs: covered is the set of channel ids that got some (None: unknown, count it as none). A lineup
-    switched off, or one that takes Gracenote only (no XMLTV reaches Channels DVR), has none."""
+    programs: covered is the set of channel ids that got some (None: unknown, count it as none). A slot channel is
+    in whatever its guide setting, its programs and whether the M3U lists it right now, read as slot_state reads
+    it (parsed is None for a name it cannot read). A lineup switched off, or one that takes Gracenote only (no
+    XMLTV reaches Channels DVR), has none."""
+    return [(ch, parsed) for ch, parsed, _state, _team in _lineup_events(config, lineup_id, now, covered)]
+
+
+def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
+    """lineup_events as (channel, parsed, slot_state, team_state) tuples (a state is None for a channel not in a
+    group of that kind; a team channel has parsed None); only, when given, limits it to those channel ids. Every
+    team channel is in, like a slot channel."""
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id)
     if lineup is None or lineup.get("enabled", True) is False or lineup.get("guide") == "gracenote":
@@ -752,28 +1262,56 @@ def lineup_events(config, lineup_id, now=None, covered=None):
     zone = _zone(config)
     off = output.off_providers(config)
     channels = {str(ch.get("id")): ch for ch in config.get("channels") or []}
-    out, seen = [], set()
+    out, seen, memo = [], set(), {}
     for cid in lineup.get("channels") or []:
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
             continue
+        if only is not None and ch.get("id") not in only:
+            continue
         seen.add(str(cid))
+        tag, stream = _event_stream(config, ch)
+        kind = (tag or {}).get("kind")
+        if kind == "slots":
+            state = _slot(config, ch, tag, stream, now)
+            out.append((ch, state["parsed"], state, None))   # the same reading as the M3U's, so they never disagree
+            continue
+        if kind == "teams":
+            out.append((ch, None, None, _team(config, ch, tag, stream, now, memo)))
+            continue
         source = guide_source(lineup.get("guide") or "per-channel", ch.get("guide") or {})
         if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
             continue
-        ref = next((r for r in ch.get("streams") or []
-                    if not r.get("disabled") and str(r.get("provider")) not in off), None)
+        ref = main_ref(config, ch)
         parsed = parse(_stream_name(ref), zone, now) if ref else None
         if parsed:
-            out.append((ch, parsed))
+            out.append((ch, parsed, None, None))
     return out
 
 
 def fingerprint(config, lineup_id):
-    """What the lineup's event entries say, without the filler around them: the DVR sync downloads the guide
-    again when it changes (a catalog refresh gave a slot a new event)."""
-    return [(ch.get("id"), p["kind"], p.get("key"), p["start"].isoformat() if p.get("start") else "")
-            for ch, p in lineup_events(config, lineup_id)]
+    """What the lineup's event entries say, without the filler around them, and whether each slot or team channel
+    is listed: the DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a
+    slot came on or went off the M3U, a team's game was found or ended). The last field says whether the channel is
+    in an event group: only those entries can be rewritten by xmltv.refresh_events, an untagged event channel needs
+    a full refresh. A slot with no time (or a name that cannot be read) adds the text its guide entry is titled
+    with: it has no key or start, and its M3U name is the slot label, so a new title shows nowhere else."""
+    out = []
+    for ch, p, state, team in _lineup_events(config, lineup_id):
+        if team is not None:
+            g = team["game"] or {}
+            out.append((ch.get("id"), "team:" + team["status"], g.get("id") or "",
+                        g["start"].isoformat() if g.get("start") else "", team["visible"], True))
+            continue
+        text = ""
+        if p is not None and p.get("kind") == "untimed":
+            text = p.get("event") or ""
+        elif p is None and state is not None:
+            text = state.get("name") or ""
+        p = p or {}
+        out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
+                    state["visible"] if state is not None else True, state is not None, text))
+    return out
 
 
 def _stamp(when):
@@ -797,28 +1335,57 @@ def _program(cid, start, stop, title, desc="", logo=""):
     return elem
 
 
-def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
+def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, only=None):
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
-    rebuild's Guide (one for every lineup, so Channels DVR is asked once)."""
+    rebuild's Guide (one for every lineup, so Channels DVR is asked once); only limits it to those channel ids.
+    A slot channel's display name is its slot label. A listed slot whose name cannot be read is shown like an
+    untimed one, titled with the stream's name; a hidden one (no name) gets its channel element only. A team
+    channel keeps its own name: its game today, else "No game today"; with an unknown team or no schedule, its
+    name for a few hours first."""
     now = now or clock()
     hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
     until = hour + datetime.timedelta(hours=FILLER_HOURS)
     zone = _zone(config)
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
-    for ch, p in lineup_events(config, lineup_id, now, covered):
-        airing = None if p["kind"] == "idle" else _airing(p, guide.match(p), guide, zone)
-        if p["kind"] == "undated" and airing is None:
+    warned = set()
+    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
+        nothing = "No game today" if team is not None else "No event scheduled"
+        if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
+            warned.add(team["name"])
+            log.warning("team channel %r matches %s team in %s; listed with no game", team["name"],
+                        "more than one" if team["reason"] == "ambiguous" else "no", team["league"])
+        airing = None
+        if team is not None:
+            airing = _team_airing(team, zone, ch.get("logo") or "") if team["game"] else None
+        elif p is not None and p["kind"] not in ("idle", "untimed"):
+            airing = _airing(p, guide.match(p), guide, zone)
+        if p is not None and p["kind"] == "undated" and airing is None:
             continue    # a time with no day that Gracenote does not place: no airing, as before
         cid, logo = ch["id"], ch.get("logo") or ""
         if cid not in listed:
             elem = ET.Element("channel", {"id": f"coax-{cid}"})
-            _text(elem, "display-name", ch.get("name") or "")
+            _text(elem, "display-name", state["label"] if state is not None else ch.get("name") or "")
             if logo:
                 _text(elem, "icon", None, src=logo)
             channels.append(elem)
-        nothing = "No event scheduled"
+        if team is not None:
+            if team["status"] in ("unknown_team", "source_down"):
+                # Listed with no schedule to go by: its name for a few hours, so the guide cell is never empty.
+                on = hour + datetime.timedelta(hours=GENERIC_HOURS)
+                programs.append(_program(cid, hour, on, team["name"] or ch.get("name") or "", logo=logo))
+                programs.append(_program(cid, on, until, nothing, logo=logo))
+                continue
+        elif p is None and not (state is not None and state["visible"]):
+            continue    # a slot with no name: hidden from the M3U, nothing to say in the guide
+        elif p is None or p["kind"] == "untimed":
+            # Something is on and nobody says when: its name for a few hours, so the guide cell is never empty.
+            on = hour + datetime.timedelta(hours=GENERIC_HOURS)
+            title = p["event"] if p is not None else (state["name"].strip() or state["label"])
+            programs.append(_program(cid, hour, on, title, logo=logo))
+            programs.append(_program(cid, on, until, nothing, logo=logo))
+            continue
         if airing is None:
             programs.append(_program(cid, hour, until, nothing, logo=logo))
             continue
@@ -845,6 +1412,27 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
         if stop < until:
             programs.append(_program(cid, max(stop, hour), until, nothing, logo=logo))
     return channels, programs
+
+
+def _team_airing(team, zone, logo):
+    """A team channel's game as an airing. The id comes from the league, the day, the two sides and the
+    schedule's game id, so the home and the away team's channels share one listing (both read the same league
+    schedule) and the two games of a doubleheader get two."""
+    g, league = team["game"], team["league"]
+    key = TEAM_LEAGUES.get(league)
+    teams = (list(g.get("teams") or []) + ["", ""])[:2]
+    name = "%s at %s" % (teams[0], teams[1])
+    if key:
+        title, genre = LEAGUES[key][0], LEAGUES[key][1]
+    else:
+        sport = league.split("/")[0]
+        title, genre = g.get("league") or name, SPORTS.get(sport, sport.replace("-", " ").capitalize())
+    return {"title": title, "name": name, "desc": name + (". At " + g["place"] if g.get("place") else ""),
+            "image": g.get("home_logo") or logo, "kickoff": g["start"], "start": g["start"] - START_PAD,
+            "stop": team["end"], "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True,
+            "new": True, "teams": [],
+            "key": _identity(key or league, "", g["start"].astimezone(zone).date(), name, [],
+                             str(g.get("id") or ""))}
 
 
 def _airing(p, game, guide, zone):

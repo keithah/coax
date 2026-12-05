@@ -142,6 +142,7 @@ function guideNeed(c) {
 }
 // A usable guide for the lineups this channel is in.
 const hasGuide = (c) => {
+  if (c.event) return true;   // event channels: coax writes the guide itself
   const g = c.guide || {};
   const need = guideNeed(c);
   if (need === "gracenote") return !!g.station_id;
@@ -447,6 +448,7 @@ function guideCell(c, p) {
   return currentGuide(c);
 }
 function currentGuide(c) {
+  if (c.event) return `<span class="badge badge-info">XMLTV · event</span>`;
   const g = c.guide || {};
   const mode = g.mode || "none";
   let inner;
@@ -799,7 +801,7 @@ function applyAutoMatch(ids, res) {
     if (!c) continue;
     const ownKeys = new Set((c.streams || []).map(refKey));
     // A saved guide, a channel you left as is and an XMLTV-only channel get no guide suggestions.
-    const skip = xmltvOnly(c) || hasGuide(c) || leftAsIs(c);
+    const skip = c.event || r.guide_status === "event" || xmltvOnly(c) || hasGuide(c) || leftAsIs(c);
     const cands = skip ? [] : (r.guide || r.guide_candidates || []).filter((x) => x && x.station_id);
     const prev = S.pending.get(id);
     const gErr = !!(r.guide_error || r.guide_status === "error");

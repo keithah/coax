@@ -114,6 +114,10 @@ Channel names, providers and logos below are made up for the demo.
 - **One-click Add to Channels DVR**: each lineup becomes a Channels DVR source with your choice of guide data,
   stream limit, numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
   downloads the guide when it changes, so you never press *Refresh* in Channels DVR.
+- **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
+  its channels, adding and removing them as the group changes. coax never removes a channel you put in a
+  collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
+  to it.
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **Guide data for event channels**: the numbered sports and PPV channels whose name changes with each game
@@ -1425,6 +1429,29 @@ with the same commands; everything coax keeps is in `data`.
    provider's channel list refresh renumbers a lineup sorted by provider number. There is no *Refresh* button to
    press in Channels DVR. *Sync now* on the lineup card forces it, and the card shows when it last synced.
 
+   **Channel collections.** Channels DVR's Channel collections are the channel tabs its apps show (Settings >
+   Channel Collections, applied to clients in Client Settings). Once a lineup is in Channels DVR, open *Channel
+   collections* on its card: it lists the lineup's groups (the provider's grouping, or your own group names) with
+   how many channels each has. Switch a group on and coax makes a collection with the group's name and keeps it
+   current with every sync: channels that join the group are added, channels that leave it or are switched off
+   are taken out. Two lineups that switch on the same group share one collection.
+
+   If Channels DVR already has a collection with that name (letter case and spaces aside), coax asks once:
+   **Add to your collection** (the default) or **Make a separate one**, named "<group> (coax)". It remembers the
+   answer, and you can change it later: *Make a separate one* on a group added to your collection, *Add to your
+   collection instead* on a separate one. In any collection, coax only ever removes the channels it added:
+   channels you put there by hand, coax's channels included, stay, and so do its name and rules. Switching a group
+   off takes coax's channels out; a collection coax made is deleted only when nothing of yours is in it. Renaming
+   a group is a new group: the old name stays switched on with 0 channels until you switch it off.
+
+   coax knows a collection by its id and by the name it had when coax linked it. If you rename a collection, or
+   coax is pointed at another Channels DVR, coax no longer treats it as its own: it leaves it alone and switches
+   that group off. It does the same when you delete your own collection, or when coax's was deleted and a
+   collection of yours now has its name. When the last lineup in Channels DVR that switches a group on leaves, the
+   group is switched off too. Switching a group on again asks again. One exception: if Channels DVR lists no
+   collections at all while groups are on, coax changes nothing (an empty answer is not proof they are gone);
+   switch those groups off to clear them. Backups include coax's record of the channels it added.
+
    To add a source by hand instead (for example on another DVR), use *Custom Channels* with stream format
    **MPEG-TS**, the source URL `http://<coax-host>:7780/output/m3u/<lineup>.m3u`, and, for XMLTV guide data,
    `http://<coax-host>:7780/output/xmltv/<lineup>.xml`. A source added by hand is not kept in sync.
@@ -1823,9 +1850,81 @@ Names coax does not read, on purpose:
   so coax does not guess: a wrong zone would put the airing, and the recording, hours off.
 - **A `start: ... stop: ...` window**, whose stop is the provider's block length rather than the game's end.
 
-Those channels stay as they were. Any channel that is not an event channel is never changed, and a channel
+An [event group](#event-groups) is the exception to all three: you tell coax what time zone its names are in,
+and it reads them. Everywhere else those channels stay as they were. Any channel that is not an event channel is never changed, and a channel
 with a Gracenote station, or an XMLTV id the provider has programs for, keeps that guide. Lineups set to
 *Gracenote* guide data only take no XMLTV, so they get none of this.
+
+### Event groups
+
+Some providers put all their event slots in one group (`NFL Game Pass`, `ESPN+ PPV`), and their names often
+give only a time: `NFL Game Pass 01: 10:30am Ravens at Bills`, or `19:30 Arsenal vs Chelsea`, with no day and no
+time zone. In **Providers > Groups**, each selected group has an event type: **Off**, **Slots** or **Teams**
+(below). Choose **Slots** for a group of slots and set the time zone the provider's names are written in
+(Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices).
+
+- **Every channel stays Gracenote or XMLTV.** Choosing Slots moves the group's channels to XMLTV, which
+  drops their Gracenote station, so coax asks first when any channel would lose one. A channel added later from
+  an event group starts as XMLTV. Tagging needs the provider's categories: refresh a new provider first.
+- **Names are read on the group's clock.** A bare time (`10:30am`, `19:30`), a date and time with no zone, and
+  the start of a `start: ... stop:` window all count. A zone in the name itself still wins. A bare time has no
+  day, so its day is the day coax first saw that exact name on that slot (kept in
+  `data/cache/event-names.json`): last week's name does not turn into tonight's game, and a slot that keeps a
+  stale name stays on its old day. A name that changes is a new event and starts again from today. A time that
+  was already over when the name appeared, and comes round again within 12 hours, is the next day's: `1am` posted
+  at 10pm is tonight's 1am, not last night's.
+- **Slots show up only when something is on.** The M3U lists a slot only when it has an event today (by coax's
+  own time zone) or one airing now. `NO EVENT`, finished events, events on a later day and slots with no name
+  are left out, so Channels DVR shows the ones worth looking at. A name coax cannot read, or one with no time
+  (`NFL Game Pass 03: Bills`), is listed, because something is probably on. A slot that is left out keeps its
+  channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
+  (`NFL Game Pass 01`) rather than the event. Until the provider's channel list has been fetched once, the
+  slots look like ordinary channels and stay listed.
+- **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
+  scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
+  scheduled*. Matching to your Gracenote guide and ESPN works as above.
+- **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
+  change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
+  part of the guide from what it already has, without downloading the provider's guide again. Event slots only
+  stay current if the provider's channel list does, so the dialog suggests a *Refresh every (hours)* of 4 or
+  less on the provider.
+- **Auto-match leaves them alone.** Event channels get no station and no backups, and the Channels page shows
+  *XMLTV · event* and does not count them as unmatched.
+
+#### Team groups
+
+Some providers give each team its own channel (`Buffalo Bills`, `Arsenal`) that only has something on when the
+team plays. For such a group, choose **Teams** instead of **Slots** in **Providers > Groups** and pick the
+league. The leagues offered are the ones ESPN's public scoreboards cover; with a TheSportsDB key (below) the
+list also has TheSportsDB's leagues.
+
+- **Shown on game days.** The channel is in the M3U on days its team plays (today in coax's time zone) and while
+  a game is on. It is left out otherwise, and keeps its channel number so the others never shift. It keeps its
+  own name.
+- **Matched by name.** The channel's name is matched against the league's team list (before that list is
+  saved, against the teams in the saved games). A name that matches no team, or more than one, is listed with
+  its own name in the guide for 3 hours, then *No game today*, so you can see something is off. So is a channel
+  whose league has no schedule saved yet.
+- **Schedules come from ESPN.** coax reads ESPN's public scoreboards for yesterday, today and tomorrow. They
+  are unofficial and can change or go away; when ESPN does not answer, the last copy coax saved is used. The
+  schedules are fetched only with the full guide refresh: every 12 hours (sooner when an XMLTV source asks),
+  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, and when a lineup in
+  Channels DVR needs its whole guide again (its channels or guide settings changed). The M3U and the 5-minute
+  check only read the saved copies.
+- **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
+  cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. TheSportsDB
+  spells some teams its own way (`Brighton and Hove Albion`), so on such a day the team is matched loosely, and a
+  team that still matches nothing is listed rather than hidden. The key is saved in the config, is never shown
+  again (the field only says one is saved) and is never written to the logs.
+- The Slots notes above about the Gracenote station and the confirmation apply to teams too.
+
+A lineup that has event slots in it needs XMLTV. The setup that works:
+
+1. Your main lineup with *Guide source* set to **Both**. Its ordinary channels keep their Gracenote stations.
+2. A second lineup for the event slots, such as *Events*, with *Guide source* set to **Both** or **XMLTV**,
+   numbered high (start at 8300, for example) so the slots stay out of the way of your regular channels.
+
+A lineup set to *Gracenote* only takes no XMLTV, so an event channel in it has no guide.
 
 ## Video on demand
 
@@ -2488,6 +2587,7 @@ data/
     gracenote-index-*.json    Gracenote stations for each Auto-match region
     feedhealth.json           Smart Standby history and blocks
     espn-teams-<league>.json  ESPN's team names and logos, for event channels; read again after a week
+    espn-days.json            ESPN's scoreboards the last guide rebuild read, for event channels
     gracenote-teams.json      Gracenote team ids seen in Channels DVR's guide, for event channels
     vod-<provider>*.json      each provider's movie and series lists, group summary and episode lists
     vod-<provider>-titles.json, vod-state.json
