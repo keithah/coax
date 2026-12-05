@@ -316,3 +316,108 @@ class DisabledStreamHealthTest(unittest.TestCase):
         h.problem(7, K("b2"), "placeholder", now=1000)
         self.assertEqual(ids(st), ["off", "main", "b2"])
         self.assertEqual(h.list()["items"][0]["kind"], "blocked")
+
+
+class FcFirstTests(unittest.TestCase):
+    """FastChannels streams have unlimited slots: an FC main stream may be paused, never moved down."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, streams, types=None):
+        types = types or {"fc": "fastchannels", "ip": "xtream"}
+        st = Store({"providers": [{"id": p, "name": p.upper(), "type": t} for p, t in types.items()],
+                    "channels": [{"id": 5, "name": "Bravo",
+                                  "streams": [{"provider": p, "stream_id": s} for p, s in streams]}]})
+        self.n = getattr(self, "n", 0) + 1                 # each FeedHealth gets its own state files
+        return st, fh.FeedHealth(st, "%s/%d" % (self.tmp.name, self.n))
+
+    @staticmethod
+    def order(st):
+        return [(s["provider"], s["stream_id"]) for s in st.cfg["channels"][0]["streams"]]
+
+    def kill3(self, h, old, new, start=1000):
+        for i in range(3):
+            t = start + i * H
+            h.problem(5, old, "dead", now=t)
+            h.switched(5, old, new, now=t + 30)
+        return start + 2 * H + 30
+
+    def test_fc_main_key(self):
+        st, h = self.make([("fc", "1"), ("ip", "2")])
+        self.assertEqual(h._fc_main(st.cfg, 5), ("fc", "1"))
+        st2, h2 = self.make([("ip", "2"), ("fc", "1")])
+        self.assertIsNone(h2._fc_main(st2.cfg, 5))
+        st3, h3 = self.make([("fc", "1"), ("ip", "2")])
+        st3.cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIsNone(h3._fc_main(st3.cfg, 5))
+
+    def test_blocked_fc_main_keeps_order(self):
+        st, h = self.make([("fc", "1"), ("ip", "2")])
+        h.good(5, ("ip", "2"), 30, now=500)                 # IPTV backup proven
+        t = self.kill3(h, ("fc", "1"), ("ip", "2"))
+        self.assertEqual(self.order(st), [("fc", "1"), ("ip", "2")])
+        self.assertTrue(h.is_blocked(5, ("fc", "1"), now=t))
+        note = h.list()["items"][0]
+        self.assertIn("is paused until", note["text"])
+        self.assertIn("the backup plays meanwhile", note["text"])
+        self.assertNotIn("is now the main stream", note["text"])
+        self.assertTrue(note["text"].startswith("Stream 1 (FC) is paused until"))
+        self.assertIn(" because it stopped working 3 times in 6 hours while another stream was working; the backup "
+                      "plays meanwhile. coax goes back to it after that.", note["text"])
+        self.assertEqual(note["kind"], "blocked")
+        # Undo still lifts the block (the order never changed)
+        h.undo(note["id"])
+        self.assertEqual(self.order(st), [("fc", "1"), ("ip", "2")])
+        self.assertFalse(h.is_blocked(5, ("fc", "1")))
+
+    def test_no_promotion_over_fc_main(self):
+        st, h = self.make([("fc", "1"), ("ip", "2")])
+        h.problem(5, ("fc", "1"), "dead", now=1000)
+        h.switched(5, ("fc", "1"), ("ip", "2"), now=1010)
+        h.good(5, ("ip", "2"), 10, now=1610)                # IPTV proven: still no promotion
+        self.assertEqual(self.order(st), [("fc", "1"), ("ip", "2")])
+        self.assertEqual(h.list()["items"], [])
+
+    def test_fc_main_stays_first_when_a_backup_is_blocked_too(self):
+        st, h = self.make([("fc", "1"), ("ip", "2"), ("ip", "3")])
+        h.good(5, ("ip", "3"), 30, now=500)
+        h.problem(5, ("fc", "1"), "placeholder", now=1000)
+        h.problem(5, ("ip", "2"), "placeholder", now=1100)
+        self.assertEqual(self.order(st), [("fc", "1"), ("ip", "3"), ("ip", "2")])
+
+    def test_iptv_main_unchanged_behavior(self):
+        st, h = self.make([("ip", "1"), ("ip", "2")])
+        h.good(5, ("ip", "2"), 30, now=500)
+        t = self.kill3(h, ("ip", "1"), ("ip", "2"))
+        self.assertTrue(h.is_blocked(5, ("ip", "1"), now=t))
+        self.assertEqual(self.order(st), [("ip", "2"), ("ip", "1")])
+        st2, h2 = self.make([("ip", "1"), ("ip", "2"), ("fc", "3")])
+        h2.good(5, ("ip", "2"), 30, now=500)
+        h2.problem(5, ("ip", "1"), "placeholder", now=1000)
+        self.assertEqual(self.order(st2), [("ip", "2"), ("fc", "3"), ("ip", "1")])
+        self.assertIn("Stream 2 (IP) is now the main stream.", h2.list()["items"][0]["text"])
+
+    def test_fc_first_after_block_expires(self):
+        from app import hub as hubmod
+        st, h = self.make([("fc", "1"), ("ip", "2")])
+        h.good(5, ("ip", "2"), 30, now=500)
+        h.problem(5, ("fc", "1"), "placeholder", now=1000)
+        hub = hubmod.Hub(lambda: st.cfg)
+        hub.health = h
+        chan = st.cfg["channels"][0]
+        providers = hub._providers(st.cfg)
+
+        def first(now):
+            orig = h.is_blocked
+            h.is_blocked = lambda ch, key, _now=None: orig(ch, key, now)
+            try:
+                cands = sorted(hub._candidates(chan, providers), key=lambda sp: hub._blocked(5, sp))
+            finally:
+                h.is_blocked = orig
+            return (cands[0][1]["id"], cands[0][0]["stream_id"])
+        self.assertEqual(first(1001), ("ip", "2"))           # paused: IPTV plays meanwhile
+        self.assertEqual(first(1000 + 13 * H), ("fc", "1"))  # block over: FC first again

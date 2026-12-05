@@ -1,0 +1,256 @@
+"""FastChannels (FC): catalog, and the state coax keeps about it.
+
+FC is a local aggregator with no sign-in. Its channels come from /api/channels (paged), the source display names
+from /api/sources. Only usable channels are offered: active, approved, not a duplicate, HLS, no DRM bridge. A channel
+coax already uses stays in the catalog with a short reason in "fc_state" so the user sees why it stopped working.
+
+State file {data_dir}/cache/fastchannels-<provider_id>.json:
+  {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
+   "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
+   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes)}
+"""
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+from urllib.parse import quote
+
+from . import catalog
+from .net import ProviderError, get
+
+log = logging.getLogger("coax.providers")
+
+PER_PAGE = 500
+MAX_PAGES = 200   # a runaway "pages" value must not loop forever
+_SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
+# A tune or a backup lookup that meets a channel coax has not resolved yet asks FC itself, but only briefly: the engine
+# reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
+# alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
+TUNE_DEADLINE = 3.0
+DOWN_FOR = 30.0
+_down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
+
+# Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
+# runs under that provider's lock, held only around the file, never across a call to FC.
+_state_locks = {}
+_state_locks_guard = threading.Lock()
+
+
+def base(provider):
+    return (provider.get("server") or "").strip().rstrip("/")
+
+
+def state_path(provider_id):
+    safe = _SAFE_ID.sub("_", str(provider_id)) or "_"
+    return os.path.join(catalog.data_dir(), "cache", "fastchannels-%s.json" % safe)
+
+
+def state_lock(provider_id):
+    with _state_locks_guard:
+        return _state_locks.setdefault(str(provider_id), threading.Lock())
+
+
+def _empty_state():
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": ""}
+
+
+def load_state(provider_id):
+    state = _empty_state()
+    try:
+        with open(state_path(provider_id), "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+    except (OSError, ValueError):
+        return state
+    if isinstance(saved, dict):
+        for key, default in state.items():
+            if isinstance(saved.get(key), type(default)):
+                state[key] = saved[key]
+    return state
+
+
+def known_ids():
+    """Provider ids that have a state file naming them (written by the syncer)."""
+    folder = os.path.join(catalog.data_dir(), "cache")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    ids = []
+    for name in sorted(names):
+        if name.startswith("fastchannels-") and name.endswith(".json"):
+            try:
+                with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
+                    pid = json.load(handle).get("provider")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(pid, str) and pid and state_path(pid) == os.path.join(folder, name):
+                ids.append(pid)
+    return ids
+
+
+def forget(provider_id):
+    try:
+        os.remove(state_path(provider_id))
+    except OSError:
+        pass
+
+
+def save_state(provider_id, state):
+    merged = _empty_state()
+    merged.update(state)
+    catalog.atomic_write_json(state_path(provider_id), merged)
+
+
+class NoPlayUrl(ProviderError):
+    """FC answered, but gave no play address for the channel."""
+
+
+def _get_json(provider, path, label, params=None, deadline=None):
+    try:
+        resp = get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
+    except ProviderError as exc:
+        if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
+            raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
+        raise
+    try:
+        return resp.json()
+    except ValueError:
+        raise ProviderError("%s did not answer JSON; is the address a FastChannels server?" % label)
+    finally:
+        resp.close()
+
+
+def list_channels(provider):
+    """Every channel FC knows, all pages."""
+    channels = []
+    page = 1
+    while page <= MAX_PAGES:
+        data = _get_json(provider, "/api/channels", "FastChannels channels",
+                         params={"page": page, "per_page": PER_PAGE})
+        if not isinstance(data, dict) or not isinstance(data.get("channels"), list):
+            raise ProviderError("FastChannels channels answered an unexpected shape")
+        channels.extend(c for c in data["channels"] if isinstance(c, dict))
+        try:
+            pages = int(data.get("pages") or 1)
+        except (TypeError, ValueError):
+            pages = 1
+        if page >= pages:
+            break
+        page += 1
+    return channels
+
+
+def source_names(provider):
+    """{source name: display name}."""
+    data = _get_json(provider, "/api/sources", "FastChannels sources")
+    if isinstance(data, dict):
+        data = data.get("sources")
+    names = {}
+    for source in data if isinstance(data, list) else []:
+        if isinstance(source, dict) and source.get("name"):
+            names[source["name"]] = source.get("display_name") or source["name"]
+    return names
+
+
+def channel_state(channel):
+    """"" for a channel coax can play, else a short reason it cannot."""
+    if channel.get("requires_drm_bridge"):
+        return "needs a bridge"
+    if (channel.get("stream_type") or "hls") != "hls":
+        return "DASH"
+    if channel.get("is_duplicate"):
+        return "duplicate"
+    if channel.get("review_state") == "pending":
+        return "pending review"
+    if channel.get("review_state") != "approved":
+        return "not approved"
+    if not channel.get("is_active", True):
+        return channel.get("disable_reason") or "inactive"
+    return ""
+
+
+def fetch_catalog(provider):
+    channels = list_channels(provider)
+    try:
+        names = source_names(provider)
+    except ProviderError as exc:
+        # Display names only: the channels are what matters, so their own source names group them meanwhile.
+        log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
+        names = {}
+    state = load_state(provider.get("id"))
+    in_use = {str(i) for i in state["in_use"]}
+    root = base(provider)
+    groups, streams = [], []
+    for channel in channels:
+        sid = str(channel.get("id"))
+        reason = channel_state(channel)
+        if reason and sid not in in_use:
+            continue
+        source = channel.get("source_name") or ""
+        group = names.get(source) or source or "FastChannels"
+        if group not in groups:
+            groups.append(group)
+        resolved = state["resolved"].get(sid) or {}
+        play = resolved.get("play_url") or ""
+        logo = channel.get("logo_display_url") or ""
+        streams.append({
+            "stream_id": sid,
+            "name": channel.get("name") or sid,
+            "group": group,
+            "logo": root + logo if logo.startswith("/") else logo,
+            "num": str(channel.get("number") or ""),
+            "tvg_id": resolved.get("xmltv_id") or "",
+            "station_id": str(channel.get("gracenote_id") or ""),
+            "url": root + play if play.startswith("/") else play,
+            "format": "hls",
+            "fc_state": reason,
+        })
+    return {"groups": groups, "streams": streams}
+
+
+def resolve(provider, fc_id, deadline=None):
+    """Ask FC for a channel's play address and XMLTV id, and keep them in the state."""
+    fc_id = str(fc_id)
+    data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
+                     params={"detect": 0}, deadline=deadline)
+    _down.pop(str(provider.get("id")), None)
+    play = data.get("play_url") if isinstance(data, dict) else ""
+    if not isinstance(play, str) or not play:
+        raise NoPlayUrl("FastChannels gave no play address for channel %s" % fc_id)
+    channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
+    source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
+    entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
+    with state_lock(provider.get("id")):
+        state = load_state(provider.get("id"))
+        state["resolved"][fc_id] = entry
+        save_state(provider.get("id"), state)
+    return entry
+
+
+def stream_url(provider, stream_id):
+    """The playable address of one channel; resolves it first when coax has not yet (briefly, see TUNE_DEADLINE)."""
+    entry = load_state(provider.get("id"))["resolved"].get(str(stream_id)) or {}
+    play = entry.get("play_url")
+    if not play:
+        pid = str(provider.get("id"))
+        if _down.get(pid, 0) > time.monotonic():
+            raise ProviderError("FastChannels did not answer a moment ago; channel %s has no play address yet"
+                                % stream_id)
+        try:
+            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE)["play_url"]
+        except NoPlayUrl:
+            raise
+        except ProviderError:
+            _down[pid] = time.monotonic() + DOWN_FOR
+            raise
+    return play if "://" in play else base(provider) + play
+
+
+def test_connection(provider):
+    try:
+        return {"ok": True, "streams": len(fetch_catalog(provider)["streams"])}
+    except ProviderError as exc:
+        return {"ok": False, "error": str(exc)}

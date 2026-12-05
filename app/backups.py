@@ -142,10 +142,28 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
     return [(st, why, sure, best) for _, _, _, st, why, sure, best in out]
 
 
+STATION_WHY = "same Gracenote station"
+
+
+def fc_first(streams, provider_types, added=None):
+    """Stable reorder for refs being added: FastChannels refs go ahead of the first non-FastChannels ref.
+
+    added: optional set of (provider, stream_id) being added; only those move, so a hand-ordered channel
+    keeps its order. Used when a channel gains streams (Auto-match apply), never for a hand reorder."""
+    types = provider_types or {}
+    movable = lambda r: types.get(r.get("provider")) == "fastchannels" and (
+        added is None or (r["provider"], str(r["stream_id"])) in added)
+    first = next((i for i, r in enumerate(streams) if types.get(r.get("provider")) != "fastchannels"), None)
+    if first is None:
+        return list(streams)
+    head, tail = streams[:first], streams[first:]
+    return head + [r for r in tail if movable(r)] + [r for r in tail if not movable(r)]
+
+
 def _score(why, best, q):
     if why == "same name":
         base = SCORE_SAME_NAME
-    elif why.startswith("same call sign"):
+    elif why.startswith("same call sign") or why == STATION_WHY:
         base = SCORE_CALL_SIGN
     elif why == "same guide ID":
         base = SCORE_SAME_TVG
@@ -174,7 +192,8 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
             name = s.get("name") or ""
             key = (str(provider_id), str(s["stream_id"]))
             st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
-                  "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id"))}
+                  "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
+                  "_station": str(s.get("station_id") or "").strip()}
             by_key[key] = st
             streams.append(st)
 
@@ -191,7 +210,12 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     ref_tvgs = {t for t in [tvg_key(channel.get("tvg_id")), tvg_key(guide.get("xmltv_id"))]
                 + [by_key[k]["_tvg"] for k in current if k in by_key] if t}
 
-    found = find_backups(ref_names, ref_tvgs, current, streams)
+    # The same Gracenote station is the same channel whatever the name says (FastChannels carries the station).
+    station = str(guide.get("station_id") or "").strip()
+    by_station = [(st, STATION_WHY, True, None) for st in streams
+                  if station and st["_station"] == station and st["id"] not in current]
+    taken = {st["id"] for st, _, _, _ in by_station}
+    found = by_station + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
                 "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
                for st, why, sure, best in found]

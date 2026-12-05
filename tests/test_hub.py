@@ -276,6 +276,40 @@ class HubTests(unittest.TestCase):
         t.close()
         s.close()
 
+    def test_a_fastchannels_tune_and_backup_go_direct_whatever_the_egress_settings(self):
+        from app import egress as egressmod
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 2), fc], [channel(1, [("p9", "a"), ("p1", "b")]), channel(2, [("p1", "c"), ("p9", "d")])])
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "warp", "assignments": {"p9": "warp"},
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(s.provider_id, "p9")
+        self.assertIsNone(s.egress_socks)
+        t = h.open("uuid-2", "ip", "ua")
+        self.assertEqual((t.provider_id, t.egress_socks), ("p1", "127.0.0.1:1082"))
+        s.close()
+        self.assertEqual(dict(h.backup_streams(2))["fake://p9/l1/d"], "")
+        t.fmt = "ts"                     # tsloop reaches backups by its own (VPN) route: FC is no backup for it
+        self.assertEqual(h.backup_urls(2), ["fake://p1/l1/c"])
+        t.close()
+
+    def test_a_fastchannels_backup_with_no_play_address_is_left_out(self):
+        # FC answered no play address (or is down): stream_url raises, and the failover list goes on without it.
+        from app.providers.net import ProviderError
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 2), fc], [channel(1, [("p1", "a"), ("p9", "d"), ("p1", "b")])])
+
+        def url(p, l, sid):
+            if p.get("id") == "p9":
+                raise ProviderError("FastChannels did not answer")
+            return fake_stream_url(p, l, sid)
+        h = hubmod.Hub(lambda: cfg, stream_url=url, engine_command=EngineCommand())
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(h.backup_streams(1), [("fake://p1/l1/a", ""), ("fake://p1/l1/b", "")])
+        s.close()
+
     def test_a_hand_switch_back_to_the_own_provider_leaves_by_its_own_route(self):
         # Tuned p1 by A, failed over to p2 by B; a hand switch to another p1 stream must play p1 by A again.
         cfg = config([provider("p1", 2), provider("p2", 2)], [channel(1, [("p1", "a"), ("p1", "z"), ("p2", "b")])])

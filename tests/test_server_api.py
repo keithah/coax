@@ -495,6 +495,20 @@ class ProviderRoutes(ApiTestCase):
         status, err, _ = self.request("GET", "/api/catalog/streams?limit=abc")
         self.assertEqual(status, 400)
 
+    def test_fc_state_reaches_catalog_rows_and_channel_streams(self):
+        self.add_provider()
+        self.stubs["app.providers.catalog"].next_catalog = {"groups": ["US| NEWS"], "streams": [
+            {"stream_id": "1", "name": "A&E", "group": "US| NEWS", "fc_state": "pending review"},
+            {"stream_id": "2", "name": "Fine", "group": "US| NEWS", "fc_state": ""}]}
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        self.request("PUT", "/api/providers/p1/groups", {"groups": ["US| NEWS"]})
+        status, page, _ = self.request("GET", "/api/catalog/streams")
+        self.assertEqual({i["stream_id"]: i["fc_state"] for i in page["items"]}, {"1": "pending review", "2": ""})
+        self.request("POST", "/api/channels/bulk-add", {"streams": [{"provider": "p1", "stream_id": "1"}]})
+        status, chans, _ = self.request("GET", "/api/channels")
+        rows = chans["channels"] if isinstance(chans, dict) else chans
+        self.assertEqual(rows[0]["streams"][0]["fc_state"], "pending review")
+
     def test_refresh_failure_and_vanished(self):
         self.refreshed_provider()
         catalog = self.stubs["app.providers.catalog"]

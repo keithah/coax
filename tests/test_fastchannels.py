@@ -1,0 +1,401 @@
+"""FastChannels provider type: plumbing, default line and direct route."""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+from app import providers
+from app.providers import catalog, fastchannels, net
+from app.providers.net import ProviderError
+from tests.test_providers_support import FakeProvider, fixture_bytes
+from tests.test_server_api import ApiTestCase
+
+FC = {"name": "FC", "type": "fastchannels", "server": "http://fc.local:5523"}
+
+
+class ProviderTypeTests(ApiTestCase):
+    def test_create_fastchannels_provider(self):
+        status, data, _ = self.request("POST", "/api/providers", FC)
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual(stored["type"], "fastchannels")
+        self.assertEqual(stored["server"], "http://fc.local:5523")
+        self.assertEqual(len(stored["lines"]), 1)
+        self.assertEqual(stored["lines"][0]["max_streams"], 0)
+
+    def test_xtream_switched_to_fastchannels_loses_its_hidden_limits(self):
+        status, data, _ = self.request("POST", "/api/providers", {
+            "name": "X", "type": "xtream", "server": "http://panel.example", "format": "ts", "max_streams": 2,
+            "lines": [{"name": "A", "username": "u", "password": "p", "max_streams": 1},
+                      {"name": "B", "username": "v", "password": "q", "max_streams": 1}]})
+        self.assertEqual(status, 200, data)
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"],
+                                       {"type": "fastchannels", "server": "http://fc.local:5523"})
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["max_streams"], stored["format"]), (0, "hls"))
+        self.assertEqual([(l["name"], l["max_streams"], l["username"]) for l in stored["lines"]], [("Default", 0, "")])
+
+    def test_fastchannels_line_keeps_its_id_and_has_no_limit(self):
+        status, data, _ = self.request("POST", "/api/providers", FC)
+        line_id = self.store.get()["providers"][0]["lines"][0]["id"]
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"],
+                                       {"max_streams": 3, "lines": [{"id": line_id, "name": "Default", "max_streams": 2}]})
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["max_streams"], stored["lines"][0]["id"], stored["lines"][0]["max_streams"]),
+                         (0, line_id, 0))
+
+    def test_new_fastchannels_provider_is_direct(self):
+        status, data, _ = self.request("POST", "/api/providers", FC)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(self.store.get()["egress"]["assignments"][data["id"]], "direct")
+
+    def test_existing_assignment_kept_on_update(self):
+        status, data, _ = self.request("POST", "/api/providers", FC)
+        self.assertEqual(status, 200, data)
+        pid = data["id"]
+
+        def mutate(cfg):
+            cfg["egress"]["endpoints"].append({"id": "e1", "kind": "gluetun", "name": "E", "socks": "127.0.0.1:1080",
+                                               "enabled": True, "strikes": 0, "cooldown_until": 0})
+            cfg["egress"]["assignments"][pid] = "e1"
+        self.store.update(mutate)
+        status, data, _ = self.request("PUT", "/api/providers/%s" % pid, {"name": "FC2"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(self.store.get()["egress"]["assignments"][pid], "e1")
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeProvider()
+        self.tmp = tempfile.mkdtemp()
+        self._data_dir = catalog.DATA_DIR
+        catalog.DATA_DIR = self.tmp
+        self._sleep = net.sleep
+        net.sleep = lambda seconds: None
+        self.provider = {"id": "p9", "type": "fastchannels", "server": self.fake.url + "/", "groups": [],
+                         "lines": [{"id": "l1", "username": "", "password": "", "max_streams": 0}]}
+        self.serve_pages()
+        self.fake.json("/api/sources", "fc_sources.json")
+
+    def tearDown(self):
+        catalog.DATA_DIR = self._data_dir
+        net.sleep = self._sleep
+        self.fake.close()
+        shutil.rmtree(self.tmp)
+
+    def serve_pages(self):
+        ok = {"Content-Type": "application/json"}
+        self.fake.set("/api/channels", (200, ok, fixture_bytes("fc_channels_p1.json")),
+                      (200, ok, fixture_bytes("fc_channels_p2.json")))
+
+    def streams(self):
+        return {s["name"]: s for s in self.catalog()["streams"]}
+
+    def catalog(self):
+        self.serve_pages()   # the fake answers its pages in order, so every read starts them again
+        return fastchannels.fetch_catalog(self.provider)
+
+    def id_named(self, name):
+        for page in ("fc_channels_p1.json", "fc_channels_p2.json"):
+            for ch in json.loads(fixture_bytes(page))["channels"]:
+                if ch["name"] == name:
+                    return str(ch["id"])
+
+    def test_reads_every_page(self):
+        self.serve_pages()
+        self.assertEqual(len(fastchannels.list_channels(self.provider)), 8)
+
+    def test_filter(self):
+        names = set(self.streams())
+        self.assertEqual(names, {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+
+    def test_sources_failure_falls_back_to_source_name(self):
+        self.fake.set("/api/sources", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING") as logs:
+            streams = self.streams()
+        self.assertIn("FastChannels sources", "\n".join(logs.output))
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+        channels = {c["name"]: c for p in ("fc_channels_p1.json", "fc_channels_p2.json")
+                    for c in json.loads(fixture_bytes(p))["channels"]}
+        self.assertEqual(streams["A&E"]["group"], channels["A&E"]["source_name"])
+
+    def test_in_use_kept_with_state(self):
+        fastchannels.save_state("p9", {"in_use": [self.id_named("Comics Unleashed")]})
+        streams = self.streams()
+        self.assertEqual(streams["Comics Unleashed"]["fc_state"], "inactive")
+        self.assertEqual(streams["A&E"]["fc_state"], "")
+
+    def test_in_use_states(self):
+        ids = [self.id_named(n) for n in ("CBS Sports Champions League", "Bravo (East)", "&TV", "20/20")]
+        fastchannels.save_state("p9", {"in_use": ids})
+        streams = self.streams()
+        self.assertEqual(streams["CBS Sports Champions League"]["fc_state"], "pending review")
+        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DASH")
+        self.assertEqual(streams["&TV"]["fc_state"], "needs a bridge")
+        self.assertEqual(streams["20/20"]["fc_state"], "duplicate")
+
+    def test_not_approved_states_are_filtered(self):
+        page = json.loads(fixture_bytes("fc_channels_p1.json"))
+        for ch in page["channels"]:
+            if ch["name"] == "Cooking Channel":
+                ch["review_state"] = "rejected"
+        ok = {"Content-Type": "application/json"}
+        def serve():
+            self.fake.set("/api/channels", (200, ok, json.dumps(page).encode()),
+                          (200, ok, fixture_bytes("fc_channels_p2.json")))
+        serve()
+        self.assertNotIn("Cooking Channel", {s["name"] for s in fastchannels.fetch_catalog(self.provider)["streams"]})
+        fastchannels.save_state("p9", {"in_use": [self.id_named("Cooking Channel")]})
+        serve()
+        kept = {s["name"]: s for s in fastchannels.fetch_catalog(self.provider)["streams"]}
+        self.assertEqual(kept["Cooking Channel"]["fc_state"], "not approved")
+
+    def test_groups_are_source_display_names(self):
+        self.assertEqual(self.streams()["A&E"]["group"], "A+E Networks TVE")
+        self.assertIn("A+E Networks TVE", self.catalog()["groups"])
+
+    def test_station_and_resolved_fields(self):
+        aetv = self.streams()["A&E"]
+        self.assertEqual(aetv["station_id"], "51529")
+        self.assertEqual(aetv["stream_id"], "2709")
+        self.assertEqual(aetv["format"], "hls")
+        self.assertEqual(aetv["url"], "")
+        self.assertEqual(aetv["tvg_id"], "")
+        fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": "/play/aenetworks_tve/aetv.m3u8",
+                                                             "xmltv_id": "aenetworks_tve.aetv"}}})
+        aetv = self.streams()["A&E"]
+        self.assertEqual(aetv["url"], self.fake.url + "/play/aenetworks_tve/aetv.m3u8")
+        self.assertEqual(aetv["tvg_id"], "aenetworks_tve.aetv")
+        self.assertTrue(aetv["logo"].startswith(self.fake.url + "/logos/"))
+
+    def test_state_roundtrip_and_default(self):
+        self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
+        fastchannels.save_state("p9", {"owned": ["1"]})
+        self.assertEqual(fastchannels.load_state("p9")["owned"], ["1"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "cache", "fastchannels-p9.json")))
+
+    def test_refresh_keeps_catalog_on_empty_answer(self):
+        self.serve_pages()
+        catalog.refresh(self.provider)
+        self.fake.set("/api/channels", (200, {}, json.dumps({"channels": [], "page": 1, "pages": 1,
+                                                             "total": 0}).encode()))
+        with self.assertRaises(ProviderError):
+            catalog.refresh(self.provider)
+        self.assertEqual(len(catalog.load("p9")["streams"]), 3)
+
+    def test_connection_counts(self):
+        self.serve_pages()
+        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 3})
+        self.fake.set("/api/channels", (401, {}, b"no"))
+        result = providers.test_connection(self.provider)
+        self.assertFalse(result["ok"])
+        self.assertIn("without a sign-in", result["error"])
+
+    def test_no_vod_for_fastchannels(self):
+        from app.providers import vod
+        self.assertIsNone(vod.summary("p9"))
+        self.assertIsNone(vod.refresh(self.provider))   # not Xtream: never downloads, returns what is stored
+
+    def test_send_patch_is_single_attempt(self):
+        self.fake.set("/api/x", (200, {}, b"{}"))
+        resp = net.send("PATCH", self.fake.url + "/api/x", self.provider, json_body={"a": 1})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([r for r in self.fake.requests if r.get("method") == "PATCH"],
+                         [{"method": "PATCH", "key": "/api/x", "body": {"a": 1}}])
+
+
+class ResolveTests(unittest.TestCase):
+    PATH = "/api/channels/2709/preview"
+
+    def setUp(self):
+        self.fake = FakeProvider()
+        self.tmp = tempfile.mkdtemp()
+        self._data_dir = catalog.DATA_DIR
+        catalog.DATA_DIR = self.tmp
+        self._sleep = net.sleep
+        net.sleep = lambda seconds: None
+        self.provider = {"id": "p9", "type": "fastchannels", "server": self.fake.url + "/", "groups": [],
+                         "lines": [{"id": "l1", "username": "", "password": "", "max_streams": 0}]}
+        self.line = self.provider["lines"][0]
+        fastchannels._down.clear()
+        self.addCleanup(fastchannels._down.clear)
+
+    def tearDown(self):
+        catalog.DATA_DIR = self._data_dir
+        net.sleep = self._sleep
+        self.fake.close()
+        shutil.rmtree(self.tmp)
+
+    def previews(self):
+        return [r for r in self.fake.requests if r["key"] == self.PATH]
+
+    def test_resolve_stores_play_url_and_xmltv_id(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        got = fastchannels.resolve(self.provider, "2709")
+        want = {"play_url": "/play/aenetworks_tve/aetv.m3u8", "xmltv_id": "aenetworks_tve.aetv"}
+        self.assertEqual(got, want)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], want)
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
+
+    def test_resolve_waits_for_state_lock(self):
+        """resolve() and the syncer's reconcile both rewrite the state file: one at a time."""
+        import threading
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.assertIs(fastchannels.state_lock("p9"), fastchannels.state_lock("p9"))
+        self.assertIsNot(fastchannels.state_lock("p9"), fastchannels.state_lock("p8"))
+        done = threading.Event()
+        with fastchannels.state_lock("p9"):
+            worker = threading.Thread(target=lambda: (fastchannels.resolve(self.provider, "2709"), done.set()))
+            worker.start()
+            self.assertFalse(done.wait(0.5))           # FC answered, but the write waits for the lock
+            state = fastchannels.load_state("p9")
+            state["owned"] = ["2728"]
+            fastchannels.save_state("p9", state)
+        self.assertTrue(done.wait(5))
+        worker.join(5)
+        state = fastchannels.load_state("p9")
+        self.assertEqual(state["owned"], ["2728"])     # the other writer's change survives
+        self.assertIn("2709", state["resolved"])
+
+    def test_stream_url_uses_resolved(self):
+        fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": "/play/a/b.m3u8", "xmltv_id": "a.b"}}})
+        self.assertEqual(providers.stream_url(self.provider, self.line, "2709"), self.fake.url + "/play/a/b.m3u8")
+        self.assertEqual(self.fake.requests, [])
+
+    def test_stream_url_resolves_when_missing(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        url = providers.stream_url(self.provider, self.line, "2709")
+        self.assertEqual(url, self.fake.url + "/play/aenetworks_tve/aetv.m3u8")
+        self.assertEqual(len(self.previews()), 1)
+
+    def test_stream_url_raises_when_fc_down(self):
+        self.fake.set(self.PATH, (500, {}, b"boom"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+
+    def test_stream_url_waits_on_fc_only_briefly(self):
+        """A tune or backup lookup of an unresolved channel never holds the engine's 5 s read of its backups."""
+        import time
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.fake.delays[self.PATH] = 6
+        started = time.monotonic()
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        self.assertLess(time.monotonic() - started, fastchannels.TUNE_DEADLINE + 1)
+
+    def test_stream_url_leaves_a_down_fc_alone_for_a_while(self):
+        self.fake.set(self.PATH, (500, {}, b"boom"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        asked = len(self.fake.requests)
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2728")
+        self.assertEqual(len(self.fake.requests), asked)         # the second stream did not ask FC again
+        fastchannels._down["p9"] = 0                           # the pause is over
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        self.assertTrue(providers.stream_url(self.provider, self.line, "2709").endswith("/aetv.m3u8"))
+
+    def test_stream_url_raises_without_play_url(self):
+        self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+
+    def test_xmltv_url(self):
+        provider = dict(self.provider, server="http://fc/")
+        self.assertEqual(providers.xmltv_url(provider), "http://fc/epg.xml")
+
+    def test_stream_format_is_hls(self):
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
+                         "hls")
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
+
+
+class OrderTests(ApiTestCase):
+    """Auto-match pairs by Gracenote station and puts FastChannels ahead of IPTV; hand order is kept."""
+
+    def providers(self):
+        self.request("POST", "/api/providers", FC)
+        iptv = self.add_provider()
+        return "p1", iptv["id"]
+
+    def channel(self, streams, guide=None):
+        body = {"name": "A&E", "streams": streams}
+        status, ch, _ = self.request("POST", "/api/channels", body)
+        self.assertEqual(status, 200, ch)
+        if guide:
+            self.store.update(lambda cfg: cfg["channels"][0]["guide"].update(guide))
+        return ch["id"]
+
+    def ids(self):
+        return [(s["provider"], s["stream_id"]) for s in self.store.get()["channels"][0]["streams"]]
+
+    def test_station_match_suggested(self):
+        from app import backups
+        channel = {"name": "Something Else", "streams": [{"provider": "p2", "stream_id": "1"}],
+                   "guide": {"mode": "gracenote", "station_id": "12345"}}
+        catalogs = {"p1": {"streams": [
+            {"stream_id": "2709", "name": "A&E", "station_id": "12345"},
+            {"stream_id": "9", "name": "Other", "station_id": "999"},
+            {"stream_id": "8", "name": "No Station", "station_id": ""}]}}
+        got = backups.suggest(channel, catalogs)
+        self.assertEqual([(g["provider"], g["stream_id"], g["reason"], g["sure"], g["score"]) for g in got],
+                         [("p1", "2709", "same Gracenote station", True, backups._score("same call sign X", None, backups.describe("A&E")["q"]))])
+        channel["guide"]["station_id"] = ""
+        self.assertEqual([g for g in backups.suggest(channel, catalogs) if g["reason"] == "same Gracenote station"], [])
+
+    def test_fc_first_helper(self):
+        from app import backups
+        types = {"p1": "fastchannels", "p2": "xtream"}
+        ref = lambda p, i: {"provider": p, "stream_id": i}
+        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p1", "2")], types), [ref("p1", "2"), ref("p2", "1")])
+        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p2", "3")], types), [ref("p2", "1"), ref("p2", "3")])
+
+    def test_apply_inserts_fc_ahead_of_iptv(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": iptv, "stream_id": "1"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": fc, "stream_id": "2709"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(fc, "2709"), (iptv, "1")])
+
+    def test_apply_appends_iptv_after_fc(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": fc, "stream_id": "2709"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": iptv, "stream_id": "1"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(fc, "2709"), (iptv, "1")])
+
+    def test_hand_order_kept(self):
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": fc, "stream_id": "2709"}, {"provider": iptv, "stream_id": "1"}])
+        status, r, _ = self.request("POST", "/api/channels/%s/streams" % cid, {"mode": "order", "streams": [
+            {"provider": iptv, "stream_id": "1"}, {"provider": fc, "stream_id": "2709"}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709")])
+
+    def test_apply_keeps_hand_order_and_appends_new_iptv(self):
+        # Only the streams being added are sorted FC first: a hand order [iptv_a, fc] stays, iptv_b goes last.
+        fc, iptv = self.providers()
+        cid = self.channel([{"provider": iptv, "stream_id": "1"}, {"provider": fc, "stream_id": "2709"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": iptv, "stream_id": "2"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709"), (iptv, "2")])
+
+    def test_new_channel_from_fc_gets_station(self):
+        from app import server
+        fields = server.channel_fields_from_stream("p1", {"stream_id": "2709", "name": "A&E", "tvg_id": "a.b",
+                                                         "station_id": "12345"})
+        self.assertEqual(fields["guide"], {"mode": "gracenote", "station_id": "12345", "xmltv_id": "",
+                                           "xmltv_provider": ""})
+        plain = server.channel_fields_from_stream("p2", {"stream_id": "1", "name": "CNN", "tvg_id": "cnn.us"})
+        self.assertEqual(plain["guide"]["xmltv_id"], "cnn.us")
+
+
+if __name__ == "__main__":
+    unittest.main()

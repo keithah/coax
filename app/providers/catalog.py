@@ -105,6 +105,9 @@ def fetch(provider):
         return xtream.fetch_catalog(provider)
     if kind == "m3u":
         return m3u.fetch_catalog(provider)
+    if kind == "fastchannels":
+        from . import fastchannels   # imports this module, so not at the top
+        return fastchannels.fetch_catalog(provider)
     raise ProviderError("unknown provider type %r" % kind)
 
 

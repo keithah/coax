@@ -41,6 +41,8 @@ def stream_format(provider, stream):
     `stream` may be a catalog stream dict, a channel's stream ref or a stream id (looked up in the cache).
     """
     provider = provider or {}
+    if _kind(provider) == "fastchannels":
+        return "hls"
     fmt, url = "", ""
     if isinstance(stream, dict) and not stream.get("format") and not stream.get("url") \
             and stream.get("stream_id") not in (None, ""):
@@ -74,6 +76,9 @@ def stream_url(provider, line, stream_id):
             raise ProviderError("stream %s not found in the catalog of provider %s"
                                 % (stream_id, provider.get("id")))
         return m3u.apply_line_rewrite(stream["url"], line)
+    if _kind(provider) == "fastchannels":
+        from . import fastchannels
+        return fastchannels.stream_url(provider, stream_id)
     return xtream.stream_url(provider, line, stream_id)
 
 
@@ -82,6 +87,9 @@ def xmltv_url(provider):
     explicit = (provider.get("xmltv_url") or "").strip()
     if explicit:
         return explicit
+    if _kind(provider) == "fastchannels":
+        from . import fastchannels
+        return fastchannels.base(provider) + "/epg.xml"
     if _kind(provider) == "xtream" and provider.get("lines"):
         return xtream.xmltv_url(provider)
     return ""
@@ -96,6 +104,9 @@ def test_connection(provider):
         if _kind(provider) == "m3u":
             parsed = m3u.download(provider)
             return {"ok": True, "streams": len(parsed["entries"])}
+        if _kind(provider) == "fastchannels":
+            from . import fastchannels
+            return fastchannels.test_connection(provider)
         info = xtream.account_info(provider)
         info["expires"] = xtream.expiry(info["exp_date"])   # Unix seconds, or None (none reported, or not a date)
         info["ok"] = info["status"].lower() == "active"

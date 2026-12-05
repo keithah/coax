@@ -433,15 +433,28 @@ def endpoints_by_id(settings):
     return {e.get("id"): e for e in (settings or {}).get("endpoints") or [] if e.get("id")}
 
 
-def endpoint_for(settings, provider_id):
+# Provider types that never leave by an endpoint: FastChannels is an aggregator on the LAN whose /play answers redirect
+# to TV Everywhere CDNs that expect the household's own address. Never measured, never routed through a VPN.
+DIRECT_ONLY_TYPES = ("fastchannels",)
+
+
+def direct_only(provider):
+    """True for a provider (dict or type string) that always goes direct."""
+    kind = provider.get("type") if isinstance(provider, dict) else provider
+    return kind in DIRECT_ONLY_TYPES
+
+
+def endpoint_for(settings, provider_id, kind=None):
     """The endpoint id one provider should use now, and its SOCKS address (None means direct).
+
+    `kind` is the provider's type: a direct-only type (FastChannels) is direct whatever the settings say.
 
     Order: the provider's own assignment, else the configured default endpoint (the "all egress" case: one path
     for everything without naming each provider), else in automatic mode the best scored endpoint for that
     provider, else direct. A chosen default wins over automatic picking, because picking one path for everything
     is a decision the user made after measuring; it must not be quietly overruled by the next round.
     """
-    if not settings or not settings.get("enabled"):
+    if not settings or not settings.get("enabled") or direct_only(kind):
         return DIRECT, None
     assignments = settings.get("assignments") or {}
     # An explicit per-provider choice is honoured in every mode, "direct" included: it is the user saying which
@@ -1129,6 +1142,8 @@ def test_endpoint(endpoint, providers=None, current_settings=None, hub=None, cfg
     out["exit"] = locate_exit(endpoint, out)
     out["providers"] = {}
     for provider in (providers or []):
+        if direct_only(provider):
+            continue                   # never reached through an endpoint, so never measured through one
         url = _probe_url(provider)
         if not url:
             out["providers"][provider.get("id")] = {"error": "no panel or M3U address to probe"}
@@ -1350,7 +1365,7 @@ class Prober:
         if not endpoints:
             _save(self.store, settings, "add at least one endpoint (Gluetun or WARP) first")
             return {"skipped": "no endpoints"}
-        providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True)]
+        providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True) and not direct_only(p)]
         if provider_ids:
             providers = [p for p in providers if p.get("id") in provider_ids]
         if not providers:

@@ -179,6 +179,11 @@ def main(argv=None):
         log.exception("feed health failed to start")
     app.dvr = start_dvr_sync(store, app.lineup_m3u)
     try:
+        app.fcsync = importlib.import_module("app.fcsync").FcSync(store).register().start()
+    except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
+        log.exception("FastChannels sync failed to start")
+        app.fcsync = None
+    try:
         vod = importlib.import_module("app.vod")
         app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
         app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
@@ -230,6 +235,8 @@ def main(argv=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         httpd.server_close()
+        if app.fcsync is not None:
+            app.fcsync.stop()
         if app.plex is not None:
             app.plex.stop()
         for server in (app.jellyfin, app.emby):

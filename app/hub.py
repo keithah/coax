@@ -970,7 +970,8 @@ class Hub:
                             session.egress_socks = route or None
                             session.egress_name = "direct" if not route else "live"
                         else:
-                            name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"))
+                            name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"),
+                                                                 kind=provider.get("type"))
                             session.egress_name, session.egress_socks = name, socks
                         session.home_socks = session.egress_socks
                         # A probe of this provider on another exit stops now, so the panel is not reached from
@@ -1097,6 +1098,17 @@ class Hub:
         from app.providers.net import NO_LIVE
 
         pid = provider.get("id")
+        try:
+            from app import egress as egressmod
+            fc = egressmod.direct_only(provider)
+        except Exception:  # noqa: BLE001
+            fc = False
+        if fc:
+            # FastChannels is reached direct, always. tsloop reaches its backups by its own route, so an FC stream
+            # is no backup for a TS session tuned through an endpoint.
+            if str(getattr(own, "fmt", "") or "").lower() == "ts" and (own.egress_socks or ""):
+                return None
+            return ""
         if str(getattr(own, "fmt", "") or "").lower() == "ts":
             # The MPEG-TS engine reaches every backup by its own tuned route. So a provider playing elsewhere by
             # another route is no backup for it (None: leave it out), and every other one goes by that route.
@@ -1110,7 +1122,7 @@ class Hub:
             return live or ""
         try:
             from app import egress as egressmod
-            name, socks = egressmod.endpoint_for(cfg.get("egress"), pid)
+            name, socks = egressmod.endpoint_for(cfg.get("egress"), pid, kind=provider.get("type"))
             return "" if name == egressmod.DIRECT else (socks or "")
         except Exception:  # noqa: BLE001 - a route lookup must never cost a backup stream
             log.exception("backup route lookup failed for provider %s; it will use direct", pid)
@@ -1362,7 +1374,8 @@ class Hub:
                         s.egress_name = "direct" if not _route else "live"
                         s.egress_socks = _route or None
                     else:
-                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id)
+                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id,
+                                                             kind=provider.get("type"))
                         s.egress_name, s.egress_socks = name, socks
                     s.home_socks = s.egress_socks
                     egressmod.yield_to(provider_id, s.egress_socks)

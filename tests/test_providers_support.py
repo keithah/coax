@@ -4,9 +4,11 @@ Contains no test cases itself; named test_providers_* to stay inside the provide
 """
 
 import gzip
+import json
 import os
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
@@ -33,17 +35,14 @@ class FakeProvider:
     def __init__(self):
         self.routes = {}
         self.requests = []
+        self.delays = {}   # key -> seconds to wait before answering (a slow or hanging server)
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                parsed = urlparse(self.path)
-                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-                if parsed.path == "/player_api.php":
-                    key = query.get("action", "account")
-                else:
-                    key = parsed.path
-                fake.requests.append({"key": key, "query": query, "headers": dict(self.headers)})
+            def _answer(self, record, key):
+                fake.requests.append(record)
+                if fake.delays.get(key):
+                    time.sleep(fake.delays[key])
                 script = fake.routes.get(key)
                 if not script:
                     status, headers, body = 404, {}, b"not found"
@@ -57,6 +56,24 @@ class FakeProvider:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_GET(self):
+                parsed = urlparse(self.path)
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                if parsed.path == "/player_api.php":
+                    key = query.get("action", "account")
+                else:
+                    key = parsed.path
+                self._answer({"key": key, "query": query, "headers": dict(self.headers)}, key)
+
+            def do_PATCH(self):
+                parsed = urlparse(self.path)
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    body = json.loads(raw) if raw else None
+                except ValueError:
+                    body = raw
+                self._answer({"method": "PATCH", "key": parsed.path, "body": body}, parsed.path)
 
             def log_message(self, *args):
                 pass

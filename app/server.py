@@ -228,6 +228,7 @@ class App:
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
+        self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
@@ -391,6 +392,8 @@ class App:
                 self.dvr.on_change(None, None)
             except Exception:  # noqa: BLE001 - never break a refresh
                 log.exception("could not start a Channels DVR sync after the refresh of %s", provider.get("id"))
+        if self.fcsync is not None and provider.get("type") == "fastchannels":
+            self.fcsync.wake()            # FC may have turned channels off or moved play addresses
         if self.plex is not None:
             self.plex.refresh_library()   # new on-demand titles show in Plex (rebuilt in the Plex thread)
         for server in (self.jellyfin, self.emby):
@@ -605,14 +608,18 @@ def channel_fields_from_stream(provider_id, stream, event=False):
             "guide": {"mode": "xmltv", "station_id": "", "xmltv_id": tvg_id,
                       "xmltv_provider": provider_id if tvg_id else ""},
         }
+    station = str(stream.get("station_id") or "").strip()
+    # A FastChannels stream carries its Gracenote station: that is the one guide source (never also XMLTV).
+    guide = ({"mode": "gracenote", "station_id": station, "xmltv_id": "", "xmltv_provider": ""} if station else
+             # Gracenote by default; the provider's tvg-id is a hint for Auto-match until a station is picked.
+             {"mode": "gracenote", "station_id": "", "xmltv_id": tvg_id,
+              "xmltv_provider": provider_id if tvg_id else ""})
     return {
         "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
         "group": clean_name(stream.get("group")),
         "logo": stream.get("logo") or "",
         "streams": [{"provider": provider_id, "stream_id": str(stream.get("stream_id"))}],
-        # Gracenote by default; the provider's tvg-id is a hint for Auto-match until a station is picked.
-        "guide": {"mode": "gracenote", "station_id": "", "xmltv_id": tvg_id,
-                  "xmltv_provider": provider_id if tvg_id else ""},
+        "guide": guide,
     }
 
 
@@ -1261,6 +1268,12 @@ class Handler(BaseHTTPRequestHandler):
                             "groups": len(entry["group_counts"]), "expires": _expiry(entry["catalog"].get("expires"))}
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
+        if provider.get("type") == "fastchannels":
+            state = lazy("app.providers.fastchannels").load_state(provider["id"])
+            sync = state["sync"]
+            view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
+                               "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
+                               "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
         return view
 
     def h_providers_list(self):
@@ -1288,8 +1301,17 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") == "m3u" and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
+        if provider.get("type") == "fastchannels":
+            # One line with no limit, HLS, no provider-wide cap: the dialog hides these, so values left from another
+            # type (an Xtream provider switched to FastChannels) must not cap FastChannels unseen.
+            provider["max_streams"], provider["format"] = 0, "hls"
+            keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
+            if (existing or {}).get("type") != "fastchannels" or not keep:
+                keep = [dict(configmod.default_line(), name="Default")]
+            keep[0]["max_streams"] = 0
+            provider["lines"] = keep
         lines = provider.get("lines")
         if not isinstance(lines, list):
             raise bad_request("lines must be a list")
@@ -1326,6 +1348,9 @@ class Handler(BaseHTTPRequestHandler):
             provider["id"] = "p%d" % n
             cfg["next_provider_id"] = n + 1
             cfg["providers"].append(provider)
+            if provider.get("type") == "fastchannels":
+                # FastChannels is a local aggregator: it never goes through a proxy (egress.direct_only enforces it).
+                cfg.setdefault("egress", {}).setdefault("assignments", {})[provider["id"]] = "direct"
             return provider
         provider = self.app.store.update(mutate)
         log.info("provider %s added", provider["name"])
@@ -1341,9 +1366,19 @@ class Handler(BaseHTTPRequestHandler):
                     updated = self._normalize_provider(body, provider)
                     updated["id"] = provider_id
                     cfg["providers"][index] = updated
-                    return updated
+                    return provider, updated
             raise not_found("unknown provider %s" % provider_id)
-        provider = self.app.store.update(mutate)
+        before, provider = self.app.store.update(mutate)
+        if provider.get("type") == "fastchannels":
+            from app.providers import fastchannels
+            if before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider):
+                # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
+                # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
+                with fastchannels.state_lock(provider_id):
+                    state = fastchannels.load_state(provider_id)
+                    state.update({"owned": [], "resolved": {}, "in_use": []})
+                    fastchannels.save_state(provider_id, state)
+                log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
         self.app.catalogs.invalidate(provider_id)
         return self._provider_view(provider)
 
@@ -2014,6 +2049,7 @@ class Handler(BaseHTTPRequestHandler):
             "provider": pid, "stream_id": str(s.get("stream_id")), "name": s.get("name", ""),
             "group": s.get("group", ""), "logo": s.get("logo", ""), "tvg_id": s.get("tvg_id", ""),
             "channels": used.get((pid, str(s.get("stream_id"))), []),
+            "fc_state": s.get("fc_state") or "",
         } for pid, s in page]
         return {"total": len(matches), "offset": offset, "limit": limit, "items": items}
 
@@ -2030,6 +2066,7 @@ class Handler(BaseHTTPRequestHandler):
             ref["missing"] = bool(entry) and stream is None
             ref["name"] = stream.get("name", "") if stream else ""
             ref["group"] = stream.get("group", "") if stream else ""
+            ref["fc_state"] = (stream.get("fc_state") or "") if stream else ""
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])
@@ -2435,7 +2472,8 @@ class Handler(BaseHTTPRequestHandler):
         # rather than the stored secrets.
         settings["endpoints"] = [configmod.mask_endpoint(e) for e in settings.get("endpoints") or []]
         providers = [{"id": p.get("id"), "name": p.get("name")} for p in cfg.get("providers") or []]
-        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"])[0] for p in providers}
+        kinds = {p.get("id"): p.get("type") for p in cfg.get("providers") or []}
+        chosen = {p["id"]: egressmod.endpoint_for(settings, p["id"], kind=kinds.get(p["id"]))[0] for p in providers}
         return {"ok": True, "egress": settings, "providers": providers, "chosen": chosen,
                 "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 
@@ -2904,10 +2942,15 @@ class Handler(BaseHTTPRequestHandler):
                     channel["streams"] = streams
                 if add:
                     have = {(s["provider"], str(s["stream_id"])) for s in channel["streams"]}
+                    fresh = []
                     for r in add:
                         if (r["provider"], str(r["stream_id"])) not in have:
-                            channel["streams"].append(r)
+                            fresh.append(r)
                             have.add((r["provider"], str(r["stream_id"])))
+                    # Streams being added: FastChannels (unlimited) leads, IPTV (few slots) backs it up.
+                    types = {p["id"]: p.get("type") for p in cfg["providers"]}
+                    channel["streams"] = lazy("app.backups").fc_first(
+                        channel["streams"] + fresh, types, {(r["provider"], str(r["stream_id"])) for r in fresh})
             return [c[0] for c in changes]
         updated = self.app.store.update(mutate)   # validated and saved in one atomic write
         log.info("applied guide and backup choices to %d channels", len(updated))
