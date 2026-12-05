@@ -811,6 +811,9 @@ class ProxyTests(unittest.TestCase):
         while self.hub.line_status()[0]["used"] and time.monotonic() < end:
             time.sleep(0.1)
         self.assertEqual(self.hub.line_status()[0]["used"], 0)      # paused: the line is free...
+        end = time.monotonic() + 2   # coax closes the socket before it frees the line; the panel sees it a moment later
+        while self.panel.open and time.monotonic() < end:
+            time.sleep(0.02)
         self.assertEqual(self.panel.open, 0)                        # ...the provider's connection closed...
         while True:                                                 # ...and it plays on, whole and right
             chunk = resp.read(256 * 1024)
