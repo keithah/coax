@@ -490,6 +490,11 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 /* ---------- Status ---------- */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
 .kpi { padding: 16px 18px; position: relative; overflow: hidden; }
+.kpi .stat-label { padding-right: 34px; } /* clear of the corner icon (right 14px + 30px wide, inside 18px padding) */
+@media (max-width: 600px) { /* a phone's half-width card has no room beside the icon for one long word (THROUGHPUT) */
+  .kpis .kpi .kpi-icon { position: static; margin-bottom: 10px; }
+  .kpis .kpi .stat-label { padding-right: 0; }
+}
 .kpi .stat-value { font-size: 26px; margin-top: 6px; letter-spacing: -.02em; }
 .kpi .kpi-icon { position: absolute; right: 14px; top: 14px; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
 .kpi .kpi-icon svg { width: 16px; height: 16px; }
@@ -650,6 +655,7 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 380px) { .kpis { grid-template-columns: 1fr; } } /* a half-width tile on a 320 px phone cannot fit THROUGHPUT */
 @media (max-width: 900px) {
   :root { --sidebar-w: 72px; }
   .nav a span, .nav .nav-badge, .pulse-label { display: none; }
