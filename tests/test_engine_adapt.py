@@ -465,3 +465,41 @@ class SurroundAudioTest(unittest.TestCase):
             self.assertNotIn('"0:a:0?"', body, name)            # not pinned to the first audio track
             self.assertIn('"-sn", "-dn"', body, name)
             self.assertIn('"-map", "0:a?"', body, name)          # passthrough still copies every audio track
+
+
+class HandSwitchOutputEndTest(unittest.TestCase):
+    """A hand switch continues the output timeline from where the old engine's output ended. That end must be
+    on disk when the hub stops the engine, or the new stream's video steps back in time at the splice (seen
+    offline: 0.13 s back in 3 of 9 hand switches)."""
+
+    def test_stop_saves_the_output_end_after_the_remuxer_is_gone(self):
+        ns = extract("hlsloop", ["stop"], {})
+        calls = []
+
+        class Exit(Exception):
+            pass
+
+        def _exit(code):
+            raise Exit(code)
+        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                  sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
+        with self.assertRaises(Exit):
+            ns["stop"](15, None)
+        self.assertEqual(calls, ["killall", "save"])
+
+    def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
+        ns = extract("hlsloop", ["stop"], {})
+        calls = []
+
+        class Exit(Exception):
+            pass
+
+        def _exit(code):
+            raise Exit(code)
+        sl = threading.Lock()
+        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                  sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
+        with sl:   # the signal arrived while the main thread was saving (a handoff)
+            with self.assertRaises(Exit):
+                ns["stop"](15, None)
+        self.assertEqual(calls, ["killall"])

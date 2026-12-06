@@ -999,8 +999,18 @@ def killall():
             p.kill()
         except Exception:
             pass
+def stop(*a):
+    # Stopped by the hub (a hand switch, a retune, the viewer leaving): stop the remuxer first so the output ends,
+    # then record where it ended. The writer saves at most 5 times a second, so without this a hand switch read an
+    # output end up to 0.2 s old and the new stream's video stepped back in time at the splice. The handler runs in
+    # the main thread, which may already hold the state lock (a handoff saving): never wait for it.
+    killall()
+    if sl.acquire(timeout=0.5):
+        sl.release()
+        save()
+    os._exit(0)
 for g in (15, 2, 1):
-    signal.signal(g, lambda *a: (killall(), os._exit(0)))
+    signal.signal(g, stop)
 if rcur:
     cur = hsu(rcur)
 bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
