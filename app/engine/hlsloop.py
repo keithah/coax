@@ -1257,6 +1257,8 @@ def stat():
             pass
 
 def tix(d):
+    # Byte offset to the newest video timestamp sent so far, from the segment's first video timestamp (pacing), and
+    # that first video timestamp (for the output end of a part of a segment, see partend).
     out = []
     b = None
     m = 0.0
@@ -1275,7 +1277,16 @@ def tix(d):
                 b = t
             m = max(m, (t - b + WR / 2) % WR - WR / 2)
             out.append((i, m))
-    return out
+    return out, b
+
+def partend(it, x):
+    # Output end after the first x bytes of a queued segment: its start as pts0() read it (it[4], the earlier of its
+    # audio and video), plus the video's lead over that start, plus the video sent. The index counts from the first
+    # video timestamp, so without the lead a part of a segment ended early by the audio's head start (about 0.05 s)
+    # and a hand switch stepped the new stream's video back in time.
+    if not it[6]:
+        return it[4] + off + it[2] * x / max(len(it[1]), 1)
+    return it[4] + off + (dif(it[7], it[4]) if it[7] is not None else 0.0) + tpos(it[6], x, it[2])
 
 def tpos(ix, x, dur):
     if x >= ix[-1][0] if ix else True:
@@ -1382,7 +1393,7 @@ def writer():
                 rstep(now, qs, dp_ * 0.5, dp_ * 0.75, 1.5 * tgt)
             d = it[1]
             if len(it) < 7:
-                it.append(tix(d))
+                it.extend(tix(d))
             k = min(65424, max(len(d) // 100 // 188 * 188, 188), len(d) - it[5])
             e = it[5] + k
             cd = (it[2] if e >= len(d) else tpos(it[6], e, it[2])) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * k / max(len(d), 1)
@@ -1421,7 +1432,7 @@ def writer():
                 Qs[0] -= cd
             if it[4] is not None and it[5] < len(d):
                 # Output end so far, part of a segment included: a hand switch continues the timeline from here.
-                oend = it[4] + off + (tpos(it[6], it[5], it[2]) if it[6] else it[2] * it[5] / max(len(d), 1))
+                oend = partend(it, it[5])
             if it[5] >= len(d):
                 with ql:
                     Q.popleft()

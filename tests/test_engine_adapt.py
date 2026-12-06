@@ -467,10 +467,40 @@ class SurroundAudioTest(unittest.TestCase):
             self.assertIn('"-map", "0:a?"', body, name)          # passthrough still copies every audio track
 
 
+def _pts_packet(stream_id, pts):
+    """One 188-byte TS packet starting a PES with a PTS (video 0xE0 on PID 256, audio 0xC0 on PID 257)."""
+    v = int(round(pts * 90000))
+    t = bytes([0x21 | ((v >> 29) & 0x0E), (v >> 22) & 0xFF, 0x01 | ((v >> 14) & 0xFE), (v >> 7) & 0xFF, 0x01 | ((v << 1) & 0xFE)])
+    pid = 256 if stream_id >= 0xE0 else 257
+    p = bytes([0x47, 0x40 | (pid >> 8), pid & 0xFF, 0x10, 0, 0, 1, stream_id, 0, 0, 0x80, 0x80, 5]) + t
+    return p + b"\xff" * (188 - len(p))
+
+
 class HandSwitchOutputEndTest(unittest.TestCase):
     """A hand switch continues the output timeline from where the old engine's output ended. That end must be
-    on disk when the hub stops the engine, or the new stream's video steps back in time at the splice (seen
-    offline: 0.13 s back in 3 of 9 hand switches)."""
+    measured on the same footing as a whole segment (from the segment's start as pts0 reads it, the earlier of
+    its audio and video) and must be on disk when the hub stops the engine, or the new stream's video steps back
+    in time at the splice (seen offline: 0.13 s back in 3 of 9 hand switches)."""
+
+    def test_part_of_a_segment_is_measured_from_the_segment_start(self):
+        ns = extract("hlsloop", ["WR", "dif", "tix", "tpos", "pts0", "partend"], {"off": 0.0})
+        # Audio starts 0.05 s before video, like most HLS segments; frames at 30 fps.
+        vid = [10.05 + i / 30 for i in range(6)]
+        d = _pts_packet(0xC0, 10.0) + b"".join(_pts_packet(0xE0, t) for t in vid)
+        p0 = ns["pts0"](d)
+        self.assertAlmostEqual(p0, 10.0, places=3)
+        it = ["seg", d, 4.0, 1, p0, 0] + list(ns["tix"](d))
+        x = 188 * 4 + 100   # the writer is partway into the fourth video frame
+        self.assertAlmostEqual(ns["partend"](it, x), vid[3], places=3)   # not vid[3] - 0.05: no step back
+
+    def test_pacing_index_still_counts_from_the_first_video_timestamp(self):
+        # Pacing spreads a segment's duration over its bytes by this index: measured from the segment start
+        # instead, a feed with audio 4 s ahead paced one chunk 4 s and its last second not at all.
+        ns = extract("hlsloop", ["WR", "tix"], {})
+        d = _pts_packet(0xC0, 6.0) + b"".join(_pts_packet(0xE0, 10.0 + i / 30) for i in range(3))
+        ix, b = ns["tix"](d)
+        self.assertAlmostEqual(b, 10.0, places=3)
+        self.assertEqual([round(m, 3) for _, m in ix], [0.0, 0.033, 0.067])
 
     def test_stop_saves_the_output_end_after_the_remuxer_is_gone(self):
         ns = extract("hlsloop", ["stop"], {})
