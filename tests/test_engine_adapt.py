@@ -533,3 +533,12 @@ class HandSwitchOutputEndTest(unittest.TestCase):
             with self.assertRaises(Exit):
                 ns["stop"](15, None)
         self.assertEqual(calls, ["killall"])
+
+    def test_killall_never_waits_on_a_remuxer_lock_its_own_thread_holds(self):
+        killed = []
+        proc = type("P", (), {"kill": lambda self: killed.append(1)})()
+        fql = threading.Lock()
+        ns = extract("hlsloop", ["killall"], {"fql": fql, "fq": [proc]})
+        with fql:   # the signal arrived while the main thread was starting a remuxer
+            ns["killall"]()
+        self.assertEqual(killed, [1])

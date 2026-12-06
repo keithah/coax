@@ -992,7 +992,14 @@ def bye():
     os._exit(0)
 
 def killall():
-    with fql:
+    # Also called from the stop handler, which runs in the main thread: that thread may hold fql (starting a remuxer),
+    # so never wait on it, or the engine hangs until the hub's SIGKILL and its last state goes unsaved.
+    if fql.acquire(timeout=0.5):
+        try:
+            ps = list(fq)
+        finally:
+            fql.release()
+    else:
         ps = list(fq)
     for p in ps:
         try:
@@ -1000,10 +1007,12 @@ def killall():
         except Exception:
             pass
 def stop(*a):
-    # Stopped by the hub (a hand switch, a retune, the viewer leaving): stop the remuxer first so the output ends,
-    # then record where it ended. The writer saves at most 5 times a second, so without this a hand switch read an
-    # output end up to 0.2 s old and the new stream's video stepped back in time at the splice. The handler runs in
-    # the main thread, which may already hold the state lock (a handoff saving): never wait for it.
+    # Stopped by the hub (a hand switch, a retune, the viewer leaving): stop the remuxer first so nothing more is fed,
+    # then record the output end. The writer saves at most 5 times a second, so without this a hand switch read an
+    # output end up to 0.2 s old and the new stream's video stepped back in time at the splice. The end saved is
+    # what the writer fed the remuxer; what the remuxer had not sent yet becomes a short forward gap (about 0.25 s
+    # offline), never a step back. The handler runs in the main thread, which may already hold the state lock (a
+    # handoff saving): never wait for it.
     killall()
     if sl.acquire(timeout=0.5):
         sl.release()
