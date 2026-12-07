@@ -3,11 +3,21 @@ stream of every provider switched on, whether or not the stream is in a coax cha
 it. Cached files only: no provider, ESPN or Channels DVR request is made here."""
 
 import logging
+import os
 
 from app import guide
 from app.guide import events, index
 
 log = logging.getLogger("coax.guide.eventindex")
+
+
+def schedules():
+    """{name: time written} of the cached schedules and team lists, which a guide refresh downloads."""
+    try:
+        with os.scandir(guide.cache_dir()) as files:
+            return {f.name: f.stat().st_mtime_ns for f in files if f.name.startswith(("espn-", "sportsdb-"))}
+    except OSError:         # no folder yet, or a file went away
+        return {}
 
 
 def rebuild(config, now=None):

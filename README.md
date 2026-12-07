@@ -1859,9 +1859,9 @@ hours (sooner when an XMLTV source asks), after a scheduled refresh of a provide
 sources change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does
 not download the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
 a change there can take that long to show; after a read that failed or gave no programs, coax tries again in 15
-minutes. Events in stream names are read again every hour and after each channel list refresh. The page shows how old
-the guides of Channels DVR, your providers and your XMLTV sources are, and which one could not be read; coax then
-keeps showing the last copy.
+minutes. Events in stream names are read again every hour, after each channel list refresh and when coax downloads
+new schedules. The page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which
+one could not be read; coax then keeps showing the last copy.
 
 The files the page searches can be hundreds of megabytes for a very large guide (see `guide-<source>.db` under
 `cache/`): a new one is written beside the old one, so a refresh needs that space twice for a moment, and the file of a

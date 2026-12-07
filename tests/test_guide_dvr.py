@@ -524,6 +524,16 @@ class TimerTest(GuideCase):
         self.at(HOUR)
         self.assertEqual(self.rebuilds, [self.store.config] * 2)
 
+    def test_a_new_schedule_rebuilds_events_at_the_next_check(self):
+        self.at(0)
+        for second, name, rebuilds in ((60, "espn-board-soccer-eng.1-2026-12-06.json", 2), (120, "", 2),
+                                       (180, "sportsdb-leagues.json", 3), (240, "guide-other.xml", 3)):
+            if name:
+                with open(os.path.join(guide.cache_dir(), name), "w", encoding="utf-8") as f:
+                    f.write("{}")
+            self.at(second)
+            self.assertEqual(len(self.rebuilds), rebuilds, name)
+
     def test_wake_events_rebuilds_events_only(self):
         self.at(0)
         self.timer.wake_events()

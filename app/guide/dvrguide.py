@@ -164,6 +164,7 @@ class Timer:
         self._stop = threading.Event()
         self._events_due = threading.Event()
         self._events_at = 0             # so once at startup
+        self._schedules = {}            # as the last rebuild read them
         self._failed = ("", 0)          # the address of the last failed read, and when
         self.thread = None
 
@@ -210,10 +211,11 @@ class Timer:
                 log.warning("%s: %s", what, _error(e))
 
     def _events(self):
-        now = self._clock()
-        if self._events_due.is_set() or not 0 <= now - self._events_at < EVENTS_SECONDS:
+        now, schedules = self._clock(), eventindex.schedules()
+        if (self._events_due.is_set() or schedules != self._schedules
+                or not 0 <= now - self._events_at < EVENTS_SECONDS):
             self._events_due.clear()    # before the rebuild: a refresh during it counts for the next one
-            self._events_at = now
+            self._events_at, self._schedules = now, schedules
             self._rebuild(self.store.get())
 
     def _guide(self):
