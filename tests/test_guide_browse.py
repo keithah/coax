@@ -508,6 +508,81 @@ class RowsTest(GuideCase):
         self.assertEqual(got, [["s:p1/1"]] * 5)
         self.assertEqual(len(builds), 1)
 
+    def builds(self):
+        """Count the builds from now on: a list that gets one item for each."""
+        done, real = [], browse._build
+        patch = mock.patch.object(browse, "_build", lambda *args: done.append(1) or real(*args))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return done
+
+    def test_prepare_builds_once_for_a_new_index(self):
+        self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
+        builds = self.builds()
+        for source in ("events", "dvr", "xmltv-p1"):
+            builds.clear()
+            self.index(source, ["rn"])
+            for minute in range(3):         # as the timer calls it
+                self.browser.prepare()
+                self.clock += 60
+            self.assertEqual(len(builds), 1, source)
+            self.clock -= 59
+            self.assertEqual(self.programs("s:p1/1")[2], "own" if source == "xmltv-p1" else "")
+            self.assertEqual(len(builds), 1, source)        # the request found them ready
+
+    def test_prepare_leaves_the_rest_to_requests(self):
+        self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
+        self.index("xmltv-p1", ["rn"], stop=NOW + 90)
+        self.assertEqual(self.keys(), ["s:p1/1"])
+        builds = self.builds()
+        self.browser.prepare()                          # a request was first
+        self.config = {**self.config, "channels": [channel(7, "Raccoon News", "p1/1")]}
+        self.browser.prepare()
+        self.clock = NOW + 3600                         # a program ended
+        self.browser.prepare()
+        self.assertEqual(builds, [])
+        self.assertEqual(self.keys(), ["c:7"])
+
+    def test_prepare_tries_a_failed_build_once(self):
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.index("events")
+        with mock.patch.object(browse, "_build", side_effect=RuntimeError("no")) as build:
+            with self.assertRaises(RuntimeError):
+                self.browser.prepare()
+            self.browser.prepare()
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(self.keys(), ["s:p1/1"])
+
+    def test_prepare_is_quiet_with_nothing_to_show(self):
+        self.config = {}
+        self.index("events")
+        with self.assertNoLogs("coax", "INFO"):
+            self.browser.prepare()
+            self.config = {"providers": [{"id": "p9", "groups": []}, {"id": "a/b"}]}        # no catalog, no guide
+            self.browser.prepare()
+        self.assertEqual(self.keys(), [])
+
+    def test_request_during_prepare_waits_for_its_rows(self):
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.index("events")
+        builds, started, go, real, got = [], threading.Event(), threading.Event(), browse._build, []
+
+        def slow(*args):
+            builds.append(1)
+            started.set()
+            go.wait(10)
+            return real(*args)
+        with mock.patch.object(browse, "_build", slow):
+            timer = threading.Thread(target=self.browser.prepare)
+            request = threading.Thread(target=lambda: got.append(self.keys()))
+            timer.start()
+            started.wait(10)
+            request.start()
+            go.set()
+            for t in (timer, request):
+                t.join(10)
+        self.assertEqual((got, len(builds)), ([["s:p1/1"]], 1))
+
     def test_works_without_dvr_index(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"), stream("2", "Cat Court"))
         self.index("xmltv-p1", ["rn"])

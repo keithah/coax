@@ -88,6 +88,7 @@ class Browser:
         self._now = now
         self._lock = threading.Lock()     # held for a build
         self._built = None                # replaced whole, so a request never sees half of it
+        self._prepared = None             # the index stamps prepare() last saw
 
     def rows(self, filters, also=""):
         """The rows the filters keep, in page order. The list is the caller's, the rows are shared. A stream on an
@@ -281,6 +282,15 @@ class Browser:
         return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
                 for c, why in [*likely.values(), *rest]]
 
+    def prepare(self):
+        """Build the rows when an index was replaced since the last call, unless a request has: for a timer, so the first
+        request after a change finds them ready. Nothing else is looked at, not even a failed build again: a config
+        change and programs that ended wait for the next request."""
+        stamps = _index_stamps(self._get_config())
+        if stamps != self._prepared:
+            self._prepared = stamps
+            self._all_rows()
+
     def _all_rows(self):
         built = self._built
         config, stamps, _entries = self._inputs()
@@ -304,14 +314,8 @@ class Browser:
         """(config, the stamp of every file the rows are read from, the catalogs of the providers switched on). Stamps
         are taken before the files are read: one replaced during a build makes the next request build again."""
         config = self._get_config()
-        entries, sources = {}, ["dvr", "events"]
-        for provider in config.get("providers") or []:
-            if provider.get("enabled", True) is not False:
-                pid = str(provider.get("id"))
-                entries[pid] = self._catalog(pid)
-                sources.append("xmltv-" + pid)
-        sources += ["xmltv-%s" % s.get("id") for s in config.get("xmltv_sources") or []]
-        stamps = {source: _stamp(source) for source in sources}
+        entries = {pid: self._catalog(pid) for pid in _providers_on(config)}
+        stamps = _index_stamps(config)
         stamps.update({("catalog", pid): entry and entry["stamp"] for pid, entry in entries.items()})
         return config, stamps, entries
 
@@ -827,6 +831,16 @@ def _stamp(source):
         return index.stamp(source)
     except (OSError, ValueError):       # ValueError: an id that cannot be in a file name has no index
         return None
+
+
+def _providers_on(config):
+    return [str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False]
+
+
+def _index_stamps(config):
+    """{index source: the stamp of its file, None without one} of what the rows are read from."""
+    ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []]
+    return {source: _stamp(source) for source in ["dvr", "events"] + ["xmltv-" + i for i in ids]}
 
 
 class _Covered(dict):

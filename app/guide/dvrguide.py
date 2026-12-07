@@ -2,7 +2,7 @@
 
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
 never /devices/ANY/guide. Timer runs it every 4 hours, and rebuilds the "events" index (app.guide.eventindex) every
-hour and after a provider refresh."""
+hour and after a provider refresh. After a new index it has the Guide page's rows built (Browser.prepare)."""
 
 import logging
 import re
@@ -147,13 +147,15 @@ def _drop():
 
 
 class Timer:
-    """One background thread for both indexes. Register with store.listeners.append(timer.on_config)."""
+    """One background thread for both indexes. Register with store.listeners.append(timer.on_config). prepare is called
+    at every check, and does nothing unless an index is new."""
 
-    def __init__(self, store, read=read, rebuild=eventindex.rebuild, clock=time.time):
+    def __init__(self, store, read=read, rebuild=eventindex.rebuild, clock=time.time, prepare=lambda: None):
         self.store = store
         self._read = read
         self._rebuild = rebuild
         self._clock = clock
+        self._prepare = prepare
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._events_due = threading.Event()
@@ -191,7 +193,8 @@ class Timer:
 
     def tick(self):
         """Do what is due. Never raises."""
-        for what, job in (("event index", self._events), ("Channels DVR guide", self._guide)):
+        for what, job in (("event index", self._events), ("Channels DVR guide", self._guide),
+                          ("Guide page rows", self._prepare)):
             if self._stop.is_set():
                 return
             try:

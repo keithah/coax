@@ -332,9 +332,9 @@ class TimerTest(GuideCase):
         self.reads, self.rebuilds = [], []
         self.timer = self.make()
 
-    def make(self, read=None, rebuild=None):
+    def make(self, read=None, rebuild=None, **more):
         timer = dvrguide.Timer(self.store, read=read or self.fake_read, rebuild=rebuild or self.rebuilds.append,
-                               clock=lambda: self.now)
+                               clock=lambda: self.now, **more)
         self.store.listeners = [timer.on_config]
         return timer
 
@@ -494,6 +494,27 @@ class TimerTest(GuideCase):
         with self.assertLogs("coax.guide.dvrguide", "WARNING"):
             self.assertEqual(self.at(0, self.make(rebuild=broken)), 1)
 
+    def test_rows_are_prepared_after_the_indexes(self):
+        order = []
+
+        def read(config, now=None):
+            order.append("read")
+            return self.fake_read(config, now=now)
+        timer = self.make(read=read, rebuild=lambda config: order.append("events"), prepare=lambda: order.append("rows"))
+        self.at(0, timer)
+        self.assertEqual(order, ["events", "read", "rows"])
+        self.at(60, timer)          # a provider's index is written elsewhere: Browser.prepare sees if there is a new one
+        self.assertEqual(order, ["events", "read", "rows", "rows"])
+
+    def test_failed_rows_stop_nothing(self):
+        def broken():
+            raise RuntimeError("http://host.example/get.php?username=me&password=hunter2")
+        timer = self.make(prepare=broken)
+        with self.assertLogs("coax.guide.dvrguide", "WARNING") as logs:
+            self.assertEqual(self.at(0, timer), 1)
+            self.assertEqual(self.at(4 * HOUR, timer), 2)
+        self.assertNotIn("hunter2", "".join(logs.output))
+
     def test_start_and_stop_never_wait(self):
         reading, release, again = threading.Event(), threading.Event(), threading.Event()
         self.addCleanup(release.set)
@@ -530,6 +551,17 @@ class WiringTest(GuideCase):
             timer = main.start_guide(self.store)
         start.assert_called_once_with(timer)
         self.assertIn(timer.on_config, self.store.listeners)
+
+    def test_the_timer_prepares_what_the_page_shows(self):
+        app = server.App(self.store)
+        with mock.patch.object(dvrguide.Timer, "start", autospec=True, side_effect=lambda timer: timer):
+            timer = main.start_guide(self.store, lambda: app.browser.prepare())
+        self.assertIsNone(app._browser)         # not made before the timer runs
+        with mock.patch("app.guide.browse._build", return_value=[]) as build:
+            timer.tick()
+            timer.tick()
+            app.browser.info()
+        self.assertEqual(build.call_count, 1)
 
     def test_main_goes_on_without_it(self):
         with mock.patch.object(dvrguide, "Timer", side_effect=RuntimeError("no")), self.assertLogs("coax", "ERROR"):

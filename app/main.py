@@ -75,10 +75,10 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
-def start_guide(store):
-    """Keep the Guide page's Channels DVR and event indexes fresh, in their own thread."""
+def start_guide(store, prepare=lambda: None):
+    """Keep the Guide page's Channels DVR and event indexes fresh, and its rows ready, in their own thread."""
     try:
-        timer = importlib.import_module("app.guide.dvrguide").Timer(store)
+        timer = importlib.import_module("app.guide.dvrguide").Timer(store, prepare=prepare)
         store.listeners.append(timer.on_config)
         return timer.start()
     except Exception:  # noqa: BLE001 - coax works without the Guide page
@@ -194,7 +194,7 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
-    app.guide = start_guide(store)
+    app.guide = start_guide(store, lambda: app.browser.prepare())     # the browser is made in the timer's thread
     try:
         vod = importlib.import_module("app.vod")
         app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
