@@ -1,0 +1,396 @@
+"""One searchable SQLite file per guide source.
+
+A source is "dvr" (the Channels DVR guide), "events" (event airings) or "xmltv-<id>" (a provider or
+XMLTV source). Writers build a temporary file and rename it over the old one, so a Reader never sees a
+half-written index. Readers open a file read-only and immutable; a Reader opened before a replacement
+keeps answering from the copy it opened.
+
+Stream URLs and credentials never enter an index. Error text passes through the hub's redaction before
+it is stored or returned.
+"""
+
+import datetime
+import functools
+import json
+import logging
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.parse
+from collections import namedtuple
+
+from app import guide
+
+log = logging.getLogger("coax.guide.index")
+
+KEEP_BEFORE = 3 * 3600
+KEEP_AHEAD = 14 * 86400
+FRESH_SECONDS = 4 * 3600
+DESC_MAX = 400
+
+BATCH = 5000
+MAX_GUESSED_STOP_GAP = 6 * 3600
+
+Program = namedtuple("Program", "channel start stop title subtitle desc image program_id")
+
+_FIELDS = "p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id"
+
+_SCHEMA = """
+CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE channel (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE program (
+    id INTEGER PRIMARY KEY,
+    channel TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    stop INTEGER,
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL,
+    desc TEXT NOT NULL,
+    image TEXT NOT NULL,
+    program_id TEXT NOT NULL
+);
+"""
+
+_TIME = re.compile(r"^(\d{8}|\d{10}|\d{12}|\d{14})\s*(Z|[+-]\d{4})?$")
+_NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
+
+_lock = threading.Lock()
+_notes = {}
+_logged = set()
+
+
+def _redact(text):
+    # Imported lazily: app.hub imports the guide package.
+    from app.hub import _redact as redact
+    return redact(str(text))
+
+
+def path(source):
+    return os.path.join(guide.cache_dir(), f"guide-{guide.check_id(source, 'guide source')}.db")
+
+
+def parse_time(text):
+    """XMLTV time to Unix seconds. No offset means UTC. Unreadable gives None."""
+    m = _TIME.match((text or "").strip())
+    if not m:
+        return None
+    digits = m.group(1).ljust(14, "0")
+    try:
+        moment = datetime.datetime(int(digits[0:4]), int(digits[4:6]), int(digits[6:8]),
+                                   int(digits[8:10]), int(digits[10:12]), int(digits[12:14]),
+                                   tzinfo=datetime.timezone.utc)
+        offset = m.group(2)
+        shift = 0
+        if offset and offset != "Z":
+            shift = (int(offset[1:3]) * 3600 + int(offset[3:5]) * 60) * (-1 if offset[0] == "-" else 1)
+        return int(moment.timestamp()) - shift
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _clean_program_id(value):
+    return _NOT_ALNUM.sub("", str(value or "")).upper()
+
+
+def _unlink(p):
+    try:
+        os.unlink(p)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("could not remove %s: %s", os.path.basename(p), _redact(e))
+
+
+class Writer:
+    """Builds a new index in a temporary file; commit() renames it over the old one."""
+
+    def __init__(self, source, now=None):
+        self.source = source
+        self.final = path(source)
+        self.now = time.time() if now is None else now
+        folder = os.path.dirname(self.final)
+        os.makedirs(folder, exist_ok=True)
+        fd, self.tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-guide-", suffix=".db")
+        os.close(fd)
+        self._db = None
+        self._rows = []
+        self._done = False
+        try:
+            self._db = sqlite3.connect(self.tmp)
+            self._db.execute("PRAGMA journal_mode=OFF")
+            self._db.execute("PRAGMA synchronous=OFF")
+            self._db.executescript(_SCHEMA)
+        except BaseException:
+            self.discard()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.discard()
+
+    def channel(self, channel, data):
+        self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
+                         (str(channel), json.dumps(data, ensure_ascii=False)))
+
+    def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id=""):
+        start = int(start)
+        stop = int(stop) if stop is not None else None
+        if stop is not None and stop <= start:
+            stop = None
+        if start > self.now + KEEP_AHEAD:
+            return
+        if stop is not None and stop <= self.now - KEEP_BEFORE:
+            return
+        self._rows.append((str(channel), start, stop, title or "", subtitle or "",
+                           (desc or "")[:DESC_MAX], image or "", _clean_program_id(program_id)))
+        if len(self._rows) >= BATCH:
+            self._flush()
+
+    def _flush(self):
+        if self._rows:
+            self._db.executemany(
+                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
+            self._rows = []
+
+    def commit(self):
+        """Finish the file and replace the old one. Returns the program count."""
+        try:
+            return self._commit()
+        except BaseException:
+            self.discard()
+            raise
+
+    def _commit(self):
+        db = self._db
+        self._flush()
+        db.execute("CREATE INDEX program_channel_start ON program (channel, start)")
+        db.execute(
+            "UPDATE program SET stop = (SELECT MIN(q.start) FROM program q WHERE q.channel = program.channel"
+            " AND q.start > program.start AND q.start <= program.start + ?) WHERE stop IS NULL",
+            (MAX_GUESSED_STOP_GAP,))
+        db.execute("UPDATE program SET stop = start + 3600 WHERE stop IS NULL")
+        db.execute("DELETE FROM program WHERE stop <= ?", (int(self.now) - KEEP_BEFORE,))
+        count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
+        if count == 0 and self.source != "events" and _existing_programs(self.source) > 0:
+            raise ValueError("no programs")
+        db.execute("CREATE INDEX program_start ON program (start)")
+        db.execute("CREATE VIRTUAL TABLE search USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
+        db.execute("INSERT INTO search (rowid, text) SELECT id, title || ' ' || subtitle || ' ' ||"
+                   " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
+        db.execute("INSERT INTO meta (k, v) VALUES ('read_at', ?)", (str(int(self.now)),))
+        db.execute("INSERT INTO meta (k, v) VALUES ('programs', ?)", (str(count),))
+        db.commit()
+        db.close()
+        self._db = None
+        with open(self.tmp, "rb+") as f:
+            os.fsync(f.fileno())
+        os.replace(self.tmp, self.final)
+        self._done = True
+        return count
+
+    def discard(self):
+        """Drop the temporary file. Safe at any time, also after commit."""
+        db, self._db = self._db, None
+        if db is not None:
+            try:
+                db.close()
+            except sqlite3.Error as e:
+                log.warning("guide index close failed: %s", _redact(e))
+        self._rows = []
+        if not self._done:
+            _unlink(self.tmp)
+
+
+def _existing_programs(source):
+    """Program count of the file in place, 0 when missing or unreadable."""
+    try:
+        with Reader(source) as r:
+            return r.meta["programs"]
+    except FileNotFoundError:
+        return 0
+    except (sqlite3.Error, ValueError, KeyError):
+        return 0
+
+
+def _uri(p):
+    return "file:" + urllib.parse.quote(p) + "?mode=ro&immutable=1"
+
+
+def _guarded(default):
+    """A damaged file can fail deep inside a query: log, note the error and answer with `default()`."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(self, *args, **kwargs):
+            try:
+                return fn(self, *args, **kwargs)
+            except sqlite3.Error as e:
+                self._damaged(e)
+                return default()
+        return inner
+    return wrap
+
+
+class Reader:
+    """Read access to one index. Open one per request and close it."""
+
+    def __init__(self, source, now=None):
+        self.source = source
+        self.now = now
+        p = path(source)
+        if not os.path.exists(p):
+            raise FileNotFoundError(p)
+        self._db = sqlite3.connect(_uri(p), uri=True, check_same_thread=False)
+        try:
+            rows = dict(self._db.execute("SELECT k, v FROM meta").fetchall())
+            self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
+        except BaseException:
+            self._db.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        try:
+            self._db.close()
+        except sqlite3.Error as e:
+            log.warning("guide index close failed: %s", _redact(e))
+
+    def _damaged(self, err):
+        text = _redact(err)
+        log.warning("guide index %s unreadable: %s", self.source, text)
+        note(self.source, f"damaged: {text}")
+
+    def _now(self):
+        return int(time.time() if self.now is None else self.now)
+
+    def _want(self, channels):
+        self._db.execute("CREATE TEMP TABLE IF NOT EXISTS want (channel TEXT PRIMARY KEY)")
+        self._db.execute("DELETE FROM want")
+        self._db.executemany("INSERT OR IGNORE INTO want (channel) VALUES (?)", [(str(c),) for c in channels])
+
+    @_guarded(dict)
+    def channels(self):
+        return {cid: json.loads(data) for cid, data in self._db.execute("SELECT id, data FROM channel")}
+
+    @_guarded(set)
+    def covered(self):
+        return {row[0] for row in self._db.execute(
+            "SELECT DISTINCT channel FROM program WHERE stop > ?", (self._now(),))}
+
+    @_guarded(dict)
+    def programs(self, channels, start, stop):
+        """Programs overlapping [start, stop) for each wanted channel, in start order."""
+        if not channels:
+            return {}
+        self._want(channels)
+        out = {}
+        for row in self._db.execute(
+                f"SELECT {_FIELDS} FROM program p JOIN want w ON w.channel = p.channel"
+                " WHERE p.stop > ? AND p.start < ? ORDER BY p.channel, p.start, p.id", (start, stop)):
+            out.setdefault(row[0], []).append(Program(*row))
+        return out
+
+    @_guarded(list)
+    def search(self, text, channels, start, stop, limit):
+        """Programs overlapping [start, stop) whose title, subtitle or matchup contains every typed word."""
+        words = [w for w in (text or "").split() if any(c.isalnum() for c in w)]
+        if not words or not channels:
+            return []
+        query = " ".join('"' + w.replace('"', '""') + '"*' for w in words)
+        self._want(channels)
+        rows = self._db.execute(
+            f"SELECT {_FIELDS} FROM search JOIN program p ON p.id = search.rowid"
+            " JOIN want w ON w.channel = p.channel"
+            " WHERE search MATCH ? AND p.stop > ? AND p.start < ? ORDER BY p.start, p.id LIMIT ?",
+            (query, start, stop, int(limit))).fetchall()
+        return [Program(*r) for r in rows]
+
+    @_guarded(list)
+    def near(self, start, seconds, channels):
+        """Programs that start within `seconds` of `start`, either side."""
+        if not channels:
+            return []
+        self._want(channels)
+        rows = self._db.execute(
+            f"SELECT {_FIELDS} FROM program p JOIN want w ON w.channel = p.channel"
+            " WHERE p.start BETWEEN ? AND ? ORDER BY p.start, p.id",
+            (start - seconds, start + seconds)).fetchall()
+        return [Program(*r) for r in rows]
+
+
+def open_reader(source, now=None):
+    """A Reader for `source`, or None when the file is missing or damaged (logged once per file)."""
+    try:
+        return Reader(source, now=now)
+    except FileNotFoundError:
+        return None
+    except (sqlite3.Error, ValueError, KeyError) as e:
+        text = _redact(e)
+        key = (source, stamp(source))
+        with _lock:
+            first = key not in _logged
+            _logged.add(key)
+        if first:
+            log.warning("guide index %s unreadable: %s", source, text)
+        note(source, f"damaged: {text}")
+        return None
+
+
+def stamp(source):
+    """(mtime_ns, size) of the file, for caches. None when missing."""
+    try:
+        st = os.stat(path(source))
+    except FileNotFoundError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def note(source, error):
+    """Remember why a source has no usable guide. An empty string clears it."""
+    with _lock:
+        if error:
+            _notes[source] = _redact(error)
+        else:
+            _notes.pop(source, None)
+
+
+def status():
+    """{source: {"read_at": int | None, "programs": int, "error": str}} for every file or noted error."""
+    sources = set(_notes)
+    try:
+        names = os.listdir(guide.cache_dir())
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        if name.startswith("guide-") and name.endswith(".db"):
+            src = name[len("guide-"):-len(".db")]
+            try:
+                guide.check_id(src)
+            except ValueError:
+                continue
+            sources.add(src)
+    out = {}
+    for src in sorted(sources):
+        with _lock:
+            error = _notes.get(src, "")
+        info = {"read_at": None, "programs": 0, "error": error}
+        try:
+            with Reader(src) as r:
+                info["read_at"] = r.meta["read_at"]
+                info["programs"] = r.meta["programs"]
+        except FileNotFoundError:
+            pass
+        except (sqlite3.Error, ValueError, KeyError) as e:
+            info["error"] = info["error"] or f"damaged: {_redact(e)}"
+        out[src] = info
+    return out
