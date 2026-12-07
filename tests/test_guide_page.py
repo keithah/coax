@@ -588,6 +588,13 @@ later(1300); loadMore("airings"); await answer(); await answer(); loadMore("airi
 return [offsets, S.airings.items.map((x) => x.row), asked.length];""" % (THREE - HOUR, THREE + 1200, THREE + 600), now=THREE)
         self.assertEqual(got, [[0, 50, 48, 98], ["c:%d" % i for i in range(101)], 0])
 
+    def test_a_program_with_a_carriage_return_opens(self):
+        # The browser makes every line end in an attribute "\\n".
+        got = self.run_js(r"""
+const p = { start: 5, title: "Cats\r\nin Court", subtitle: "One\rTwo" }, d = { start: "5", title: "Cats\nin Court", subtitle: "One\nTwo" };
+return [isProgram(d, p), isProgram({ ...d }, d), isProgram({ ...d, subtitle: "Three" }, p), isProgram({ ...d, subtitle: "" }, { start: 5, title: p.title })];""")
+        self.assertEqual(got, [True, True, False, True])
+
     def test_many_airings_about_to_end_do_not_stop_the_list(self):
         # 120 of 300 end together in half a minute, before the list is read to its end and then while it is.
         got = self.run_js(self.QUIET + """

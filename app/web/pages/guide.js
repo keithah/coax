@@ -472,8 +472,9 @@ function channelHtml(row, inGrid = false) {
 }
 // What the details need, on everything that opens them.
 const programAttrs = (key, p) => `data-program data-row="${esc(key)}" data-start="${esc(p.start)}" data-title="${esc(p.title)}" data-subtitle="${esc(p.subtitle)}"`;
-// Two programs of a channel can have one start.
-const isProgram = (d, p) => Number(d.start) === Number(p.start) && d.title === p.title && d.subtitle === (p.subtitle || "");
+// Two programs of a channel can have one start. The browser makes every line end in an attribute "\n".
+const sameText = (a, b) => a === (b || "").replace(/\r\n?/g, "\n");
+const isProgram = (d, p) => Number(d.start) === Number(p.start) && sameText(d.title, p.title) && sameText(d.subtitle, p.subtitle);
 const emptyText = (row) => (row.how ? "Nothing listed at this time" : "No guide");
 
 // Programs as they are drawn: cut where the next one starts, none shorter than can be clicked, none over another.
