@@ -52,12 +52,14 @@ def _rebuild(config, now):
             memo["names"] = events.record_names(config, pid, streams)
             for stream in streams:
                 try:
-                    # Before it is read: a URL cut into title and teams could not be recognized in the Writer.
                     name = logins.text(stream.get("name"))
-                    if name != stream.get("name"):
-                        stream = {**stream, "name": name}
-                    add(f"{pid}/{stream.get('stream_id')}", name,
-                        events.stream_airing(config, provider, stream, now=now, memo=memo))
+                    airing = events.stream_airing(config, provider, stream, now=now, memo=memo)
+                    if airing and name != stream.get("name"):
+                        # The time is the lineup's, which reads the name with its URL. The words are read without: a URL
+                        # cut into title and teams could not be recognized in the Writer.
+                        words = events.stream_airing(config, provider, {**stream, "name": name}, now=now, memo=memo)
+                        airing = words and {**words, "start": airing["start"], "stop": airing["stop"]}
+                    add(f"{pid}/{stream.get('stream_id')}", name, airing)
                 except Exception as e:  # noqa: BLE001 - one stream never stops the rebuild
                     failed += 1
                     if first is None:

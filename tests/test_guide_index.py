@@ -873,9 +873,11 @@ class EventIndexTest(unittest.TestCase):
             with self.subTest(tags=tags):
                 self.build(streams, tags=tags)
                 channels, found = self.programs()
-                self.assertEqual(channels["p1/5"], {"name": game})
-                [p] = found["p1/5"]
-                self.assertEqual((p.title, p.subtitle), ("NFL Football", "Ravens at Bills"))
+                self.assertEqual("p1/5" in channels, bool(tags))        # the URL hides the date: no event in the lineup
+                if tags:
+                    self.assertEqual(channels["p1/5"], {"name": game})
+                    [p] = found["p1/5"]
+                    self.assertEqual((p.title, p.subtitle), ("NFL Football", "Ravens at Bills"))
                 self.assertNotIn("p1/1", channels)          # a URL says nothing about what is on
                 self.assertNotIn("p1/3", channels)
                 with open(index.path("events"), "rb") as f:
@@ -930,6 +932,32 @@ class EventIndexTest(unittest.TestCase):
             self.build(streams, tags=tags, now=later)
         self.assertEqual((len(reads), writes), (1, []))
         self.assertEqual(events._read_names(), names)
+
+    def test_name_with_a_url_is_on_when_the_lineup_says(self):
+        url = " http://host.example/live/someuser/somepass/9.ts"
+        names = ["NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET", "NFL 02: 1pm Ravens at Bills", "NFL 03: Field Pass",
+                 "NFL 04: 1pm Ravens at Bills" + url, "NFL 05: Ravens at Bills @ 06 Dec 01:00 PM ET" + url,
+                 "NFL 06: Field Pass" + url]
+        data = {str(i): {"stream_id": str(i), "group": "G", "name": name, "logo": ""} for i, name in enumerate(names, 1)}
+        for tags in ({"G": {"kind": "slots", "zone": "America/New_York"}}, None):
+            config = {"timezone": "America/New_York", "lineups": [{"id": "main", "guide": "both", "channels": [1, 2, 3, 4, 5, 6]}],
+                      "providers": [{"id": "p1", "groups": ["G"], "event_groups": tags or {}}],
+                      "channels": [{"id": int(i), "uuid": i, "name": s["name"], "guide": {}, "enabled": True,
+                                    "streams": [{"provider": "p1", "stream_id": i}]} for i, s in data.items()]}
+            with self.subTest(tags=tags), mock.patch("app.providers.catalog.find_stream", lambda pid, sid: data.get(sid)):
+                self.build(list(data.values()), tags=tags)
+                offline = events.Guide({}, now=self.now, espn=events.Espn(offline=True))
+                _channels, sent = events.entries(config, "main", now=self.now, guide=offline)
+                lineup = {}
+                for p in sent:
+                    if not events._NOT_A_PROGRAM.match(p.findtext("title")):
+                        start, pad = index.parse_time(p.get("start")), int(events.START_PAD.total_seconds())
+                        lineup["p1/" + p.get("channel").removeprefix("coax-")] = {start, start + pad}, index.parse_time(p.get("stop"))
+                page = {key: (p.start, p.stop) for key, [p] in self.programs()[1].items()}
+                self.assertEqual(sorted(page), sorted(lineup))
+                for key, (start, stop) in page.items():
+                    self.assertIn(start, lineup[key][0], key)
+                    self.assertEqual(stop, lineup[key][1], key)
 
     def test_one_first_day_for_the_index_and_the_lineup(self):
         """The lineup notes a new name before midnight, and the rebuild gets to it after."""
