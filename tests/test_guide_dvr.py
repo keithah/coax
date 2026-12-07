@@ -671,6 +671,19 @@ class TimerTest(GuideCase):
         self.assertEqual(len(self.rebuilds), 2)
         self.assertEqual(index.status()["dvr"], {"read_at": NOW, "programs": 9, "error": ""})
 
+    def test_schedules_written_during_a_read_wait_for_its_end(self):
+        """A guide refresh writes them one by one: each would rebuild the events."""
+        def call(config, method, path, **more):
+            with open(os.path.join(guide.cache_dir(), "espn-%d.json" % len(self.dvr.calls)), "w", encoding="utf-8") as f:
+                f.write("{}")
+            return self.dvr(config, method, path, **more)
+        os.makedirs(guide.cache_dir(), exist_ok=True)
+        timer = self.make(read=lambda config, **more: dvrguide.read(config, call=call, **more))
+        self.at(0, timer)
+        self.assertEqual(len(self.rebuilds), 1)
+        self.at(60, timer)
+        self.assertEqual(len(self.rebuilds), 2)
+
     def quiet(self, timer):
         with self.assertLogs("coax.guide.dvrguide", "WARNING") as logs:
             self.at(0, timer)

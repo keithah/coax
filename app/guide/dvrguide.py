@@ -257,6 +257,11 @@ class Timer:
             self._events_at, self._schedules = now, schedules
             self._rebuild(self.store.get())
 
+    def _between(self):
+        """During a read. Only what was asked for: a refresh writes its schedules one by one."""
+        if self._events_due.is_set():
+            self._try("event index", self._events)
+
     def _guide(self):
         config, now = self.store.get(), self._clock()
         url = _url(config)
@@ -269,7 +274,7 @@ class Timer:
             return
         error = ""
         try:
-            count = self._read(config, now=now, between=lambda: self._try("event index", self._events))
+            count = self._read(config, now=now, between=self._between)
         except Exception as e:  # noqa: BLE001 - the old copy stays
             error = _error(e)
         if _url(self.store.get()) != url:
