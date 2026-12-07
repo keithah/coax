@@ -535,8 +535,11 @@ def provider_sink(provider_id, url):
         with _lock:
             same = _last_url.get(source) == url
         if same:
-            with open_reader(source) as reader:
-                if reader is not None and time.time() - reader.meta["read_at"] < FRESH_SECONDS:
+            reader = open_reader(source)
+            if reader is not None:      # None: the file was deleted or is damaged, so it is written again
+                with reader:
+                    fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS
+                if fresh:
                     with _lock:
                         _skipped_fresh.add(source)
                     return None

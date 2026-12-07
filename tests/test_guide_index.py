@@ -391,6 +391,35 @@ class ProviderIndexTest(XmltvTestBase):
         self.run_refresh(self.mapping, config)
         self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
 
+    def sink(self):
+        """provider_sink for p1 with the URL indexed last."""
+        sink = index.provider_sink("p1", "http://p1.test/xmltv")
+        if sink is not None:
+            self.addCleanup(sink.discard)
+        return sink
+
+    def test_good_fresh_file_gives_no_sink(self):
+        self.refresh()
+        self.assertIsNone(self.sink())
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def test_deleted_file_gives_a_sink(self):
+        self.refresh()
+        os.unlink(index.path("xmltv-p1"))
+        self.assertIsInstance(self.sink(), index.Sink)
+        self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+
+    def test_damaged_file_gives_a_sink(self):
+        self.refresh()
+        with open(index.path("xmltv-p1"), "w", encoding="utf-8") as f:
+            f.write("not a database " * 10)
+        with self.assertLogs("coax.guide.index", "WARNING"):
+            self.assertIsInstance(self.sink(), index.Sink)
+        self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
     def test_note_cleared_when_fresh_index_skipped(self):
         self.refresh()
         good = self.mapping["http://p1.test/xmltv"]
