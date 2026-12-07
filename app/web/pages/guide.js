@@ -202,7 +202,7 @@ function goTo(when) {
 
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
-  const turn = ++turns[kind], st = S, { asked, when } = S;
+  const turn = ++turns[kind], st = S, { asked, when } = S, moved = S[kind]?.moved;
   S.waiting[kind] = offset ? "page" : "list";
   if (offset) S[kind].pageFailed = false;
   else {
@@ -218,6 +218,8 @@ async function ask(kind, values, offset, limit) {
   }
   if (S !== st || turn !== turns[kind]) return;
   delete S.waiting[kind];
+  // An action while the page was out: it started too late in the list as it is now.
+  if (offset && error === undefined && S[kind].moved !== moved) return loadMore(kind);
   const key = kind === "grid" ? "rows" : "items";
   if (offset) {
     const list = S[kind];
@@ -773,7 +775,8 @@ async function turnOn(row) {
   turningOn.add(id);
   try {
     await api.updateChannel(id, { enabled: true });
-    updateRow(row.key, { state: "added" });
+    const others = S ? shownRows().filter((r) => r.channel_id === id && r.state === "off") : [];
+    for (const key of new Set([row, ...others].map((r) => r.key))) updateRow(key, { state: "added" });
     toast(`Turned on ${row.channel_name}.`, "", "ok");
   } catch (e) {
     toastError(`Could not turn on ${row.channel_name}`, e);

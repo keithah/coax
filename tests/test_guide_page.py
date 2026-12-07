@@ -507,6 +507,17 @@ loadMore("grid"); const { offset } = asked[0].p; asked.pop().resolve(grid(rows(4
 return [offset, S.grid.rows.length, new Set(S.grid.rows.map((r) => r.key)).size];""")
         self.assertEqual(got, [49, 99, 99])
 
+    def test_an_action_while_the_next_page_is_out(self):
+        # The page was asked for from 50, and then the list got a row shorter: r50 is at 49 now.
+        got = self.run_js(self.QUIET + """
+const rows = (from, n) => Array.from({ length: n }, (_, i) => ({ key: "r" + (from + i) })), offsets = [];
+load(); asked.pop().resolve(grid(rows(0, 50), 120)); await settle();
+root = fake(); loadMore("grid"); updateRow("r3", { state: "added" });
+const answer = async (from) => { const a = asked.pop(); offsets.push(a.p.offset); a.resolve(grid(rows(from, 50), 119)); await settle(); };
+await answer(51); if (asked.length) await answer(50);
+return [offsets, S.grid.rows.map((r) => r.key), asked.length, S.waiting];""")
+        self.assertEqual(got, [[50, 49], ["r%d" % i for i in range(100)], 0, {}])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):
@@ -658,6 +669,23 @@ const all = async () => { for (const at of [0, 0, 1, 2, 3]) press(at); await set
 const out = [await all()]; asked.splice(0)[0].reject(new Error("no answer")); await settle();
 out.push(await all()); return out;""")
         self.assertEqual(got, [[["updateChannel", 7]]] * 2)
+
+    def test_turn_on_changes_every_stream_of_the_channel(self):
+        for other, channel, after in (("off", 7, "added"), ("off", 8, "off"), ("added", 7, "added")):
+            with self.subTest(other=other, channel=channel):
+                got = self.run_js(self.SHOWN + """
+const set = (key, state, channel_id) => updateRow(key, { state, channel_id, channel_name: "Owl TV" });
+set("s:p1/1", "off", 7); set("s:p1/2", %s, %d); for (const k in drawn) delete drawn[k];
+turnOn(S.grid.rows[0]); asked.pop().resolve({}); await settle();
+return [states(), (drawn.other || []).map((h) => h.includes("turned off")), toasts.length];""" % (json.dumps(other), channel))
+                on, then = "added Owl TV", after + " Owl TV"
+                self.assertEqual(got, [[[on, then], [on], [then, on], [on]], [False] if other != after else [], 1])
+
+    def test_turn_on_answered_after_the_page_is_left(self):
+        got = self.run_js(self.SHOWN + """
+updateRow("s:p1/1", { state: "off", channel_id: 7, channel_name: "Owl TV" }); dropped.length = 0;
+turnOn(S.grid.rows[0]); unmount(); asked.pop().resolve({}); await settle(); return [dropped, toasts];""")
+        self.assertEqual(got, [["channels"], [["Turned on Owl TV.", "", "ok"]]])
 
     def test_details(self):
         got = self.run_js("""
