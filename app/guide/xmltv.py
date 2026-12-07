@@ -320,27 +320,32 @@ def parse_source(stream, wanted, route, sink=None):
 # Refresh
 # ----------------------------------------------------------------------
 
-def refresh(config):
+def refresh(config, wait=True):
     """Refresh every lineup's XMLTV file and the per-provider picker caches.
 
     Never raises for provider problems. Returns a summary:
       {"providers": {pid: {"ok": bool, "error": str, "channels": n, "missing": [ids]}},
        "lineups": {lineup_id: {"ok": bool, "error": str, "channels": n, "programmes": n}},
        "finished_at": iso}
+    Without wait it returns when the lineup files are in place, and the search indexes are built in a thread.
     """
     from app.guide import index
-    sinks = []      # (provider id, search index) of each source read to its end
+    sinks, good = [], []        # sinks: (provider id, search index) of each source read to its end
     try:
         with _refresh_lock:
             summary, failed = _refresh(config, sinks)
             good = [sink for pid, sink in sinks if pid not in failed]
             index.hand_over(good)
-        # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
-        index.commit_all(good)
-        return summary
     finally:
         for _, sink in sinks:
-            sink.discard()
+            if sink not in good:
+                sink.discard()
+    # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
+    if wait or not good:
+        index.commit_all(good)
+    else:
+        threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
+    return summary
 
 
 def _refresh(config, sinks):

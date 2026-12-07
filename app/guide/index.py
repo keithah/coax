@@ -177,7 +177,7 @@ class Writer:
         self.programs = 0       # written so far
         self._keys = {}         # channel key: whether it can be stored
         try:
-            self._db = sqlite3.connect(self.tmp)
+            self._db = sqlite3.connect(self.tmp, check_same_thread=False)     # read in one, built in another
             self._db.execute("PRAGMA journal_mode=OFF")
             self._db.execute("PRAGMA synchronous=OFF")
             self._db.executescript(_SCHEMA)

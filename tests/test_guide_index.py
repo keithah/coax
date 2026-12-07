@@ -3,6 +3,7 @@ import glob
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -662,6 +663,31 @@ class ProviderIndexTest(XmltvTestBase):
         index.commit_all([empty])
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
         self.assertEqual((index.status()["xmltv-p1"]["error"], index._waiting, self.leftovers()), ("", {}, []))
+
+    def test_a_refresh_need_not_wait_for_the_index(self):
+        """The Channels DVR sync asks for the guide right after it."""
+        go, commit = threading.Event(), index.commit_all
+
+        def slow(sinks):
+            go.wait(10)
+            commit(sinks)
+        with mock.patch.object(index, "commit_all", slow), mock.patch.object(xmltv, "download", FakeDownloads(self.mapping)):
+            summary = xmltv.refresh(make_config(), wait=False)
+            self.assertTrue(summary["lineups"]["main"]["ok"])
+            self.assertTrue(os.path.exists(xmltv.guide_path("main")))
+            self.assertFalse(os.path.exists(index.path("xmltv-p1")))
+            go.set()
+            for thread in threading.enumerate():
+                if thread.name == "guide-index-build":
+                    thread.join(10)
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual((index._waiting, self.leftovers()), ({}, []))
+
+    def test_the_sync_does_not_wait_for_the_index(self):
+        from app import channels_dvr
+        with mock.patch.object(xmltv, "refresh") as refresh:
+            channels_dvr._default_xmltv_refresh({})
+        refresh.assert_called_once_with({}, wait=False)
 
     def test_an_address_changed_back_while_the_other_is_indexed(self):
         """The index of the first address is still fresh, but the one being built would replace it."""
