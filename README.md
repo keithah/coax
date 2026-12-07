@@ -1805,10 +1805,12 @@ source, and by what Channels DVR knows: its collections, favorites and HD. HD al
 or better.
 
 **Search** starts at two characters, ignores case and accents and looks for every word you type, in channel names and
-numbers and in the titles and episode names of programs. The grid keeps the channels that match, by name or by a
-program in the hours shown. **Airings** lists every program that matches, from now to as far as the guides go, soonest
-first, each with the places to watch it: *On your channels*, *In Channels DVR* and *Available from providers*. So a
-search for "raccoon bowl" finds next Sunday's game too. Click a program for its details and every place.
+numbers and in the titles and episode names of programs. A program without an episode name is also searched by its
+description, so a result can have the word only there. The grid keeps the channels that match, by name or by a program
+in the hours shown. **Airings** lists the programs that match, from now to as far as the guides go, soonest first, each
+with the places to watch it: *On your channels*, *In Channels DVR* and *Available from providers*. So a search for
+"raccoon bowl" finds next Sunday's game too. When a search matches too many programs to list, the page says there are
+more. Click a program for its details and every place.
 
 The same airing on several channels is one entry only when the guides make it clear that it is the same. When they do
 not, you see two entries rather than one that sends you to the wrong channel.
@@ -1821,7 +1823,7 @@ not, you see two entries rather than one that sends you to the wrong channel.
 | In coax, not in Channels DVR | the guide set on the channel: its Gracenote station when a Channels DVR channel has the same one, else its XMLTV id. Without either, the event in its stream's name |
 | A provider's stream | the provider's XMLTV guide, else the event in its name (see [Event channels](#event-channels)), else the Channels DVR channel with the same Gracenote station |
 
-Channels and streams in a group you marked as an event group only use the event in the stream's name.
+Channels and streams in a group you marked as an event group only use their event guide.
 
 **Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has the
 same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels DVR
@@ -1850,11 +1852,13 @@ pick the group.
 
 ### How fresh it is
 
-A provider's guide comes from the download coax already makes for your lineups, with the normal guide refresh: every 12
-hours and after a channel list refresh. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours,
-so a change there can take that long to show. Events in stream names are read again every hour and after each channel
-list refresh. The page shows how old each guide is and which one could not be read; coax then keeps showing the last
-copy.
+A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
+hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV sources
+change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does not download
+the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so a change there
+can take that long to show. Events in stream names are read again every hour and after each channel list refresh. The
+page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which one could not be
+read; coax then keeps showing the last copy.
 
 Nothing on this page opens a stream or uses a provider line.
 

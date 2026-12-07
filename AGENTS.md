@@ -436,7 +436,7 @@ for `events`. The files are not in backups; `cleanup.py` removes `guide-xmltv-*`
 
 | Source | Filled | When |
 | --- | --- | --- |
-| `xmltv-<id>` | `index.Sink`, from the parse of `xmltv._fetch_and_parse`: the same download, every id in it | each `xmltv.refresh`, unless the file is under 4 h old (`FRESH_SECONDS`) and from the same URL |
+| `xmltv-<id>` | `index.Sink`, from the parse of `xmltv._fetch_and_parse`: the same download, every id in it | each `xmltv.refresh`, unless the file is under 4 h old (`FRESH_SECONDS`) and this process indexed the same URL last (a restart indexes again) |
 | `dvr` | `dvrguide.read`: `/devices`, `/dvr/collections/channels`, then `/devices/<id>/guide`, one device and one day at a time | `Timer`, every 4 h; 15 min after a failure; at once for another DVR address |
 | `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, cached files only | `Timer`, at startup, every hour and after a provider refresh (`wake_events`) |
 
@@ -448,7 +448,8 @@ files are in place, and not for a source that failed. Until then each source's t
 (`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls
 `Browser.prepare` at every check (60 s): once a request has built rows in this process, it builds them again when an index
 file is new (at least hourly, after the `events` rebuild), so the next request does not wait. Before that it does nothing:
-the first request after a start builds them. A config change is built by the next request. Keys:
+the first request after a start builds them. A config change is built by the next request, unless it switches on a source
+that already has an index. Keys:
 `c:<channel id>`, `d:<device>/<id>`, `s:<provider>/<stream id>`. Order: coax and DVR channels by number, then streams by
 provider, group and name.
 
@@ -477,7 +478,8 @@ This holds for all content, not only games: a duplicate entry is acceptable, a w
 `/api/guide/airing` (`row`, `start`: one entry with every place), `/api/guide/add` and `/api/guide/backup-targets`
 (`provider`, `stream_id`); `POST /api/guide/add` makes the channel, only with a guide from the GET's `choices`, and answers 409
 with the channel when the stream is on one. Add as backup and Turn on use the channel routes. At most 200 rows or airings, 6
-hours and 20 places per heading in one answer; a search reads at most 5,000 programs of a source (`more`: the list ends early).
+hours and 20 places per heading in one answer; Airings reads at most 5,000 programs of
+a source for a search (`more`: the list ends early), the grid search has no limit.
 
 Invariants: no stream, probe or provider line from this page, and no new provider request. The DVR guide is read on its own
 timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an
