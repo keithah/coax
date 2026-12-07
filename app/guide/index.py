@@ -144,6 +144,7 @@ class Writer:
         self._db = None
         self._rows = []
         self._done = False
+        self.programs = 0       # written so far
         try:
             self._db = sqlite3.connect(self.tmp)
             self._db.execute("PRAGMA journal_mode=OFF")
@@ -185,6 +186,7 @@ class Writer:
             return
         self._rows.append((str(channel), start, stop, title, self._logins.text(subtitle),
                            self._logins.text(desc)[:DESC_MAX], self._logins.link(image), one_program_id(program_id)))
+        self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
 

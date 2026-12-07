@@ -931,6 +931,17 @@ class EventIndexTest(unittest.TestCase):
         self.assertEqual(len(logs.records), 1)
         self.assertIn("2 streams", logs.output[0])
 
+    def test_every_stream_failing_keeps_old_index(self):
+        name = "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"
+        self.build([{"name": name}])
+        with mock.patch.object(events, "stream_airing", side_effect=KeyError("teams")), \
+                self.assertLogs("coax.guide.eventindex", "WARNING"):
+            self.assertEqual(self.build([{"name": name}, {"name": "US| CNN"}]), 0)
+        self.assertEqual(index.status()["events"]["programs"], 1)
+        self.assertIn("2 streams failed", index.status()["events"]["error"])
+        self.assertEqual(self.build([{"name": "US| CNN"}]), 0)          # nothing failed: nothing is on
+        self.assertEqual(index.status()["events"], {"read_at": int(self.now.timestamp()), "programs": 0, "error": ""})
+
     def test_failure_keeps_old_index_notes_and_clears(self):
         name = "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"
         self.build([{"name": name}])
