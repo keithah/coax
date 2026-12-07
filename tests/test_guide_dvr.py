@@ -430,6 +430,17 @@ class TimerTest(GuideCase):
         self.assertEqual(self.at(15 * 60), 2)
         self.assertEqual(index.status()["dvr"], {"read_at": NOW + 900, "programs": 9, "error": ""})
 
+    def test_fifteen_minutes_from_the_failure_not_the_start(self):
+        def slow(config, now=None):
+            self.reads.append(now)
+            self.now += 20 * 60
+            raise DvrError("no answer")
+        timer = self.make(read=slow)
+        with self.assertLogs("coax.guide.dvrguide", "WARNING"):
+            self.at(0, timer)
+            self.assertEqual(self.at(35 * 60 - 1, timer), 1)
+            self.assertEqual(self.at(35 * 60, timer), 2)
+
     def test_failure_keeps_old_copy_and_says_why(self):
         self.at(0)
         self.fail()

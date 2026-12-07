@@ -234,7 +234,7 @@ class Timer:
             return
         index.note(SOURCE, error)
         if error:
-            self._failed = (url, now)
+            self._failed = (url, self._clock())     # from the failure: a read can take minutes
             log.warning("Channels DVR guide not read, next try in %d minutes: %s", RETRY_SECONDS // 60, error)
         else:
             log.info("Channels DVR guide read: %s programs", count)
