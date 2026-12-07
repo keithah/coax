@@ -60,6 +60,7 @@ _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 _lock = threading.Lock()
 _notes = {}
 _logged = set()
+_skipped_fresh = set()   # sources whose sink was skipped as fresh in the download now being parsed
 _last_url = {}   # source -> the XMLTV URL last indexed in this process; memory only, it holds a login
 
 
@@ -528,15 +529,29 @@ def provider_sink(provider_id, url):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
     under FRESH_SECONDS old and was built from this same URL, or when no sink can be made."""
     source = f"xmltv-{provider_id}"
+    with _lock:
+        _skipped_fresh.discard(source)
     try:
         with _lock:
             same = _last_url.get(source) == url
         if same:
             with open_reader(source) as reader:
                 if reader is not None and time.time() - reader.meta["read_at"] < FRESH_SECONDS:
+                    with _lock:
+                        _skipped_fresh.add(source)
                     return None
         return Sink(source, url, Writer(source), _catalog_names(provider_id))
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         log.warning("guide index %s not started: %s", source, _redact(e))
         note(source, _redact(e))
         return None
+
+
+def parsed_ok(provider_id):
+    """The download parsed fine. A fresh index that was skipped is healthy: clear any old error for it."""
+    source = f"xmltv-{provider_id}"
+    with _lock:
+        skipped = source in _skipped_fresh
+        _skipped_fresh.discard(source)
+    if skipped:
+        note(source, "")

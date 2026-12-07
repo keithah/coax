@@ -15,6 +15,11 @@ class FillerTest(unittest.TestCase):
         ]:
             self.assertTrue(match.is_filler(title, names), title)
 
+    def test_dash_needs_a_clock(self):
+        self.assertFalse(match.is_filler("Survivor - 12", ["Survivor"]))
+        self.assertTrue(match.is_filler("Fox Sports 1 - 11:00 PM", ["Fox Sports 1"]))
+        self.assertTrue(match.is_filler("Fox Sports 1 @ 11", ["Fox Sports 1"]))
+
     def test_real_programs(self):
         for title, names in [
             ("CNN Newsroom", ["CNN"]),

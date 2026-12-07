@@ -563,6 +563,8 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
             raise
         if sink is not None:
             sink.commit()
+        else:
+            index.parsed_ok(provider.get("id"))
         return result
     finally:
         _unlink(tmp)

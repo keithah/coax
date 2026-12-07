@@ -392,6 +392,21 @@ class ProviderIndexTest(XmltvTestBase):
         self.run_refresh(self.mapping, config)
         self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
 
+    def test_note_cleared_when_fresh_index_skipped(self):
+        self.refresh()
+        good = self.mapping["http://p1.test/xmltv"]
+        self.mapping["http://p1.test/xmltv"] = OSError("connection refused")
+        self.refresh()
+        self.assertIn("connection refused", index.status()["xmltv-p1"]["error"])
+        self.mapping["http://p1.test/xmltv"] = good
+        self.refresh()
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def test_writer_error_survives_a_good_parse(self):
+        with mock.patch.object(index, "Writer", side_effect=OSError("no space")):
+            self.refresh()
+        self.assertIn("no space", index.status()["xmltv-p1"]["error"])
+
     def test_standalone_source_indexed(self):
         config = make_config()
         config["xmltv_sources"] = [{"id": "x1", "name": "X", "url": "http://x.test/g"}]

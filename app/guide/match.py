@@ -5,10 +5,13 @@ import re
 
 from app import backups
 
+_AMPM = r"[ap]\.?m\.?"
+# After "@" a bare hour is a time; after a dash, or alone, it needs a colon or am/pm ("Survivor - 12" is a title).
 _TIME_TAIL = re.compile(
-    r"(?:\s*[@\-–]\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?"
-    r"|\s+\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?"
-    r"|\s+\d{1,2}\s*[ap]\.?m\.?)\s*$", re.IGNORECASE)
+    rf"(?:\s*@\s*\d{{1,2}}(?::\d{{2}})?\s*(?:{_AMPM})?"
+    rf"|\s*[\-\u2013]\s*(?:\d{{1,2}}:\d{{2}}\s*(?:{_AMPM})?|\d{{1,2}}\s*{_AMPM})"
+    rf"|\s+\d{{1,2}}:\d{{2}}\s*(?:{_AMPM})?"
+    rf"|\s+\d{{1,2}}\s*{_AMPM})\s*$", re.IGNORECASE)
 _PLACEHOLDERS = ("no event scheduled", "no game today")
 _UP_NEXT = "up next: "
 
