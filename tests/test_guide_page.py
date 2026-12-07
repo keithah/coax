@@ -576,7 +576,7 @@ return [await answer("off"), await answer("added"), asked.length];""")
 
     def test_airings_that_ended_do_not_hide_the_next_ones(self):
         # 50 of 101. Then two end, and the server leaves them out: what was next is two places earlier. The browser's
-        # clock is ten minutes behind the server's.
+        # clock is ten minutes behind the server's, whose time counts.
         got = self.run_js(self.QUIET + """
 const all = Array.from({ length: 101 }, (_, i) => ({ row: "c:" + i, start: %d, stop: %d + i * 600, title: "Cats", subtitle: "" }));
 let now = %d; const offsets = [];
@@ -584,9 +584,25 @@ const answer = async () => { const a = asked.pop(); if (!a) return; const left =
   a.resolve({ items: left.slice(a.p.offset, a.p.offset + 50), total: left.length, more: false, now }); await settle(); };
 kept.q = "cat"; load(); await answer(); asked.length = 0;
 const later = (seconds) => { now += seconds; Date.now = () => (now - 600) * 1000; };
-later(1300); loadMore("airings"); await answer(); loadMore("airings"); await answer(); loadMore("airings");
+later(1300); loadMore("airings"); await answer(); await answer(); loadMore("airings"); await answer(); loadMore("airings");
 return [offsets, S.airings.items.map((x) => x.row), asked.length];""" % (THREE - HOUR, THREE + 1200, THREE + 600), now=THREE)
-        self.assertEqual(got, [[0, 48, 98], ["c:%d" % i for i in range(101)], 0])
+        self.assertEqual(got, [[0, 50, 48, 98], ["c:%d" % i for i in range(101)], 0])
+
+    def test_many_airings_about_to_end_do_not_stop_the_list(self):
+        # 120 of 300 end together in half a minute, before the list is read to its end and then while it is.
+        got = self.run_js(self.QUIET + """
+const out = [];
+for (const endsAt of [99, 3]) {
+  const all = Array.from({ length: 300 }, (_, i) => ({ row: "c:" + i, start: %d, stop: i < 120 ? %d : %d, title: "Cats", subtitle: "" }));
+  let now = %d, pages = 0;
+  const answer = async () => { const a = asked.pop(), left = all.filter((x) => x.stop > now);
+    a.resolve({ items: left.slice(a.p.offset, a.p.offset + a.p.limit), total: left.length, more: false, now }); await settle(); };
+  kept.q = "cat"; load(); await answer(); asked.length = 0;
+  for (loadMore("airings"); asked.length && pages < 20; loadMore("airings")) { if (++pages === endsAt) now += 60; await answer(); }
+  out.push([pages, S.airings.items.map((x) => x.row).join() === all.map((x) => x.row).join()]);
+}
+return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
+        self.assertEqual(got, [[5, True], [6, True]])
 
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
