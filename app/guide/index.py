@@ -151,7 +151,7 @@ class Writer:
     def __init__(self, source, now=None, logins=None, origin=""):
         self.source = source
         self._origin = origin
-        self._logins = logins or guide.Logins({})
+        self.logins = logins or guide.Logins({})
         self.final = path(source)
         self.now = time.time() if now is None else now
         folder = os.path.dirname(self.final)
@@ -181,7 +181,7 @@ class Writer:
 
     def _clean(self, field, value):
         if isinstance(value, str):
-            return self._logins.link(value) if field in ("logo", "icon") else self._logins.text(value)
+            return self.logins.link(value) if field in ("logo", "icon") else self.logins.text(value)
         if isinstance(value, (list, tuple)):
             return [v for v in (self._clean(field, v) for v in value) if v != ""]
         return value
@@ -191,7 +191,7 @@ class Writer:
         key = str(channel)
         ok = self._keys.get(key)
         if ok is None:
-            ok = self._keys[key] = self._logins.text(key) == key
+            ok = self._keys[key] = self.logins.text(key) == key
         return ok
 
     def channel(self, channel, data):
@@ -206,7 +206,7 @@ class Writer:
             return
         start = int(start)
         stop = int(stop) if stop is not None else None
-        named, title = bool(title), self._logins.text(title)
+        named, title = bool(title), self.logins.text(title)
         if named and not title:
             return              # only a URL
         if stop is not None and stop <= start:
@@ -215,8 +215,8 @@ class Writer:
             return
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
-        self._rows.append((str(channel), start, stop, title, self._logins.text(subtitle),
-                           self._logins.text(desc)[:DESC_MAX], self._logins.link(image), one_program_id(program_id)))
+        self._rows.append((str(channel), start, stop, title, self.logins.text(subtitle),
+                           self.logins.text(desc)[:DESC_MAX], self.logins.link(image), one_program_id(program_id)))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -573,11 +573,12 @@ class Sink:
     def _programme(self, elem):
         xid = elem.get("channel") or ""
         start = parse_time(elem.get("start"))
-        title = (elem.findtext("title") or "").strip()[:TITLE_MAX]
+        clean = self._writer.logins.text        # before the cut: half a login is not known as one
+        title = clean((elem.findtext("title") or "").strip())[:TITLE_MAX]
         if not xid or start is None or not title:
             return
         from app.guide import match
-        subtitle = (elem.findtext("sub-title") or "").strip()[:TITLE_MAX]
+        subtitle = clean((elem.findtext("sub-title") or "").strip())[:TITLE_MAX]
         if match.is_filler_keys(title, self._name_keys(xid), subtitle):
             return
         icon = elem.find("icon")

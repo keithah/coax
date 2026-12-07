@@ -167,6 +167,16 @@ class ReadTest(GuideCase):
         long = self.programs(MAIN + "/coax-1")[-1]
         self.assertEqual((len(long.title), len(long.subtitle)), (index.TITLE_MAX, index.TITLE_MAX))
 
+    def test_a_cut_never_hides_a_login(self):
+        self.config["providers"] = [{"lines": [{"username": "someuser", "password": "somepass-that-is-long"}]}]
+        login = "Cats " * 94 + "live/someuser/somepass-that-is-long/9.ts"
+        self.dvr.add(MAIN, "101", NOW + 5 * DAY, login)
+        self.dvr.add(MAIN, "101", NOW + 6 * DAY, "Cats", EpisodeTitle=login)
+        self.read()
+        self.assertEqual([(p.title, p.subtitle) for p in self.programs(MAIN + "/coax-1")][-1], ("Cats", ""))
+        with open(index.path("dvr"), "rb") as f:
+            self.assertNotIn(b"somepass", f.read())
+
     def test_program_id_only_for_gracenote_episodes_and_movies(self):
         self.read()
         ids = {p.title: p.program_id for p in self.programs(MAIN + "/coax-1") + self.programs(MAIN + "/coax-2")}

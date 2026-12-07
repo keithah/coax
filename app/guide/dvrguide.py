@@ -129,11 +129,13 @@ def _day(rows, device_id, channels, newest, writer):
         names = match.name_keys([data["name"], _text(about.get("Name"))])
         airings = [a for a in row.get("Airings") or [] if isinstance(a, dict) and isinstance(a.get("Time"), int)]
         for a in sorted(airings, key=lambda a: a["Time"]):
-            start, source, title = a["Time"], a.get("Source"), _text(a.get("Title"))[:index.TITLE_MAX]
+            start, source = a["Time"], a.get("Source")
             if start <= newest.get(data["id"], 0):
                 continue        # it began in the day before and is in both answers
             gracenote = source == "tms"
-            subtitle = (_text(a.get("EventTitle")) or _text(a.get("EpisodeTitle")))[:index.TITLE_MAX]
+            # Cleaned before the cut: half a login is not known as one.
+            title, subtitle = (writer.logins.text(text)[:index.TITLE_MAX] for text in (
+                _text(a.get("Title")), _text(a.get("EventTitle")) or _text(a.get("EpisodeTitle"))))
             if not title or source == "placeholder" or (
                     not gracenote and match.is_filler_keys(title, names, subtitle)):
                 continue

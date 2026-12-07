@@ -386,6 +386,22 @@ class LoginsTest(unittest.TestCase):
                 self.assertEqual(logins.link(url), url if ok else "")
         self.assertEqual(logins.text("cat 12345"), "cat 12345")
 
+    def test_encoded_logins_in_text_and_keys(self):
+        logins = guide.Logins({"providers": [{"lines": [{"username": "some user", "password": "pass/word!"}]}]})
+        for login in ("live/some%20user/pass%2Fword%21/9", "live/some+user/pass%2fword!/9", "x%2Fsome%20user%2Fpass%2Fword!%2F9",
+                      "guide%3Fusername=a%26password=b", "get?user%6Eame=a", "http%3A%2F%2Fhost.example%2Fcats.ts"):
+            self.assertEqual(logins.text("Cats " + login), "", login)
+        for safe in ("100% Wolf", "50%25 off", "Love + Hate", "cats+1.us", "caf%C3%A9.us", "A+E", "%"):
+            self.assertEqual(logins.text(safe), safe)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            writer = index.Writer("xmltv-p1", now=1796587200, logins=logins)
+            for key in ("live/some%20user/pass%2Fword%21/9", "cats+1.us", "caf%C3%A9.us"):
+                writer.channel(key, {"names": ["Cats"]})
+                writer.program(key, 1796587200, None, "Cats")
+            writer.commit()
+            with index.Reader("xmltv-p1") as r:
+                self.assertEqual(set(r.channels()), {"cats+1.us", "caf%C3%A9.us"})
+
     def test_writer_cleans_every_text_of_a_channel(self):
         url = "http://host.example/live/someuser/somepass/9.ts"
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
@@ -404,7 +420,7 @@ class LoginsTest(unittest.TestCase):
         bad = [url, "host.example/live/someuser/somepass/9.ts", "x?username=someuser&password=somepass"]
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
             w = index.Writer("xmltv-p1", now=1000, logins=self.logins)
-            with mock.patch.object(w._logins, "text", wraps=w._logins.text) as text:
+            with mock.patch.object(w.logins, "text", wraps=w.logins.text) as text:
                 for key in bad + ["cats.us"]:
                     w.channel(key, {"names": ["Cats"]})
                     for start in (1000, 2000, 3000):
@@ -504,6 +520,18 @@ class ProviderIndexTest(XmltvTestBase):
         with index.open_reader("xmltv-p1") as r:
             [p] = r.programs(["long.us"], 0, time.time() + 86400)["long.us"]
         self.assertEqual((len(p.title), len(p.subtitle)), (index.TITLE_MAX, index.TITLE_MAX))
+
+    def test_a_cut_never_hides_a_login(self):
+        """A title or subtitle that is cut in the middle of a login no longer looks like one."""
+        long = "Cats " * 94 + "live/someuser/somepass-that-is-long/9.ts"
+        sink = index.provider_sink("p1", "http://p1.test/xmltv", {
+            "id": "p1", "lines": [{"username": "someuser", "password": "somepass-that-is-long"}]})
+        for title, subtitle in ((long, ""), ("Cats", long)):
+            sink.element(ET.fromstring("<programme channel='c' start='%s'><title>%s</title><sub-title>%s</sub-title></programme>"
+                                       % (stamp(time.time()), title, subtitle)))
+        sink.commit()
+        with open(index.path("xmltv-p1"), "rb") as f:
+            self.assertNotIn(b"somepass", f.read())
 
     def test_channel_with_one_show_keeps_its_guide(self):
         at = int(time.time()) // 3600 * 3600

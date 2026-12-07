@@ -47,6 +47,13 @@ def _url_logins(url):
     return [(decode(u), decode(p)) for u, p in pairs for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)]
 
 
+def _forms(text):
+    """The text, and as an address decodes it."""
+    if "%" in text or "+" in text:
+        return [text, urllib.parse.unquote(text), urllib.parse.unquote_plus(text)]
+    return [text]
+
+
 class Logins:
     """Keeps stream URLs and the logins of a config's providers (on their lines, in their playlist and guide addresses)
     out of the guide indexes and the Guide page."""
@@ -63,15 +70,15 @@ class Logins:
             re.escape(s) if len(s) >= 6 else r"(?<![^/?&=:@])%s(?![^/?&=:@#])" % re.escape(s) for s in self._secrets))
 
     def text(self, text):
-        """The text without URLs, and "" when a login is left in it."""
+        """The text without URLs, and "" when a login is left in it, also an encoded one or an encoded URL."""
         text = no_url(text or "")
-        return "" if any(p in text for p in self._paths) or ("=" in text and _LOGIN.search(text)) else text
+        return "" if any("://" in form or any(p in form for p in self._paths) or ("=" in form and _LOGIN.search(form))
+                         for form in _forms(text)) else text
 
     def link(self, url):
         """The address of a picture, "" when it has a login in it."""
         url = url or ""
-        forms = [url, urllib.parse.unquote(url), urllib.parse.unquote_plus(url)] if "%" in url or "+" in url else [url]
-        for form in forms:
+        for form in _forms(url):
             if (("@" in form or "=" in form) and _LOGIN.search(form)) or (
                     any(s in form for s in self._secrets) and self._parts.search(form)):
                 return ""
