@@ -193,6 +193,7 @@ class RowsTest(unittest.TestCase):
 
     def test_program_source_order(self):
         guide_both = {"mode": "gracenote", "station_id": "111", "xmltv_id": "cc"}
+        self.config["lineups"][0].update(guide="xmltv", channels=[7, 8])
         self.catalog("p1", stream("1", "Comedy Central", tvg_id="cc"), stream("2", "Comedy Central", tvg_id="cc"))
         self.config["channels"] = [channel(7, "Comedy Central", "p1/1", guide=guide_both),
                                    channel(8, "Comedy Central", "p1/1", guide=guide_both)]
@@ -208,8 +209,9 @@ class RowsTest(unittest.TestCase):
                  (("dvr", "A/1", "own"), ("dvr", MAIN + "/coax-7", "own"), ("dvr", "A/1", "id"), xmltv)),
                 ((["A/2"], [], ["p1/1", "p1/2"]), (dvr_2, dvr_2, dvr_2, ("events", "p1/2", "own"))),
                 ((["A/2"], [], []), (dvr_2, dvr_2, dvr_2, ("dvr", "A/2", "name"))),
-                (([], ["cc"], ["p1/1", "p1/2"]), (none, none, xmltv, xmltv)),
-                (([], [], ["p1/1", "p1/2"]), (none, none, ("events", "p1/1", "own"), ("events", "p1/2", "own"))),
+                (([], ["cc"], ["p1/1", "p1/2"]), (none, xmltv, xmltv, xmltv)),
+                (([], [], ["p1/1", "p1/2"]),
+                 (none, ("events", "p1/1", "own"), ("events", "p1/1", "own"), ("events", "p1/2", "own"))),
                 (([], [], []), (none, none, none, none))):
             with self.subTest(covered=covered):
                 self.dvr(channels, covered[0])
@@ -241,6 +243,28 @@ class RowsTest(unittest.TestCase):
                 self.config = {**self.config, "channels": [channel(7, "Raccoons at Cats", "p1/1", guide=fields)]}
                 self.assertEqual(self.programs("c:7"), expected)
 
+    def test_own_guide_before_a_matched_station(self):
+        """Channels DVR lists the channel without programs: the guide the user set comes before a match by name."""
+        self.catalog("p1", stream("1", "Comedy Central"), stream("2", "Comedy Central"))
+        self.index("xmltv-p1", ["cc"])
+        self.index("events", ["p1/2"])
+        self.dvr({"A/1": dvr("1", "Comedy Central", "111"), "A/2": dvr("2", "Raccoon News", "222"),
+                  MAIN + "/coax-7": dvr("3", "Comedy Central")}, ["A/1", "A/2"])
+        xmltv, by_name = ("xmltv-p1", "cc", "own"), ("dvr", "A/1", "name")
+        hint = {"mode": "gracenote", "xmltv_id": "cc"}       # for Auto-match, unless the lineup sends XMLTV ids
+        # (stream, lineup guide, channel guide) and the programs when Channels DVR has the channel, and when it has not
+        for ref, sent, fields, listed, not_listed in (
+                ("p1/1", "per-channel", {"mode": "gracenote", "station_id": "222"}, *[("dvr", "A/2", "id")] * 2),
+                ("p1/1", "per-channel", {"mode": "xmltv", "xmltv_id": "cc"}, xmltv, xmltv),
+                ("p1/1", "both", hint, xmltv, xmltv),
+                ("p1/1", "per-channel", hint, by_name, ("", "", "")),
+                ("p1/2", "per-channel", hint, *[("events", "p1/2", "own")] * 2),
+                ("p1/1", "per-channel", {"mode": "none"}, by_name, ("", "", ""))):
+            with self.subTest(ref=ref, sent=sent, guide=fields):
+                self.config = {**self.config, "lineups": [{"id": "main", "guide": sent, "channels": [7, 8]}],
+                               "channels": [channel(i, "Comedy Central", ref, guide=fields) for i in (7, 8)]}
+                self.assertEqual((self.programs("c:7"), self.programs("c:8")), (listed, not_listed))
+
     def test_event_copy_never_used_beside_one_with_a_guide(self):
         self.catalog("p1", stream("1", "Raccoons at Cats"))
         self.index("events", ["p1/1"])
@@ -250,7 +274,7 @@ class RowsTest(unittest.TestCase):
         copies = {MAIN + "/coax-7": dvr("1", "Raccoons at Cats", "111"),
                   OTHER + "/coax-7": dvr("2", "Raccoons at Cats")}
         self.dvr(copies, [OTHER + "/coax-7"])
-        self.assertEqual(self.programs("c:7"), ("", "", ""))
+        self.assertEqual(self.programs("c:7"), ("events", "p1/1", "own"))
         self.dvr(copies, [OTHER + "/coax-7", MAIN + "/coax-7"])
         self.assertEqual(self.programs("c:7"), ("dvr", MAIN + "/coax-7", "own"))
 
