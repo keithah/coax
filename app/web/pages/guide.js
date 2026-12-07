@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml } from "../ui.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
+const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
 const SLOT = 1800;        // half an hour: the time row and the time menu
 const DAYS = 14;          // in the day menu; the indexes go no further
 const PAGE = 50;          // rows or airings in one request
@@ -22,7 +23,7 @@ function freshState() {
   return {
     info: null,           // api.guide()
     when: {},             // the time asked for: {} for now, {day, time} or {start}
-    grid: null,           // {rows, total, start, stop, values, end}; values is what it was asked with, end: an empty page came
+    grid: null,           // {rows, total, start, stop, values, when, end}; values and when: what it was asked with, end: an empty page came
     airings: null,        // the same with items, and more: the list ends early
     asked: "",            // the filters last asked for
     waiting: {},          // {grid, airings}: "list" or "page" while a request is out
@@ -31,6 +32,7 @@ function freshState() {
     clock: 0,
     observer: null,
     narrow: null,
+    today: "",            // the first day in the day menu that is not over
     errorHtml: "",        // as drawn, to change them only when they differ
     agesHtml: "",
   };
@@ -79,6 +81,14 @@ function dayOf(sec) {
   const [m, d, y] = format(sec, S.info.zone, { year: "numeric", month: "2-digit", day: "2-digit" }).split("/");
   return `${y}-${m}-${d}`;
 }
+// When it is that time on that day, as the server counts it: a time the clocks skip is the next one there is, a time
+// they repeat the first.
+function secOf(day, time) {
+  const wall = Date.parse(`${day}T${time}Z`) / 1000;
+  let at = wall - 15 * 3600;        // no zone is further from UTC
+  while (dayOf(at) + clockOf(at) < day + time) at += 900;
+  return at;
+}
 // Calendar days, counted without a clock: a day can have 23 or 25 hours.
 function days() {
   const [y, m, d] = dayOf(nowSec()).split("-").map(Number);
@@ -99,8 +109,8 @@ function slots(start, stop) {
 const spanText = (p) => `${timeText(p.start, S.info.zone)} to ${timeText(p.stop, S.info.zone)}`;
 // The time the now and next list is about: the time it is, or the one chosen.
 function listTime() {
-  const now = nowSec(), { start, stop } = S.grid;
-  return !S.when.start && !S.when.day && now >= start && now < stop ? now : start;
+  const now = nowSec(), { start, stop, when } = S.grid;
+  return !when.start && !when.day && now >= start && now < stop ? now : start;
 }
 
 // ---------- Requests ----------
@@ -114,12 +124,13 @@ function filterValues() {
     hd: kept.hd ? 1 : "", all_groups: kept.allGroups ? 1 : "" };
 }
 function query() {
-  return { ...filterValues(), ...S.when, hours: HOURS };
+  return { ...filterValues(), ...S.when, hours: S.narrow.matches ? LIST_HOURS : HOURS };
 }
 
 async function loadInfo() {
   const st = S;
   delete S.failed.info;
+  renderBody();
   showState();
   try {
     const info = await api.guide();
@@ -128,6 +139,7 @@ async function loadInfo() {
   } catch (e) {
     if (S !== st) return;
     S.failed.info = e.message;
+    renderBody();
     showState();
     return;
   }
@@ -177,16 +189,19 @@ function retry() {
 }
 function goTo(when) {
   S.when = when;
-  if (when.start) renderTime();     // else the menus already show what was chosen
+  renderTime();
   askGrid();
 }
 
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
-  const turn = ++turns[kind], st = S, asked = S.asked;
+  const turn = ++turns[kind], st = S, { asked, when } = S;
   S.waiting[kind] = offset ? "page" : "list";
   if (offset) S[kind].pageFailed = false;
-  else delete S.failed[kind];
+  else {
+    delete S.failed[kind];
+    if (!S[kind] && kind === kept.view) renderBody();
+  }
   showState();
   let got, error;
   try {
@@ -208,11 +223,11 @@ async function ask(kind, values, offset, limit) {
   } else if (error !== undefined) {
     S.failed[kind] = error;
     renderControls();
-    if (S.grid?.rows.length) watchEnd();
-    else renderBody();                // it points to the airings
+    if (S[kind] && S.grid?.rows.length) watchEnd();
+    else renderBody();                // no list yet, or no channels: that points to the airings
   } else {
     const toTop = S[kind]?.asked !== asked;       // another time alone keeps the place in the list
-    S[kind] = { ...got, asked, values: kind === "grid" ? { ...values, day: "", time: "", start: got.start } : values };
+    S[kind] = { ...got, asked, when, values: kind === "grid" ? { ...values, day: "", time: "", start: got.start } : values };
     render(kind, toTop);
   }
   showState();
@@ -295,6 +310,7 @@ function onClick(e) {
   } else if (d.view) {
     kept.view = d.view;
     renderControls();
+    renderTime();
     renderBody(true);
     showState();
     if (!root.contains(document.activeElement)) $(`.seg [data-view="${d.view}"]`, root).focus();   // it was in the old list
@@ -303,8 +319,11 @@ function onClick(e) {
     renderControls();
     load();
   } else if (d.move) move(Number(d.move));
-  else if ("retry" in d) retry();
-  else if ("more" in d) loadMore(kept.view);
+  else if ("retry" in d || "more" in d) {
+    $("#gdBox", root).focus({ preventScroll: true });       // the button goes away
+    if ("retry" in d) retry();
+    else loadMore(kept.view);
+  }
   else if ("clear" in d || "clearSearch" in d) {
     kept.q = "";
     if ("clear" in d) Object.assign(kept, { source: "", collection: "", favorites: false, hd: false });
@@ -351,21 +370,29 @@ function renderControls() {
     if (b.dataset.view === "airings") b.textContent = airingsLabel();
   }
 }
-const shownStart = () => S.when.start ?? S.grid.start;
+// Where the hours asked for start, also before the answer and after a failure.
+function shownStart() {
+  if (S.grid.when === S.when) return S.grid.start;
+  if (S.when.day) return secOf(S.when.day, S.when.time);
+  const now = nowSec();
+  return S.when.start ?? now - clockOf(now).slice(3) % 30 * 60 - now % 60;
+}
+// Airings are at any time: there the menus and arrows are off.
 function renderTime() {
   if (!S.grid) return;
-  const at = shownStart(), day = dayOf(at), list = days(), today = list[0].day, clock = clockOf(at);
+  const at = shownStart(), day = dayOf(at), list = days(), today = list[0].day, clock = clockOf(at), off = kept.view === "airings";
+  S.today = today;
   if (!list.some((d) => d.day === day)) list.unshift({ day, text: calendarText(at, S.info.zone) });   // midnight passed
   const set = (sel, options, value) => {
     const el = $(sel, root), html = options.map(([v, text]) => `<option value="${esc(v)}">${esc(text)}</option>`).join("");
     if (el.innerHTML !== html) el.innerHTML = html;
     el.value = value;
-    el.disabled = false;
+    el.disabled = off;
   };
   set("#gdDay", list.map((d) => [d.day, d.text]), day);
   set("#gdTime", [["", "Now"], ...menuTimes()], clock);
-  $(".gd-prev", root).disabled = day < today || (day === today && clock === "00:00");
-  $(".gd-next", root).disabled = dayOf(at + HOURS * 3600) > list[list.length - 1].day;
+  $(".gd-prev", root).disabled = off || day < today || (day === today && clock === "00:00");
+  $(".gd-next", root).disabled = off || dayOf(at + HOURS * 3600) > list[list.length - 1].day;
 }
 // [["00:00", "12:00 AM"], ...]: the half hours of any day.
 function menuTimes() {
@@ -461,15 +488,17 @@ const TOO_MANY = "Too many matches. Add another word or a filter.";
 
 function airingsHtml() {
   if (!searchText()) return emptyState({ title: "Type something to search every guide.", text: "", art: "tv" });
-  if (!S.airings) return S.failed.airings === undefined ? loadingHtml() : "";
+  if (!S.airings) return S.failed.info === undefined && S.failed.airings === undefined ? loadingHtml() : "";
   const { items, more } = S.airings;
   if (items.length) return `<ol class="gd-airings" data-list>${items.map(airingHtml).join("")}</ol>`;
   return more ? emptyState({ title: TOO_MANY, text: "", art: "tv" })
     : emptyState({ title: "No airings found", text: "Nothing in the guides matches every word, now or later.", art: "tv" });
 }
+// The grid never draws more than its hours: a list for a narrow screen has more, until the answer for a wide one.
+const shownStop = () => Math.min(S.grid.stop, S.grid.start + HOURS * 3600);
 function gridHtml() {
   if (!S.grid) return S.failed.info === undefined && S.failed.grid === undefined ? loadingHtml() : "";
-  const { rows, start, stop } = S.grid;
+  const { rows, start } = S.grid, stop = shownStop();
   if (!rows.length) return noRowsHtml();
   if (S.narrow.matches) {
     const at = listTime();
@@ -515,7 +544,7 @@ function renderMore(kind, added) {
   if (kind === kept.view && list) {
     const at = kind === "grid" ? listTime() : 0;
     list.insertAdjacentHTML("beforeend", added.map((x) => (kind === "airings" ? airingHtml(x)
-      : S.narrow.matches ? nowNextHtml(x, at) : rowHtml(x, S.grid.start, S.grid.stop))).join(""));
+      : S.narrow.matches ? nowNextHtml(x, at) : rowHtml(x, S.grid.start, shownStop()))).join(""));
     enterCell();
     watchEnd();
   }
@@ -594,21 +623,27 @@ function onWidth() {
   placeAges();
   renderAges();
   renderBody();
+  if (S.info) askGrid();      // for the hours of the other form
 }
 
 // ---------- The time it is ----------
 function drawNow() {
   const line = $(".gd-now", root);
   if (!line) return;
-  const { start, stop } = S.grid, at = (nowSec() - start) / (stop - start);
+  const { start } = S.grid, stop = shownStop(), at = (nowSec() - start) / (stop - start);
   line.hidden = at < 0 || at >= 1;
   line.style.setProperty("--at", at);
 }
-// Every minute, from what is loaded: the line, the ages and what is on now in the list. Asks for nothing.
+// Every minute, from what is loaded: the line, the ages, the days and what is on now in the list. Asks for nothing.
 function tick() {
   if (!S.info) return;
   renderAges();
   drawNow();
+  if (S.grid && S.today !== dayOf(nowSec()) && !document.activeElement?.closest(".gd-time select")) {    // not under an open menu
+    renderTime();
+    const corner = $(".gd-corner", root);
+    if (corner) corner.textContent = dayText(S.grid.start);
+  }
   const items = $$(".gd-list > .gd-item", root);
   if (!items.length) return;
   const at = listTime(), fresh = document.createElement("ol");

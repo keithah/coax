@@ -50,6 +50,7 @@ for (const name of ["guide", "guideGrid", "guideAirings"])
 %s
 Date.now = () => %d;
 S = freshState();
+S.narrow = { matches: false };
 S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [], providers: [], collections: [], has: {}, ages: [] };
 (async () => { %s })().then((v) => console.log(JSON.stringify(v)), (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("ui.js")), plain(read("pages", "guide.js")), now * 1000, body)
@@ -326,6 +327,85 @@ return { asked: page.map((a) => a.p), have, then: asked.length };""")
         self.assertEqual([{k: v for k, v in p.items() if v} for p in got["asked"]],
                          [{"hours": 3, "start": THREE, "offset": 50, "limit": 50}])
         self.assertEqual((got["have"], got["then"]), (100, 0))      # an empty page is the end
+
+    # ---- the menus and the arrows
+    # The real renderTime, on elements that only keep what is set.
+    MENUS = """
+renderBody = () => {}; renderControls = () => {}; watchEnd = () => {}; showState = () => {}; renderAges = () => {}; drawNow = () => {};
+const els = {}; root = { querySelector: (s) => (s === ".gd-now" ? null : els[s] ??= { innerHTML: "", value: "", disabled: true }), querySelectorAll: () => [] };
+const menus = () => [els["#gdDay"].value, els["#gdTime"].value];
+const answer = async (start) => { asked.pop().resolve({ rows: [{}], total: 1, start, stop: start + 10800 }); await new Promise(setImmediate); };
+load(); await answer(%d);
+""" % THREE
+
+    def test_an_arrow_starts_from_the_time_chosen_last(self):
+        got = self.run_js(self.MENUS + """
+const out = [], last = () => { const { day, time, start } = asked.pop().p; return { day, time, start }; };
+goTo({ day: "2026-12-09", time: "20:00" }); move(1); out.push(last(), menus());      // before the answer
+goTo({ day: "2026-12-09", time: "20:00" }); asked.pop().reject(new Error("x")); await new Promise(setImmediate);
+move(-1); out.push(last(), menus());                                                  // after a failure
+move(-1); out.push(last(), menus());
+goTo({}); move(1); out.push(last(), menus());                                         // Now
+goTo({ day: "2026-12-06", time: "01:00" }); move(-1); move(1); out.push(last(), menus());
+return out;""")
+        nine = THREE + 3 * 24 * HOUR + 5 * HOUR       # Wednesday, 8:00 PM
+        self.assertEqual(got, [{"start": nine + 3 * HOUR}, ["2026-12-09", "23:00"], {"start": nine - 3 * HOUR}, ["2026-12-09", "17:00"],
+                               {"start": nine - 6 * HOUR}, ["2026-12-09", "14:00"], {"start": SIX}, ["2026-12-06", "18:00"],
+                               {"start": THREE - 12 * HOUR}, ["2026-12-06", "03:00"]])
+
+    def test_a_chosen_time_is_the_one_the_server_gives(self):
+        # As Browser.start_of: a time the clocks skip is the next one there is, a time they repeat the first.
+        back, ahead = 1793505600, 1805000400
+        for day, time, at in (("2026-12-06", "15:00", THREE), ("2026-11-01", "01:30", back + HOUR + HALF),
+                              ("2026-11-01", "02:00", back + 3 * HOUR), ("2027-03-14", "02:30", ahead + 2 * HOUR),
+                              ("2027-03-14", "00:00", ahead)):
+            with self.subTest(day=day, time=time):
+                self.assertEqual(self.html("secOf", day, time), at)
+        self.assertEqual(self.run_js('S.info.zone = "Asia/Kathmandu"; return clockOf(secOf("2026-12-06", "15:30"));'), "15:30")
+
+    def test_the_day_menu_at_midnight(self):
+        midnight = THREE + 9 * HOUR
+        got = self.run_js(self.MENUS + """
+const days = () => [...els["#gdDay"].innerHTML.matchAll(/value="(.*?)">(.*?)</g)].slice(0, 3).map((m) => m[2]), out = [];
+goTo({ start: %d }); await answer(%d); asked.length = 0;
+const at = (sec, focus) => { Date.now = () => sec * 1000; document.activeElement = { closest: () => focus }; tick(); out.push(days()); };
+at(%d, null); at(%d, {}); at(%d, null);
+return { out, menus: menus(), asked: asked.length };""" % (midnight - HOUR, midnight - HOUR, midnight - 60, midnight + 30, midnight + 90))
+        before = ["Today", "Tomorrow", "Tue, Dec 8"]
+        self.assertEqual(got, {"out": [before, before, ["Sun, Dec 6", "Today", "Tomorrow"]],      # not while a menu has the focus
+                               "menus": ["2026-12-06", "23:00"], "asked": 0})
+
+    def test_day_and_time_are_off_in_airings(self):
+        got = self.run_js(self.MENUS + """
+const off = () => ["#gdDay", "#gdTime", ".gd-prev", ".gd-next"].map((s) => els[s].disabled), out = [off()];
+for (kept.view of ["airings", "grid"]) { renderTime(); out.push(off()); }
+return out;""")
+        self.assertEqual(got, [[False] * 4, [True] * 4, [False] * 4])
+
+    # ---- first load and narrow screens
+    def test_a_failed_first_load_has_no_skeleton(self):
+        got = self.run_js("""
+const box = {}, out = []; showState = () => {}; dropGoneFilters = renderFilters = renderAges = renderControls = renderTime = watchEnd = () => {};
+renderBody = () => { box.html = kept.view === "grid" ? gridHtml() : airingsHtml(); };
+const loading = () => /gd-loading/.test(box.html), fail = async () => { for (const x of asked.splice(0)) x.reject(new Error("x")); await new Promise(setImmediate); out.push(loading()); };
+kept.q = "cat";
+for (kept.view of ["grid", "airings"]) {
+  S.failed = {}; renderBody(); out.push(loading());
+  loadInfo(); await fail();                                             // what there is to filter by
+  retry(); out.push(loading());
+  asked.pop().resolve(S.info); await new Promise(setImmediate); await fail();      // the lists
+  retry(); out.push(loading()); await fail();
+}
+return out;""")
+        self.assertEqual(got, [True, False, True, False, True, False] * 2)
+
+    def test_a_narrow_screen_asks_for_more_hours(self):
+        got = self.run_js(self.QUIET + """
+renderAges = placeAges = () => {}; S.narrow = { matches: true };
+load(); asked[0].resolve({ ...grid([{}], 1), stop: %d }); await new Promise(setImmediate);
+S.narrow = { matches: false }; onWidth();
+return [asked.map((x) => x.p.hours), shownStop()];""" % (THREE + 6 * HOUR))
+        self.assertEqual(got, [[6, 3], SIX])      # until the answer the grid draws three of the six
 
     # ---- safety
     def test_text_is_escaped(self):

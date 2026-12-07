@@ -948,6 +948,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 /* ---------- Guide page ---------- */
 .gd-card { overflow: hidden; --gd-channel: 236px; --gd-head: 36px; }
 .gd-time select { width: auto; min-width: 118px; }
+.gd-time select:disabled { opacity: .5; cursor: not-allowed; }
 .gd-time .gd-prev svg { transform: rotate(90deg); }
 .gd-time .gd-next svg { transform: rotate(-90deg); }
 .gd-toolbar { padding: 12px 16px; }
@@ -961,7 +962,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-filters { display: contents; }      /* they wrap with the rest of the bar */
 .gd-filters select.input { width: auto; max-width: 220px; height: 32px; background-position: calc(100% - 17px) 13px, calc(100% - 12px) 13px; text-overflow: ellipsis; }
 .gd-toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.gd-groups { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-2); }
+.gd-groups { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-2); }
 .gd-error { align-items: center; margin: 12px 16px; }
 .gd-error > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .gd-error svg { margin: 0; }
