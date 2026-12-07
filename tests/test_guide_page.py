@@ -356,8 +356,8 @@ return [...out, asked.length];""")
 
     def test_the_next_page_belongs_to_the_list_on_screen(self):
         got = self.run_js(self.QUIET + """
-const rows = (n) => Array.from({ length: n }, (_, i) => ({ key: "r" + i }));
-load(); asked.pop().resolve(grid(rows(50), 120)); await new Promise(setImmediate);
+const rows = (from) => Array.from({ length: 50 }, (_, i) => ({ key: "r" + (from + i) }));
+load(); asked.pop().resolve(grid(rows(0), 120)); await new Promise(setImmediate);
 kept.q = "typed, not asked yet";
 loadMore("grid"); loadMore("grid");
 const page = asked.splice(0);
@@ -528,6 +528,16 @@ root = fake(); updateRow("r3", { state: "added" });
 loadMore("grid"); const { offset } = asked[0].p; asked.pop().resolve(grid(rows(49, 50), 120)); await settle();
 return [offset, S.grid.rows.length, new Set(S.grid.rows.map((r) => r.key)).size];""")
         self.assertEqual(got, [49, 99, 99])
+
+    def test_a_page_of_rows_that_are_there_is_not_the_end(self):
+        # A channel with the 50 streams shown is turned on. In the list of their provider they all stay.
+        got = self.run_js(self.QUIET + """
+const rows = (from, n) => Array.from({ length: n }, (_, i) => ({ key: "r" + (from + i) })), offsets = [];
+load(); asked.pop().resolve(grid(rows(0, 50), 120)); await settle();
+root = fake(); for (const r of rows(0, 50)) updateRow(r.key, { state: "added" });
+for (let i = 0; i < 5; i++) { loadMore("grid"); const a = asked.pop(); if (a) { offsets.push(a.p.offset); a.resolve(grid(rows(a.p.offset, Math.min(50, 120 - a.p.offset)), 120)); await settle(); } }
+return [offsets, S.grid.rows.map((r) => r.key)];""")
+        self.assertEqual(got, [[0, 50, 100], ["r%d" % i for i in range(120)]])
 
     def test_an_action_while_the_next_page_is_out(self):
         # The page was asked for from 50, and then the list got a row shorter: r50 is at 49 now.

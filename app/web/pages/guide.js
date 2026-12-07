@@ -25,8 +25,8 @@ function freshState() {
   return {
     info: null,           // api.guide()
     when: {},             // the time asked for: {} for now, {day, time} or {start}
-    grid: null,           // {rows, total, start, stop, values, when, end, moved}; values and when: what it was asked with,
-                          // end: an empty page came, moved: how many rows an action may have moved in a new list
+    grid: null,           // {rows, total, start, stop, values, when, next, end}; values and when: what it was asked with,
+                          // next: where the server's next page starts, end: it has no more
     airings: null,        // the same with items, and more: the list ends early
     details: null,        // the airing in the open details
     dialogs: new Set(),   // the open dialogs: unmount closes them
@@ -173,7 +173,7 @@ function load() {
   clearTimeout(S.typing);
   S.asked = JSON.stringify(filterValues());
   askGrid();
-  if (searchText()) ask("airings", filterValues(), 0, PAGE);
+  if (searchText()) ask("airings", filterValues(), null, PAGE);
   else {
     turns.airings++;
     S.airings = null;
@@ -185,7 +185,7 @@ function load() {
 // With the filters of the list on screen, for another time: as many rows as are there, so it stays where it is scrolled to.
 function askGrid() {
   const rows = S.grid?.asked === S.asked ? S.grid.rows.length : 0;
-  ask("grid", query(), 0, Math.max(PAGE, rows));
+  ask("grid", query(), null, Math.max(PAGE, rows));
 }
 function search() {
   if (S.info && (JSON.stringify(filterValues()) !== S.asked || S.failed.grid !== undefined || S.failed.airings !== undefined)) load();
@@ -193,7 +193,7 @@ function search() {
 function retry() {
   if (S.failed.info !== undefined) return loadInfo();
   if (S.failed.grid !== undefined) askGrid();
-  if (S.failed.airings !== undefined) ask("airings", filterValues(), 0, PAGE);
+  if (S.failed.airings !== undefined) ask("airings", filterValues(), null, PAGE);
 }
 function goTo(when) {
   S.when = when;
@@ -203,20 +203,20 @@ function goTo(when) {
 
 // What the server gives for a list. For more rows than it gives in one it is asked again, while they are `wanted`.
 async function fetchList(kind, values, offset, limit, wanted) {
-  if (kind === "airings") return api.guideAirings({ ...values, offset, limit });
-  const got = await api.guideGrid({ ...values, offset, limit: Math.min(MOST, limit) });
-  while (!offset && got.rows.length < Math.min(limit, got.total) && wanted()) {
+  if (kind === "airings") return api.guideAirings({ ...values, offset: offset ?? 0, limit });
+  const got = await api.guideGrid({ ...values, offset: offset ?? 0, limit: Math.min(MOST, limit) });
+  while (offset === null && got.rows.length < Math.min(limit, got.total) && wanted()) {
     const { rows } = await api.guideGrid({ ...values, day: "", time: "", start: got.start, offset: got.rows.length, limit: Math.min(MOST, limit - got.rows.length) });
     if (!rows.length) break;
     got.rows.push(...rows);
   }
   return got;
 }
-// Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
+// Ask for a new list (offset null), or for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
-  const turn = ++turns[kind], st = S, { asked, when, acted } = S;
-  S.waiting[kind] = offset ? "page" : "list";
-  if (offset) S[kind].pageFailed = false;
+  const turn = ++turns[kind], st = S, { asked, when, acted } = S, page = offset !== null;
+  S.waiting[kind] = page ? "page" : "list";
+  if (page) S[kind].pageFailed = false;
   else {
     delete S.failed[kind];
     if (!S[kind] && kind === kept.view) renderBody();
@@ -232,17 +232,17 @@ async function ask(kind, values, offset, limit) {
   delete S.waiting[kind];
   // A row it has can be from before an action, and a page can start too late in the list as it is now: asked again,
   // once for each action.
-  if (error === undefined && S.acted !== acted) return offset ? loadMore(kind) : ask(kind, values, 0, limit);
+  if (error === undefined && S.acted !== acted) return page ? loadMore(kind) : ask(kind, values, null, limit);
   const key = kind === "grid" ? "rows" : "items";
-  if (offset) {
+  if (page) {
     const list = S[kind];
     if (error === undefined) {
-      if (list.moved) {                 // the page starts earlier, with rows that are there
+      placeNext(list, got[key], offset, got.total);
+      if (kind === "grid") {            // after an action the page starts earlier, with rows that are there
         const have = new Set(list.rows.map((r) => r.key));
         got.rows = got.rows.filter((r) => !have.has(r.key));
       }
       list[key].push(...got[key]);
-      list.end = !got[key].length;
     }
     list.pageFailed = error !== undefined;
     renderMore(kind, got?.[key] || []);
@@ -254,17 +254,23 @@ async function ask(kind, values, offset, limit) {
   } else {
     const toTop = S[kind]?.asked !== asked;       // another time alone keeps the place in the list
     S[kind] = { ...got, asked, when, values: kind === "grid" ? { ...values, day: "", time: "", start: got.start } : values };
+    placeNext(S[kind], got[key], 0, got.total);
     render(kind, toTop);
   }
   showState();
 }
+// The end is where the server has no more, not a page with nothing new.
+function placeNext(list, got, offset, total) {
+  list.next = offset + got.length;
+  list.end = !got.length || list.next >= total;
+}
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
-const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end && countOf(kind) < S[kind].total;
+const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end;
 const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.length || 0;
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
-  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, Math.max(1, countOf(kind) - (S[kind].moved || 0)), PAGE);
+  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, S[kind].next, PAGE);
 }
 
 // ---------- Frame ----------
@@ -639,7 +645,7 @@ function updateRow(key, changes) {
   const rows = shownRows().filter((r) => r.key === key);
   for (const row of rows) Object.assign(row, changes);
   S.acted++;
-  if (S.grid) S.grid.moved = (S.grid.moved || 0) + 1;
+  if (S.grid) S.grid.next = Math.max(0, S.grid.next - 1);      // the server's list can be a row shorter now
   for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {
     if (el.dataset.key !== key) continue;
     const button = el.contains(document.activeElement) && document.activeElement;
