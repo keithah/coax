@@ -653,6 +653,21 @@ kept.view = "airings"; S.airings = { values: {}, items: [] }; out.push((await op
 return out;""" % (json.dumps(shown), json.dumps(self.airing(yours=1))))
         self.assertEqual(got, [[['data-also="0"'], True]] * 2 + [[True, 2, "Finale"], False, False])
 
+    def test_focus_on_another_program_stays_when_the_details_come(self):
+        got = self.run_js("""
+const row = %s, a = %s, out = []; kept.view = "grid"; S.grid = { values: {}, rows: [row] };
+for (const missing of [false, true]) {
+  programDialog(row.key, row.programs[0]); const m = modals.at(-1), focused = [];
+  m.body.els['[data-also="0"]'] = fake({ focus: () => focused.push(0) });
+  document.activeElement = fake({ dataset: { also: "0" }, closest: (s) => (s === ".modal" ? m.el : null) });
+  if (missing) asked.pop().reject(Object.assign(new Error("why"), { status: 404 })); else asked.pop().resolve(a);
+  await settle(); out.push(focused.length); document.activeElement = document.body;
+}
+programDialog(row.key, row.programs[0]); modals.at(-1).body.els['[data-also="0"]'] = fake({ focus: () => out.push("no") });
+asked.pop().resolve(a); await settle(); return out;""" % (
+            json.dumps(row(program(THREE, SIX, "Cats", "Pilot"), program(THREE, SIX, "Cats", "Finale"))), json.dumps(self.airing(yours=1))))
+        self.assertEqual(got, [1, 1])
+
     def test_a_program_with_a_carriage_return_opens(self):
         # The browser makes every line end in an attribute "\\n".
         got = self.run_js(r"""

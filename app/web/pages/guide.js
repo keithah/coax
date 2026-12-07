@@ -677,14 +677,16 @@ async function programDialog(row, program) {
     airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, alsoHtml(also) + html));
   } while (airing && S.acted !== acted);
   if (airing === undefined) return;
-  if (!airing) {
-    m.body.innerHTML = `<p>This program is no longer in the guide.</p>${alsoHtml(also)}`;
-    return;
-  }
+  const at = document.activeElement.dataset.also;
+  const draw = (html) => {
+    m.body.innerHTML = html;
+    if (at !== undefined) $(`[data-also="${at}"]`, m.body)?.focus();        // it was drawn anew
+  };
+  if (!airing) return draw(`<p>This program is no longer in the guide.</p>${alsoHtml(also)}`);
   S.details = airing;
   $("h2", m.el).textContent = airing.title;
   m.el.setAttribute("aria-label", airing.title);
-  m.body.innerHTML = detailsHtml(airing, alsoHtml(also) + placesHtml(airing));
+  draw(detailsHtml(airing, alsoHtml(also) + placesHtml(airing)));
 }
 
 // ---------- Adding a stream ----------
