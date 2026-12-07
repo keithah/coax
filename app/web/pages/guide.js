@@ -246,14 +246,20 @@ async function ask(kind, values, offset, limit) {
         list.next = null;
         return loadMore(kind);
       }
-      const { next, behind, now } = list, count = got[key].length, last = got[key].at(-1);
+      const { next, behind, now } = list, count = got[key].length, first = got[key][0], last = got[key].at(-1);
       placeNext(list, got, count, got.offset ?? offset);
       const have = new Set(list[key].flatMap(idsOf));        // the page can start earlier, with what is there
       got[key] = got[key].filter((x) => !isThere(x, have, list.made));
-      // It did: until a page ends with a new one the list is `behind`, by about that many. It does not start again meanwhile,
-      // or a slow server never gets on. A minute that passes counts after that.
+      // It did: until a page ends with a new one the list is `behind`, by about that many. It does not start again for a minute
+      // that passes meanwhile, or a slow server never gets on: that counts after it. Each of these pages starts PAGE earlier,
+      // with one that is there. When it does not, more than that ended.
+      if (behind !== undefined && got[key][0] === first) {
+        Object.assign(list, { next: null, end: false });
+        delete list.behind;
+        return loadMore(kind);
+      }
       if (list.items && (next === null || behind !== undefined)) {
-        if (count && got[key].at(-1) !== last) list.behind = Math.max(0, (behind ?? startsFrom(list, values.since)) - count);
+        if (count && got[key].at(-1) !== last) list.behind = Math.max(0, (behind === undefined ? startsFrom(list, values.since) : behind + PAGE) - count);
         else delete list.behind;
         if (behind !== undefined) list.now = now;
       }
@@ -306,8 +312,9 @@ const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.l
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
   if (S.waiting[kind] || !hasMore(kind)) return;
-  const { values, next, items, behind = 0 } = S[kind];
-  if (next !== null) return ask(kind, values, next, Math.min(MOST, behind + PAGE));
+  const { values, next, items, behind } = S[kind];
+  if (next !== null && behind !== undefined) return ask(kind, values, Math.max(0, next - PAGE), Math.min(MOST, behind + 2 * PAGE));
+  if (next !== null) return ask(kind, values, next, PAGE);
   // From the last one's start, wherever it is now. An airing after it can show an earlier start now: the programs of one are
   // within three times SLACK.
   const since = Math.max(0, (items.at(-1)?.start || 0) - 3 * SLACK);
@@ -712,8 +719,8 @@ function updateRow(key, changes, newChannel = true) {
   S.acted++;
   if (S.grid) S.grid.next = Math.max(0, S.grid.next - 1);      // the server's list can be a row shorter now
   if (S.airings) {
-    S.airings.next = null;
-    delete S.airings.behind;     // and this one by any number: the channel can have another guide
+    delete S.airings.behind;
+    S.airings.next = null;       // and this one by any number: the channel can have another guide
     if (newChannel && rows[0]?.channel_id) (S.airings.made ||= []).push(`c:${rows[0].channel_id}`);
   }
   for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {

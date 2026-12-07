@@ -630,6 +630,25 @@ return out;""" % THREE, now=THREE)
         self.assertLess(got[1][1], 45)
         self.assertLessEqual(max(g[2] for g in got), 7)
 
+    def test_airings_that_end_while_the_list_catches_up_hide_none(self):
+        # 50 on now end one after another, then 200 at one start, then 45 at starts of their own. Every request takes a while, and
+        # once the user stops for five minutes in the middle.
+        got = self.run_js(self.QUIET + """
+const out = [], T = %d, airing = (row, start, stop) => ({ row, start, stop, title: "Cats", subtitle: "", places: {} });
+for (const [ends, seconds, pause] of [[60, 31, 0], [10, 15, 0], [30, 15, 0], [60, 5, 300], [60, 1, 300]]) {
+  const all = [...Array.from({ length: 50 }, (_, i) => airing("on" + i, T - 600, T + ends * (i + 1))), ...Array.from({ length: 200 }, (_, i) => airing("d" + i, T + 7200, T + 9000)),
+    ...Array.from({ length: 45 }, (_, i) => airing("s" + i, T + 9000 + i * 1200, T + 10200 + i * 1200))];
+  let now = T, pages = 0;
+  const answer = async () => { const a = asked.pop(), left = all.filter((x) => x.stop > now), at = a.p.offset + left.filter((x) => x.start < (a.p.since || 0)).length;
+    a.resolve({ items: structuredClone(left.slice(at, at + a.p.limit)), offset: at, total: left.length, more: false, now }); now += seconds; await settle(); };
+  kept.q = "cat"; load(); await answer(); asked.length = 0;
+  for (loadMore("airings"); asked.length && pages < 100; loadMore("airings")) { pages++; await answer(); if (S.airings.behind !== undefined) now += pause; }
+  const have = new Set(S.airings.items.map((x) => x.row));
+  out.push([all.filter((x) => x.stop > now && !have.has(x.row)).map((x) => x.row), have.size === S.airings.items.length, pages < 100]);
+}
+return out;""" % THREE, now=THREE)
+        self.assertEqual(got, [[[], True, True]] * 5)
+
     def test_two_programs_at_one_start(self):
         pilot, finale, copy = (program(THREE, SIX, "Cats", s) for s in ("Pilot", "Finale", "Pilot"))
         shown = row(pilot, finale, copy, program(SIX, SIX + HOUR))
