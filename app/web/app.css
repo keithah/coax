@@ -979,7 +979,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-times span { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding-left: 8px; border-left: 1px solid var(--border); white-space: nowrap; }
 .gd-times span:first-child { border-left: 0; }
 .gd-row { display: flex; min-height: 58px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
-.gd-channel { position: sticky; left: 0; z-index: 3; flex: 0 0 var(--gd-channel); min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; background: var(--surface-2); border-right: 1px solid var(--border); }
+.gd-channel { position: sticky; left: 0; z-index: 3; flex: 0 0 var(--gd-channel); min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; background: var(--surface-2); border-right: 1px solid var(--border); margin-bottom: -1px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }     /* over the row's own line, or the time line shows in it */
 .gd-logo { border-color: transparent; border-radius: 8px; }
 .gd-logo:empty { visibility: hidden; }
 .gd-ch { flex: 1; min-width: 0; }
