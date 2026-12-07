@@ -130,8 +130,8 @@ Both use what exists today, and the normal sync sends the change to Channels DVR
   All ids in the file are indexed, so picking a group later needs no new download. An index error is logged and never stops or
   changes a lineup's guide.
 - **Channels DVR:** read in the background every 4 hours on its own timer, never per search, page view, added channel or guide
-  refresh. AGENTS.md says never to read `/devices/ANY/guide` (12 to 45 MB). That was for event matching, and this one
-  background read is the exception, to be written there. Read per device if that keeps memory lower.
+  refresh. One device and one day at a time, which keeps memory low. The rule in AGENTS.md against
+  `/devices/ANY/guide` (12 to 45 MB) stands. A read that fails, or gives no program at all, keeps the last copy.
 - **Age:** the page shows when each source was last read, and which one failed. Without a Channels DVR URL or with the
   DVR down, it works with what it has and says so.
 
@@ -144,15 +144,27 @@ Both use what exists today, and the normal sync sends the change to Channels DVR
 - Credentials never reach the index, the logs or the page (stream URLs are not stored in it).
 - Vanilla JS, no build step, no new dependency.
 
-## Check first
+## What Channels DVR answers
 
-Nothing here has been run against a live Channels DVR. Before building on it, confirm with read-only requests:
+Read on a live server with GET requests only.
 
-1. which call gives the guide of all channels, its size, and how many days it returns;
-2. how enabled, hidden, favorite, HD, source and Gracenote station are marked on a channel;
-3. that SQLite in coax's image has full-text search (FTS5).
-
-If enabled channels cannot be told from the rest, stop and come back to Keith: that part was asked for.
+- **`/devices`** lists every source with its channels: `ID` (an HDHomeRun channel has none, and its `GuideNumber` is its
+  id), `GuideNumber`, `GuideName`, `Station`, `Logo`, `HD`. A channel is enabled when it is not `Hidden`, its `Enabled`
+  is not 0, and its device is not `Disabled`. An HDHomeRun also has `DeviceAuth`, a secret that is never stored or logged.
+  How a favorite is marked was not seen: a `Favorite` field is read if there is one, else favorites are not known.
+- **`/devices/<device id>/guide?time=<epoch>&duration=<seconds>`** honors both values. A day of one device was 0.3
+  to 1.3 MB and took under 0.1 s, with programs 14 days ahead. It is read one device and one day at a time.
+  Devices that are disabled or have no enabled channel are not asked. `/devices/ANY/guide` is never read.
+- **A guide row** has a `Channel` (`ChannelID` is the id above, and `CallSign` is only found here) and `Airings`, which
+  can be null. Rows without a `ChannelID`, or of a channel that is not enabled, are skipped. An airing that crosses from
+  one day to the next is in both answers and is stored once.
+- **An airing's `Source`** is `tms` (Gracenote), `xmltv:<name>` or `placeholder`. Placeholders are made-up hours and are
+  dropped. The filler rule applies to everything else that is not `tms`.
+- **`ProgramID`** names one episode, game or movie only for `tms` ids that start with `EP` or `MV`, so only those are
+  kept. `SH` ids are shared by different programs, such as "Paid Programming" on two stations.
+- **`/dvr/collections/channels`**: `items` are channel ids in the same form for every kind of source. A collection made
+  only of rules has no items and gives no members here.
+- SQLite in coax's image has FTS5.
 
 ## Tests
 
