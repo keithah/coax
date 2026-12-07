@@ -272,7 +272,8 @@ function placeNext(list, { total, more, now }, count, offset) {
   // Of a broad search the server counts only as far as it has read, and after an action it starts again with less.
   list.next = offset + count;
   list.end = !count || list.next >= total;
-  Object.assign(list, { total: more && !list.end ? Math.max(list.total || 0, total) : total, more });
+  if (!more || list.end) Object.assign(list, { total, more });
+  else if (list.more) list.total = Math.max(list.total, total);       // an exact count stays until the next one
   list.now = now;
 }
 // What is on screen: a row by its key, an airing by the program of each of its places, since it can show another one after an

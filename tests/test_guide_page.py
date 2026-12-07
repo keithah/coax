@@ -725,9 +725,10 @@ const answer = async (total, more) => { asked.pop().resolve({ items: [{ row: "c:
 kept.q = "cat"; load(); await answer(1967, true);
 updateRow("s:p1/1", { state: "added", channel_id: 7 });
 for (const [total, more] of [[650, true], [1960, true], [1950, false]]) { loadMore("airings"); await answer(total, more); }
-S.airings.total = 9; loadMore("airings"); await answer(5, true);     // the last page: as far as the server reads
+updateRow("s:p1/1", { state: "added", channel_id: 7 }); loadMore("airings"); await answer(650, true);     // it was exact: no "+" again
+S.airings.total = 9; loadMore("airings"); await answer(6, true);     // the last page: as far as the server reads
 return out;""" % SIX)
-        self.assertEqual(got, [["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,950)", True], ["Airings (5+)", False]])
+        self.assertEqual(got, [["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,950)", True], ["Airings (1,950)", True], ["Airings (6+)", False]])
 
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
