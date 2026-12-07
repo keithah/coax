@@ -162,8 +162,10 @@ function load() {
     render("airings");
   }
 }
-function askGrid(limit = PAGE) {
-  ask("grid", query(), 0, limit);
+// With the filters of the list on screen, for another time: as many rows as are there, so it stays where it is scrolled to.
+function askGrid() {
+  const rows = S.grid?.asked === S.asked ? S.grid.rows.length : 0;
+  ask("grid", query(), 0, Math.min(MOST, Math.max(PAGE, rows)));
 }
 function search() {
   if (S.info && (JSON.stringify(filterValues()) !== S.asked || S.failed.grid !== undefined || S.failed.airings !== undefined)) load();
@@ -173,19 +175,18 @@ function retry() {
   if (S.failed.grid !== undefined) askGrid();
   if (S.failed.airings !== undefined) ask("airings", filterValues(), 0, PAGE);
 }
-// Another time: as many rows as are there, so the list stays where it is scrolled to.
 function goTo(when) {
   S.when = when;
   if (when.start) renderTime();     // else the menus already show what was chosen
-  askGrid(Math.min(MOST, Math.max(PAGE, S.grid?.rows.length || 0)));
+  askGrid();
 }
 
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
   const turn = ++turns[kind], st = S, asked = S.asked;
   S.waiting[kind] = offset ? "page" : "list";
-  delete S.failed[kind];
   if (offset) S[kind].pageFailed = false;
+  else delete S.failed[kind];
   showState();
   let got, error;
   try {
@@ -206,7 +207,9 @@ async function ask(kind, values, offset, limit) {
     renderMore(kind, got?.[key] || []);
   } else if (error !== undefined) {
     S.failed[kind] = error;
-    watchEnd();
+    renderControls();
+    if (S.grid?.rows.length) watchEnd();
+    else renderBody();                // it points to the airings
   } else {
     const toTop = S[kind]?.asked !== asked;       // another time alone keeps the place in the list
     S[kind] = { ...got, asked, values: kind === "grid" ? { ...values, day: "", time: "", start: got.start } : values };
@@ -214,12 +217,13 @@ async function ask(kind, values, offset, limit) {
   }
   showState();
 }
-const hasMore = (list, n) => !!list && !list.end && n < list.total;
+// After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
+const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
+const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end && countOf(kind) < S[kind].total;
 const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.length || 0;
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
-  const list = S[kind];
-  if (!S.waiting[kind] && hasMore(list, countOf(kind))) ask(kind, list.values, countOf(kind), PAGE);
+  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, countOf(kind), PAGE);
 }
 
 // ---------- Frame ----------
@@ -452,7 +456,7 @@ function airingHtml(a) {
 // ---------- Results ----------
 // "5,000+" when the server stopped counting. Of nothing at all it cannot say how many there are.
 const totalText = (list) => (!list.total && list.more ? "many" : fmtInt(list.total) + (list.more ? "+" : ""));
-const airingsLabel = () => (S.airings && searchText() ? `Airings (${totalText(S.airings)})` : "Airings");
+const airingsLabel = () => (S.airings && !isStale("airings") && searchText() ? `Airings (${totalText(S.airings)})` : "Airings");
 const TOO_MANY = "Too many matches. Add another word or a filter.";
 
 function airingsHtml() {
@@ -480,7 +484,7 @@ function gridHtml() {
 }
 function noRowsHtml() {
   if (S.grid.values.q) {
-    const other = S.airings?.total ? `<button class="btn" data-view="airings">See ${totalText(S.airings)} at any time</button>` : "";
+    const other = S.airings?.total && !isStale("airings") ? `<button class="btn" data-view="airings">See ${totalText(S.airings)} at any time</button>` : "";
     return emptyState({ title: "Nothing found", text: "No channel, and no program in these hours, matches every word.", art: "tv", actions: other });
   }
   return filtered() ? emptyState({ title: "No channels", text: "No channel matches these filters.", art: "tv", actions: `<button class="btn" data-clear>Clear the filters</button>` })
@@ -521,8 +525,8 @@ function renderMore(kind, added) {
 function watchEnd() {
   S.observer?.disconnect();
   const end = $("#gdEnd", root), list = S[kept.view], shown = kept.view === "grid" || searchText() ? countOf(kept.view) : 0;
-  const more = shown > 0 && hasMore(list, shown);
-  end.innerHTML = list?.pageFailed ? `Could not load more. <button class="btn btn-sm" data-more>Try again</button>`
+  const more = shown > 0 && hasMore(kept.view);
+  end.innerHTML = isStale(kept.view) ? "" : list?.pageFailed ? `Could not load more. <button class="btn btn-sm" data-more>Try again</button>`
     : more ? "Loading more" : shown && list.more ? `There are more. ${TOO_MANY}` : "";
   if (!more || list.pageFailed) return;
   S.observer = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) loadMore(kept.view); },
@@ -535,11 +539,13 @@ function showState() {
   const waiting = S.waiting.grid || S.waiting.airings, failed = Object.values(S.failed);
   const box = $("#gdBox", root), error = $("#gdError", root), count = $("#gdCount", root);
   box.setAttribute("aria-busy", String(S.waiting[kept.view] === "list"));     // dimmed, but not for a page while scrolling
-  const html = failed.length ? `<div class="callout gd-error">${icon("alert")}<div><b>Could not load the guide.</b> ${esc([...new Set(failed)].join(" "))}</div><button class="btn btn-sm" data-retry>Try again</button></div>` : "";
+  const stale = isStale(kept.view);
+  box.classList.toggle("gd-stale", stale);
+  const html = failed.length ? `<div class="callout gd-error">${icon("alert")}<div><b>Could not load the guide.</b> ${esc([...new Set(failed)].join(" "))}${stale ? " Still showing the old list." : ""}</div><button class="btn btn-sm" data-retry>Try again</button></div>` : "";
   if (S.errorHtml !== html) error.innerHTML = S.errorHtml = html;
   if (waiting) return;                // the count changes once, when both answers are in
-  const text = [S.grid && `${fmtInt(S.grid.total)} ${S.grid.total === 1 ? "channel" : "channels"}`,
-    S.airings && searchText() && `${totalText(S.airings)} ${S.airings.total === 1 && !S.airings.more ? "airing" : "airings"}`].filter(Boolean).join(", ");
+  const text = [S.grid && !isStale("grid") && `${fmtInt(S.grid.total)} ${S.grid.total === 1 ? "channel" : "channels"}`,
+    S.airings && !isStale("airings") && searchText() && `${totalText(S.airings)} ${S.airings.total === 1 && !S.airings.more ? "airing" : "airings"}`].filter(Boolean).join(", ");
   if (count.textContent !== text) count.textContent = text;
 }
 

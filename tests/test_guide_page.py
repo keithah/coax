@@ -232,7 +232,7 @@ return out;""")
                                   "all_groups": 1, "day": "2026-12-07", "time": "20:00", "hours": 3})
         self.assertEqual((got[2]["q"], got[2]["start"]), ("", 1796598000))
 
-    QUIET = "render = () => {}; renderMore = () => {}; watchEnd = () => {}; showState = () => {}; const grid = (rows, total) => ({ rows, total, start: %d, stop: %d });\n" % (THREE, SIX)
+    QUIET = "render = () => {}; renderBody = () => {}; renderControls = () => {}; renderMore = () => {}; watchEnd = () => {}; showState = () => {}; const grid = (rows, total) => ({ rows, total, start: %d, stop: %d });\n" % (THREE, SIX)
 
     def test_an_older_answer_is_dropped(self):
         got = self.run_js(self.QUIET + """
@@ -264,6 +264,52 @@ const failed = { ...S.failed }, rows = S.grid.rows; asked.length = 0;
 retry();
 return { failed, rows, again: asked.map((x) => [x.name, x.p.q]) };""")
         self.assertEqual(got, {"failed": {"grid": "no answer"}, "rows": [{"key": "a"}], "again": [["guideGrid", "cat"]]})
+
+    # 50 of 120 rows and of 120 airings for "cat", then a search that fails for both.
+    FAILED = """
+const tick = () => new Promise(setImmediate), names = () => asked.splice(0).map((x) => [x.name, x.p.q, x.p.offset, x.p.limit]);
+const list = Array.from({ length: 50 }, (_, i) => ({ key: "r" + i }));
+kept.q = "cat"; load();
+asked[0].resolve(grid([...list], 120)); asked[1].resolve({ items: [...list], total: 120, more: false }); await tick(); asked.length = 0;
+kept.q = "zebra"; search(); for (const x of asked.splice(0)) x.reject(new Error("no answer " + x.name)); await tick();
+"""
+    NO_ANSWER = {"grid": "no answer guideGrid", "airings": "no answer guideAirings"}
+
+    def test_a_list_whose_replacement_failed_is_not_paged(self):
+        got = self.run_js(self.QUIET.replace("watchEnd = () => {};", "") + """
+let watched = 0;
+globalThis.IntersectionObserver = class { observe() { watched++; } disconnect() {} };
+const end = { innerHTML: "" };
+root = { querySelector: () => end };
+S.narrow = { matches: false };""" + self.FAILED + """
+watched = 0;
+for (kept.view of ["grid", "airings"]) { S[kept.view].pageFailed = true; watchEnd(); S[kept.view].pageFailed = false; watchEnd(); }
+loadMore("grid"); loadMore("airings"); await tick();
+return { asked: names(), watched, end: end.innerHTML, failed: S.failed };""")
+        self.assertEqual(got, {"asked": [], "watched": 0, "end": "", "failed": self.NO_ANSWER})
+
+    def test_try_again_asks_for_everything_that_failed(self):
+        got = self.run_js(self.QUIET + self.FAILED + """
+loadMore("grid"); loadMore("airings"); await tick(); asked.length = 0;
+retry();
+return names();""")
+        self.assertEqual(got, [["guideGrid", "zebra", 0, 50], ["guideAirings", "zebra", 0, 50]])
+
+    def test_the_same_search_after_a_failure_asks_again(self):
+        got = self.run_js(self.QUIET + self.FAILED + """
+loadMore("grid"); loadMore("airings"); await tick(); asked.length = 0;
+kept.q = "zebra "; search();
+return names();""")
+        self.assertEqual(got, [["guideGrid", "zebra", 0, 50], ["guideAirings", "zebra", 0, 50]])
+
+    def test_try_again_after_another_time_keeps_the_place(self):
+        got = self.run_js(self.QUIET + """
+renderTime = () => {};
+load(); asked.pop().resolve(grid(Array.from({ length: 150 }, () => ({})), 155)); await new Promise(setImmediate);
+goTo({ day: "2026-12-09", time: "15:00" }); asked.pop().reject(new Error("x")); await new Promise(setImmediate);
+retry();
+return asked.map((x) => [x.p.day, x.p.limit]);""")
+        self.assertEqual(got, [["2026-12-09", 150]])
 
     def test_the_next_page_belongs_to_the_list_on_screen(self):
         got = self.run_js(self.QUIET + """

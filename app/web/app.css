@@ -968,7 +968,8 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 
 /* The grid scrolls in its own box, so the line under it stays in reach. */
 .gd-box { height: calc(100vh - 330px); min-height: 320px; overflow: auto; transition: opacity var(--t-fast); scroll-padding: var(--gd-head) 0 0 var(--gd-channel); }
-.gd-box[aria-busy="true"] { opacity: .55; transition-delay: 350ms; }     /* a quick answer does not flash */
+.gd-box[aria-busy="true"], .gd-stale { opacity: .55; }
+.gd-box[aria-busy="true"] { transition-delay: 350ms; }     /* a quick answer does not flash */
 .gd-box:focus-visible { outline-offset: -2px; }
 .gd-table { position: relative; min-width: calc(var(--gd-channel) + 720px); }
 .gd-head { position: sticky; top: 0; z-index: 4; display: flex; height: var(--gd-head); background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-2); }
@@ -1049,6 +1050,8 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 @media (max-width: 600px) {
   /* Small controls, so the list starts on the first screen. */
   .gd-page-head { margin-bottom: 14px; gap: 10px; }
+  .gd-error { flex-wrap: wrap; }
+  .gd-error > div { flex-basis: 75%; }
   .gd-page-head .sub { display: none; }
   .gd-time { width: 100%; flex-wrap: nowrap; gap: 6px; }
   .gd-time .btn { flex: none; width: 32px; }
