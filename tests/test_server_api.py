@@ -312,6 +312,17 @@ class BasicRoutes(ApiTestCase):
         status, body, _ = self.request("DELETE", "/api/config")
         self.assertEqual(status, 405)
 
+    def test_unexpected_error_answers_without_its_text(self):
+        leak = "http://host/live/someuser/somepass/1.ts"
+
+        def boom(handler):
+            raise RuntimeError("failed to open " + leak)
+        with unittest.mock.patch.object(servermod.Handler, "h_version", boom), \
+                self.assertLogs("coax.server", "ERROR") as logged:
+            status, body, _ = self.request("GET", "/api/version")
+        self.assertEqual((status, body), (500, {"error": "internal error"}))
+        self.assertIn("failed to open", "\n".join(logged.output))
+
     def test_version_is_the_stamped_one(self):
         import app
         status, body, _ = self.request("GET", "/api/version")

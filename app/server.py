@@ -874,10 +874,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(400, str(exc), is_api)
         except DISCONNECT_ERRORS:
             self.close_connection = True
-        except Exception as exc:  # noqa: BLE001 - one bad request never takes the server down
+        except Exception:  # noqa: BLE001 - one bad request never takes the server down
+            # The details go to the log, which masks logins; the answer never carries them (an error's text can
+            # hold a provider URL with a login in it).
             log.exception("error handling %s %s", method, path)
             try:
-                self._send_error(500, "internal error: %s" % exc, is_api)
+                self._send_error(500, "internal error", is_api)
             except DISCONNECT_ERRORS:
                 pass
 
