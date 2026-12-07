@@ -1054,7 +1054,7 @@ class AiringsTest(GuideCase):
         got = self.airings("football ravens")
         self.assertEqual((got["total"], got["more"]), (1, False))
         [airing] = got["items"]
-        self.assertEqual({k: v for k, v in airing.items() if k != "places"}, {
+        self.assertEqual({k: v for k, v in airing.items() if k not in ("places", "said")}, {
             "title": "NFL Football", "subtitle": "Baltimore Ravens at Buffalo Bills", "desc": "Gracenote text",
             "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR, "row": "d:HDHR/5.1",
             "counts": {"yours": 1, "dvr": 1, "providers": 1}})
@@ -1818,6 +1818,34 @@ class AiringsTest(GuideCase):
             pages = [self.browser.airings(Filters(), text, offset, 1)["items"] for offset in (0, 1)]
             self.assertEqual([self.places(a)[1:] for [a] in pages],
                              [(["d:A/1"], ["s:p1/1"]), (["d:A/2"], ["s:p1/2"])])
+
+    def test_a_place_has_the_start_and_text_of_its_own_program(self):
+        # The page knows an airing by them: an add changes which of two guides is shown, not what each of them says.
+        self.config["providers"].append({"id": "p2", "name": "p2", "groups": ["News"]})
+        for pid, start in (("p1", NOW + HOUR), ("p2", NOW + HOUR - 120)):
+            self.catalog(pid, stream("1", "Otter World", tvg_id="x"))
+            self.write("xmltv-" + pid, {"x": [(start, NOW + 2 * HOUR, "Cats")]})
+
+        def got():
+            [airing] = self.airings("cats")["items"]
+            return airing["start"], {r["key"]: (r["start"], r["said"]) for rows in airing["places"].values() for r in rows}
+        start, before = got()
+        self.config = {**self.config, "channels": [channel(7, "Otter World", "p2/1", guide={
+            "mode": "xmltv", "station_id": "", "xmltv_id": "x", "xmltv_provider": "p2"})]}
+        shown, after = got()
+        self.assertEqual((start, shown), (NOW + HOUR, NOW + HOUR - 120))
+        self.assertEqual((after["s:p1/1"], after["c:7"]), (before["s:p1/1"], before["s:p2/1"]))
+        self.assertEqual([at for at, _said in before.values()], [NOW + HOUR, NOW + HOUR - 120])
+
+    def test_a_place_the_search_did_not_find_tells_no_airing_apart(self):
+        # It is added for one page alone, so an airing of another page can have it too.
+        self.config["providers"].append({"id": "p2", "name": "p2", "groups": ["News"]})
+        self.catalog("p1", stream("1", "Owl", tvg_id="a"))
+        self.catalog("p2", stream("1", "Owl", tvg_id="b"))
+        self.write("xmltv-p1", {"a": [(NOW + HOUR, NOW + 2 * HOUR, "Football", "Ravens at Jets")]})
+        self.write("xmltv-p2", {"b": [(NOW + HOUR, NOW + 2 * HOUR, "Football")]})
+        [airing] = self.airings("ravens")["items"]
+        self.assertEqual([(r["key"], r["said"] is None) for r in airing["places"]["providers"]], [("s:p1/1", False), ("s:p2/1", True)])
 
     def test_places_per_heading_are_limited_with_counts(self):
         n = browse.MAX_PLACES + 5

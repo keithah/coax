@@ -618,26 +618,27 @@ return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
         # server's list, the one at the last start is now on its channel, and three others came in earlier.
         got = self.run_js(self.QUIET + """
 root = fake(); enterCell = () => {};
-const airing = (i, key) => ({ row: key, start: %d + Math.floor(i / 2) * 60, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key }] } });
+const airing = (i, key) => ({ row: key, start: %d + Math.floor(i / 2) * 60, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key, start: %d + Math.floor(i / 2) * 60 }] } });
 let all = Array.from({ length: 100 }, (_, i) => airing(i, i %% 5 === 4 ? "s:p1/1" : "s:p2/" + i)); const offsets = [];
 const answer = async () => { const a = asked.pop(), at = a.p.offset + all.filter((x) => x.start < (a.p.since || 0)).length; offsets.push(at);
   a.resolve({ items: all.slice(at, at + a.p.limit).map((x) => structuredClone(x)), offset: at, total: all.length, more: false, now: %d }); await settle(); };
 kept.q = "cat"; load(); await answer(); asked.length = 0;
 const first = S.airings.items.map((x) => x.row), later = all.slice(50).map((x) => x.row).map((k) => (k === "s:p1/1" ? "c:7" : k));
 updateRow("s:p1/1", { state: "added", channel_id: 7 });
-all = [...[0, 0, 0].map((i, n) => airing(i, "c:9" + n)), ...all.flatMap((x, i) => (x.row !== "s:p1/1" ? [x] : i < 49 ? [] : [{ ...x, row: "c:7", places: { yours: [{ key: "c:7" }], dvr: [], providers: [] } }]))];
+all = [...[0, 0, 0].map((i, n) => airing(i, "c:9" + n)), ...all.flatMap((x, i) => (x.row !== "s:p1/1" ? [x] : i < 49 ? [] : [{ ...x, row: "c:7", places: { yours: [{ key: "c:7", start: x.start }], dvr: [], providers: [] } }]))];
 for (loadMore("airings"); asked.length && offsets.length < 9; loadMore("airings")) await answer();
-return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE))
-        self.assertEqual(got, [[0, 34, 84], True])
+return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE, THREE))
+        self.assertEqual(got, [[0, 18, 68], True])
 
     def test_two_airings_with_streams_of_one_channel_are_two(self):
         # A channel that is turned off: its main stream and its backup have different guides.
         got = self.run_js(self.QUIET + """
-const airing = (key, channel_id) => ({ row: key, start: 5, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key, channel_id }] } });
-kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("s:p1/1", 9)], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
-loadMore("airings"); asked.pop().resolve({ items: [airing("s:p1/2", 9)], offset: 1, total: 2, more: false, now: 1 }); await settle();
+const airing = (key, channel_id) => ({ row: key, start: 5, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key, start: 5, said: "x", channel_id }] } });
+const main = { ...airing("c:9"), said: "y", places: { yours: [{ key: "c:9", start: 5, said: "y" }], dvr: [], providers: [] } };     // it says something else
+kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("s:p1/1", 9)], total: 3, more: false, now: 1 }); await settle(); asked.length = 0;
+loadMore("airings"); asked.pop().resolve({ items: [airing("s:p1/2", 9), main], offset: 1, total: 3, more: false, now: 1 }); await settle();
 return S.airings.items.map((x) => x.row);""" % SIX)
-        self.assertEqual(got, ["s:p1/1", "s:p1/2"])
+        self.assertEqual(got, ["s:p1/1", "s:p1/2", "c:9"])
 
     def test_an_add_that_makes_the_next_airing_start_earlier(self):
         # One airing, with starts some minutes apart in two guides: the add changes which of them it shows.
@@ -649,6 +650,38 @@ updateRow("s:p1/1", { state: "added", channel_id: 7 }); loadMore("airings");
 const { p, resolve } = asked.pop(), after = [airing("b", 1600), airing("a", 1700)].filter((x) => x.start >= p.since);
 resolve({ items: after, offset: 2 - after.length, total: 2, more: false, now: 1 }); await settle();
 return S.airings.items.map((x) => x.row);""" % SIX)
+        self.assertEqual(got, ["a", "b"])
+
+    def test_an_airing_that_shows_another_start_after_an_add_is_not_there_twice(self):
+        # Its two guides are two minutes apart, and the add changes which of them it shows. Their own programs stay the same.
+        got = self.run_js(self.QUIET + """
+root = fake(); enterCell = () => {};
+const airing = (row, start, at, subtitle = "") => ({ row, start, stop: %d, title: "Cats", subtitle, said: "x", places: { yours: [], dvr: [],
+  providers: Object.entries(at).map(([key, start]) => ({ key, start, said: "x" })) } });
+kept.q = "cat"; load();
+asked.pop().resolve({ items: [airing("s:p1/1", 5000, { "s:p1/1": 5000, "s:p2/1": 4880 }), airing("s:p1/2", 5100, { "s:p1/2": 5100 })], total: 3, more: false, now: 1 });
+await settle(); asked.length = 0; updateRow("s:p2/1", { state: "added", channel_id: 7 }); loadMore("airings");
+const { p, resolve } = asked.pop(), late = airing("s:p1/3", 4300, { "s:p1/3": 4300 });       // up to three times START_SLACK earlier
+resolve({ items: [late, airing("c:7", 4880, { "c:7": 4880, "s:p1/1": 5000 }, "Pilot"), airing("s:p1/2", 5100, { "s:p1/2": 5100 })].filter((x) => x.start >= p.since),
+  offset: 0, total: 3, more: false, now: 1 }); await settle();
+return S.airings.items.map((x) => x.row);""" % SIX)
+        self.assertEqual(got, ["s:p1/1", "s:p1/2", "s:p1/3"])
+
+    def test_two_airings_that_share_a_place_the_search_did_not_find_are_two(self):
+        got = self.run_js(self.QUIET + """
+const airing = (row) => ({ row, start: 5, stop: %d, title: "Cats", subtitle: row, said: row, places: { yours: [], dvr: [],
+  providers: [{ key: row, start: 5, said: row }, { key: "s:p2/1", start: 5, said: null, channel_id: 7 }] } });
+kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("s:p1/1")], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
+loadMore("airings"); asked.pop().resolve({ items: [airing("s:p1/2")], offset: 1, total: 2, more: false, now: 1 }); await settle();
+return S.airings.items.map((x) => x.row);""" % SIX)
+        self.assertEqual(got, ["s:p1/1", "s:p1/2"])
+
+    def test_two_programs_of_one_row_at_one_start_are_two(self):
+        got = self.run_js(self.QUIET + """
+const airing = (said) => ({ row: "c:1", start: 5, stop: %d, title: said, subtitle: "", said, places: { yours: [{ key: "c:1", start: 5, said }], dvr: [], providers: [] } });
+kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("a")], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
+loadMore("airings"); asked.pop().resolve({ items: [airing("a"), airing("b")], offset: 0, total: 2, more: false, now: 1 }); await settle();
+return S.airings.items.map((x) => x.said);""" % SIX)
         self.assertEqual(got, ["a", "b"])
 
     def test_the_count_grows_with_the_pages(self):
@@ -677,7 +710,7 @@ return out;""" % SIX)
 
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
-let n = 0; const places = (state) => ({ row: "c:" + n, start: n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
+let n = 0; const places = (state) => ({ row: "c:" + n, start: n, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", start: n++, state }] } });
 kept.q = "cat"; load(); asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle(); asked.length = 0;
 root = fake(); loadMore("airings"); updateRow("s:p1/1", { state: "added" });
 asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle();

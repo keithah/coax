@@ -275,10 +275,11 @@ function placeNext(list, { total, more, now }, count, offset) {
   Object.assign(list, { total: more && !list.end ? Math.max(list.total || 0, total) : total, more });
   list.now = now;
 }
-// What tells that a row or an airing is there: an airing by any of its places. One on screen also by the channels of its streams:
-// after an add the server can have only the channel. Not one that comes: two airings can have streams of one channel.
-const idsOf = (x, shown) => (x.key ? [x.key] : [x.row, ...Object.values(x.places || {}).flat().flatMap((r) => [r.key, shown && r.channel_id && `c:${r.channel_id}`])]
-  .filter(Boolean).map((key) => JSON.stringify([key, x.start, x.title, x.subtitle])));
+// What tells that a row or an airing is there: an airing by the program of any of its places, since it can show another one
+// after an action. One on screen also by the channels of its streams: after an add the server can have only the channel.
+// Not one that comes: two airings can have streams of one channel. Nor by a place with no `said`: two can share that.
+const idsOf = (x, shown) => (x.key ? [x.key] : [{ ...x, key: x.row }, ...Object.values(x.places || {}).flat()].filter((r) => r.said !== null)
+  .flatMap((r) => [r.key, ...(shown && r.channel_id ? [`c:${r.channel_id}`] : [])].map((key) => JSON.stringify([key, r.start, r.said]))));
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
 const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end;
@@ -288,8 +289,9 @@ function loadMore(kind) {
   if (S.waiting[kind] || !hasMore(kind)) return;
   const { values, next, items } = S[kind];
   if (next !== null) ask(kind, values, next, PAGE);
-  // From the last one's start, wherever it is now. The guides of one airing can differ by SLACK: it can show an earlier start now.
-  else ask(kind, { ...values, since: Math.max(0, (items.at(-1)?.start || 0) - SLACK) }, 0, PAGE);
+  // From the last one's start, wherever it is now. An airing after it can show an earlier start now: the programs of one are
+  // within three times SLACK.
+  else ask(kind, { ...values, since: Math.max(0, (items.at(-1)?.start || 0) - 3 * SLACK) }, 0, PAGE);
 }
 
 // ---------- Frame ----------

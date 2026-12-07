@@ -193,6 +193,9 @@ class BrowseTest(GuideApiCase):
                 for more in (query, {k: v for k, v in query.items() if k != "q"}):
                     one = self.get("/api/guide/airing", row=item["row"], start=item["start"], title=item["title"],
                                    subtitle=item["subtitle"], **more)
+                    for airing in (one, item):          # only the list says which places the search found
+                        for place in sum(airing["places"].values(), []):
+                            place.pop("said", None)
                     self.assertEqual(one, item)
                     self.assertEqual(self.request("GET", "/api/guide/airing", row=item["row"], start=item["start"],
                                                   title="Dogs", **more)[0], 404)

@@ -13,6 +13,7 @@ import itertools
 import logging
 import threading
 import time
+import zlib
 from typing import NamedTuple
 
 from app import backups, channels_dvr, guide
@@ -182,10 +183,11 @@ class Browser:
         entries.sort(key=lambda e: e.best.start)
         offset += sum(e.best.start < since for e in entries)
         page = entries[offset:offset + limit]
+        own = [{hit: set(carriers) for hit, carriers in e.hits.items()} for e in page]
         airings.fill(page, entries, now)
         views = _Views(self._get_config())
         return {"total": len(entries), "more": cut < _EVER, "now": now, "offset": offset, "limit": limit,
-                "items": [views.airing(e, sources, MAX_PLACES) for e in page]}
+                "items": [views.airing(e, sources, MAX_PLACES, o) for e, o in zip(page, own)]}
 
     def airing(self, filters, row_key, start, text="", title="", subtitle=""):
         """The airing of the program that starts at `start` on a row, with every place among the rows the filters keep.
@@ -885,20 +887,35 @@ class _Views:
         return {"start": program.start, "stop": program.stop, "title": self._logins.text(program.title),
                 "subtitle": self._logins.text(program.subtitle)}
 
-    def airing(self, entry, sources, limit=None):
+    def airing(self, entry, sources, limit=None, own=None):
         """limit is for the places under each heading; "counts" has them all. "row" is the first row with the program
-        that is shown: Browser.airing finds the entry by it, the start and what it says."""
+        that is shown: Browser.airing finds the entry by it, the start and what it says. A place has the start and "said"
+        of its own program: another program can be shown after an action, and the page still knows the entry by them. With
+        `own`, the hits from before _Airings.fill, "said" is None for the others: those can be in an entry of another page."""
         places = {"yours": [], "dvr": [], "providers": []}
-        rows = {position: row for (source, p), carriers in entry.hits.items()
-                for position, row in sources[source][p.channel] if _carrier(position, row) in carriers}
+        own, found = entry.hits if own is None else own, []
+        for (source, p), carriers in entry.hits.items():
+            for position, row in sources[source][p.channel]:
+                carrier = _carrier(position, row)
+                if carrier in carriers:
+                    found.append((carrier not in own.get((source, p), ()), p.start, p.title, p.subtitle, position, row, p))
+        rows = {}       # position: (row, its program, whether that is not its own), the first of several
+        for other, _start, _title, _subtitle, position, row, p in sorted(found, key=lambda f: f[:5]):
+            rows.setdefault(position, (row, p, other))
         for position in sorted(rows):
-            places[self._PLACES[rows[position].kind]].append(rows[position])
+            places[self._PLACES[rows[position][0].kind]].append(rows[position])
         source, shown = entry.shown
         row = next(row for position, row in sources[source][shown.channel]
                    if _carrier(position, row) in entry.hits[entry.shown])
-        return {**self.program(entry.best), "row": row.key, "desc": self._logins.text(entry.best.desc),
-                "image": self._logins.link(entry.best.image), "counts": {k: len(v) for k, v in places.items()},
-                "places": {k: [self.row(row) for row in v[:limit]] for k, v in places.items()}}
+        return {**self.program(entry.best), "row": row.key, "said": self._said(entry.best),
+                "desc": self._logins.text(entry.best.desc), "image": self._logins.link(entry.best.image), "counts": {k: len(v) for k, v in places.items()},
+                "places": {k: [{**self.row(row), "start": p.start, "said": None if other else self._said(p)}
+                               for row, p, other in v[:limit]] for k, v in places.items()}}
+
+    def _said(self, program):
+        """A short mark of the title and subtitle: a row can have two programs at one start."""
+        said = self.program(program)
+        return zlib.crc32(("%s\n%s" % (said["title"], said["subtitle"])).encode("utf-8", "replace"))
 
 
 def _has_xmltv(provider):

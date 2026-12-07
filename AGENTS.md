@@ -479,7 +479,9 @@ name (`match.is_filler`; the channel's name or a time is none, so a channel with
 **Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
 until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
 same, in the same place, however much is read. So "total" grows while one scrolls, and "more" says it is not all. After an
-action the list can have changed anywhere, so the page asks for the next airings from `START_SLACK` before the start of its last one (`since`).
+action the list can have changed anywhere, so the page asks for the next airings from three times `START_SLACK` before the
+start of its last one (`since`): the programs of one entry are within that. It knows what it has by each place's own program (`start`, `said`), not by the one shown.
+A place that only `_Airings.fill` added has no `said`: entries of two pages can share it.
 
 **Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
 and have the same Gracenote program id (`EP`, `MV` only), or the same title and the same episode or matchup, or the same
