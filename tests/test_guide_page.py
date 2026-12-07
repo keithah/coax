@@ -299,7 +299,7 @@ return { asked: page.map((a) => a.p), have, then: asked.length };""")
 const bad = %s;
 S.info = { ...S.info, dvr_sources: [{ id: bad, name: bad }], providers: [{ id: bad, name: bad }], collections: [bad],
   has: { favorites: true, hd: true }, ages: [{ id: bad, name: bad, read_at: null, error: bad }] };
-return filtersHtml() + agesHtml();""" % json.dumps(bad))
+return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; return agesHtml(); }).join("");""" % json.dumps(bad))
         self.assertNotIn("<img onerror", got)
 
     def test_filters_without_data_are_not_drawn(self):
@@ -312,18 +312,37 @@ return filtersHtml();""")
         self.assertNotIn("Favorites", got)
         self.assertNotIn("collections", got)
 
+    def ages(self, *ages, narrow=False, dvr=True):
+        """(html, its text) of the line about the guides; ages are (name, seconds since it was read or None, error)."""
+        html = self.run_js("S.narrow = { matches: %s }; Object.assign(S.info, { dvr: { configured: %s }, ages: %s }); return agesHtml();" % (
+            json.dumps(narrow), json.dumps(dvr), json.dumps([{"id": n, "name": n, "error": error, "read_at": None if ago is None
+                                                              else THREE + 600 - ago} for n, ago, error in ages])))
+        return html, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).replace(" ,", ",").strip()
+
     def test_ages_line(self):
-        got = self.run_js("""
-S.info = { ...S.info, dvr: { configured: false }, ages: [{ id: "a", name: "One", read_at: %d, error: "" },
-  { id: "b", name: "Two", read_at: %d, error: "timed out" }, { id: "c", name: "Three", read_at: null, error: "" }] };
-return agesHtml();""" % (THREE - HOUR, THREE - 2 * HOUR))
-        text = re.sub(r"<[^>]+>", "", got)
-        self.assertIn("One 1 h ago", text)
-        self.assertIn("Two 2 h ago, last read failed", text)
-        self.assertNotIn("One 1 h ago, last", text)
-        self.assertIn('data-pop-sub="timed out"', got)
-        self.assertIn("Three not read yet", text)
+        html, text = self.ages(("One", HOUR, ""), ("Two", 2 * HOUR, "timed <out>"), ("Three", None, ""), dvr=False)
+        self.assertIn("One 1 h ago Two 2 h ago, last read failed timed &lt;out&gt; Three not read yet", text)
         self.assertIn("Add your Channels DVR address in Settings to see its channels here.", text)
+        # The error opens by key and touch too; a source without one has nothing to open.
+        self.assertEqual(html.count("<details"), 1)
+        self.assertRegex(html, r"(?s)<summary>(?:(?!</summary>).)*Two(?:(?!</summary>).)*</summary>.*timed &lt;out&gt;.*</details>")
+
+    def test_ages_are_one_line_on_a_narrow_screen(self):
+        def summary(*ages):
+            html, _text = self.ages(*ages, narrow=True)
+            self.assertEqual(html.count("<details"), 1)
+            return re.sub(r"<[^>]+>", "", re.search(r"(?s)<summary>(.*?)</summary>", html).group(1)).strip()
+        one, two, bad = ("One", 60, ""), ("Two", 5 * HOUR, ""), ("Bad", 2 * HOUR, "timed <out>")
+        self.assertEqual(summary(one, bad, two), "Guides read 1 min to 5 h ago, 1 failed")
+        self.assertEqual(summary(one, two), "Guides read 1 min to 5 h ago")
+        self.assertEqual(summary(two), "Guides read 5 h ago")
+        self.assertEqual(summary(("New", 5, ""), two), "Guides read just now to 5 h ago")
+        self.assertEqual(summary(one, ("New", None, "")), "Guides read 1 min ago, 1 not read yet")
+        self.assertEqual(summary(("New", None, "")), "Guides not read yet")
+        self.assertEqual(summary(("New", None, "x"), ("Other", None, "y")), "Guides not read yet, 2 failed")
+        html, text = self.ages(one, bad, narrow=True)
+        self.assertIn("One 1 min ago Bad 2 h ago, last read failed: timed &lt;out&gt;", text)
+        self.assertEqual(self.ages(narrow=True)[0], "")
 
     def test_guide_route_no_longer_redirects(self):
         js = read("app.js")

@@ -544,18 +544,39 @@ function showState() {
 }
 
 // ---------- Under the list ----------
+// When each guide was read. The reason for a failure opens with a click, a tap or a key. On a narrow screen all of it
+// is behind one line.
 function agesHtml() {
-  const ages = S.info.ages.map((a) => {
-    const read = a.read_at ? fmtAgo(a.read_at) : a.error ? "" : "not read yet";
-    const failed = a.error ? ` class="gd-bad" data-pop="${esc(a.name)}" data-pop-sub="${esc(a.error)}" data-pop-always` : "";   // the log has it too
-    return `<span${failed}><b>${esc(a.name)}</b> ${[read, failed && "last read failed"].filter(Boolean).join(", ")}</span>`;
+  const { ages, dvr } = S.info, narrow = S.narrow.matches;
+  const items = ages.map((a) => {
+    const text = `<b>${esc(a.name)}</b> ${[a.read_at ? fmtAgo(a.read_at) : a.error ? "" : "not read yet", a.error && "last read failed"].filter(Boolean).join(", ")}`;
+    if (!a.error) return `<span>${text}</span>`;
+    return narrow ? `<span class="gd-bad">${text}: ${esc(a.error)}</span>`
+      : `<details><summary><span class="gd-bad">${text}</span></summary><div>${esc(a.error)}</div></details>`;
   }).join("");
-  return (S.info.dvr.configured ? "" : `<span>Add your Channels DVR address in <a href="#/settings/general">Settings</a> to see its channels here.</span>`)
-    + (ages ? `<span>Guides read:</span>${ages}` : "");
+  return (dvr.configured ? "" : `<span>Add your Channels DVR address in <a href="#/settings/general">Settings</a> to see its channels here.</span>`)
+    + (!ages.length ? "" : narrow ? `<details><summary>${agesSummary(ages)}</summary><div class="gd-ages-all">${items}</div></details>`
+      : `<span>Guides read:</span>${items}`);
 }
+// "Guides read 1 min to 5 h ago, 2 failed"
+function agesSummary(ages) {
+  const read = ages.map((a) => a.read_at).filter(Boolean), failed = ages.filter((a) => a.error).length;
+  const unread = ages.filter((a) => !a.read_at && !a.error).length;
+  const newest = fmtAgo(Math.max(...read)), oldest = fmtAgo(Math.min(...read));
+  return (!read.length ? "Guides not read yet"
+    : `Guides read ${newest === oldest ? oldest : `${newest.replace(/ ago$/, "")} to ${oldest}`}${unread ? `, ${unread} not read yet` : ""}`)
+    + (failed ? `<span class="gd-bad">, ${failed} failed</span>` : "");
+}
+// Drawn again every minute: what is open stays open, and the focus stays.
 function renderAges() {
+  if (!S.info) return;
   const el = $("#gdAges", root), html = agesHtml();
-  if (S.agesHtml !== html) el.innerHTML = S.agesHtml = html;
+  if (S.agesHtml === html) return;
+  const open = $$("details", el).map((d) => d.open), focus = $$("summary, a", el).indexOf(document.activeElement);
+  el.innerHTML = S.agesHtml = html;
+  const now = $$("details", el);
+  if (now.length === open.length) now.forEach((d, i) => { d.open = open[i]; });
+  $$("summary, a", el)[focus]?.focus({ preventScroll: true });
 }
 // On a narrow screen the page itself scrolls and the list has no near end: the line goes above it.
 function placeAges() {
@@ -565,6 +586,7 @@ function placeAges() {
 }
 function onWidth() {
   placeAges();
+  renderAges();
   renderBody();
 }
 
