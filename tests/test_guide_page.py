@@ -37,9 +37,15 @@ def row(*programs, **more):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class GuidePageTests(unittest.TestCase):
-    def run_js(self, body, now=THREE + 600, tz="Asia/Tokyo"):
-        """What `body` returns, with the page's functions in reach. The browser is in Tokyo, coax in New York."""
-        script = """
+    STORE = """const stored = {};
+globalThis.localStorage = { getItem: (k) => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = String(v); },
+  removeItem: (k) => { delete stored[k]; } };
+"""
+
+    def run_js(self, body, now=THREE + 600, tz="Asia/Tokyo", store=None):
+        """What `body` returns, with the page's functions in reach. The browser is in Tokyo, coax in New York.
+        `store` is script that sets up localStorage before the page loads (`stored` holds what it keeps)."""
+        script = (store if store is not None else self.STORE) + """
 globalThis.document = { addEventListener() {} };
 const ui = (() => { %s; return { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
 const { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
@@ -255,8 +261,86 @@ out.push(query());
 return out;""")
         self.assertEqual({k: v for k, v in got[0].items() if v}, {"hours": 3})
         self.assertEqual(got[1], {"q": "cat court", "source": "provider:p1", "collection": "Cats", "favorites": 1, "hd": 1,
-                                  "all_groups": 1, "day": "2026-12-07", "time": "20:00", "hours": 3})
+                                  "all_groups": 1, "groups": "", "day": "2026-12-07", "time": "20:00", "hours": 3})
         self.assertEqual((got[2]["q"], got[2]["start"]), ("", 1796598000))
+
+    # ---- groups
+    GROUPS = """S.info.providers = [{ id: "p1", name: "One" }, { id: "p2", name: "Two" }];
+S.info.groups = [{ key: "c:Sports ⚽", name: "Sports ⚽", provider: "", picked: true },
+  { key: "p:p1:PPV: 1, 2", name: "PPV: 1, 2", provider: "p1", picked: true },
+  { key: "p:p1:Kids", name: "Kids", provider: "p1", picked: false },
+  { key: "p:p2:B", name: "B", provider: "p2", picked: true }];
+"""
+
+    def test_groups_in_query(self):
+        got = self.run_js(self.GROUPS + """
+kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2"];
+return [query().groups, filtered()];""")
+        self.assertEqual(json.loads(got[0]), ["c:Sports ⚽", "p:p1:PPV: 1, 2"])
+        self.assertTrue(got[1])
+        self.assertEqual(self.run_js("return [query().groups, filtered()];"), ["", False])
+
+    def test_groups_read_from_storage(self):
+        store = self.STORE + 'stored["coax.guide.groups"] = JSON.stringify(["p:p2:B"]);\n'
+        self.assertEqual(self.run_js("return kept.groups;", store=store), ["p:p2:B"])
+        bad = self.STORE + 'stored["coax.guide.groups"] = "{not json";\n'
+        self.assertEqual(self.run_js("return kept.groups;", store=bad), [])
+
+    def test_gone_groups_dropped(self):
+        got = self.run_js(self.GROUPS + """
+kept.groups = ["p:p2:B", "p:p9:Gone"];
+dropGoneFilters();
+return [kept.groups, JSON.parse(stored["coax.guide.groups"])];""")
+        self.assertEqual(got, [["p:p2:B"], ["p:p2:B"]])
+
+    def test_groups_follow_source(self):
+        got = self.run_js(self.GROUPS + """
+kept.groups = ["p:p1:PPV: 1, 2", "p:p2:B", "c:Sports ⚽"];
+kept.source = "provider:p1";
+const one = [sentGroups(), offeredGroups().map((g) => g.key)];
+kept.source = "dvr:HDHR";
+return [...one, sentGroups(), kept.groups.length];""")
+        self.assertEqual(got, [["p:p1:PPV: 1, 2", "c:Sports ⚽"], ["c:Sports ⚽", "p:p1:PPV: 1, 2"], ["c:Sports ⚽"], 3])
+
+    def test_unpicked_groups_only_with_all_groups(self):
+        got = self.run_js(self.GROUPS + """
+kept.groups = ["p:p1:Kids"];
+const before = sentGroups();
+kept.allGroups = true;
+return [before, sentGroups()];""")
+        self.assertEqual(got, [[], ["p:p1:Kids"]])
+
+    def test_groups_button(self):
+        got = self.run_js(self.GROUPS + """
+const before = filtersHtml();
+kept.groups = ["c:Sports ⚽", "p:p2:B"];
+kept.source = "provider:p1";
+return [before, filtersHtml()];""")
+        self.assertIn('data-groups aria-pressed="false">Groups</button>', got[0])
+        self.assertIn('data-groups aria-pressed="true">Groups (1)</button>', got[1])
+        self.assertNotIn("data-groups", self.run_js("return filtersHtml();"))
+
+    def test_applying_the_dialog_keeps_groups_it_did_not_show(self):
+        self.assertEqual(self.run_js('return mergeGroups(["a", "b", "c"], ["b", "c", "d"], ["c", "d"]);'),
+                         ["a", "c", "d"])
+
+    def test_clear_clears_groups(self):
+        got = self.run_js(self.GROUPS + """
+kept.groups = ["p:p2:B"];
+saveGroups();
+resetFilters();
+return [kept.groups, stored["coax.guide.groups"] ?? null, kept.source];""")
+        self.assertEqual(got, [[], None, ""])
+
+    def test_storage_failure(self):
+        store = "globalThis.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };\nconst stored = {};\n"
+        got = self.run_js(self.GROUPS + """
+const at = kept.groups.length;
+kept.groups = ["p:p2:B"];
+saveGroups();
+resetFilters();
+return [at, kept.groups];""", store=store)
+        self.assertEqual(got, [0, []])
 
     QUIET = "render = () => {}; renderBody = () => {}; renderControls = () => {}; renderMore = () => {}; watchEnd = () => {}; showState = () => {}; const grid = (rows, total) => ({ rows, total, start: %d, stop: %d });\n" % (THREE, SIX)
 

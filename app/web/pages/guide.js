@@ -2,7 +2,7 @@
 // Airings, where a search finds each airing at any time with every place to watch it. Times are in coax's time zone.
 // A provider's stream can be added as a channel or as a backup from everywhere it shows.
 import { api } from "../api.js";
-import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy } from "../ui.js";
+import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
@@ -15,8 +15,45 @@ const SLACK = 300;        // match.START_SLACK, in seconds
 const LEAST = 240;        // a shorter program is drawn as if it had these seconds, so it can be clicked
 const TYPING = 250;       // ms after the last key before a search is asked
 
-// What stays when you go to another page and come back, until the browser page is reloaded.
-const kept = { q: "", source: "", collection: "", favorites: false, hd: false, allGroups: false, view: "grid" };
+// What stays when you go to another page and come back, until the browser page is reloaded. The groups ticked stay
+// in this browser also after a reload.
+const GROUPS_KEY = "coax.guide.groups";
+const kept = { q: "", source: "", collection: "", favorites: false, hd: false, allGroups: false, view: "grid",
+  groups: readGroups() };
+
+function readGroups() {
+  try {
+    const list = JSON.parse(localStorage.getItem(GROUPS_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((k) => typeof k === "string") : [];
+  } catch { return []; }
+}
+function saveGroups() {
+  try {
+    if (kept.groups.length) localStorage.setItem(GROUPS_KEY, JSON.stringify(kept.groups));
+    else localStorage.removeItem(GROUPS_KEY);
+  } catch {}
+}
+// The groups the dialog offers: your channels' groups, and the providers' that the source and "Include groups I
+// haven't picked" allow.
+function offeredGroups() {
+  const [kind, id] = kept.source.split(/:(.*)/s);
+  return (S.info.groups || []).filter((g) => (g.provider === ""
+    || ((!kind || (kind === "provider" && id === g.provider)) && (g.picked || kept.allGroups))));
+}
+// The ticked groups that are sent: one not offered now stays ticked for later.
+function sentGroups() {
+  const offered = new Set(offeredGroups().map((g) => g.key));
+  return kept.groups.filter((k) => offered.has(k));
+}
+// What the dialog's Apply keeps: the ticked groups it did not show, then those ticked in it.
+function mergeGroups(all, shown, ticked) {
+  const seen = new Set(shown);
+  return [...all.filter((k) => !seen.has(k)), ...ticked];
+}
+function resetFilters() {
+  Object.assign(kept, { source: "", collection: "", favorites: false, hd: false, groups: [] });
+  saveGroups();
+}
 
 let S = null;             // page state, null when the page is not open
 let root = null;
@@ -131,7 +168,11 @@ function searchText() {
 }
 function filterValues() {
   return { q: searchText(), source: kept.source, collection: kept.collection, favorites: kept.favorites ? 1 : "",
-    hd: kept.hd ? 1 : "", all_groups: kept.allGroups ? 1 : "" };
+    hd: kept.hd ? 1 : "", all_groups: kept.allGroups ? 1 : "", groups: groupsValue() };
+}
+function groupsValue() {
+  const list = S.info ? sentGroups() : [];
+  return list.length ? JSON.stringify(list) : "";
 }
 function query() {
   return { ...filterValues(), ...S.when, hours: S.narrow.matches ? LIST_HOURS : HOURS };
@@ -168,6 +209,11 @@ function dropGoneFilters() {
   kept.favorites = kept.favorites && has.favorites;
   kept.hd = kept.hd && has.hd;
   kept.allGroups = kept.allGroups && providers.length > 0;
+  const known = new Set((S.info.groups || []).map((g) => g.key));
+  if (kept.groups.some((k) => !known.has(k))) {
+    kept.groups = kept.groups.filter((k) => known.has(k));
+    saveGroups();
+  }
 }
 
 // The search or a filter changed: the grid and the airings together.
@@ -390,6 +436,7 @@ function onClick(e) {
     focusOn(el);
     programDialog(d.row, shownProgram(d));
   } else if (d.action) act(el);
+  else if ("groups" in d) groupsDialog();
   else if (d.view) {
     kept.view = d.view;
     renderControls();
@@ -409,7 +456,7 @@ function onClick(e) {
   }
   else if ("clear" in d || "clearSearch" in d) {
     kept.q = "";
-    if ("clear" in d) Object.assign(kept, { source: "", collection: "", favorites: false, hd: false });
+    if ("clear" in d) resetFilters();
     $("#gdSearch", root).value = "";
     $("#gdSearch", root).focus();
     renderFilters();
@@ -428,6 +475,7 @@ function filtersHtml() {
       <option value="">All sources</option>${sources("Channels DVR", "dvr", dvr_sources)}${sources("Providers", "provider", providers)}</select>` : ""}
     ${collections.length ? `<select class="input input-sm" data-filter="collection" aria-label="Collection">
       <option value="">All collections</option>${collections.map((c) => option(c, c, kept.collection)).join("")}</select>` : ""}
+    ${(S.info.groups || []).length ? `<button class="btn btn-sm gd-toggle" data-groups aria-pressed="${sentGroups().length > 0}">${esc(groupsLabel())}</button>` : ""}
     ${has.favorites ? toggle("favorites", "Favorites") : ""}${has.hd ? toggle("hd", "HD") : ""}`;
 }
 function renderFilters() {
@@ -437,13 +485,22 @@ function renderFilters() {
     ? `<label class="gd-groups">${checkHtml(kept.allGroups, 'data-filter="allGroups"')}<span>Include groups I haven't picked</span></label>` : "";
   renderControls();
 }
-const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.hd);
+function groupsLabel() {
+  const n = sentGroups().length;
+  return n ? `Groups (${fmtInt(n)})` : "Groups";
+}
+const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.hd || (S.info && sentGroups().length));
 
 // What the controls show of the state, in place: the focus stays on them.
 function renderControls() {
   $(".gd-search", root).classList.toggle("filled", !!kept.q);
   $(".gd-toolbar > [data-clear]", root).disabled = !kept.q && !filtered();
   for (const b of $$("[data-toggle]", root)) b.setAttribute("aria-pressed", String(!!kept[b.dataset.toggle]));
+  const groups = $("[data-groups]", root);
+  if (groups && S.info) {
+    groups.textContent = groupsLabel();
+    groups.setAttribute("aria-pressed", String(sentGroups().length > 0));
+  }
   for (const b of $$(".seg [data-view]", root)) {
     b.setAttribute("aria-pressed", String(b.dataset.view === kept.view));
     if (b.dataset.view === "airings") b.textContent = airingsLabel();
@@ -599,6 +656,55 @@ function openDialog({ onClose, ...options }) {
   } });
   S.dialogs.add(m);
   return m;
+}
+// The groups to show: those offered now, under your channels and each provider. Apply keeps the ticked groups it did
+// not show (another provider's, or unpicked ones).
+function groupsDialog() {
+  const offered = offeredGroups(), ticked = new Set(sentGroups());
+  const names = Object.fromEntries(S.info.providers.map((p) => [p.id, p.name]));
+  const m = openDialog({
+    title: "Groups",
+    body: `<p class="muted small" style="margin-bottom:12px">Show only the channels and streams in the groups you tick.
+      Channels DVR channels have no group and are left out while one is ticked.</p>
+      <div class="row row-wrap" style="margin-bottom:12px">
+        <label class="search" style="flex:1;min-width:180px"><span class="sr-only">Search groups</span>${icon("search")}<input class="input" data-q placeholder="Search groups" autofocus></label>
+        <button class="btn btn-sm" data-all>Select all</button><button class="btn btn-sm" data-none>Select none</button></div>
+      <div class="group-list" data-list></div>`,
+    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-apply>Apply</button>`,
+  });
+  const el = m.el, list = $("[data-list]", el);
+  const shown = () => {
+    const q = $("[data-q]", el).value.trim().toLowerCase();
+    return q ? offered.filter((g) => g.name.toLowerCase().includes(q)) : offered;
+  };
+  const draw = () => {
+    const keep = list.scrollTop;
+    let html = "", heading = null;
+    for (const g of shown()) {
+      const under = g.provider ? names[g.provider] || g.provider : "Your channels";
+      if (under !== heading) html += `<div class="group-head">${esc(heading = under)}</div>`;
+      html += `<label class="group-item gpick">${checkHtml(ticked.has(g.key), `data-g="${esc(g.key)}"`)}<span class="gname">${esc(g.name)}</span></label>`;
+    }
+    list.innerHTML = html || `<div class="empty" style="padding:28px"><p>${offered.length ? "No groups match." : "No groups here."}</p></div>`;
+    list.scrollTop = keep;
+  };
+  draw();
+  $("[data-q]", el).addEventListener("input", debounce(draw, 80));
+  list.addEventListener("change", (e) => {
+    const key = e.target.dataset.g;
+    if (key == null) return;
+    if (e.target.checked) ticked.add(key);
+    else ticked.delete(key);
+  });
+  $("[data-all]", el).onclick = () => { shown().forEach((g) => ticked.add(g.key)); draw(); };
+  $("[data-none]", el).onclick = () => { shown().forEach((g) => ticked.delete(g.key)); draw(); };
+  $("[data-apply]", el).onclick = () => {
+    kept.groups = mergeGroups(kept.groups, offered.map((g) => g.key), offered.map((g) => g.key).filter((k) => ticked.has(k)));
+    saveGroups();
+    m.close();
+    renderControls();
+    load();
+  };
 }
 // To what is now in the place of a button that is gone. `place` is the element with the row's key that it was in.
 function refocus(button, place) {
