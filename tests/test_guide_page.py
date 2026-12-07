@@ -518,6 +518,18 @@ await answer(51); if (asked.length) await answer(50);
 return [offsets, S.grid.rows.map((r) => r.key), asked.length, S.waiting];""")
         self.assertEqual(got, [[50, 49], ["r%d" % i for i in range(100)], 0, {}])
 
+    def test_a_list_asked_before_an_action_is_asked_again(self):
+        # Asked while the stream was off, answered after it was turned on: it would show Turn on again.
+        got = self.run_js(self.QUIET + """
+const row = (state) => ({ key: "r1", state, channel_id: 7, channel_name: "Owl TV" });
+const answer = async (state) => { const names = asked.map((a) => [a.name, a.p.offset]);
+  for (const a of asked.splice(0)) a.resolve(a.name === "guideGrid" ? grid([row(state)], 1) : { items: [{ places: { yours: [], dvr: [], providers: [row(state)] } }], total: 1 });
+  await settle(); return [names, S.grid?.rows[0].state, S.airings?.items[0].places.providers[0].state]; };
+kept.q = "owl"; load(); root = fake(); updateRow("r1", { state: "added" });
+return [await answer("off"), await answer("added"), asked.length];""")
+        self.assertEqual(got, [[[["guideGrid", 0], ["guideAirings", 0]], None, None],
+                               [[["guideGrid", 0], ["guideAirings", 0]], "added", "added"], 0])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):

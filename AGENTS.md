@@ -710,7 +710,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Guide page (`pages/guide.js`): grid and Airings from the same filters, 50 at a time while scrolling. An answer to an older
   request is dropped (`turns`), and a failed request keeps the old list, marked. At 900 px or less (`S.narrow`) the grid is a now
   and next list and the page scrolls instead of the box. Times are in coax's zone, never the browser's. After an action only
-  the stream's own row is drawn again, wherever it shows (`updateRow`), and no list is asked for. The grid is one Tab stop with
+  the stream's own row is drawn again, wherever it shows (`updateRow`), and no list is asked for; a list asked for before
+  the action is asked for again when it comes (`S.acted`). The grid is one Tab stop with
   arrow keys. Search and filters stay while the browser page is open (`kept`).
 - Settings page Plex card: `plex.enabled`, `identity_url` (required when on), `identity_dir`, `port` (not coax's
   own), and a status line from `GET /api/plex/status` (`running`, `cert_ok`, `claimed`, `sections_ok`, `message`;

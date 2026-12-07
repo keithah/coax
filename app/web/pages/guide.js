@@ -33,6 +33,7 @@ function freshState() {
     asked: "",            // the filters last asked for
     waiting: {},          // {grid, airings}: "list" or "page" while a request is out
     failed: {},           // {info, grid, airings}: why the last one failed
+    acted: 0,             // actions that changed a row: a list asked for before one is out of date
     typing: 0,            // timers, the observer of the list's end and the media query: unmount removes them
     clock: 0,
     observer: null,
@@ -202,7 +203,7 @@ function goTo(when) {
 
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
-  const turn = ++turns[kind], st = S, { asked, when } = S, moved = S[kind]?.moved;
+  const turn = ++turns[kind], st = S, { asked, when, acted } = S, moved = S[kind]?.moved;
   S.waiting[kind] = offset ? "page" : "list";
   if (offset) S[kind].pageFailed = false;
   else {
@@ -218,6 +219,8 @@ async function ask(kind, values, offset, limit) {
   }
   if (S !== st || turn !== turns[kind]) return;
   delete S.waiting[kind];
+  // A row it has can be from before an action: asked again, once for each action.
+  if (!offset && error === undefined && S.acted !== acted) return ask(kind, values, 0, limit);
   // An action while the page was out: it started too late in the list as it is now.
   if (offset && error === undefined && S[kind].moved !== moved) return loadMore(kind);
   const key = kind === "grid" ? "rows" : "items";
@@ -615,6 +618,7 @@ function updateRow(key, changes) {
   if (!S) return;
   const rows = shownRows().filter((r) => r.key === key);
   for (const row of rows) Object.assign(row, changes);
+  S.acted++;
   if (S.grid) S.grid.moved = (S.grid.moved || 0) + 1;
   for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {
     if (el.dataset.key !== key) continue;
