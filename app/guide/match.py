@@ -54,31 +54,32 @@ def is_filler(title, names):
 # Countries
 # ----------------------------------------------------------------------
 
-# ISO 3166-1: alpha-2, alpha-3, then the English names a group may start with. "The" is ignored, "&" is "and", and
-# "Saint" is also read as "St".
+# ISO 3166-1: alpha-2, alpha-3, then the names a group or prefix may carry: English, and the common adjectives and
+# native names. "The" is ignored, "&" is "and", and "Saint" is also read as "St". No "English" or "Spanish": as a
+# mark they are languages.
 COUNTRIES = """
 AD AND Andorra
 AE ARE United Arab Emirates/UAE
-AF AFG Afghanistan
+AF AFG Afghanistan/Afghan
 AG ATG Antigua and Barbuda/Antigua
 AI AIA Anguilla
-AL ALB Albania
-AM ARM Armenia
+AL ALB Albania/Albanian/Shqip/Shqiperi
+AM ARM Armenia/Armenian
 AO AGO Angola
 AQ ATA Antarctica
-AR ARG Argentina
+AR ARG Argentina/Argentine/Argentinian
 AS ASM American Samoa
-AT AUT Austria
-AU AUS Australia
+AT AUT Austria/Austrian/Osterreich
+AU AUS Australia/Australian
 AW ABW Aruba
 AX ALA Aland Islands/Aland
-AZ AZE Azerbaijan
-BA BIH Bosnia and Herzegovina/Bosnia
+AZ AZE Azerbaijan/Azerbaijani/Azeri
+BA BIH Bosnia and Herzegovina/Bosnia/Bosnian/Bosna
 BB BRB Barbados
-BD BGD Bangladesh
-BE BEL Belgium
+BD BGD Bangladesh/Bangladeshi/Bangla
+BE BEL Belgium/Belgian/Belgie/Belgique
 BF BFA Burkina Faso
-BG BGR Bulgaria
+BG BGR Bulgaria/Bulgarian
 BH BHR Bahrain
 BI BDI Burundi
 BJ BEN Benin
@@ -87,53 +88,53 @@ BM BMU Bermuda
 BN BRN Brunei Darussalam/Brunei
 BO BOL Bolivia
 BQ BES Bonaire, Sint Eustatius and Saba/Bonaire/Caribbean Netherlands
-BR BRA Brazil
+BR BRA Brazil/Brazilian/Brasil
 BS BHS Bahamas
 BT BTN Bhutan
 BV BVT Bouvet Island
 BW BWA Botswana
 BY BLR Belarus
 BZ BLZ Belize
-CA CAN Canada
+CA CAN Canada/Canadian
 CC CCK Cocos (Keeling) Islands/Cocos Islands/Keeling Islands
 CD COD Congo (the Democratic Republic of the)/Democratic Republic of the Congo/DR Congo/DRC
 CF CAF Central African Republic
 CG COG Congo/Republic of the Congo
-CH CHE Switzerland
+CH CHE Switzerland/Swiss/Schweiz/Suisse/Svizzera
 CI CIV Cote d'Ivoire/Ivory Coast
 CK COK Cook Islands
-CL CHL Chile
+CL CHL Chile/Chilean
 CM CMR Cameroon
-CN CHN China
-CO COL Colombia
+CN CHN China/Chinese
+CO COL Colombia/Colombian
 CR CRI Costa Rica
-CU CUB Cuba
+CU CUB Cuba/Cuban
 CV CPV Cabo Verde/Cape Verde
 CW CUW Curacao
 CX CXR Christmas Island
 CY CYP Cyprus
-CZ CZE Czechia/Czech Republic
-DE DEU Germany
+CZ CZE Czechia/Czech Republic/Czech/Cesko/Ceska
+DE DEU Germany/German/Deutschland/Deutsch
 DJ DJI Djibouti
-DK DNK Denmark
+DK DNK Denmark/Danish/Danmark/Dansk
 DM DMA Dominica
-DO DOM Dominican Republic
-DZ DZA Algeria
+DO DOM Dominican Republic/Dominican
+DZ DZA Algeria/Algerian/Algerie
 EC ECU Ecuador
-EE EST Estonia
-EG EGY Egypt
+EE EST Estonia/Estonian/Eesti
+EG EGY Egypt/Egyptian
 EH ESH Western Sahara
 ER ERI Eritrea
-ES ESP Spain
+ES ESP Spain/Espana
 ET ETH Ethiopia
-FI FIN Finland
+FI FIN Finland/Finnish/Suomi
 FJ FJI Fiji
 FK FLK Falkland Islands/Falklands
 FM FSM Micronesia/Federated States of Micronesia
 FO FRO Faroe Islands/Faroes
-FR FRA France
+FR FRA France/French/Francais
 GA GAB Gabon
-GB GBR United Kingdom/Great Britain/Britain/England/Scotland/Wales/Northern Ireland
+GB GBR United Kingdom/Great Britain/Britain/England/Scotland/Wales/Northern Ireland/British
 GD GRD Grenada
 GE GEO Georgia
 GF GUF French Guiana
@@ -145,7 +146,7 @@ GM GMB Gambia
 GN GIN Guinea
 GP GLP Guadeloupe
 GQ GNQ Equatorial Guinea
-GR GRC Greece
+GR GRC Greece/Greek/Hellas
 GS SGS South Georgia and the South Sandwich Islands/South Georgia
 GT GTM Guatemala
 GU GUM Guam
@@ -154,23 +155,23 @@ GY GUY Guyana
 HK HKG Hong Kong
 HM HMD Heard Island and McDonald Islands/Heard Island
 HN HND Honduras
-HR HRV Croatia
-HT HTI Haiti
-HU HUN Hungary
-ID IDN Indonesia
-IE IRL Ireland
-IL ISR Israel
+HR HRV Croatia/Croatian/Hrvatska
+HT HTI Haiti/Haitian
+HU HUN Hungary/Hungarian/Magyar/Magyarorszag
+ID IDN Indonesia/Indonesian
+IE IRL Ireland/Irish
+IL ISR Israel/Israeli
 IM IMN Isle of Man
-IN IND India
+IN IND India/Indian/Hindi
 IO IOT British Indian Ocean Territory
-IQ IRQ Iraq
-IR IRN Iran
-IS ISL Iceland
-IT ITA Italy
+IQ IRQ Iraq/Iraqi
+IR IRN Iran/Iranian/Persian/Farsi
+IS ISL Iceland/Icelandic
+IT ITA Italy/Italian/Italia/Italiano
 JE JEY Jersey
-JM JAM Jamaica
+JM JAM Jamaica/Jamaican
 JO JOR Jordan
-JP JPN Japan
+JP JPN Japan/Japanese
 KE KEN Kenya
 KG KGZ Kyrgyzstan
 KH KHM Cambodia
@@ -178,29 +179,29 @@ KI KIR Kiribati
 KM COM Comoros
 KN KNA Saint Kitts and Nevis/Saint Kitts
 KP PRK Korea (the Democratic People's Republic of)/North Korea/Korea (North)
-KR KOR Korea/South Korea/Republic of Korea
+KR KOR Korea/South Korea/Republic of Korea/Korean
 KW KWT Kuwait
 KY CYM Cayman Islands
 KZ KAZ Kazakhstan
 LA LAO Lao People's Democratic Republic/Laos
-LB LBN Lebanon
+LB LBN Lebanon/Lebanese
 LC LCA Saint Lucia
 LI LIE Liechtenstein
 LK LKA Sri Lanka
 LR LBR Liberia
 LS LSO Lesotho
-LT LTU Lithuania
+LT LTU Lithuania/Lithuanian/Lietuva
 LU LUX Luxembourg
-LV LVA Latvia
+LV LVA Latvia/Latvian/Latvija
 LY LBY Libya
-MA MAR Morocco
+MA MAR Morocco/Moroccan/Maroc
 MC MCO Monaco
 MD MDA Moldova/Republic of Moldova
 ME MNE Montenegro
 MF MAF Saint Martin
 MG MDG Madagascar
 MH MHL Marshall Islands
-MK MKD North Macedonia/Macedonia
+MK MKD North Macedonia/Macedonia/Macedonian
 ML MLI Mali
 MM MMR Myanmar/Burma
 MN MNG Mongolia
@@ -213,8 +214,8 @@ MT MLT Malta
 MU MUS Mauritius
 MV MDV Maldives
 MW MWI Malawi
-MX MEX Mexico
-MY MYS Malaysia
+MX MEX Mexico/Mexican
+MY MYS Malaysia/Malaysian/Malay
 MZ MOZ Mozambique
 NA NAM Namibia
 NC NCL New Caledonia
@@ -222,43 +223,43 @@ NE NER Niger
 NF NFK Norfolk Island
 NG NGA Nigeria
 NI NIC Nicaragua
-NL NLD Netherlands/Holland
-NO NOR Norway
+NL NLD Netherlands/Holland/Dutch/Nederland/Nederlands
+NO NOR Norway/Norwegian/Norge/Norsk
 NP NPL Nepal
 NR NRU Nauru
 NU NIU Niue
 NZ NZL New Zealand
 OM OMN Oman
 PA PAN Panama
-PE PER Peru
+PE PER Peru/Peruvian
 PF PYF French Polynesia/Tahiti
 PG PNG Papua New Guinea
-PH PHL Philippines
-PK PAK Pakistan
-PL POL Poland
+PH PHL Philippines/Filipino/Pinoy
+PK PAK Pakistan/Pakistani
+PL POL Poland/Polish/Polska/Polski
 PM SPM Saint Pierre and Miquelon
 PN PCN Pitcairn
 PR PRI Puerto Rico
 PS PSE Palestine/State of Palestine
-PT PRT Portugal
+PT PRT Portugal/Portuguese
 PW PLW Palau
 PY PRY Paraguay
 QA QAT Qatar
 RE REU Reunion
-RO ROU Romania
-RS SRB Serbia
-RU RUS Russian Federation/Russia
+RO ROU Romania/Romanian
+RS SRB Serbia/Serbian/Srbija
+RU RUS Russian Federation/Russia/Russian
 RW RWA Rwanda
-SA SAU Saudi Arabia
+SA SAU Saudi Arabia/Saudi
 SB SLB Solomon Islands
 SC SYC Seychelles
 SD SDN Sudan
-SE SWE Sweden
+SE SWE Sweden/Swedish/Sverige/Svenska
 SG SGP Singapore
 SH SHN Saint Helena
-SI SVN Slovenia
+SI SVN Slovenia/Slovenian/Slovenija
 SJ SJM Svalbard and Jan Mayen/Svalbard
-SK SVK Slovakia
+SK SVK Slovakia/Slovak/Slovensko
 SL SLE Sierra Leone
 SM SMR San Marino
 SN SEN Senegal
@@ -274,30 +275,30 @@ TC TCA Turks and Caicos Islands/Turks and Caicos
 TD TCD Chad
 TF ATF French Southern Territories
 TG TGO Togo
-TH THA Thailand
+TH THA Thailand/Thai
 TJ TJK Tajikistan
 TK TKL Tokelau
 TL TLS Timor-Leste/East Timor
 TM TKM Turkmenistan
-TN TUN Tunisia
+TN TUN Tunisia/Tunisian/Tunisie
 TO TON Tonga
-TR TUR Turkiye/Turkey
+TR TUR Turkiye/Turkey/Turkish/Turk
 TT TTO Trinidad and Tobago/Trinidad
 TV TUV Tuvalu
 TW TWN Taiwan
 TZ TZA Tanzania/United Republic of Tanzania
-UA UKR Ukraine
+UA UKR Ukraine/Ukrainian
 UG UGA Uganda
 UM UMI United States Minor Outlying Islands/US Minor Outlying Islands
-US USA United States/United States of America
+US USA United States/United States of America/America/American
 UY URY Uruguay
 UZ UZB Uzbekistan
 VA VAT Holy See/Vatican City/Vatican
 VC VCT Saint Vincent and the Grenadines/Saint Vincent
-VE VEN Venezuela
+VE VEN Venezuela/Venezuelan
 VG VGB Virgin Islands (British)/British Virgin Islands
 VI VIR Virgin Islands (U.S.)/US Virgin Islands/Virgin Islands
-VN VNM Viet Nam/Vietnam
+VN VNM Viet Nam/Vietnam/Vietnamese
 VU VUT Vanuatu
 WF WLF Wallis and Futuna
 WS WSM Samoa
@@ -317,14 +318,24 @@ _PROVIDER_CODES = {
     "ALG": "DZA", "RSA": "ZAF", "URU": "URY", "VIE": "VNM"}
 # What country() gives for a mark that is a part of the world, not one country. Never an allowed country.
 REGIONAL = "regional"
-_REGIONAL_MARKS = ("EX-YU", "EXYU", "LATAM", "LATINO", "ARAB", "ARABIC", "AFR", "AFRICA", "NORDIC", "SCANDINAVIA")
+_REGIONAL_MARKS = (
+    "EX-YU", "EXYU", "LATAM", "LATINO", "LATIN", "LAT", "ARAB", "ARABIC", "AFR", "AFRICA", "AFRICAN", "NORDIC",
+    "SCANDINAVIA", "SCANDINAVIAN", "EU", "EUROPE", "EUROPEAN", "BALKAN", "BALKANS", "ASIA", "ASIAN", "CARIBBEAN",
+    "BENELUX", "MENA", "MIDDLE EAST")
+# The mark of a prefix with a word that is not known. Like REGIONAL it is never allowed.
+UNKNOWN = "unknown"
+_PLAN_WORDS = backups.QUALITY | {"HQ", "LQ", "ULTRA", "PREMIUM", "PLATINUM", "GOLD", "BASIC", "EXCLUSIVE"}
+# Besides countries, the words of a prefix that do not change which channel follows.
+_HARMLESS = _PLAN_WORDS | backups.FILLER | {
+    "CHANNELS", "NETWORKS", "TEAMS", "EVENTS", "PPV", "LOCAL", "LOCALS", "SPORTS", "NEWS", "MOVIES", "KIDS", "FAMILY",
+    "MUSIC", "ENTERTAINMENT", "DOCUMENTARY", "NFL", "NBA", "WNBA", "MLB", "NHL", "MLS", "NCAA", "NCAAF", "NCAAB", "UFC",
+    "PGA", "NASCAR"}
 _BAR = "|\u2502\u2503"
-# "US: " or "US - " ("USA", "U.S" too) at the start, after any symbols (a flag).
-_CODE_MARK = re.compile(rf"^[\W_]*([A-Z]\.?[A-Z]\.?(?:[A-Z]\.?)?|{'|'.join(_REGIONAL_MARKS)})"
-                        r"(?:\s*:|\s+[-\u2013\u2014])\s*", re.I)
-_BRACKET_MARK = re.compile(r"^[^\w\[]*\[([^\]]*)\]\s*")                        # "[US] ", "[GERMANY HD] "
-_BAR_MARK = re.compile(rf"^[\W_]*([^{_BAR}]+)[{_BAR}]\s*")                      # "US| ", "|US| ", "UK VIP| "
-_LONGEST_PREFIX = 20      # describe drops text this long before a bar; longer text is part of the name
+# One prefix, after any symbols: "[US VIP] ", "UK VIP| ", or a single word as in "US: " and "US - ".
+_PREFIX = re.compile(rf"[^\w\[]*(?:\[([^\]]*)\]|([^{_BAR}]*)[{_BAR}]"
+                     r"|(EX-YU|[A-Z0-9.]{2,12})(?:\s*:|\s+[-\u2013\u2014]))\s*", re.I)
+# Flag emoji: two regional letters, or a black flag spelling "gbeng", "gbsct" or "gbwls" in tag characters.
+_FLAG = re.compile("([\U0001F1E6-\U0001F1FF]{2})|\U0001F3F4([\U000E0061-\U000E007A]{2})[\U000E0020-\U000E007F]*")
 
 
 def _fold(text):
@@ -333,62 +344,97 @@ def _fold(text):
     return "".join(c for c in text if not unicodedata.combining(c))
 
 
+def _flag_mark(m):
+    first = 0x1F1E6 if m.group(1) else 0xE0061
+    return " %s| " % "".join(chr(ord(c) - first + ord("A")) for c in m.group(1) or m.group(2))
+
+
+def _fold_name(text):
+    """_fold, with a flag written as its country's prefix ("GB| ")."""
+    return _FLAG.sub(_flag_mark, _fold(text))
+
+
 def _other_script(text):
-    """True when folded text has letters describe and events._key would drop, leaving only its digits."""
+    """True when folded text has letters describe would drop, leaving only its digits."""
     return any(c.isalpha() and not c.isascii() for c in text)
 
 
-def _country_words(text):
-    text = _fold(text).upper().replace(".", "").replace("&", " AND ")
+def _words(text):
+    """The words of folded text, for the country table and the word lists."""
+    text = text.upper().replace(".", "").replace("&", " AND ")
     return tuple(w for w in re.findall(r"[A-Z0-9]+", text) if w != "THE")
 
 
-def _country_tables():
-    codes = dict(_PROVIDER_CODES)
-    names = {_country_words(mark): REGIONAL for mark in _REGIONAL_MARKS}
+def _country_table():
+    table = {_words(mark): REGIONAL for mark in _REGIONAL_MARKS}
+    table.update({(code,): alpha3 for code, alpha3 in _PROVIDER_CODES.items()})
     for line in COUNTRIES.strip().splitlines():
-        alpha2, alpha3, spellings = line.split(None, 2)
-        codes[alpha2] = codes[alpha3] = alpha3
-        for spelling in spellings.split("/"):
-            words = _country_words(spelling)
-            names[words] = names[tuple("ST" if w == "SAINT" else w for w in words)] = alpha3
+        alpha2, alpha3, names = line.split(None, 2)
+        table[alpha2,] = table[alpha3,] = alpha3
+        for name in names.split("/"):
+            words = _words(name)
+            table[words] = table[tuple("ST" if w == "SAINT" else w for w in words)] = alpha3
     for code in _NOT_MARKS:
-        del codes[code]
-    return codes, names
+        del table[code,]
+    return table
 
 
-_CODES, _NAMES = _country_tables()
-_LONGEST_NAME = max(map(len, _NAMES))
+_COUNTRY_OF = _country_table()
+_LONGEST_NAME = max(map(len, _COUNTRY_OF))
+
+
+def _country_at(words, i):
+    """(country, number of words) of the longest country name or code at words[i], else (None, 0)."""
+    for n in range(min(len(words) - i, _LONGEST_NAME), 0, -1):     # "Guinea-Bissau" before "Guinea"
+        if words[i:i + n] in _COUNTRY_OF:
+            return _COUNTRY_OF[words[i:i + n]], n
+    return None, 0
 
 
 @functools.lru_cache(maxsize=4096)
 def _group_country(group):
-    words = _country_words(group)
-    for n in range(min(len(words), _LONGEST_NAME), 0, -1):     # "Dominican Republic", "Guinea-Bissau" before "Guinea"
-        if words[:n] in _NAMES:
-            return _NAMES[words[:n]]
-    return _CODES.get(words[0]) if words else None
+    """A group is free text: only its first words count, after quality and plan words."""
+    words = _words(_fold_name(group))
+    start = next((i for i, w in enumerate(words) if w not in _PLAN_WORDS), len(words))
+    return _country_at(words, start)[0]
 
 
-def _split_mark(text):
-    """(country or None, the rest) of a folded name."""
-    m = _CODE_MARK.match(text)
-    found = _group_country(m.group(1)) if m else None
-    if found:
-        return found, text[m.end():]
-    for pattern in (_BRACKET_MARK, _BAR_MARK):
-        m = pattern.match(text)
-        found = _group_country(m.group(1)) if m else None
-        if found:
-            return found, text[m.end():] if len(m.group(1)) <= _LONGEST_PREFIX else text
-    return None, text
+def _prefix_marks(prefix):
+    """The countries in a prefix, in order, ending with UNKNOWN at the first word that is not known."""
+    if _other_script(prefix):
+        return [UNKNOWN]
+    words, marks, i = _words(prefix), [], 0
+    while i < len(words):
+        found, n = (None, 1) if words[i] in _HARMLESS or (i and words[i] == "AND") else _country_at(words, i)
+        if not n:
+            return marks + [UNKNOWN]
+        marks += [found] if found else []
+        i += n
+    return marks
+
+
+def _split_prefixes(text):
+    """(marks, the rest, what follows the prefixes) of a folded name. Known prefixes are taken off. The first with an
+    unknown word stays in the rest, so the name never equals the one without it."""
+    marks = []
+    while m := _PREFIX.match(text):
+        found = _prefix_marks(next(g for g in m.groups() if g is not None))
+        # A longer word before a colon or dash is the name itself, or stays in it ("Survivor: ", "Germany: ").
+        if m.group(3) and len(m.group(3).replace(".", "")) > 4 and found != [REGIONAL]:
+            break
+        marks += found
+        if UNKNOWN in found:
+            return marks, text, text[m.end():]
+        text = text[m.end():]
+    return marks, text, text
 
 
 def country(name, group):
     """The alpha-3 code of the country a stream's name, or else its group, is marked with; None without a mark.
+    Quality and plan words before the mark are skipped, and a flag emoji counts as its country's code.
     A mark for several countries (EX-YU, LATAM, ARABIC) gives REGIONAL, which is no ISO code and never in the
     allowed set, so such a stream matches nothing by name or call sign."""
-    return _read(name or "").country or _group_country(group or "")
+    return next((m for m in _read(name or "").marks if m != UNKNOWN), None) or _group_country(group or "")
 
 
 def regions(config):
@@ -412,21 +458,29 @@ _SUFFIX = re.compile(rf"({_BROADCAST.pattern}|.+-)(?:DT|TV|CD|LD)(\d*)")
 _NOT_CALLS = backups.QUALITY | set(backups.REGIONS) | {
     "KBO", "KHL", "KIDS", "WBC", "WHL", "WNBA", "WPT", "WSL", "WSOP", "WTA", "WWE"}
 
-_Name = collections.namedtuple("_Name", "country call key compact feed")
+_Name = collections.namedtuple("_Name", "marks call key compact feed")
 
 
-def _numbered(call, digits):
-    """A digit of 2 or more is a subchannel, with programs of its own: "WJZ-DT2" is "WJZ-2"."""
-    return f"{call}-{int(digits)}" if int(digits or 1) > 1 else call
+def _numbered(call, number):
+    """A number of 2 or more is a subchannel, with programs of its own: "WJZ-DT2" is "WJZ-2"."""
+    return f"{call}-{int(number)}" if int(number or 1) > 1 else call
+
+
+def _subchannel(text, call):
+    """The subchannel a name gives for its call sign: "WJZ-DT2", "(WJZ) HD 2", "13.2". Any other number after the
+    call sign is read as one too: a miss, not a wrong schedule."""
+    text = re.sub(r"[A-Z0-9]+", lambda m: "" if m.group() in backups.QUALITY else m.group(), text.upper())
+    channel = r"\b\d{1,3}[.-](\d{1,2})\b"
+    numbers = re.findall(channel, text)
+    numbers += re.findall(rf"\b{call}(?:-?[A-Z]+)?[\W_]*(?:DT|D|CH|SUB)?[\W_]*(\d+)\b", re.sub(channel, " ", text))
+    return max(map(int, numbers), default=1)
 
 
 def _call(text):
-    """A call sign as it is compared: "WJZ-TV", "WJZDT", "WJZDT1" and "WJZHD" are "WJZ", "WJZDT2" is "WJZ-2".
-    Empty for a network's name."""
+    """A call sign as it is compared: "WJZ-TV", "WJZDT", "WJZDT1" and "WJZHD" are "WJZ", "WJZDT2" is "WJZ-2"."""
     call = re.sub(r"(?<=..)-?HD$", "", (text or "").strip().upper())
     m = _SUFFIX.fullmatch(call)
-    call = _numbered(m.group(1).rstrip("-"), m.group(2)) if m else call
-    return "" if _NETWORK.fullmatch(call) else call
+    return _numbered(m.group(1).rstrip("-"), m.group(2)) if m else call
 
 
 def _is_broadcast(call):
@@ -437,35 +491,50 @@ def _call_in(text, code):
     """The broadcast call sign in a name, or "". code is the one describe found in parentheses. Any other code
     ("MLB", "SPANISH", "USA") is part of the name."""
     for found in (code, gracenote.explicit_callsign(text)):
-        call = _call(found)
-        if not _is_broadcast(call) or call in _NOT_CALLS or call in _CODES:
-            continue
-        # Both leave out what follows a hyphen, and with it the subchannel.
-        m = re.search(rf"\b{call}-[A-Z]*(\d+)\b", text.upper())
-        return _numbered(call, m.group(1)) if m else call
+        call = _call(found).split("-")[0]
+        if _BROADCAST.fullmatch(call) and call not in _NOT_CALLS and (call,) not in _COUNTRY_OF:
+            return _numbered(call, _subchannel(text, call))
     return ""
+
+
+def _is_network(text, d):
+    """True for a bare network, also with a country or quality word beside it ("CBS US", "FOX (USA)", "CBS HQ")."""
+    if _NETWORK.fullmatch(d["compact"]):
+        return True
+    if not _NETWORK.search(d["compact"]):
+        return False
+    words, left, i = _words(text), [], 0
+    while i < len(words):
+        n = 0 if words[i] == "MY" else _country_at(words, i)[1]       # MyNetworkTV, not Malaysia
+        if not n and words[i] not in _PLAN_WORDS | backups.FILLER:
+            left.append(words[i])
+        i += n or 1
+    return bool(_NETWORK.fullmatch("".join(left)))
 
 
 @functools.lru_cache(maxsize=65536)
 def _read(name):
-    """What a channel name says: its country mark, its call sign, and its name by backups.describe, with an empty
-    compact when that does not identify a channel (a bare network, no letters, another script)."""
-    mark, rest = _split_mark(_fold(name))
+    """What a channel name says: the marks of its prefixes, its call sign, and its name by backups.describe, with an
+    empty compact when that does not identify a channel (a bare network, no letters, another script)."""
+    marks, rest, after = _split_prefixes(_fold_name(name[:500]))      # bounds the recursion below
+    rest = re.sub("[|:]", " ", rest)       # or describe would drop an unknown prefix
     d = backups.describe(rest)
-    compact = "" if _NETWORK.fullmatch(d["compact"]) or _other_script(rest) else d["compact"]
+    compact = "" if _other_script(rest) or _is_network(rest, d) else d["compact"]
+    if UNKNOWN in marks and not _read(after).compact:       # "XYZ| FOX" is as bare as "FOX"
+        compact = ""
     # describe keeps one region word and drops the others: without them "Comedy Central East" is "Comedy TV".
     dropped = {backups.REGIONS[w] for w in d["words"] if w in backups.REGIONS} - {"EAST"}
-    return _Name(mark, _call_in(rest, d["code"]), d["key"], compact, (d["region"], *sorted(dropped)))
+    return _Name(tuple(marks), _call_in(rest, d["code"]), d["key"], compact, (d["region"], *sorted(dropped)))
 
 
 def channel_key(name, group, allowed):
     """A key equal for two names of one channel. None for a country not allowed and for a name that does not
     say which channel it is, such as a bare network."""
-    marked = country(name, group)
-    if marked and marked not in allowed:
-        return None
     n = _read(name or "")
-    if n.call:
+    marks = set(n.marks) - {UNKNOWN} or {_group_country(group or "")} - {None}
+    if not marks <= set(allowed):
+        return None
+    if n.call and UNKNOWN not in n.marks:
         return "call", n.call
     return ("name", n.compact, n.feed) if n.compact else None
 
@@ -475,25 +544,22 @@ class Stations:
 
     def __init__(self, channels):
         self._ids = set()
-        self._calls = collections.defaultdict(set)          # call sign: station ids
-        self._names = collections.defaultdict(set)          # (key or compact, feed): station ids
-        self._feeds = collections.defaultdict(set)          # station id: feeds of its channels' names
-        self._countries = collections.defaultdict(set)      # station id: country marks of its channels' names
+        self._calls = collections.defaultdict(list)         # call sign: [(station id, _Name)]
+        self._names = collections.defaultdict(list)         # (key or compact, feed): [(station id, _Name)]
+        self._calls_of = collections.defaultdict(set)       # station id: its call signs
         for ch in channels:
             station = str(ch.get("station") or "").strip()
             if not station:
                 continue
             n = _read(ch.get("name") or "")
             self._ids.add(station)
-            self._feeds[station].add(n.feed)
-            if n.country:
-                self._countries[station].add(n.country)
             call = _call(ch.get("call_sign")) or n.call
             if call:
-                self._calls[call].add(station)
+                self._calls[call].append((station, n))
+                self._calls_of[station].add(call)
             if n.compact:
-                self._names[n.key, n.feed].add(station)
-                self._names[n.compact, n.feed].add(station)
+                self._names[n.key, n.feed].append((station, n))
+                self._names[n.compact, n.feed].append((station, n))
 
     def find(self, name, group="", station_id="", call_sign="", allowed=frozenset({"USA"})):
         """(station id, "id" or "name") of the one station this stream can be, else None. "name" covers the call
@@ -501,33 +567,34 @@ class Stations:
         station = str(station_id or "").strip()
         if station in self._ids:
             return station, "id"
-        marked = country(name, group)
-        if marked and marked not in allowed:
-            return None
-        countries = {marked} if marked else allowed
         n = _read(name or "")
+        marked = country(name, group)
+        if not {*n.marks, *([marked] if marked else [])} <= set(allowed):
+            return None
+        countries = {marked} if marked else set(allowed)
         given = _call(call_sign)
         if given and n.call and given != n.call:
             return None
         call = given or n.call
-        found = self._calls.get(call) if call else None
-        if found:
+        found = self._calls.get(call)
+        if found and not _NETWORK.fullmatch(call):
             # A cable channel's West feed can be given its East call sign. In a broadcast station's name the word
             # is a place ("West Palm Beach").
             return self._only(found, countries, None if _is_broadcast(call) else n.feed)
         if n.call or not n.compact:
             return None
-        return self._only(self._names.get((n.key, n.feed), set()) | self._names.get((n.compact, n.feed), set()),
-                          countries)
+        named = self._only(self._names.get((n.key, n.feed), []) + self._names.get((n.compact, n.feed), []), countries)
+        calls = self._calls_of.get(named[0]) if named else None
+        return None if given and calls and given not in calls else named
 
-    def _only(self, found, countries, feed=None):
-        if len(found) != 1:
+    @staticmethod
+    def _only(found, countries, feed=None):
+        """The one station found, if a channel name it was found by has no mark of another country."""
+        if len({station for station, _ in found}) != 1:
             return None
-        station = next(iter(found))
-        marks = self._countries.get(station)
-        if (marks and marks.isdisjoint(countries)) or (feed and feed not in self._feeds[station]):
-            return None
-        return station, "name"
+        if any(countries.issuperset(n.marks) and feed in (None, n.feed) for _, n in found):
+            return found[0][0], "name"
+        return None
 
 
 # Airings
@@ -543,12 +610,31 @@ def _plain(text):
     return " ".join(re.sub(r"[\W_]+", " ", text).split())
 
 
+# Words that make another school of the name after them ("West Virginia", "Georgia Southern" for "Southern").
+_SCHOOL_WORDS = {
+    "north", "south", "east", "west", "northern", "southern", "eastern", "western", "northeast", "northeastern",
+    "northwest", "northwestern", "southeast", "southeastern", "southwest", "southwestern", "central", "middle", "mid",
+    "upper", "coastal", "old", "new", "state", "tech", "a", "m", "saint", "st", "mount", "fort", "george", "mary",
+    "william", "christian", "wesleyan", "baptist", "methodist", "international", "women", "womens"}
+_CLUB_WORDS = {"the", "fc", "sc", "cf", "afc"}
+
+
+def _same_team(a, b):
+    """The same name, or one with more words before it ("Baltimore Ravens", "Ravens") that name no other school."""
+    a, b = ([w for w in _plain(t).split() if w not in _CLUB_WORDS] for t in (a, b))
+    short, long = sorted((a, b), key=len)
+    if not short or long[-len(short):] != short:
+        return False
+    before = long[:-len(short)]
+    return not before or not (_SCHOOL_WORDS.intersection(before) or _SCHOOL_WORDS.issuperset(short))
+
+
 @functools.lru_cache(maxsize=8192)
 def _same_matchup(a, b):
-    """Two subtitles name the same two teams. Level 1 of _same_game includes level 0."""
-    if _other_script(_fold(a)) or _other_script(_fold(b)):
-        return False
-    return events._same_game(events._sides(a), [(team,) for team in events._sides(b)], level=1)
+    """Two subtitles name the same two teams, in either order. Stricter than events._same_game, which looks for one
+    known game: here "Kansas at Iowa" and "Kansas State at Iowa State" can be on at the same time."""
+    a, b = events._sides(a), events._sides(b)
+    return bool(a and b) and any(_same_team(a[0], x) and _same_team(a[1], y) for x, y in (b, b[::-1]))
 
 
 def same_airing(a, b):

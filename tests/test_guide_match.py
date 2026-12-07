@@ -77,6 +77,19 @@ class CountryTest(unittest.TestCase):
         ]:
             self.assertEqual(match.country(name, ""), want, name)
 
+    def test_quality_words_and_flags(self):
+        for prefix in ("VIP UK|", "HD UK|", "4K UK|", "[HD] UK|", "[VIP] UK|", "VIP: UK|", "VIP| UK|", UK_FLAG,
+                       UK_FLAG + "|", ENGLAND_FLAG):
+            self.assertEqual(match.country(prefix + " X", ""), "GBR", prefix)
+        for group, want in [
+            (UK_FLAG + " SPORTS", "GBR"), ("VIP | UK", "GBR"), ("4K UK SPORTS", "GBR"), ("German", "DEU"),
+            ("DUTCH NEWS", "NLD"), ("French", "FRA"), ("Polish", "POL"), ("Turkish", "TUR"), ("Deutschland", "DEU"),
+            ("Italia", "ITA"), ("Polska", "POL"), ("BRASIL", "BRA"), ("French Guiana", "GUF"),
+            ("English", None), ("Spanish", None), ("Sports | UK", None), ("VIP", None),
+        ] + [(g, match.REGIONAL) for g in ("EU", "EUROPE", "BALKAN", "ASIA", "CARIBBEAN", "BENELUX", "MENA", "LAT")]:
+            self.assertEqual(match.country("X", group), want, group)
+        self.assertIsNone(match.country("Ravens at Bills | X", ""))      # "at" is not Austria
+
     def test_provider_codes(self):
         for code, want in [("GER", "DEU"), ("NED", "NLD"), ("HOL", "NLD"), ("POR", "PRT"), ("SUI", "CHE"),
                            ("DEN", "DNK"), ("GRE", "GRC"), ("CRO", "HRV"), ("BUL", "BGR")]:
@@ -105,6 +118,19 @@ class CountryTest(unittest.TestCase):
         self.assertEqual(match.regions({"gracenote": {"regions": []}}), {"USA"})
         self.assertEqual(match.regions({"gracenote": {"regions": [
             {"country": "can", "postal": "M5V"}, {"country": "GBR", "postal": "W1A"}]}}), {"CAN", "GBR"})
+
+
+UK_FLAG, US_FLAG, ENGLAND_FLAG = (
+    "\U0001F1EC\U0001F1E7", "\U0001F1FA\U0001F1F8",
+    "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F")
+FOREIGN_PREFIXES = [
+    "VIP UK|", "HD UK|", "4K UK|", "[HD] UK|", "[VIP] UK|", "VIP: UK|", "UKHD|", "UK4K|", UK_FLAG, UK_FLAG + "|",
+    ENGLAND_FLAG, "GERMAN|", "DUTCH|", "FRENCH|", "POLISH|", "TURKISH|", "DEUTSCHLAND|", "ITALIA|", "POLSKA|",
+    "BRASIL|", "EU|", "EUROPE|", "BALKAN|", "ASIA|", "CARIBBEAN|", "BENELUX|", "MENA|", "LAT|"]
+UNKNOWN_PREFIXES = ["XYZ|", "[XYZ]", "XYZ:", "XYZ -", "US| XYZ|", "US XYZ|", "ENG|", "SPANISH|", "UKHD|",
+                    "\u0395\u039b\u039b\u0391\u0394\u0391|", "A PREFIX LONGER THAN TWENTY LETTERS|"]
+HARMLESS_PREFIXES = ["US|", "US VIP|", "VIP US|", "[HD] US|", "VIP| US|", "VIP|", "4K|", "NFL|", "NFL TEAMS|", "|US|",
+                     "US| NEWS|", "US NEWS & SPORTS|", "US: ", "US -", "TV|", US_FLAG, US_FLAG + " US|"]
 
 
 def channel(station, name, call_sign=""):
@@ -164,6 +190,51 @@ class StationsTest(unittest.TestCase):
             self.assertEqual(self.stations.find(mark + " Comedy Central", station_id="100"), ("100", "id"))
         for mark in ("US VIP|", "VIP|", "NFL|", "4K|"):
             self.assertEqual(self.stations.find(mark + " Comedy Central"), ("100", "name"), mark)
+
+    def test_prefixes(self):
+        for prefix in FOREIGN_PREFIXES + UNKNOWN_PREFIXES:
+            for name in (" Comedy Central", " CBS (WJZ)"):
+                self.assertIsNone(self.stations.find(prefix + name), prefix + name)
+            self.assertIsNone(self.stations.find(prefix + " Comedy Central", call_sign="COMEDY"), prefix)
+            self.assertEqual(self.stations.find(prefix + " Comedy Central", station_id="100"), ("100", "id"))
+        for prefix in HARMLESS_PREFIXES:
+            self.assertEqual(self.stations.find(prefix + " Comedy Central"), ("100", "name"), prefix)
+            self.assertEqual(self.stations.find(prefix + " CBS (WJZ)"), ("400", "name"), prefix)
+
+    def test_prefixes_of_the_stations_own_name(self):
+        for prefix in FOREIGN_PREFIXES + UNKNOWN_PREFIXES:
+            stations = match.Stations([channel("1", prefix + " Comedy Central", "COMEDY")])
+            self.assertIsNone(stations.find("Comedy Central"), prefix)
+            self.assertIsNone(stations.find("Comedy Central", call_sign="COMEDY"), prefix)
+        for prefix in HARMLESS_PREFIXES:
+            self.assertEqual(match.Stations([channel("1", prefix + " Comedy Central")]).find("Comedy Central"),
+                             ("1", "name"), prefix)
+
+    def test_contradicting_call_sign(self):
+        stations = match.Stations([channel("1", "News 12", "N12LI"), channel("2", "HBO", "HBO"), channel("3", "Cozi")])
+        self.assertIsNone(stations.find("News 12", call_sign="N12WP"))
+        self.assertIsNone(stations.find("HBO", call_sign="HBOW"))
+        self.assertIsNone(stations.find("HBO", call_sign="CBS"))
+        self.assertEqual(stations.find("HBO"), ("2", "name"))
+        self.assertEqual(stations.find("HBO", call_sign="HBOHD"), ("2", "name"))
+        self.assertEqual(stations.find("Cozi", call_sign="COZI"), ("3", "name"))
+
+    def test_subchannel_written_apart(self):
+        main, second = channel("1", "CBS", "WJZDT"), channel("2", "Start TV", "WJZDT2")
+        for name in ("WJZ-DT 2", "WJZ-TV 2", "WJZ-DT.2", "WJZ-DT-2", "Start TV WJZ-TV 13.2", "CBS (WJZ) 13.2",
+                     "13.2 CBS (WJZ)", "CBS (WJZ) HD 2", "CBS (WJZDT) 2", "CBS (WJZ) DT2"):
+            self.assertIsNone(match.Stations([main]).find(name), name)
+            self.assertEqual(match.Stations([main, second]).find(name), ("2", "name"), name)
+            self.assertNotEqual(match.channel_key(name, "", US), match.channel_key("WJZ", "", US), name)
+        for name in ("WJZ-TV 13.1", "CBS (WJZ) 13.1", "CBS 13 (WJZ)", "CBS (WJZ) 1080", "CBS (WJZ) 4K", "WJZ-DT 1"):
+            self.assertEqual(match.Stations([main, second]).find(name), ("1", "name"), name)
+
+    def test_networks_with_a_country_or_quality_word(self):
+        for name in ("CBS US", "FOX (USA)", "CBS HQ", "US CBS", "FOX 5 USA HD", "CBS United States", "My TV US"):
+            self.assertIsNone(match.Stations([channel("1", name)]).find(name), name)
+            self.assertIsNone(match.channel_key(name, "", US), name)
+        for name in ("FOX News", "CBS News US", "PBS Kids", "ION Plus", "USA Network", "USA"):
+            self.assertEqual(match.Stations([channel("1", name)]).find(name), ("1", "name"), name)
 
     def test_bare_networks(self):
         names = ["ABC", "CBS", "NBC", "FOX", "PBS", "CW", "The CW", "MyNetworkTV", "My Network TV", "Ion",
@@ -242,6 +313,19 @@ class ChannelKeyTest(unittest.TestCase):
         for code in ("WEST", "WNBA", "KIDS", "CNN"):
             self.assertNotEqual(self.key("Aces (%s)" % code), self.key("Liberty (%s)" % code), code)
 
+    def test_unknown_prefixes_stay_in_the_key(self):
+        for name in ("Comedy Central", "CBS (WJZ)"):
+            for prefix in FOREIGN_PREFIXES + UNKNOWN_PREFIXES:
+                self.assertNotEqual(self.key(prefix + " " + name), self.key(name), prefix)
+            for prefix in HARMLESS_PREFIXES:
+                self.assertEqual(self.key(prefix + " " + name), self.key(name), prefix)
+        self.assertIsNotNone(self.key("XYZ| ESPN"))
+        self.assertEqual(self.key("XYZ| ESPN HD"), self.key("XYZ| ESPN"))
+        self.assertIsNone(self.key("NEWS UK| ESPN"))
+        self.key("X|" * 5000)                                 # no RecursionError
+        for name in ("XYZ| FOX", "[XYZ] US| CBS HD"):         # still a network with another game in every city
+            self.assertIsNone(self.key(name), name)
+
     def test_none(self):
         for name, group in [("US| CBS HD", ""), ("FOX", ""), ("UK| Sky News", ""), ("Sky News", "UK NEWS"),
                             ("UK| X (WJZ)", ""), ("", ""), ("Канал 1", "")]:
@@ -269,6 +353,18 @@ class SameAiringTest(unittest.TestCase):
         self.matchup(True, "Ravens at Bills", "Buffalo Bills vs. Baltimore Ravens")
         self.matchup(False, "Kansas at Duke", "Arkansas at Duke", "College Basketball")
         self.matchup(False, "Спартак 2 vs Динамо 1", "Зенит 2 vs Рубин 1")
+
+    def test_college_games(self):
+        for a, b in [
+            ("Kansas at Iowa", "Kansas State at Iowa State"), ("Texas at Oklahoma", "Texas Tech at Oklahoma State"),
+            ("Michigan at Ohio State", "Michigan State at Ohio"), ("Virginia at Duke", "West Virginia at Duke"),
+            ("Miami at Florida", "Miami (OH) at Florida State"), ("Texas at LSU", "Texas A&M at LSU"),
+            ("Washington at Duke", "George Washington at Duke"), ("Southern at Duke", "Georgia Southern at Duke"),
+        ]:
+            self.matchup(False, a, b, "College Football")
+        self.matchup(True, "Kansas State at Iowa State", "Iowa State vs Kansas State", "College Football")
+        self.matchup(True, "Miami (OH) at Duke", "Miami OH vs. Duke", "College Football")
+        self.matchup(True, "Arsenal vs Chelsea", "Arsenal FC vs Chelsea FC", "Soccer")
 
     def test_no_subtitle_on_bare_networks(self):
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="FOX"))
