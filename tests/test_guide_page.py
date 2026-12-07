@@ -609,6 +609,27 @@ for (const [before, after] of [
 return out;""" % (SIX, THREE), now=THREE)
         self.assertEqual(got, [[True, 51, 2]] * 2)
 
+    def test_many_airings_at_one_start_on_a_slow_server(self):
+        # 600 at each of two starts. A minute passes with every page, or with every eighth. The list goes on from what is there
+        # with few requests, and is read to its end.
+        got = self.run_js(self.QUIET + """
+const out = [], T = %d;
+for (const seconds of [61, 8]) {
+  const all = Array.from({ length: 1200 }, (_, i) => ({ row: "c:" + i, start: T + (i < 600 ? 1800 : 3600), stop: T + 360000, title: "Cats", subtitle: "", places: {} }));
+  let now = T, pages = 0, idle = 0, most = 0;
+  const answer = async () => { const a = asked.pop(), at = a.p.offset + all.filter((x) => x.start < (a.p.since || 0)).length, had = S.airings?.items.length; now += seconds;
+    a.resolve({ items: structuredClone(all.slice(at, at + a.p.limit)), offset: at, total: all.length, more: false, now }); await settle();
+    idle = S.airings.items.length === had ? idle + 1 : 0; most = Math.max(most, idle); };
+  kept.q = "cat"; load(); await answer(); asked.length = 0;
+  for (loadMore("airings"); asked.length && pages < 400; loadMore("airings")) { pages++; await answer(); }
+  out.push([S.airings.items.map((x) => x.row).join() === all.map((x) => x.row).join(), pages, most]);
+}
+return out;""" % THREE, now=THREE)
+        self.assertEqual([g[0] for g in got], [True, True], got)
+        self.assertLess(got[0][1], 110)
+        self.assertLess(got[1][1], 45)
+        self.assertLessEqual(max(g[2] for g in got), 7)
+
     def test_two_programs_at_one_start(self):
         pilot, finale, copy = (program(THREE, SIX, "Cats", s) for s in ("Pilot", "Finale", "Pilot"))
         shown = row(pilot, finale, copy, program(SIX, SIX + HOUR))
@@ -654,7 +675,7 @@ for (const endsAt of [99, 3]) {
   out.push([pages, S.airings.items.map((x) => x.row).join() === all.map((x) => x.row).join()]);
 }
 return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
-        self.assertEqual(got, [[5, True], [7, True]])
+        self.assertEqual(got, [[5, True], [4, True]])
 
     def test_an_add_hides_none_of_the_next_airings(self):
         # 100 airings, two at each start, 50 loaded. The stream of ten of those is added with another guide: the ten leave the
@@ -671,7 +692,7 @@ updateRow("s:p1/1", { state: "added", channel_id: 7 });
 all = [...[0, 0, 0].map((i, n) => airing(i, "c:9" + n)), ...all.flatMap((x, i) => (x.row !== "s:p1/1" ? [x] : i < 49 ? [] : [{ ...x, row: "c:7", places: { yours: [{ key: "c:7", start: x.start }], dvr: [], providers: [] } }]))];
 for (loadMore("airings"); asked.length && offsets.length < 9; loadMore("airings")) await answer();
 return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE, THREE))
-        self.assertEqual(got, [[0, 18, 68], True])
+        self.assertEqual(got, [[0, 18], True])
 
     def test_two_airings_with_streams_of_one_channel_are_two(self):
         # A channel that is turned off: its main stream and its backup have different guides.
