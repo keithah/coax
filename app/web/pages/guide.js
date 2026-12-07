@@ -246,7 +246,7 @@ async function ask(kind, values, offset, limit) {
         return loadMore(kind);
       }
       placeNext(list, got, got[key].length, got.offset ?? offset);
-      const have = new Set(list[key].flatMap(idsOf));        // the page can start earlier, with what is there
+      const have = new Set(list[key].flatMap((x) => idsOf(x, true)));        // the page can start earlier, with what is there
       got[key] = got[key].filter((x) => !idsOf(x).some((id) => have.has(id)));
       list[key].push(...got[key]);
     }
@@ -273,8 +273,9 @@ function placeNext(list, { total, more, now }, count, offset) {
   list.end = !count || list.next >= total;
   list.now = now;
 }
-// What tells that a row or an airing is there: an airing by any of its places, as a stream that was added also by its channel.
-const idsOf = (x) => (x.key ? [x.key] : [x.row, ...Object.values(x.places || {}).flat().flatMap((r) => [r.key, r.channel_id && `c:${r.channel_id}`])]
+// What tells that a row or an airing is there: an airing by any of its places. One on screen also by the channels of its streams:
+// after an add the server can have only the channel. Not one that comes: two airings can have streams of one channel.
+const idsOf = (x, shown) => (x.key ? [x.key] : [x.row, ...Object.values(x.places || {}).flat().flatMap((r) => [r.key, shown && r.channel_id && `c:${r.channel_id}`])]
   .filter(Boolean).map((key) => JSON.stringify([key, x.start, x.title, x.subtitle])));
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;

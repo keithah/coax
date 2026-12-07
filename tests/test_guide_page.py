@@ -630,6 +630,15 @@ for (loadMore("airings"); asked.length && offsets.length < 9; loadMore("airings"
 return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE))
         self.assertEqual(got, [[0, 42, 92], True])
 
+    def test_two_airings_with_streams_of_one_channel_are_two(self):
+        # A channel that is turned off: its main stream and its backup have different guides.
+        got = self.run_js(self.QUIET + """
+const airing = (key, channel_id) => ({ row: key, start: 5, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key, channel_id }] } });
+kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("s:p1/1", 9)], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
+loadMore("airings"); asked.pop().resolve({ items: [airing("s:p1/2", 9)], offset: 1, total: 2, more: false, now: 1 }); await settle();
+return S.airings.items.map((x) => x.row);""" % SIX)
+        self.assertEqual(got, ["s:p1/1", "s:p1/2"])
+
     def test_the_count_grows_with_the_pages(self):
         # The server reads a broad search only as far as a page needs.
         got = self.run_js(self.QUIET + """
