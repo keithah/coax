@@ -310,6 +310,14 @@ class AddTest(GuideApiCase):
                              (409, channel["id"], "Raccoon News HD", "added" if enabled else "off"))
         self.assertEqual(len(self.store.get()["channels"]), 1)
 
+    def test_stream_of_a_channel_in_a_lineup_switched_off_is_409(self):
+        channel = self.added("1", XMLTV, lineup="second")
+        self.change(lambda cfg: cfg["lineups"][2].update(enabled=False))
+        self.assertEqual([r["key"] for r in self.get("/api/guide/grid", q="raccoon news")["rows"]], [])
+        status, data = self.add("1", XMLTV)
+        self.assertEqual((status, data["channel_id"], data["state"]), (409, channel["id"], "added"))
+        self.assertEqual(len(self.store.get()["channels"]), 1)
+
     def test_a_backup_or_an_old_id_is_409(self):
         from app.providers import m3u
         url = "http://host.example/live/new.ts?token=1"

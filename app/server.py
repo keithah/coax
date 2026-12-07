@@ -3624,8 +3624,7 @@ def switched_off(cfg, channel, off):
     refs = channel.get("streams") or []
     if refs and all(str(r.get("provider")) in off for r in refs):
         return True
-    mine = [l for l in cfg["lineups"] if channel["id"] in l["channels"]]
-    return bool(mine) and all(l.get("enabled", True) is False for l in mine)
+    return configmod.lineups_off(cfg, channel)
 
 
 def line_usage(cfg, hub, sessions):

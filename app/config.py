@@ -175,6 +175,12 @@ def _fill(target, defaults):
     return target
 
 
+def lineups_off(config, channel):
+    """Whether a channel is only in lineups switched off. One in no lineup is not."""
+    mine = [lu for lu in config.get("lineups") or [] if channel.get("id") in (lu.get("channels") or [])]
+    return bool(mine) and all(lu.get("enabled", True) is False for lu in mine)
+
+
 def one_guide(g, xmltv_lineups_only=False):
     """A channel's guide is a Gracenote station or an XMLTV id, never both (mutates g).
 

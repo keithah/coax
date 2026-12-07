@@ -184,6 +184,30 @@ class RowsTest(GuideCase):
         row = self.row("s:p1/1", source="provider:p1")
         self.assertEqual((row.state, row.channel_id), ("added", 8))
 
+    def test_channel_only_in_lineups_switched_off_left_out(self):
+        self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn.us"), stream("2", "Cat Court"))
+        self.write("xmltv-p1", {"rn.us": [(NOW, NOW + HOUR, "Late Raccoons")]})
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={
+            "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"}), channel(8, "Dog Park")]
+        main, other = self.config["lineups"]
+
+        def state():
+            self.config = dict(self.config)         # replaced, as the store does it
+            return (self.keys(), [c["id"] for c in self.browser.backup_targets(self.browser.stream("p1", "2"))],
+                    self.browser.airings(Filters(), "late", 0, 10)["total"])
+        shown, hidden = (["c:8", "c:7", "s:p1/2"], [8, 7], 1), (["c:8", "s:p1/2"], [8], 0)
+        self.assertEqual(state(), shown)            # in no lineup at all: the Channels page shows it
+        main.update(channels=[7], enabled=False)
+        self.assertEqual(state(), hidden)
+        row = self.row("s:p1/1", source="provider:p1")      # the stream is still on it
+        self.assertEqual((row.state, row.channel_id), ("added", 7))
+        self.dvr({MAIN + "/coax-7": dvr("1", "Raccoon News")})      # a copy read before the lineup was switched off
+        self.assertEqual(state(), hidden)
+        other["channels"] = [7]
+        self.assertIn("c:7", state()[0])
+        other["enabled"] = False
+        self.assertEqual(state(), hidden)
+
     def test_unpicked_group_needs_all_groups(self):
         self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Foreign", "Elsewhere"))
         self.assertEqual(self.keys(), ["s:p1/1"])

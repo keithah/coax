@@ -15,6 +15,7 @@ import time
 from typing import NamedTuple
 
 from app import backups, channels_dvr, guide
+from app import config as configmod
 from app.guide import dvrguide, events, index, match, output, xmltv
 from app.providers import catalog
 
@@ -258,15 +259,16 @@ class Browser:
 
     def backup_targets(self, row):
         """The channels a stream row can be a backup of, [{"id", "number", "name", "reason"}]: those that look like the
-        same channel first, with the reason, then the rest by number. Without those that have it, are turned off or
-        have every stream on a provider switched off."""
+        same channel first, with the reason, then the rest by number. Without those that have it, are turned off,
+        or are hidden because their providers or lineups are switched off."""
         config, entry = self._get_config(), self._catalog(row.provider)
         logins, off = guide.Logins(config), output.off_providers(config)
         numbers = {r.channel_id: r.number for r in self._all_rows() if r.kind == "coax"}    # as the page shows them
         channels, likely = [], {}
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
-            if output.listed(ch, off) and (row.provider, row.stream_id) not in on:
+            if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+                    and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
                                  "name": name, "_d": backups.describe(name),
@@ -965,7 +967,8 @@ def _coax_rows(config, dvr, covered, allowed, logins):
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
-        if not output.listed(ch, off) or (not copies and "coax-%s" % ch.get("id") in dvr.hidden):
+        if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
+                not copies and "coax-%s" % ch.get("id") in dvr.hidden):
             continue
         name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}
