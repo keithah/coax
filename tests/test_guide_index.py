@@ -613,6 +613,48 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual(order[2:], ["xmltv-p1", "xmltv-p2"])
         self.assertEqual(self.leftovers(), [])
 
+    def during_the_first_commit(self, act):
+        """Refresh, with act() called once while the first index is built."""
+        commit, calls = index.Sink.commit, []
+
+        def committed(sink):
+            calls.append(sink.source)
+            if len(calls) == 1:
+                act()
+            commit(sink)
+        with mock.patch.object(index.Sink, "commit", committed):
+            self.refresh()
+        self.assertEqual((index._waiting, self.leftovers()), ({}, []))
+        return calls
+
+    def test_the_lineups_can_be_written_while_an_index_is_built(self):
+        free = []
+        self.during_the_first_commit(lambda: free.append(not xmltv._refresh_lock.locked()))
+        self.assertEqual(free, [True])
+
+    def test_a_refresh_while_an_index_is_built_does_not_build_it_again(self):
+        def act():
+            index.note("xmltv-p1", "an older error")
+            with mock.patch.object(index, "commit_all", lambda sinks: self.assertEqual(sinks, [])):
+                summary, _ = self.refresh()
+            self.assertTrue(all(s["ok"] for s in [*summary["providers"].values(), *summary["lineups"].values()]), summary)
+            self.assertEqual(index.status()["xmltv-p1"]["error"], "an older error")      # only a good index clears it
+        self.assertEqual(self.during_the_first_commit(act), ["xmltv-p1", "xmltv-p2"])
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+
+    def test_of_two_guides_of_a_source_the_newer_stays(self):
+        """The address changes while the index of the old one waits for its turn."""
+        old, new = self.sink(), index.provider_sink("p1", "http://p1.test/other")
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        for sink, title in ((old, "Old"), (new, "New")):
+            sink.element(ET.fromstring('<programme channel="c" start="%s"><title>%s</title></programme>' % (start, title)))
+            index.hand_over([sink])
+        index.commit_all([new])
+        index.commit_all([old])
+        self.assertEqual(self.titles("xmltv-p1", "c"), ["New"])
+        self.assertEqual((index._waiting, index._last_url["xmltv-p1"], self.leftovers()), ({}, "http://p1.test/other", []))
+
     def test_an_index_leaves_the_room_the_lineup_files_need(self):
         """The volume fills up while the second source is read: the index of the first goes too, before the files of the
         guide are written. Every write of the guide fails while there is an index file beside it."""

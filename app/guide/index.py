@@ -67,6 +67,8 @@ _lock = threading.Lock()
 _notes = {}
 _logged = set()
 _skipped_fresh = set()   # sources whose sink was skipped as fresh in the download now being parsed
+_waiting = {}    # source -> its newest Sink that is read and not committed yet
+_commit_lock = threading.Lock()     # one index is built at a time
 _last_url = {}   # source -> which XMLTV guide was last indexed in this process (_guide_of); memory only
 
 
@@ -626,6 +628,31 @@ class Sink:
                 log.warning("guide index %s discard failed: %s", self.source, _redact(e))
 
 
+def hand_over(sinks):
+    """These are read to their end and wait for commit_all. Called in the order of the refreshes: of two sinks of one source
+    the later has the newer guide."""
+    with _lock:
+        _waiting.update((sink.source, sink) for sink in sinks)
+
+
+def commit_all(sinks):
+    """Build the indexes of sinks handed over, outside any lock of the lineups: this takes long. Never raises for an index."""
+    try:
+        with _commit_lock:
+            for sink in sinks:
+                with _lock:
+                    newest = _waiting.get(sink.source) is sink
+                if newest:
+                    sink.commit()
+    finally:
+        with _lock:
+            for sink in sinks:
+                if _waiting.get(sink.source) is sink:
+                    del _waiting[sink.source]
+        for sink in sinks:
+            sink.discard()
+
+
 def _give_up(sinks, error):
     for sink in list(sinks):
         if not (sink._failed or sink._closed):
@@ -634,7 +661,7 @@ def _give_up(sinks, error):
 
 def provider_sink(provider_id, url, provider=None, others=()):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
-    under FRESH_SECONDS old and was built from this same URL, or when no sink can be made. provider has the logins to
+    under FRESH_SECONDS old and was built from this same URL, or is being built from it, or when no sink can be made. provider has the logins to
     keep out of the index, others as in Sink."""
     source = f"xmltv-{provider_id}"
     with _lock:
@@ -642,7 +669,9 @@ def provider_sink(provider_id, url, provider=None, others=()):
     try:
         url = _guide_of(url, provider)
         with _lock:
-            same = _last_url.get(source) == url
+            same, waiting = _last_url.get(source) == url, _waiting.get(source)
+        if waiting is not None and waiting.url == url and not waiting._failed:
+            return None
         if same:
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again

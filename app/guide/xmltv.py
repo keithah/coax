@@ -328,11 +328,22 @@ def refresh(config):
        "lineups": {lineup_id: {"ok": bool, "error": str, "channels": n, "programmes": n}},
        "finished_at": iso}
     """
-    with _refresh_lock:
-        return _refresh(config)
+    from app.guide import index
+    sinks = []      # (provider id, search index) of each source read to its end
+    try:
+        with _refresh_lock:
+            summary = _refresh(config, sinks)
+            good = [sink for pid, sink in sinks if summary["providers"][pid]["ok"]]
+            index.hand_over(good)
+        # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
+        index.commit_all(good)
+        return summary
+    finally:
+        for _, sink in sinks:
+            sink.discard()
 
 
-def _refresh(config):
+def _refresh(config, sinks):
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     needs, lineup_providers = build_plan(config)
@@ -349,7 +360,6 @@ def _refresh(config):
         writers[lineup_id] = _LineupWriter(folder, lineup_id)
 
     failed = set()
-    sinks = []      # (provider id, search index) of each source read to its end, finished after the lineup files
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -426,12 +436,7 @@ def _refresh(config):
             except Exception as e:
                 log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
                 summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
-        for pid, sink in sinks:
-            if pid not in failed:
-                sink.commit()
     finally:
-        for _, sink in sinks:       # first: these never raise, and their files are the large ones
-            sink.discard()
         for writer in writers.values():
             writer.discard()
     summary["finished_at"] = _now()

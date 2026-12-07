@@ -441,8 +441,10 @@ for `events` when no stream failed and for `dvr` when no channel is enabled. The
 | `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, and `events.channel_airing` for each team channel (`c:<channel id>`: its own name says the team, as in the lineup XMLTV), cached files only | `Timer`, at startup, every hour, after a provider refresh (`wake_events`), after a config change it reads (`eventindex.inputs`) and when a guide refresh cached a new schedule (`eventindex.schedules`) |
 
 A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
-if there were no index. `xmltv._refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
-files are in place, and not for a source that failed. Until then each source's temporary file stays open. An index leaves
+if there were no index. `xmltv.refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
+files are in place and `_refresh_lock` is free, so event updates and the next refresh do not wait for it, and not for a source
+that failed. `index.commit_all` builds one at a time; a refresh meanwhile reads no guide again that is being built (`_waiting`),
+and of two guides of one source the newer stays. Until then each source's temporary file stays open. An index leaves
 500 MB of the volume free (`RESERVE`, checked at the start and at each batch): with less it is given up, with every other
 open sink ("not enough disk space"), so the downloads and lineup files have their room.
 
