@@ -150,6 +150,18 @@ class IndexTest(unittest.TestCase):
             self.assertEqual(r.starting([(n, n + 300)], {"c2"}, lambda t, pid: True), [])
             self.assertEqual(r.starting([(n, n + 300)], set(), lambda t, pid: True), [])
 
+    def test_covered_does_not_read_the_programs(self):
+        """A provider's file can have hundreds of megabytes of them, and the page asks every minute."""
+        n = self.now
+        self.write("dvr", [(n, n + 7200, "Long one"), (n + 600, n + 1200, "Starts later, ends sooner"),
+                           (n + 7000, None, "No end given")])
+        asked = []
+        for now, covered in ((n + 7100, {"c1"}), (n + 7000 + 3600, set())):
+            with index.Reader("dvr", now=now) as r:
+                r._db.set_trace_callback(asked.append)
+                self.assertEqual(r.covered(), covered)
+        self.assertNotIn("program", " ".join(asked))
+
     def test_covered(self):
         n = self.now
         w = index.Writer("dvr", now=n)

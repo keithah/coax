@@ -52,6 +52,7 @@ CREATE TABLE program (
     image TEXT NOT NULL,
     program_id TEXT NOT NULL
 );
+CREATE TABLE ends (channel TEXT PRIMARY KEY, stop INTEGER NOT NULL);
 """
 
 _TIME = re.compile(r"^(\d{8}|\d{10}|\d{12}|\d{14})\s*(Z|[+-]\d{4})?$")
@@ -200,6 +201,8 @@ class Writer:
             raise ValueError("no programs")
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
+        # For Reader.covered, which would have to read every program.
+        db.execute("INSERT INTO ends (channel, stop) SELECT channel, MAX(stop) FROM program GROUP BY channel")
         db.execute("CREATE VIRTUAL TABLE search USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
         db.execute("INSERT INTO search (rowid, text) SELECT id, title || ' ' || subtitle || ' ' ||"
                    " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
@@ -304,8 +307,8 @@ class Reader:
 
     @_guarded(set)
     def covered(self):
-        return {row[0] for row in self._db.execute(
-            "SELECT DISTINCT channel FROM program WHERE stop > ?", (self._now(),))}
+        """The channels with a program that has not ended."""
+        return {row[0] for row in self._db.execute("SELECT channel FROM ends WHERE stop > ?", (self._now(),))}
 
     @_guarded(dict)
     def programs(self, channels, start, stop):
