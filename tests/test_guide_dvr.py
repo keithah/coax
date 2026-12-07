@@ -161,6 +161,12 @@ class ReadTest(GuideCase):
         self.assertEqual(subtitles["Raccoon Midnight"], "Across the Line")
         self.assertEqual(subtitles["The Great Trash Heist"], "")
 
+    def test_long_titles_and_subtitles_are_cut(self):
+        self.dvr.add(MAIN, "101", NOW + 5 * DAY, "Cats " * 1000, EpisodeTitle="Derby, new" * 1000)
+        self.read()
+        long = self.programs(MAIN + "/coax-1")[-1]
+        self.assertEqual((len(long.title), len(long.subtitle)), (index.TITLE_MAX, index.TITLE_MAX))
+
     def test_program_id_only_for_gracenote_episodes_and_movies(self):
         self.read()
         ids = {p.title: p.program_id for p in self.programs(MAIN + "/coax-1") + self.programs(MAIN + "/coax-2")}

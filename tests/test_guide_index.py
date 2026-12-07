@@ -493,6 +493,18 @@ class ProviderIndexTest(XmltvTestBase):
         self.refresh()
         self.assertEqual(self.titles("xmltv-p1", "cnn.us"), ["CNN Newsroom"])
 
+    def test_long_titles_and_subtitles_are_cut_before_they_are_compared(self):
+        from app.guide import match
+        show = "<title>CNN%s</title><sub-title>Cats%s</sub-title>" % (" news" * 1000, ", new" * 1000)
+        self.mapping["http://p1.test/xmltv"] = feed("<programme start='%s' channel='long.us'>%s</programme>" % (
+            stamp(time.time()), show))
+        with mock.patch.object(match, "is_filler_keys", wraps=match.is_filler_keys) as check:
+            self.refresh()
+        self.assertEqual(max(len(text) for c in check.call_args_list for text in (c.args[0], c.args[2])), index.TITLE_MAX)
+        with index.open_reader("xmltv-p1") as r:
+            [p] = r.programs(["long.us"], 0, time.time() + 86400)["long.us"]
+        self.assertEqual((len(p.title), len(p.subtitle)), (index.TITLE_MAX, index.TITLE_MAX))
+
     def test_channel_with_one_show_keeps_its_guide(self):
         at = int(time.time()) // 3600 * 3600
         self.mapping["http://p1.test/xmltv"] = ("<tv><channel id='b'><display-name>Baywatch</display-name></channel>" + "".join(

@@ -30,6 +30,7 @@ KEEP_BEFORE = 3 * 3600
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
 DESC_MAX = 400
+TITLE_MAX = 500         # also of a subtitle, before it is compared: that takes the square of its length
 
 BATCH = 5000
 MAX_GUESSED_STOP_GAP = 6 * 3600
@@ -547,11 +548,11 @@ class Sink:
     def _programme(self, elem):
         xid = elem.get("channel") or ""
         start = parse_time(elem.get("start"))
-        title = (elem.findtext("title") or "").strip()
+        title = (elem.findtext("title") or "").strip()[:TITLE_MAX]
         if not xid or start is None or not title:
             return
         from app.guide import match
-        subtitle = (elem.findtext("sub-title") or "").strip()
+        subtitle = (elem.findtext("sub-title") or "").strip()[:TITLE_MAX]
         if match.is_filler_keys(title, self._name_keys(xid), subtitle):
             return
         icon = elem.find("icon")
