@@ -224,7 +224,7 @@ export const api = {
   guide: () => get(routes.guide()),
   guideGrid: (p) => get(routes.guideGrid(p)),
   guideAirings: (p) => get(routes.guideAirings(p)),
-  // {row, start, ...filters}; 404 when the program is gone
+  // {row, start, ...filters, q}: one of guideAirings' items by its row and start, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),
   // {provider, stream_id}: {name, event, choices: [{label, guide}], lineups: [{id, name, guide, default}]}
   guideAddOptions: (p) => get(routes.guideAdd(p)),

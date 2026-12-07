@@ -146,7 +146,7 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
     def airing(self, yours=0, dvr=0, providers=0, counts=None):
         def places(n, name):
             return [{**ROW, "key": "%s:%d" % (name, i), "name": "%s %d" % (name, i)} for i in range(n)]
-        return {**program(THREE, SIX, "Raccoon Bowl", "Raccoons at Cats"), "desc": "A game.", "image": "",
+        return {**program(THREE, SIX, "Raccoon Bowl", "Raccoons at Cats"), "row": "Tuner:1", "desc": "A game.", "image": "",
                 "counts": {"yours": yours, "dvr": dvr, "providers": providers, **(counts or {})},
                 "places": {"yours": places(yours, "Mine"), "dvr": places(dvr, "Tuner"), "providers": places(providers, "Stream")}}
 
@@ -157,11 +157,11 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
             for heading, count in zip(headings, counts):
                 self.assertEqual(heading in html, count > 0, (heading, counts))
             self.assertNotIn(" more</button>", html)
-        self.assertRegex(html, r'data-program data-row="Mine:0" data-start="%d"' % THREE)
+        self.assertEqual(re.findall(r'data-program data-row="(.*?)" data-start="(\d+)"', html), [("Tuner:1", str(THREE))])
 
     def test_airing_says_how_many_places_are_left_out(self):
         html = self.html("airingHtml", self.airing(providers=20, counts={"providers": 1234}))
-        self.assertRegex(html, r'<button [^>]*data-program data-row="Stream:0" data-start="%d"[^>]*>and 1,214 more</button>' % THREE)
+        self.assertRegex(html, r'<button [^>]*data-program data-row="Tuner:1" data-start="%d"[^>]*>and 1,214 more</button>' % THREE)
 
     def test_airings_texts(self):
         got = self.run_js("""

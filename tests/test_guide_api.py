@@ -168,6 +168,29 @@ class BrowseTest(GuideApiCase):
                      {"row": "s:p1/2", "start": self.now - 600, "source": "dvr:HDHR"}):
             self.assertEqual(self.request("GET", "/api/guide/airing", **gone)[0], 404, gone)
 
+    def test_every_airing_opens_with_its_own_row_and_start(self):
+        """Places that start up to 5 minutes apart, and a program on a guide id that several streams share."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cats.us"), stream("2", "Dog Den", tvg_id="dogs.us"),
+                     stream("3", "Owl TV", tvg_id="dogs.us"), stream("4", "Cat Court", tvg_id="more.us"))
+        for source, programs, channels in (
+                ("xmltv-p1", {"cats.us": (0, "Cats", "Pilot"), "dogs.us": (120, "Cats", ""), "more.us": (60, "Cats", "")}, {}),
+                ("dvr", {"HDHR/7": (300, "Cats", "Pilot")}, {"HDHR/7": {
+                    "device": "HDHR", "id": "7", "source": "Tuner", "number": "7", "name": "Seven", "station": "111"}})):
+            writer = index.Writer(source, now=self.now)
+            for key, data in channels.items():
+                writer.channel(key, data)
+            for key, (late, title, subtitle) in programs.items():
+                writer.program(key, self.now + late, self.now + HOUR, title, subtitle)
+            writer.commit()
+        for query in ({"q": "cats"}, {"q": "cats", "source": "provider:p1"}, {"q": "pilot"}):
+            items = self.get("/api/guide/airings", **query)["items"]
+            self.assertTrue(items)
+            for item in items:
+                for more in (query, {k: v for k, v in query.items() if k != "q"}):
+                    one = self.get("/api/guide/airing", row=item["row"], start=item["start"], **more)
+                    self.assertEqual(one, item)
+        self.assertEqual([i["row"] for i in self.get("/api/guide/airings", q="cats")["items"]], ["s:p1/2", "d:HDHR/7"])
+
     def test_bad_numbers_are_400(self):
         grid, airings, airing = "/api/guide/grid", "/api/guide/airings", "/api/guide/airing"
         for path, query in (

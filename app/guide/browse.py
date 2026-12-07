@@ -168,9 +168,10 @@ class Browser:
         return {"total": len(entries), "more": cut < _EVER, "offset": offset, "limit": limit,
                 "items": [views.airing(e, sources, MAX_PLACES) for e in page]}
 
-    def airing(self, filters, row_key, start):
+    def airing(self, filters, row_key, start, text=""):
         """The airing of the program that starts at `start` on a row, with every place among the rows the filters keep.
-        None when there is none (any more)."""
+        None when there is none (any more). With the search that found it, it shows what airings() shows: the best of
+        the programs found, not of all."""
         rows = self.rows(filters)
         row = next((r for r in rows if r.key == row_key), None)
         if row is None or not row.source or not 0 <= start < _EVER:
@@ -178,9 +179,13 @@ class Browser:
         found = _read(row.source, lambda r: r.near(start, 0, [row.channel]))
         if not found:
             return None
-        sources, now = _by_source(rows), int(self._now())
-        airings = _Airings(sources)
-        return _Views(self._get_config()).airing(airings.of(row, found[0], now if found[0].stop > now else 0), sources)
+        sources, now, words = _by_source(rows), int(self._now()), _words(text)
+        program = found[0]
+        if len(found) > 1 and words:        # two at one start: the one the search found
+            hits = _read(row.source, lambda r: r.search(" ".join(words), [row.channel], start, start + 1, -1)) or ()
+            program = next((p for p in found if p in hits), program)
+        entry = _Airings(sources).of(row, program, now if program.stop > now else 0, words)
+        return _Views(self._get_config()).airing(entry, sources)
 
     def info(self):
         """What the filter bar offers, and when each guide was read."""
@@ -379,6 +384,7 @@ class _Entry:
         self.named = False      # one names an episode or a game
         self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
         self.best = None        # the program it shows
+        self.shown = None       # (source, program) of it, one of hits
         self.first = ()         # start and row position of the first program that may be shown
 
     def agrees(self, other):
@@ -652,7 +658,7 @@ class _Airings:
                 text = len(program.title) + len(program.subtitle) + len(program.desc)
                 mine = self._gracenote(hit), text, -position
                 if mine > rank:
-                    entry.best, rank = program, mine
+                    entry.best, entry.shown, rank = program, hit, mine
                 entry.first = min(entry.first or (_EVER,), (program.start, position))
 
     def found(self, hits, words, after):
@@ -671,13 +677,21 @@ class _Airings:
             self._show(entry, hits)
         return sorted((e for e in entries if e.best), key=lambda e: e.first)
 
-    def of(self, row, program, after):
-        """The entry of a row's program, with every place."""
+    def of(self, row, program, after, words=()):
+        """The entry of a row's program, with every place. It shows the best program with the words, if one has them."""
         hit = row.source, program
         carrier = next(_carrier(position, r) for position, r in self._sources[row.source][row.channel] if r is row)
         [entry] = self._around([(hit, carrier)], [hit], after)
-        self._show(entry, entry.hits)
+        self._show(entry, words and self._with(entry, words) or entry.hits)
         return entry
+
+    def _with(self, entry, words):
+        """The hits of an entry that a search for the words finds."""
+        channels, starts = collections.defaultdict(set), [p.start for _source, p in entry.hits]
+        for source, program in entry.hits:
+            channels[source].add(program.channel)
+        return entry.hits.keys() & {(source, p) for source, some in channels.items() for p in _read(
+            source, lambda r: r.search(" ".join(words), some, min(starts), max(starts) + 1, -1)) or ()}
 
     def fill(self, page, entries, after):
         """Add to the entries of a page every other program that is the same airing and ends after `after`, whatever
@@ -775,13 +789,17 @@ class _Views:
                 "subtitle": self._logins.text(program.subtitle)}
 
     def airing(self, entry, sources, limit=None):
-        """limit is for the places under each heading; "counts" has them all."""
+        """limit is for the places under each heading; "counts" has them all. "row" is the first row with the program
+        that is shown: Browser.airing finds the entry by it and the start."""
         places = {"yours": [], "dvr": [], "providers": []}
         rows = {position: row for (source, p), carriers in entry.hits.items()
                 for position, row in sources[source][p.channel] if _carrier(position, row) in carriers}
         for position in sorted(rows):
             places[self._PLACES[rows[position].kind]].append(rows[position])
-        return {**self.program(entry.best), "desc": self._logins.text(entry.best.desc),
+        source, shown = entry.shown
+        row = next(row for position, row in sources[source][shown.channel]
+                   if _carrier(position, row) in entry.hits[entry.shown])
+        return {**self.program(entry.best), "row": row.key, "desc": self._logins.text(entry.best.desc),
                 "image": self._logins.link(entry.best.image), "counts": {k: len(v) for k, v in places.items()},
                 "places": {k: [self.row(row) for row in v[:limit]] for k, v in places.items()}}
 

@@ -809,7 +809,7 @@ class AiringsTest(GuideCase):
         [airing] = got["items"]
         self.assertEqual({k: v for k, v in airing.items() if k != "places"}, {
             "title": "NFL Football", "subtitle": "Baltimore Ravens at Buffalo Bills", "desc": "Gracenote text",
-            "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR,
+            "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR, "row": "d:HDHR/5.1",
             "counts": {"yours": 1, "dvr": 1, "providers": 1}})
         self.assertEqual(self.places(airing), (["c:7"], ["d:HDHR/5.1"], ["s:p1/1"]))
         self.assertEqual(airing["places"]["yours"][0]["how"], "id")
@@ -1028,7 +1028,13 @@ class AiringsTest(GuideCase):
                 self.assertEqual(sorted(k for keys in listed for k in keys), sorted(r.key for r in rows))
                 self.assertEqual(sorted(listed), sorted(sorted(keys) for keys in (
                     [k for keys in e.values() for k in keys] for e in self.placed(rows, hits))))
+                for item in self.airings("ball")["items"]:
+                    one = self.browser.airing(Filters(), item["row"], item["start"], "ball")
+                    self.assertEqual({**one, "places": item["places"]}, item)
                 for text in ("week", "pilot", "ravens", "arsenal", "kansas", "dogs"):
+                    for item in self.airings(text)["items"] if i % 2 else ():
+                        one = self.browser.airing(Filters(), item["row"], item["start"], text)
+                        self.assertEqual({**one, "places": item["places"]}, item)
                     found = [sorted(e[5]) for e in self.entries(text)]
                     if i % 2:       # else one program id on two games can also be told apart another way
                         self.assertTrue(all(keys in listed for keys in found))
@@ -1451,6 +1457,57 @@ class AiringsTest(GuideCase):
                                     (Filters(), "s:p1/1", 2 ** 70)):
             with self.subTest(key=key, start=start):
                 self.assertIsNone(self.browser.airing(filters, key, start))
+
+    def check_opened(self, text, *rows, search=True, **filters):
+        """Every airing of a search opens with its own row and start. rows are the rows they should name."""
+        items = self.airings(text, **filters)["items"]
+        self.assertEqual([a["row"] for a in items], list(rows))
+        for item in items:
+            one = self.browser.airing(Filters(**filters), item["row"], item["start"], text if search else "")
+            self.assertIsNotNone(one, item["row"])
+            self.assertIn(item["row"], sum(self.places(one), []))
+            for key in ("row", "title", "subtitle", "start", "counts"):
+                self.assertEqual(one[key], item[key], (text, item["row"]))
+
+    def test_airing_opens_with_its_own_row_and_start(self):
+        """The places start up to 5 minutes apart, and the first one is not the one whose start is shown."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Dog Den", tvg_id="dd"))
+        self.config["channels"] = [channel(7, "Owl TV", "p1/2", number="1", guide={
+            "mode": "xmltv", "xmltv_id": "dd", "xmltv_provider": "p1"})]
+        self.write("dvr", {"A/5": [(NOW + 300, NOW + HOUR, "Cats", "Ravens at Bills")]}, {"A/5": dvr("5", "WJZ", "111")})
+        self.write("xmltv-p1", {"cc": [(NOW + 120, NOW + HOUR, "Cats", "Ravens at Bills", "A long text " * 9)],
+                                "dd": [(NOW, NOW + HOUR, "Cats", "Ravens at Bills")]})
+        self.assertEqual(self.entries("cats")[0][2:], (NOW + 300, ["c:7"], ["d:A/5"], ["s:p1/1"]))
+        for search in (True, False):
+            self.check_opened("cats", "d:A/5", search=search)
+            self.check_opened("cats", "s:p1/1", search=search, source="provider:p1")    # a row the filters keep
+        self.assertEqual(self.browser.airing(Filters(), "c:7", NOW)["row"], "d:A/5")
+
+    def test_airing_on_a_shared_guide_opens_with_its_own_row(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Cat Court HD", tvg_id="cc"),
+                     stream("3", "A row of its own", tvg_id="cc"), stream("4", "Cat Court", tvg_id="c2"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "", "long " * 9)], "c2": [(NOW + 60, NOW + HOUR, "Cats")]})
+        for search in (True, False):
+            self.check_opened("cats", "s:p1/3", "s:p1/1", search=search)
+
+    def test_airing_of_a_search_shows_what_the_search_found(self):
+        self.three_places()
+        self.check_opened("ravens", "d:HDHR/5.1")
+        self.catalog("p1", stream("1", "US| CBS (WJZ)", tvg_id="cbs"))
+        self.config["channels"] = []
+        self.write("xmltv-p1", {"cbs": [(NOW + 120, NOW + HOUR, "NFL Football", "Ravens at Bills Tonight", "", "", "EP1")]})
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills", "Gracenote text", "", "EP1")]},
+                   {"A/1": dvr("1", "WJZ", "111")})
+        self.check_opened("football", "d:A/1")
+        self.check_opened("tonight", "s:p1/1")
+        for text in ("", "zebra"):          # a program of the grid: the best of all
+            self.assertEqual(self.browser.airing(Filters(), "s:p1/1", NOW + 120, text)["row"], "d:A/1")
+
+    def test_two_programs_at_one_start_open_by_the_search(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats"), (NOW, NOW + HOUR, "Dogs")]})
+        self.check_opened("cats", "s:p1/1")
+        self.check_opened("dogs", "s:p1/1")
 
     def test_airing_already_over(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))

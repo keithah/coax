@@ -438,8 +438,7 @@ function nowNextHtml(row, at) {
 
 const PLACES = [["yours", "On your channels"], ["dvr", "In Channels DVR"], ["providers", "Available from providers"]];
 function airingHtml(a) {
-  const first = PLACES.map(([key]) => a.places[key][0]).find(Boolean);
-  const open = programAttrs(first?.key, a.start), when = `${dayText(a.start)}, ${spanText(a)}`;
+  const open = programAttrs(a.row, a.start), when = `${dayText(a.start)}, ${spanText(a)}`;
   return `<li class="gd-airing"><div class="gd-when"><b>${esc(dayText(a.start))}</b><span>${esc(spanText(a))}</span>${a.start <= nowSec() ? `<span class="badge badge-accent">On now</span>` : ""}</div>
     <div class="gd-what"><h3><button class="gd-link" ${open} aria-label="${esc(`${titleText(a)}, ${when}`)}">${esc(a.title)}</button></h3>
       ${a.subtitle ? `<p class="gd-episode">${esc(a.subtitle)}</p>` : ""}${a.desc ? `<p class="gd-desc">${esc(a.desc)}</p>` : ""}
