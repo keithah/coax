@@ -31,7 +31,10 @@ def read(config, call=channels_dvr._call, now=None, between=None):
     """Read the Channels DVR guide into the "dvr" index. Returns the program count. Any failure raises and leaves the
     old index in place. between() is called after each day: all of them can take minutes."""
     now = int(time.time() if now is None else now)
-    devices = [d for d in _list(call(config, "GET", "/devices", timeout=TIMEOUT), "/devices") if d.get("DeviceID")]
+    answer = call(config, "GET", "/devices", timeout=TIMEOUT)
+    devices = [d for d in _list(answer, "/devices") if d.get("DeviceID")]
+    if answer and not devices:          # an empty list is a server without a source, this is not
+        raise ValueError("Channels DVR answered /devices without a device")
     members = _collections(config, call)
     # Without the field anywhere, nothing says which channels are favorites.
     favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])

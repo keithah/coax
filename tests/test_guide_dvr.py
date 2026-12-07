@@ -434,6 +434,19 @@ class TimerTest(GuideCase):
         self.assertEqual((self.at(0), self.at(15 * 60)), (1, 2))
         self.assertEqual(self.dvr.calls, [("GET", "/devices"), ("GET", "/dvr/collections/channels")] * 2)
 
+    def test_devices_that_are_none_keep_the_copy(self):
+        self.at(0)
+        for n, devices in enumerate(([{}], ["x"], [{"DeviceID": ""}, None]), 1):
+            self.dvr.devices = devices
+            self.quiet_tick(4 * n * HOUR)
+            status = index.status()["dvr"]
+            self.assertEqual((status["read_at"], status["programs"]), (NOW, 9))
+            self.assertIn("/devices", status["error"])
+        for n, devices in enumerate((None, []), 4):     # a server without a source
+            self.dvr.devices = devices
+            self.at(4 * n * HOUR)
+            self.assertEqual(index.status()["dvr"], {"read_at": NOW + 4 * n * HOUR, "programs": 0, "error": ""})
+
     def test_restart_goes_by_the_age_of_the_copy(self):
         self.at(0)
         self.assertEqual(self.at(4 * HOUR - 60, self.make()), 1)
