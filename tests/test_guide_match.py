@@ -1,5 +1,7 @@
+import random
 import types
 import unittest
+from unittest import mock
 
 from app.guide import match
 
@@ -46,6 +48,50 @@ class FillerTest(unittest.TestCase):
 
 
 US = {"USA"}
+
+
+def random_names(rnd):
+    """Channel names, and titles that are near them, as providers write them."""
+    prefixes = ["", "", "US| ", "UK: ", "[VIP] ", "4K| ", "ES - ", "US VIP| ", "\U0001F1FA\U0001F1F8 ", "AR| "]
+    words = ["Fox", "Sports", "1", "2", "News", "Télé", "Ñandú", "Straße", "ＮＨＫ", "ﬁlm", "Σπορ", "Новости", "A&E",
+             "Disney+", "E!", "Comedy", "Central", "The", "TV", "Channel", "Network", "Raccoon", "Cat", "and", "Plus",
+             "MTV", "Live", "Alt", "Œuvre", "Mañana", "WJZ-DT", "13.2", "ESPN2"]
+    tails = ["", "", " HD", " FHD", " 4K", " RAW", " East", " West", " (Pacific)", " ᴿᴬᵂ", " HEVC"]
+    times = ["", "", " @ 11PM", " - 9:30 pm", " 11:00", " 10PM", " @ 7", "  -  12:00 AM", " – 8 p.m."]
+
+    def name():
+        return rnd.choice(prefixes) + " ".join(rnd.choice(words) for _ in range(rnd.randint(1, 3))) + rnd.choice(tails)
+    names = [name() for _ in range(rnd.randint(1, 3))]
+    base = rnd.choice(names + [name()])
+    shape = rnd.choice([str.upper, str.lower, str.title, lambda t: t, lambda t: t.replace(" ", ""),
+                        lambda t: t.replace(" ", "  ")])
+    title = shape(rnd.choice(["", "", "", "The ", "Live: "]) + base) + rnd.choice(times)
+    return names, title, rnd.choice(["", "", "Pilot", "11:00 PM", base, "S01E02", "Up next"])
+
+
+class FillerShortcutTest(unittest.TestCase):
+    def test_same_answers_as_without_it(self):
+        """The word check before describe never changes an answer."""
+        class Every(frozenset):
+            def isdisjoint(self, other):
+                return False
+        rnd, cases = random.Random(20261207), []
+        for _ in range(20000):
+            names, title, subtitle = random_names(rnd)
+            cases.append((title, match.name_keys(names), subtitle))
+        with mock.patch.object(match, "_starts", lambda keys: Every()):
+            before = [match.is_filler_keys(*case) for case in cases]
+        self.assertEqual([match.is_filler_keys(*case) for case in cases], before)
+        self.assertGreater(sum(before), 2000)       # both answers are well covered
+        self.assertGreater(len(before) - sum(before), 2000)
+
+    def test_a_title_without_a_word_of_the_name_is_not_described(self):
+        keys = match.name_keys(["US| Raccoon Network HD"])
+        match._compact_region.cache_clear()
+        with mock.patch.object(match.backups, "describe", wraps=match.backups.describe) as describe:
+            self.assertFalse(match.is_filler_keys("Badger Hour 12", keys))
+            self.assertEqual(describe.call_count, 0)
+            self.assertTrue(match.is_filler_keys("RACCOON NETWORK @ 11PM", keys))
 
 
 class CountryTest(unittest.TestCase):

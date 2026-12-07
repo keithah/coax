@@ -42,6 +42,15 @@ def _only_time(text):
     return not text.strip()
 
 
+_DESCRIBED = re.compile(r"[A-Z0-9]+")      # a word as backups.describe reads it
+
+
+@functools.lru_cache(maxsize=4096)
+def _starts(keys):
+    """Every start of each compact name in keys."""
+    return frozenset(compact[:i] for compact, _region in keys for i in range(1, len(compact) + 1))
+
+
 def is_filler_keys(title, keys, subtitle=""):
     """is_filler with the channel's names already reduced by name_keys."""
     text = (title or "").strip()
@@ -51,6 +60,13 @@ def is_filler_keys(title, keys, subtitle=""):
     if low in _PLACEHOLDERS or low.startswith(_UP_NEXT):
         return True
     if not keys:
+        return False
+    # Before describe, which is slow: its compact name starts with the first word it keeps, one of the title's words
+    # as it reads them. Without the time and the prefix the words are fewer, never others.
+    words = (text if text.isascii() else unicodedata.normalize("NFKC", text)).upper()
+    if "&" in words or "+" in words:
+        words = words.replace("&", " AND ").replace("+", " PLUS ")
+    if _starts(keys).isdisjoint(_DESCRIBED.findall(words)):
         return False
     if _compact_region(_TIME_TAIL.sub("", text).strip()) not in keys:
         return False
