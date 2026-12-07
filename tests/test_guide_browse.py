@@ -901,73 +901,113 @@ class AiringsTest(GuideCase):
         self.assertEqual([a["start"] - NOW for a in got["items"]], [0, HOUR])
         self.assertTrue(got["more"])
 
-    def test_merge_is_what_same_airing_says(self):
-        """The lookup by keys gives what comparing every pair gives."""
-        pick = random.Random(1).choice
-        Plain = collections.namedtuple("Plain", "start title subtitle program_id station channel_key")
-        teams_of = {"": "", "Pilot": "", "pilot": "", "FC at Cats": "", "Ravens at Bills": "RB",
-                    "Bills vs. Baltimore Ravens": "RB", "Arsenal FC vs The Cats": "AC", "Cats at Arsenal": "AC",
-                    "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS"}
-        subtitles = ("", "", "", "Ravens at Bills", "Bills vs. Baltimore Ravens", "Pilot", "pilot",
-                     "Arsenal FC vs The Cats", "Cats at Arsenal", "Kansas at Iowa",
-                     "Kansas State at Iowa State", "FC at Cats")
+    TEAMS = {"": "", "Week 14": "", "week 14": "", "Pilot": "", "Ravens at Bills": "RB",
+             "Bills vs. Baltimore Ravens": "RB", "Arsenal FC vs The Cats": "AC", "Cats at Arsenal": "AC",
+             "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS"}
 
-        def other_game(entry, hit):
-            """Not by same_airing. The entry has a game the hit does not have, by teams or program id."""
-            def names(h):
-                return {teams_of[o[1].subtitle] for o in [h] + [e for e in entry if h[1].program_id]
-                        if o is h or o[1].program_id == h[1].program_id} - {""}
-            return bool(teams_of[hit[1].subtitle]) and any(
-                teams_of[h[1].subtitle] and not names(h) & names(hit) for h in entry)
-        for _ in range(1000):
-            rows = [browse.Row(key=str(i), kind="stream", name="", source="s", channel=str(pick(range(8))),
-                               station=pick(("", "", "1", "2")), channel_key=pick((None, ("name", "A"), ("name", "B"))))
-                    for i in range(14)]
-            channels = browse._by_source(rows)
-            hits = [("s", index.Program(c, pick(range(0, 900, 100)), 5000, pick(("Cats", "CATS!", "Dogs", "")),
-                                        pick(subtitles),
-                                        "", "", pick(("", "", "EP1", "EP2")))) for c in channels["s"] for _ in range(2)]
-            def members(h, keys):
-                return [Plain(h[1].start, h[1].title, h[1].subtitle, h[1].program_id, r.station, r.channel_key)
-                        for r in rows if r.key in keys]
+    def random_guides(self, pick, starts, ids=("", "", "", "EP1", "EP2")):
+        """Rows of which many share a guide, and a program or two for each guide."""
+        rows = [browse.Row(key="s:p1/%d" % i, kind="stream", name="Row %d" % i, source="xmltv-p%d" % pick((1, 2)),
+                           channel=str(pick(range(4))), station=pick(("", "", "1", "2", "3")),
+                           channel_key=pick((None, ("name", "A"), ("name", "B"), ("name", "C")))) for i in range(14)]
+        titles = ("Cats ball", "CATS ball!", "Dogs ball")
+        hits = [(source, index.Program(channel, pick(starts), NOW + HOUR, pick(titles),
+                                       pick(("", "", "Week 14", *self.TEAMS)), "", "", pick(ids)))
+                for source, channel in sorted({(r.source, r.channel) for r in rows}) for _ in range(pick((1, 1, 2)))]
+        return rows, list({(h[0], h[1].channel, h[1].start): h for h in hits}.values())
 
-            def fits(entry, hit, keys):
-                starts = [h[1].start for h in [*entry, hit]]
-                return max(starts) - min(starts) <= 300 and not other_game(list(entry), hit) and any(
-                    match.same_airing(a, b) for h in entry for a in members(h, entry[h]) for b in members(hit, keys))
+    def placed(self, rows, hits):
+        """What merge makes of them: [{hit: the keys of its rows}]"""
+        sources = browse._by_source(rows)
+        return [{hit: sorted(r.key for at, r in sources[hit[0]][hit[1].channel] if browse._carrier(at, r) in carriers)
+                 for hit, carriers in e.hits.items()} for e in browse._Airings(sources).merge(hits)]
 
-            def nowhere(hit):       # the hit as a row without station and channel key has it
-                return hit[0], hit[1]._replace(channel="none")
-            expected = []       # [{hit: the keys of its rows}], compared pair by pair
-            rows.append(browse.Row(key="none", kind="stream", name="", source="s", channel="none"))
-            order = sorted(dict.fromkeys(hits), key=lambda h: (not (h[1].subtitle or h[1].program_id), h[1].start,
-                                                channels["s"][h[1].channel][0][0]))
-            for hit in order:
-                left = [r.key for r in rows if r.channel == hit[1].channel]
-                entry = next((e for e in expected if fits(e, nowhere(hit), ["none"])), None)    # by what it says
-                if entry is not None:
-                    entry[hit] = left
-                    continue
-                joined = []         # by station or channel key, row by row
-                for key in left:
-                    entry = next((e for e in expected if fits(e, hit, [key])), None)
-                    if entry is not None:
-                        joined.append((entry, key))
-                for entry, key in joined:
-                    entry.setdefault(hit, []).append(key)
-                left = [key for key in left if key not in [k for _e, k in joined]]
-                if left:
-                    expected.append({hit: left})
-            got = [{h: [r.key for p, r in channels["s"][h[1].channel] if browse._carrier(p, r) in carriers]
-                    for h, carriers in e.hits.items()} for e in browse._Airings(channels).merge(dict.fromkeys(hits))]
+    def check_games(self, entries, rows):
+        """Not by same_airing: no entry has two games, and a row whose program names none is in an entry with one
+        exactly when its own station, its own channel key or its program id is that of a program that names it."""
+        by_key = {r.key: r for r in rows}
 
-            def plain(entries):
-                return sorted(sorted((repr(h), keys) for h, keys in e.items()) for e in entries)
-            self.assertEqual(plain(got), plain(expected))
-            for entry in got:
-                self.assertFalse(any(other_game(list(entry), hit) for hit in entry))
+        def same_place(a, b):
+            if a.station and b.station:
+                return a.station == b.station
+            return a.channel_key is not None and a.channel_key == b.channel_key
+
+        def through(hit, key, games):
+            return any(abs(hit[1].start - h[1].start) <= 300 and (
+                h[1].program_id == hit[1].program_id != "" or (
+                    h[1].title.strip("!").lower() == hit[1].title.strip("!").lower()
+                    and any(same_place(by_key[key], by_key[k]) for k in keys))) for h, keys in games.items())
+        named = [{h: keys for h, keys in e.items() if self.TEAMS[h[1].subtitle]} for e in entries]
+        every = {h: keys for games in named for h, keys in games.items()}
+        for entry, games in zip(entries, named):
+            groups = collections.defaultdict(set)       # one program id is one game, whatever the subtitles
+            for h in games:
+                groups[h[1].program_id or h[1].subtitle].add(self.TEAMS[h[1].subtitle])
+            self.assertTrue(all(a & b for a, b in itertools.combinations(groups.values(), 2)), entry)
+            for hit in entry.keys() - games.keys():
+                for key in entry[hit]:
+                    self.assertEqual(through(hit, key, games or every), bool(games), (hit, key))
+
+    def test_random_shared_guides(self):
+        random_ = random.Random(1)
+
+        def plain(entries, start=True):
+            return sorted(sorted((h[0], *(h[1] if start else h[1]._replace(start=0)), *keys)
+                                 for h, keys in e.items()) for e in entries)
+        for _ in range(600):
+            rows, hits = self.random_guides(random_.choice, range(NOW, NOW + 900, 100))
+            got = self.placed(rows, hits)
+            self.check_games(got, rows)
             self.assertEqual(sorted((repr(h), key) for e in got for h, keys in e.items() for key in keys),
-                             sorted((repr(h), r.key) for h in set(hits) for r in rows if r.channel == h[1].channel))
+                             sorted((repr(h), r.key) for h in hits for r in rows
+                                    if (r.source, r.channel) == (h[0], h[1].channel)))
+            homes = collections.Counter(h for e in got if not any(self.TEAMS[h[1].subtitle] for h in e) for h in e)
+            self.assertLessEqual(max(homes.values(), default=0), 1)     # without a game a program keeps its rows
+            random_.shuffle(rows)
+            random_.shuffle(hits)
+            self.assertEqual(plain(self.placed(rows, hits)), plain(got))
+            # Which starts first does not matter within the five minutes.
+            near = [(s, p._replace(start=NOW + i)) for i, (s, p) in enumerate(hits)]
+            turned = [(s, p._replace(start=NOW + 300 - i)) for i, (s, p) in enumerate(hits)]
+            self.assertEqual(plain(self.placed(rows, near), False), plain(self.placed(rows, turned), False))
+
+    def test_station_counts_before_the_channel_key(self):
+        def row(key, station, channel_key):
+            return browse.Row(key=key, kind="stream", name=key, source="s", channel=key[0], station=station,
+                              channel_key=channel_key)
+        rows = [row("a", "1", None), row("a2", "2", None), row("b", "", "A"), row("c", "1", "A")]
+        for teams in (("Ravens at Bills", "Cats at Dogs"), ("Cats at Dogs", "Ravens at Bills")):
+            hits = [("s", index.Program(c, NOW, NOW + HOUR, "Ball", text, "", "", ""))
+                    for c, text in zip("abc", (*teams, ""))]
+            self.assertEqual(sorted(sorted(sum(e.values(), [])) for e in self.placed(rows, hits)),
+                             [["a", "a2", "c"], ["b"]])
+
+    def test_random_airing_is_what_the_search_lists(self):
+        pick = random.Random(2).choice
+        for i in range(100):
+            rows, hits = self.random_guides(pick, range(NOW, NOW + 301, 100), *([("",)] if i % 2 else []))
+            hits = list({h[:1] + (h[1].channel,): h for h in hits}.values())
+            for source in ("xmltv-p1", "xmltv-p2"):
+                self.write(source, {p.channel: [p[1:]] for s, p in hits if s == source} or {"none": [(NOW, None, "x")]})
+            with mock.patch.object(self.browser, "rows", lambda filters: rows):
+                listed = [sorted(e[5]) for e in self.entries("ball")]
+                self.assertEqual(sorted(k for keys in listed for k in keys), sorted(r.key for r in rows))
+                self.assertEqual(sorted(listed), sorted(sorted(keys) for keys in (
+                    [k for keys in e.values() for k in keys] for e in self.placed(rows, hits))))
+                for text in ("week", "pilot", "ravens", "arsenal", "kansas", "dogs"):
+                    found = [sorted(e[5]) for e in self.entries(text)]
+                    if i % 2:       # else one program id on two games can also be told apart another way
+                        self.assertTrue(all(keys in listed for keys in found))
+                    self.assertEqual(len(sum(found, [])), len(set(sum(found, []))))
+                    self.check_games([{h: own for h in hits if (own := [
+                        r.key for r in rows if r.key in keys and (r.source, r.channel) == (h[0], h[1].channel)])}
+                        for keys in found], rows)
+                for source, p in hits:
+                    for row in rows:
+                        if (row.source, row.channel) == (source, p.channel):
+                            got = sorted(self.places(self.browser.airing(Filters(), row.key, p.start))[2])
+                            self.assertIn(row.key, got)
+                            self.assertIn(got, listed)
 
     def test_places_whose_text_does_not_match_the_search(self):
         self.catalog("p1", stream("1", "US| CBS (WJZ)", tvg_id="cbs"), stream("2", "US| CBS (WXYZ)", tvg_id="other"))
@@ -1011,8 +1051,11 @@ class AiringsTest(GuideCase):
         starts = {"A/1": -200, "A/2": 0, "A/3": 150, "A/4": 320}
         self.write("dvr", {k: [(NOW + s, NOW + HOUR, *show)] for k, s in starts.items()},
                    {k: dvr(k[-1], "Cat " + k[-1]) for k in starts})
-        # The nearest starts first. A/1 and A/3 are more than 5 minutes apart.
-        self.assertEqual(self.places(self.browser.airing(Filters(), "d:A/2", NOW))[1], ["d:A/2", "d:A/3"])
+        # From the first start. A/1 and A/3 are more than 5 minutes apart.
+        wants = [["d:A/1", "d:A/2"], ["d:A/3", "d:A/4"]]
+        self.assertEqual([e[4] for e in self.entries("raccoon")], wants)
+        self.assertEqual([self.places(self.browser.airing(Filters(), "d:" + k, NOW + s))[1] for k, s in starts.items()],
+                         [wants[0], wants[0], wants[1], wants[1]])
 
     def test_bare_title_never_joins_two_games(self):
         """Two stations' streams share a guide id that says only "NFL Football". Each stream goes to its station's
@@ -1045,16 +1088,67 @@ class AiringsTest(GuideCase):
                 self.assertEqual({e[1]: (e[4], sorted(e[5])) for e in self.entries("football")},
                                  {"Ravens at Bills": (["d:A/1"], ["s:p1/1"]), "": ([], ["s:p1/2", "s:p1/3"])})
 
-    def test_airing_starts_from_the_clicked_row(self):
-        """A bare guide on rows of several channels: only the same channel, and always the row itself."""
+    def test_stream_is_listed_for_a_game_only_through_its_own_station(self):
+        """Two stations' streams share a guide that names no game. Channels DVR has the game of each station."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="CBS.us"), stream("2", "CBS (WCBS)", tvg_id="CBS.us"))
+        ravens, jets = ("Ravens at Bills", ["d:A/1"], ["s:p1/1"]), ("Jets at Patriots", ["d:A/2"], ["s:p1/2"])
+        for shared, shift, (first, second) in itertools.product(
+                (("Week 14",), ("", "", "", "SH000188250000"), ("",)), (-60, 0, 60), (("1", "2"), ("2", "1"))):
+            with self.subTest(shared=shared, shift=shift, wjz=first):
+                self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", ravens[0])],
+                                   "A/2": [(NOW, NOW + HOUR, "NFL Football", jets[0])]},
+                           {"A/1": dvr(first, "WJZ", "111", call_sign="WJZ"),
+                            "A/2": dvr(second, "WCBS", "222", call_sign="WCBS")})
+                self.write("xmltv-p1", {"CBS.us": [(NOW + shift, NOW + HOUR, "NFL Football", *shared)]})
+                for key, start, want in (("d:A/1", 0, ravens), ("d:A/2", 0, jets),
+                                         ("s:p1/1", shift, ravens), ("s:p1/2", shift, jets)):
+                    got = self.browser.airing(Filters(), key, NOW + start)
+                    self.assertEqual((got["subtitle"], *self.places(got)[1:]), want)
+                for text, wants in (("football", [jets, ravens]), ("ravens", [ravens]), ("jets", [jets])):
+                    self.assertEqual(sorted((e[1], *e[4:]) for e in self.entries(text)), wants)
+                if shared == ("Week 14",):      # the search finds only the shared program, which is two airings
+                    self.assertEqual(sorted(e[4:] for e in self.entries("week")), [ravens[1:], jets[1:]])
+                    pages = [self.airings("week", offset=i, limit=1) for i in (0, 1)]
+                    self.assertEqual([p["total"] for p in pages], [2, 2])
+                    self.assertEqual(sorted(self.places(p["items"][0])[1:] for p in pages), [ravens[1:], jets[1:]])
+
+    def test_program_without_a_game_keeps_all_rows(self):
         names = ("CBS (WJZ)", "US| CBS (WJZ) HD", "CBS (WCBS)", "CBS", "CBS HD")
-        self.catalog("p1", *[stream(str(i), name, tvg_id="bare") for i, name in enumerate(names, 1)])
-        for subtitle, wants in (("", ("12", "12", "3", "4", "5")), ("Ravens at Bills", ("12345",) * 5)):
-            self.write("xmltv-p1", {"bare": [(NOW, NOW + HOUR, "NFL Football", subtitle)]})
-            for i, want in enumerate(wants, 1):
-                with self.subTest(subtitle=subtitle, row=i):
-                    got = self.browser.airing(Filters(), "s:p1/%d" % i, NOW)
-                    self.assertEqual(sorted(self.places(got)[2]), ["s:p1/" + c for c in want])
+        self.catalog("p1", *[stream(str(i), name, tvg_id="one") for i, name in enumerate(names, 1)])
+        keys = ["s:p1/%d" % i for i in range(1, 6)]
+        for subtitle, more in itertools.product(("", "Pilot", "Ravens at Bills"), (None, "First", "")):
+            self.write("xmltv-p1", {"one": [(NOW, NOW + HOUR, "Cats", subtitle)]})
+            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Dogs" if more is None else "Cats", more or "")]},
+                       {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
+            with self.subTest(subtitle=subtitle, more=more):
+                for key in keys:
+                    got = self.browser.airing(Filters(), key, NOW)
+                    self.assertEqual((self.places(got)[1], sorted(self.places(got)[2])),
+                                     ([] if more is None else ["d:A/1"], keys))
+                self.assertEqual([sorted(e[5]) for e in self.entries("cats")], [keys])
+
+    def test_row_goes_to_its_own_guide_before_a_shared_one(self):
+        """The guide that WJZ shares has the game of WCBS. The bare stream of WJZ goes by the guide of WJZ alone."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="CBS.us"), stream("2", "CBS (WCBS)", tvg_id="CBS.us"),
+                     stream("3", "US| CBS (WJZ)", tvg_id="bare"))
+        for right, wrong in (("Ravens at Bills", "Jets at Patriots"), ("Jets at Patriots", "Ravens at Bills")):
+            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", right)]},
+                       {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
+            self.write("xmltv-p1", {"CBS.us": [(NOW, NOW + HOUR, "NFL Football", wrong)],
+                                    "bare": [(NOW, NOW + HOUR, "NFL Football")]})
+            got = self.browser.airing(Filters(), "s:p1/3", NOW)
+            self.assertEqual((got["subtitle"], self.places(got)[1:]), (right, (["d:A/1"], ["s:p1/3"])))
+            self.assertEqual({e[1]: sorted(e[5]) for e in self.entries("football")},
+                             {right: ["s:p1/3"], wrong: ["s:p1/1", "s:p1/2"]})
+
+    def test_program_id_of_a_game_joins_all_rows(self):
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="cbs"), stream("2", "CBS (WCBS)", tvg_id="cbs"))
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills", "", "", "EP1")]},
+                   {"A/1": dvr("1", "WXYZ", "333")})
+        self.write("xmltv-p1", {"cbs": [(NOW, NOW + HOUR, "Football", "Week 14", "", "", "EP1")]})
+        for key in ("d:A/1", "s:p1/1", "s:p1/2"):
+            self.assertEqual(len(self.places(self.browser.airing(Filters(), key, NOW))[2]), 2)
+        self.assertEqual([len(e[5]) for e in self.entries("week")], [2])
 
     def test_program_joined_by_station_lists_only_that_station(self):
         """Its text has more words, which another station's row on its guide does not share with the game."""
@@ -1109,22 +1203,27 @@ class AiringsTest(GuideCase):
     def test_short_team_name_never_joins_two_games(self):
         """"Cats at Dogs" is either game. "Miami Cats" and "Boston Cats" are not one team."""
         self.catalog("p1", *[stream(str(i), "Cam %d" % i, tvg_id="g%d" % i) for i in (1, 2, 3)])
-        for names in (("Cats at Dogs", "Miami Cats at Dogs", "Boston Cats at Dogs"),
-                      ("Miami Cats at Dogs", "Cats at Dogs", "Boston Cats at Dogs")):
-            self.write("xmltv-p1", {"g%d" % i: [(NOW, NOW + HOUR, "Pet Ball", n)] for i, n in enumerate(names, 1)})
-            self.assertEqual([len(e[5]) for e in self.entries("cats")], [2, 1])
-            got = self.browser.airing(Filters(), "s:p1/1", NOW)
-            self.assertEqual(len(self.places(got)[2]), 2)
+        for names in itertools.permutations(("Cats at Dogs", "Miami Cats at Dogs", "Boston Cats at Dogs")):
+            self.write("xmltv-p1", {"g%d" % i: [(NOW + i, NOW + HOUR, "Pet Ball", n)] for i, n in enumerate(names, 1)})
+            key = {n: "s:p1/%d" % i for i, n in enumerate(names, 1)}
+            apart = [key["Miami Cats at Dogs"]]
+            both = sorted(set(key.values()) - set(apart))
+            self.assertEqual(sorted(sorted(e[5]) for e in self.entries("cats")), sorted([apart, both]))
+            for i, k in enumerate(("s:p1/1", "s:p1/2", "s:p1/3"), 1):
+                self.assertEqual(sorted(self.places(self.browser.airing(Filters(), k, NOW + i))[2]),
+                                 apart if k in apart else both)
 
     def test_place_of_two_entries_is_listed_once(self):
-        """s:p1/1 fits both games. The entries stay two."""
+        """s:p1/1 fits both games. The entries stay two, and the order of the channels does not choose."""
         self.catalog("p1", stream("1", "Cat Court", tvg_id="both"))
-        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Live", "Ravens at Bills")],
-                           "A/2": [(NOW, NOW + HOUR, "Live", "Jets at Bills")]},
-                   {"A/1": dvr("1", "Cat Court"), "A/2": dvr("2", "Cat Court")})
         self.write("xmltv-p1", {"both": [(NOW, NOW + HOUR, "Live")]})
-        for text in ("bills", "live"):
-            self.assertEqual([e[4:] for e in self.entries(text)], [(["d:A/1"], ["s:p1/1"]), (["d:A/2"], [])])
+        for first, second in (("1", "2"), ("2", "1")):
+            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Live", "Ravens at Bills")],
+                               "A/2": [(NOW, NOW + HOUR, "Live", "Jets at Bills")]},
+                       {"A/1": dvr(first, "Cat Court"), "A/2": dvr(second, "Cat Court")})
+            for text in ("bills", "live"):
+                self.assertEqual({e[1]: e[4:] for e in self.entries(text)},
+                                 {"Ravens at Bills": (["d:A/1"], []), "Jets at Bills": (["d:A/2"], ["s:p1/1"])})
 
     def test_pages_share_no_place(self):
         """What another page lists is not looked up again for this one."""

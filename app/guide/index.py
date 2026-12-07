@@ -54,6 +54,10 @@ CREATE TABLE program (
 );
 """
 
+# Where events._sides can find two teams. Reader.games uses the index only with this very text.
+_GAME = "(%s)" % " OR ".join("subtitle LIKE '%% %s %%'" % w for w in (
+    "at", "@", "vs", "vs.", "v", "v.", "versus", "x"))
+
 _TIME = re.compile(r"^(\d{8}|\d{10}|\d{12}|\d{14})\s*(Z|[+-]\d{4})?$")
 _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
@@ -196,6 +200,7 @@ class Writer:
             raise ValueError("no programs")
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
+        db.execute("CREATE INDEX program_game ON program (start, title, program_id) WHERE " + _GAME)
         db.execute("CREATE VIRTUAL TABLE search USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
         db.execute("INSERT INTO search (rowid, text) SELECT id, title || ' ' || subtitle || ' ' ||"
                    " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
@@ -355,6 +360,20 @@ class Reader:
             rows += self._db.execute(       # CROSS JOIN: by start, and only what fits is looked up in want
                 f"SELECT {_FIELDS} FROM program p CROSS JOIN want w ON w.channel = p.channel"
                 " WHERE p.start BETWEEN ? AND ? AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
+        return [Program(*r) for r in rows]
+
+    @_guarded(list)
+    def games(self, first, last, channels, fits):
+        """Programs that start from first to last, with a subtitle that can name two teams, and for which
+        fits(start, title, program_id) is true."""
+        if not channels:
+            return []
+        self._want(channels)
+        self._db.create_function("fits_game", 3, fits)
+        rows = self._db.execute(
+            f"SELECT {_FIELDS} FROM program p CROSS JOIN want w ON w.channel = p.channel"
+            f" WHERE {_GAME} AND p.start BETWEEN ? AND ? AND fits_game(p.start, p.title, p.program_id)"
+            " ORDER BY p.start, p.id", (first, last))
         return [Program(*r) for r in rows]
 
 
