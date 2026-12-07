@@ -198,6 +198,8 @@ class Browser:
         guides = [("dvr", "Channels DVR")] if configured else []
         guides += [("xmltv-" + n["id"], n["name"]) for p, n in zip(providers, names)
                    if "xmltv-" + n["id"] in status or _has_xmltv(p)]
+        guides += [("xmltv-%s" % x.get("id"), x.get("name") or str(x.get("id")))
+                   for x in config.get("xmltv_sources") or [] if x.get("enabled", True) is not False]
         return {
             "zone": str(events._zone(config)), "dvr": {"configured": configured},
             "dvr_sources": [{"id": device, "name": name} for device, name in

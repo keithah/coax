@@ -702,6 +702,16 @@ class GridTest(GuideCase):
             "collections": [], "has": {"favorites": False, "hd": False},
             "ages": [{"id": "xmltv-p1", "name": "One", "read_at": None, "error": ""}]})
 
+    def test_ages_of_standalone_xmltv_sources(self):
+        self.config["xmltv_sources"] = [{"id": "x1", "name": "Cat Guide", "url": "http://x.example/g.xml"},
+                                        {"id": "x2", "name": "", "url": "http://x.example/h.xml"},
+                                        {"id": "x3", "name": "Off", "url": "http://x.example/i.xml", "enabled": False}]
+        self.index("xmltv-x1", ["cc"])
+        index.note("xmltv-x2", "connection refused")
+        self.assertEqual(self.browser.info()["ages"], [
+            {"id": "xmltv-x1", "name": "Cat Guide", "read_at": NOW, "error": ""},
+            {"id": "xmltv-x2", "name": "x2", "read_at": None, "error": "connection refused"}])
+
     def test_info_with_dvr(self):
         self.config.update(channels_dvr={"url": "http://dvr.example:8089"}, channels=[channel(7, "Cat Court")])
         self.dvr({"HDHR/1": dvr("1", "WJZ", hd=True, collections=["Pets", "a list"]),
