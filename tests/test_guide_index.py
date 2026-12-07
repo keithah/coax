@@ -357,7 +357,8 @@ class LoginsTest(unittest.TestCase):
 
     def test_a_path_that_ends_with_the_password(self):
         for text in ("host.example/live/someuser/somepass", "host.example/someuser/somepass?x=1", "x/someuser/somepass#a",
-                     "(host.example/someuser/somepass)", "x%2Fsomeuser%2Fsomepass", "host.example/someuser/somepass.ts", "someuser/somepass"):
+                     "(host.example/someuser/somepass)", "x%2Fsomeuser%2Fsomepass", "host.example/someuser/somepass.ts", "someuser/somepass",
+                     "Cats someuser/somepass/1.ts", "Cats\nsomeuser/somepass", "(someuser/somepass)"):
             self.assertEqual(self.logins.text(text), "", text)
         for text in ("x/someuser/somepassage", "x/someuser/somepass-2", "asomeuser/somepass", "x/someuser"):
             self.assertEqual(self.logins.text(text), text)

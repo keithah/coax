@@ -64,8 +64,8 @@ class Logins:
         pairs = [(str(line.get("username") or ""), str(line.get("password") or "")) for line in lines]
         pairs += [pair for p in providers for key in ("m3u_url", "xmltv_url") for pair in _url_logins(p.get(key) or "")]
         self._paths = ["%s/%s" % pair for pair in dict.fromkeys(pairs) if all(pair)]
-        # Whole parts of a path, also at its end: "/<user>/<password>/1.ts", "/<user>/<password>".
-        self._path = re.compile(r"(?:^|/)(?:%s)(?![\w-])" % "|".join(map(re.escape, self._paths)))
+        # Whole parts of a path, also at its end: "/<user>/<password>/1.ts", "Cats <user>/<password>".
+        self._path = re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % "|".join(map(re.escape, self._paths)))
         self._secrets = sorted({s for pair in pairs for s in pair} - {""})
         # A short one can be in any word: it counts only as a whole part of the URL.
         self._parts = re.compile("|".join(
