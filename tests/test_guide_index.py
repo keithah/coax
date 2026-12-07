@@ -672,6 +672,23 @@ class ProviderIndexTest(XmltvTestBase):
         self.run_refresh(self.mapping, config)
         self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
 
+    def test_fresh_whichever_line_asked(self):
+        """Xtream's xmltv.php is asked with the login of whichever line is idle: the same guide."""
+        provider = {"id": "p1", "type": "xtream", "server": "http://panel.example",
+                    "lines": [{"username": "a", "password": "x"}, {"username": "b", "password": "y"}]}
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        sink = index.provider_sink("p1", "http://panel.example/xmltv.php?username=a&password=x", provider)
+        sink.element(ET.fromstring('<programme channel="c" start="%s"><title>Cats</title></programme>' % start))
+        sink.commit()
+        self.assertIsNone(index.provider_sink("p1", "http://panel.example/xmltv.php?username=b&password=y", provider))
+        for url, changed in (("http://other.example/xmltv.php?username=b&password=y", provider),
+                             ("http://panel.example/xmltv.php?username=b&password=y",
+                              {**provider, "xmltv_url": "http://panel.example/xmltv.php?username=b&password=y"})):
+            with self.subTest(url=url):
+                sink = index.provider_sink("p1", url, changed)
+                self.assertIsInstance(sink, index.Sink)
+                sink.discard()
+
     def sink(self):
         """provider_sink for p1 with the URL indexed last."""
         sink = index.provider_sink("p1", "http://p1.test/xmltv")

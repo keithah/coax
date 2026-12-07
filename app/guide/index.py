@@ -64,7 +64,7 @@ _lock = threading.Lock()
 _notes = {}
 _logged = set()
 _skipped_fresh = set()   # sources whose sink was skipped as fresh in the download now being parsed
-_last_url = {}   # source -> the XMLTV URL last indexed in this process; memory only, it holds a login
+_last_url = {}   # source -> which XMLTV guide was last indexed in this process (_guide_of); memory only
 
 
 def _redact(text):
@@ -478,7 +478,7 @@ class Sink:
 
     def __init__(self, source, url, writer, catalog_names):
         self.source = source
-        self.url = url
+        self.url = url          # _guide_of the address
         self._writer = writer
         self._catalog = catalog_names
         self._channels = {}     # xmltv id -> {"names": [...], "icon": str}
@@ -586,6 +586,7 @@ def provider_sink(provider_id, url, provider=None):
     with _lock:
         _skipped_fresh.discard(source)
     try:
+        url = _guide_of(url, provider)
         with _lock:
             same = _last_url.get(source) == url
         if same:
@@ -604,6 +605,14 @@ def provider_sink(provider_id, url, provider=None):
         log.warning("guide index %s not started: %s", source, text)
         note(source, text)
         return None
+
+
+def _guide_of(url, provider):
+    """Which guide an address is. One made from the provider's lines (Xtream's xmltv.php) carries the login of whichever
+    line is idle, so without its query; an address set by hand is all of it."""
+    if provider and not (provider.get("xmltv_url") or "").strip():
+        return url.split("?", 1)[0]
+    return url
 
 
 def parsed_ok(provider_id):
