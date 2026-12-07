@@ -203,7 +203,8 @@ class Writer:
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
         # For Reader.covered, which would have to read every program.
         db.execute("INSERT INTO ends (channel, stop) SELECT channel, MAX(stop) FROM program GROUP BY channel")
-        db.execute("CREATE VIRTUAL TABLE search USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
+        # content='': only the words and rowids are kept, the text is in program.
+        db.execute("CREATE VIRTUAL TABLE search USING fts5(text, content='', tokenize='unicode61 remove_diacritics 2')")
         db.execute("INSERT INTO search (rowid, text) SELECT id, title || ' ' || subtitle || ' ' ||"
                    " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
         db.execute("INSERT INTO meta (k, v) VALUES ('read_at', ?)", (str(int(self.now)),))

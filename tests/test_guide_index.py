@@ -1,6 +1,7 @@
 import datetime
 import glob
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -118,6 +119,27 @@ class IndexTest(unittest.TestCase):
             self.assertEqual([p.title for p in r.search("A&E", {"c1"}, n, n + 7200, 10)], ["A&E Live"])
             self.assertEqual(r.search("&", {"c1"}, n, n + 7200, 10), [])
             self.assertEqual(r.search("   ", {"c1"}, n, n + 7200, 10), [])
+
+    def test_search_prefixes_and_accents(self):
+        n = self.now
+        self.write("dvr", [(n, n + 3600, "Café Élan", "Señor Gato"), (n, n + 3600, "9-1-1: Raccoon Alley"),
+                           (n, n + 3600, "A&E Live"), (n, n + 3600, "1-9-1"), (n, n + 3600, "E A")])
+        with index.open_reader("dvr", now=n) as r:
+            def find(text):
+                return [p.title for p in r.search(text, {"c1"}, n, n + 7200, 10)]
+            for text in ("cafe elan", "CAFÉ", "caf él", "senor", "señ gat"):
+                self.assertEqual(find(text), ["Café Élan"], text)
+            for text in ("9-1-1", "9-1-1 racc", "9-1-1:", "alley 9-1"):
+                self.assertEqual(find(text), ["9-1-1: Raccoon Alley"], text)
+            self.assertEqual(find("a&e"), ["A&E Live"])
+            self.assertEqual(find("afe"), [])
+
+    def test_search_table_keeps_no_text(self):
+        n = self.now
+        self.write("dvr", [(n, n + 3600, "Raccoon Court", "Pilot")])
+        db = sqlite3.connect(index.path("dvr"))
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT rowid, text FROM search").fetchall(), [(1, None)])
 
     def test_search_only_wanted_channels(self):
         n = self.now
