@@ -455,6 +455,8 @@ provider, group and name.
 
 - A coax channel in Channels DVR is one row (`channels_dvr.device_id` tells coax's own sources). Hidden there: no row, and its
   streams do not come back as rows.
+- A channel that is only in lineups switched off (`config.lineups_off`, also for Status; the Channels page has the same
+  rule) is the same: no row, no backup target, and its streams stay `added`.
 - A stream on an enabled channel (`state` `added`) is a row only with its provider as the source. On disabled channels only
   it is `off`, with Turn on.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
@@ -464,7 +466,9 @@ provider, group and name.
 
 **Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
 sign or name (`how` `name`, labeled "matched by name" everywhere). Never a similar name, a shared guide id, a bare network
-name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. Filler never enters
+name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. ALT, ALTERNATE and
+LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start, else at
+its end and in brackets (`_group_marks`). Filler never enters
 an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
 name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
@@ -484,8 +488,8 @@ a source for a search (`more`: the list ends early), the grid search has no limi
 
 Invariants: no stream, probe or provider line from this page, and no new provider request. The DVR guide is read on its own
 timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an
-index, a log or an answer (`guide.Logins` in every Writer and `_Views`). An index problem never stops or changes a
-lineup's guide.
+index, a log or an answer (`guide.Logins` in every Writer and `_Views`; `index.error_text` for errors, which have no address
+at all). An index problem never stops or changes a lineup's guide.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 

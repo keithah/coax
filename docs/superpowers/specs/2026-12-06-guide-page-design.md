@@ -88,16 +88,17 @@ Clicking a program opens its details (title, episode, time, description, picture
   already on an enabled coax channel is not a row of its own. With its provider selected it is, tagged with the channel.
 - **Event groups** (proposed): a channel or stream in a tagged event group uses event entries only, never the provider's
   programs, the same as the guide coax sends to Channels DVR.
-- **Turned off** (proposed): a coax channel hidden in Channels DVR is left out, and its streams do not come back as rows
-  of their own under All sources. A stream whose only coax channel is disabled stays a provider row, tagged "Added,
-  turned off", with **Turn on** in place of Add channel, so no duplicate is made.
+- **Turned off** (proposed): a coax channel hidden in Channels DVR, or only in lineups switched off, is left out, and
+  its streams do not come back as rows of their own under All sources. A stream whose only coax channel is disabled
+  stays a provider row, tagged "Added, turned off", with **Turn on** in place of Add channel, so no duplicate is made.
 - **Filler** (proposed): some guides carry no real programs, only the channel's name and an hour ("US: FOX Sports 1 FHD
   @ 11PM", seen in Keith's screenshot). A program whose title, without a time and quality words, is the channel's own
   name counts as no program: not searchable, and the row may use a matched station instead. With an episode name it is a
   program, as on a channel with a single show, unless that is also the channel's name or only a time.
-- **Matched station** (proposed): looked up only for rows without programs of their own. The same Gracenote station id,
-  else exactly one station with the same call sign or the same name by the rules of `app/backups.py` (East and West kept
-  apart). Stricter than backup suggestions, which ignore country prefixes:
+- **Matched station** (proposed): looked up only for rows without programs of their own. The same Gracenote station
+  id, else exactly one station with the same call sign or the same name by the rules of `app/backups.py` (East and
+  West kept apart, and here also alternate feeds and "Live" channels). Stricter than backup suggestions, which ignore
+  country prefixes:
   - never a similar name, and never the same guide id alone;
   - a stream whose name or group is marked with a country outside the Auto-match regions matches nothing;
   - a broadcast network's bare name (CBS, FOX, NBC) matches nothing, because its stations differ by city. Those need a

@@ -1797,7 +1797,8 @@ The *Guide* page answers "where is this on?" in one place. It shows three kinds 
 
 A channel that is both in coax and in Channels DVR is listed once, and so is a stream that is already on one of your
 channels. Pick its provider under *All sources* to see the stream itself, marked with the channel it is on. What you
-hid in Channels DVR stays hidden here, and so does a provider that is switched off.
+hid in Channels DVR stays hidden here, and so do a provider that is switched off and a channel that is only in
+lineups switched off.
 
 **Grid** lists the channels with three hours of programs. The menus at the top go to another day or time, up to two
 weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. You can filter by
@@ -1825,12 +1826,13 @@ not, you see two entries rather than one that sends you to the wrong channel.
 
 Channels and streams in a group you marked as an event group only use their event guide.
 
-**Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has the
-same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels DVR
-channel without programs is treated the same way. It is a good guess, not a fact, so check it before you record
-something. coax does not guess when the name could be more than one station. East and West feeds are kept apart. A
-broadcast network's name alone matches nothing, because its stations differ by city. Neither does a stream marked with
-a country that is not in your *Auto-match region* (the United States when none is set).
+**Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
+the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels
+DVR channel without programs is treated the same way. It is a good guess, not a fact, so check it before you record
+something. coax does not guess when the name could be more than one station. East and West feeds are kept apart, and
+so are alternate feeds (*Alt*) and channels with *Live* in the name. A broadcast network's name alone matches nothing,
+because its stations differ by city. Neither does a stream marked with a country, in its name or group, that is not in
+your *Auto-match region* (the United States when none is set).
 
 **No guide.** The channel has no programs: the provider sends none for it, or only the channel's own name every hour, and
 no station fits. It is still listed, and you can find it by name and add it. *Nothing listed at this time* means it has
@@ -1853,12 +1855,17 @@ pick the group.
 ### How fresh it is
 
 A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
-hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV sources
-change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does not download
-the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so a change there
-can take that long to show. Events in stream names are read again every hour and after each channel list refresh. The
-page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which one could not be
-read; coax then keeps showing the last copy.
+hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV
+sources change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does
+not download the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
+a change there can take that long to show; after a read that failed or gave no programs, coax tries again in 15
+minutes. Events in stream names are read again every hour and after each channel list refresh. The page shows how old
+the guides of Channels DVR, your providers and your XMLTV sources are, and which one could not be read; coax then
+keeps showing the last copy.
+
+The files the page searches can be hundreds of megabytes for a very large guide (see `guide-<source>.db` under
+`cache/`): a new one is written beside the old one, so a refresh needs that space twice for a moment, and the file of a
+provider that is switched off stays on disk until the provider is deleted.
 
 Nothing on this page opens a stream or uses a provider line.
 
