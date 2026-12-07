@@ -682,7 +682,7 @@ return S.airings.items.map((x) => x.row);""" % SIX)
         got = self.run_js(self.QUIET + """
 root = fake(); enterCell = () => {}; const out = [];
 const airing = (row, keys, more = {}) => { const places = { yours: [], dvr: [], providers: [] };
-  for (const key of keys) places[key[0] === "c" ? "yours" : "providers"].push({ key, start: 5000, said: key === "s:p2/1" ? "" : key });
+  for (const key of keys) places[key[0] === "c" ? "yours" : "providers"].push({ key, start: 5000, said: ["s:p2/1", "c:7"].includes(key) ? "" : key });
   return { row, start: 5000, stop: %d, title: "Cats", subtitle: row, said: row, places, ...more }; };
 const run = async (next, act) => { S.airings = null; kept.q = "cat"; load();
   asked.pop().resolve({ items: [airing("s:p1/1", ["s:p1/1", "s:p2/1"])], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
@@ -693,9 +693,10 @@ await run(airing("s:p1/2", ["s:p1/2", "s:p2/1"]), backup);
 await run(airing("c:9", ["c:9", "s:p2/1"]), backup);
 await run(airing("s:p1/2", ["s:p1/2", "s:p2/1"], { counts: { yours: 0, dvr: 0, providers: 30 } }), backup);
 await run(airing("c:7", ["c:7", "s:p2/1"]), add);             // the same one, on the new channel with another guide
+await run(airing("c:8", ["c:8", "s:p2/1"]), () => updateRow("s:p1/1", { state: "added", channel_id: 8 }));       // that guide has another episode
 await run(airing("s:p1/1", ["s:p1/1", "s:p1/9"], { counts: { yours: 0, dvr: 0, providers: 30 } }), add);      // one place moved up into the 20 listed
 return out;""" % SIX)
-        self.assertEqual(got, [2, 2, 2, 1, 1])
+        self.assertEqual(got, [2, 2, 2, 1, 2, 1])
 
     def test_two_programs_of_one_row_at_one_start_are_two(self):
         got = self.run_js(self.QUIET + """

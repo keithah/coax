@@ -283,13 +283,13 @@ const idOf = (r, key = r.key) => JSON.stringify([key, r.start, r.said]);
 const placesOf = (x) => Object.values(x.places || {}).flat().filter((r) => r.said !== null);
 const idsOf = (x) => (x.key ? [x.key] : [idOf(x, x.row), ...placesOf(x).flatMap((r) => [idOf(r), ...(r.channel_id ? [idOf(r, `c:${r.channel_id}`)] : [])])]);
 // Whether one that comes is there: with every place, since after an action it can have got some of another airing. A channel
-// made or turned on since (`made`) can be a new place. Of more places than are listed others can be listed now: then the
-// program it shows tells.
+// made or turned on since (`made`) can be a new place of it, when one on screen says the same. Of more places than are
+// listed others can be listed now: then the program it shows tells.
 function isThere(x, have, made = []) {
   if (x.key) return have.has(x.key);
-  const places = placesOf(x), known = (r) => have.has(idOf(r)), before = places.filter((r) => !made.includes(r.key));
+  const places = placesOf(x), known = (r) => have.has(idOf(r));
   if (!places.length || Object.entries(x.places).some(([k, list]) => list.length < x.counts?.[k])) return have.has(idOf(x, x.row));
-  return before.length ? before.every(known) : places.some(known);
+  return places.every((r) => known(r) || (made.includes(r.key) && places.some((o) => o.said === r.said && known(o))));
 }
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
