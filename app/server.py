@@ -2624,8 +2624,9 @@ class Handler(BaseHTTPRequestHandler):
         if stream is None:      # a refresh since the row was built
             raise not_found("unknown stream")
         event = in_event_group(find_provider(cfg, row.provider), stream)
-        # The row's name: a stream without a name in its M3U is named by its URL, login included.
-        fields = channel_fields_from_stream(row.provider, dict(stream, name=row.name), event=event)
+        # The row's name: a stream without a name in its M3U is named by its URL, login included. A group can have one too.
+        group = lazy("app.guide").Logins(cfg).text(stream.get("group"))
+        fields = channel_fields_from_stream(row.provider, dict(stream, name=row.name, group=group), event=event)
         return entry, fields, event, self.app.browser.guides(row, fields["guide"], event)
 
     @staticmethod
@@ -2677,7 +2678,7 @@ class Handler(BaseHTTPRequestHandler):
         logins = lazy("app.guide").Logins(cfg)
         view["logo"] = logins.link(view["logo"])
         for ref in view["streams"]:
-            ref["name"] = logins.text(ref["name"])
+            ref["name"], ref["group"] = logins.text(ref["name"]), logins.text(ref["group"])
         return view
 
     def h_guide_backup_targets(self):

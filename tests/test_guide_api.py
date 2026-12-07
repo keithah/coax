@@ -236,6 +236,38 @@ class BrowseTest(GuideApiCase):
                 self.assertNotIn(secret, json.dumps(answer))
 
 
+    def test_no_login_in_a_group_or_guide_id(self):
+        url = "http://host.example/live/someuser/somepass/%s.ts"
+        group, ids = "Mine " + url % "g", [url % "a", "/someuser/somepass/b", "cat.us", url % "c"]
+        self.change(lambda cfg: cfg["providers"][0].update(groups=[group, "Slots " + url % "s"], event_groups={
+            "Slots " + url % "s": {"kind": "slots", "zone": "America/New_York"}}))
+        self.catalog("p1", stream("1", "Raccoon News", group, ids[0]), stream("2", "Owl TV", group, ids[1]),
+                     stream("3", "Cat Court", group, ids[2]), stream("4", "Game 01", "Slots " + url % "s", ids[3]),
+                     stream("6", "Dog Den", group, station_id=url % "d"),
+                     stream("7", "Fox Hole", "http://host.example/list/token"))
+        self.index("xmltv-p1", {i: "Raccoon Hour" for i in ids})
+        plain = {"mode": "gracenote", "station_id": "", "xmltv_id": "", "xmltv_provider": ""}
+        cat = {**plain, "xmltv_id": "cat.us", "xmltv_provider": "p1"}
+        answers = [self.get("/api/guide/grid"), self.get("/api/guide/airings", q="raccoon")]
+        self.assertEqual({r["group"] for r in answers[0]["rows"] if r["key"] in ("s:p1/1", "s:p1/3")}, {"Mine"})
+        for sid, expected in (("1", [plain]), ("2", [plain]), ("3", [{**cat, "mode": "xmltv"}, cat]),
+                              ("4", [{**plain, "mode": "xmltv"}]), ("6", [plain]), ("7", [plain])):
+            with self.subTest(sid=sid):
+                options = self.options(sid)
+                self.assertEqual([c["guide"] for c in options["choices"]], expected)
+                status, view = self.add(sid, options["choices"][0]["guide"])
+                self.assertEqual(status, 200, view)
+                saved = self.store.get()["channels"][-1]
+                self.assertEqual((self.saved_guide(saved), saved["streams"]),
+                                 (expected[0], [{"provider": "p1", "stream_id": sid}]))
+                answers += [options, view]
+        answers += [self.get("/api/guide/grid"), self.get("/api/guide/grid", source="provider:p1"),
+                    self.get("/api/guide/airings", q="raccoon")]
+        for answer in answers:
+            for secret in ("host.example", "someuser", "somepass"):
+                self.assertNotIn(secret, json.dumps(answer))
+
+
 class AddTest(GuideApiCase):
     def test_options(self):
         options = self.options("1")

@@ -229,10 +229,15 @@ class Browser:
 
     def guides(self, row, default, event):
         """The guides a channel made from a stream row can get, [{"label", "guide"}]: the one its programs on the page
-        come from, then `default`, the one a new channel gets. With `event`, a stream of an event group: only that."""
+        come from, then `default`, the one a new channel gets. With `event`, a stream of an event group: only that.
+        An id with a URL or login in it is never offered."""
+        logins = guide.Logins(self._get_config())
+        default = {key: value if logins.text(value) == value else "" for key, value in default.items()}
+        if not default["xmltv_id"]:
+            default["xmltv_provider"] = ""
         if event:
             return [{"label": "Event guide", "guide": default}]
-        channels, logins = _read("dvr", index.Reader.channels) or {}, guide.Logins(self._get_config())
+        channels = _read("dvr", index.Reader.channels) or {}
         found, supplier = [], channels.get(row.channel) if row.source == "dvr" else None
         names = {}
         for data in ([supplier] if supplier else []) + [d for d in channels.values() if d.get("enabled", True)]:
@@ -241,8 +246,9 @@ class Browser:
         def station(sid, note):
             return "Gracenote: %s%s" % (names.get(sid) or "station " + sid, note)
         if row.source == "xmltv-" + row.provider:
-            found.append(("Provider guide (XMLTV)", {
-                "mode": "xmltv", "station_id": "", "xmltv_id": row.channel, "xmltv_provider": row.provider}))
+            if logins.text(row.channel) == row.channel:
+                found.append(("Provider guide (XMLTV)", {
+                    "mode": "xmltv", "station_id": "", "xmltv_id": row.channel, "xmltv_provider": row.provider}))
         elif supplier:
             sid = str(supplier.get("station") or "").strip()
             found.append((station(sid, " (matched by name)" if row.how == "name" else ""), {
@@ -797,8 +803,9 @@ class _Views:
     def row(self, row):
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
         return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number,
-                "logo": self._logins.link(row.logo), "group": row.group, "source_name": row.source_name,
-                "provider": row.provider, "stream_id": row.stream_id, "channel_id": row.channel_id,
+                "logo": self._logins.link(row.logo), "group": self._logins.text(row.group),
+                "source_name": row.source_name, "provider": row.provider, "stream_id": row.stream_id,
+                "channel_id": row.channel_id,
                 "channel_name": channel_name(channel, self._logins) if channel else "",
                 "state": row.state, "how": row.how}
 
