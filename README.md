@@ -1865,7 +1865,8 @@ one could not be read; coax then keeps showing the last copy.
 
 The files the page searches can be hundreds of megabytes for a very large guide (see `guide-<source>.db` under
 `cache/`): a new one is written beside the old one, so a refresh needs that space twice for a moment, and the file of a
-provider that is switched off stays on disk until the provider is deleted.
+provider that is switched off stays on disk until the provider is deleted. coax leaves 500 MB of the volume free for
+your lineups' own guide: with less, the page says "not enough disk space" and keeps showing the last copy.
 
 Nothing on this page opens a stream or uses a provider line.
 
