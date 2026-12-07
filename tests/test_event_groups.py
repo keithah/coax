@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import events
+from app.guide import eventindex, events
 from app.providers import catalog
 
 CATALOG = {("p1", "10"): "NHL Slot", ("p1", "11"): "Movies One", ("p1", "12"): "Renamed"}
@@ -177,6 +177,22 @@ class RecordNamesTests(unittest.TestCase):
         self.run_record(cfg, day=2)
         self.run_record(cfg, day=3)
         self.assertEqual(self.stored()["p1/10"]["day"], "2026-12-02")
+
+    def test_a_rebuild_with_an_older_catalog_keeps_the_newer_name(self):
+        """It loaded the catalog, then a refresh brought a new name and recorded it."""
+        cfg, new = make_config(), [{**self.STREAMS[0], "name": "Slot 1: Cats at Dogs 7pm"}]
+        loads = []
+
+        def load(pid):
+            loads.append(pid)
+            if len(loads) > 1:
+                return {"streams": new}
+            with at(2), mock.patch.object(catalog, "load", return_value={"streams": new}):
+                events.record_names(cfg, "p1")
+            return {"streams": self.STREAMS}
+        with at(3), mock.patch.object(catalog, "load", load):
+            eventindex.rebuild(cfg)
+        self.assertEqual((self.stored()["p1/10"]["name"], self.stored()["p1/10"]["day"]), (new[0]["name"], "2026-12-02"))
 
     def test_never_raises(self):
         with mock.patch.object(catalog, "load", side_effect=RuntimeError("boom")), \

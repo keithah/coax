@@ -49,7 +49,7 @@ def _rebuild(config, now):
                 continue
             pid = provider.get("id")
             streams = (catalog.load(pid) or {}).get("streams") or []
-            memo["names"] = events.record_names(config, pid, streams)
+            memo["names"] = events.record_names(config, pid)
             for stream in streams:
                 try:
                     name = logins.text(stream.get("name"))

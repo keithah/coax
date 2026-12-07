@@ -1224,10 +1224,10 @@ def seen(provider_id, stream_id, name, zone):
         return found
 
 
-def record_names(config, provider_id, streams=None):
+def record_names(config, provider_id):
     """After a catalog refresh, and before the "events" index reads the provider's slots: note the name of every stream
     in its selected slot groups, so the day a name first appeared is the refresh that brought it, and the same for all
-    who read it later. streams are the catalog's, if it is loaded. One file read and at most one write. Returns the
+    who read it later. The catalog is loaded with the lock held: an older one never puts back a name. One file read and at most one write. Returns the
     names with the file's others, None without a slot group or after an error. Never raises."""
     try:
         provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
@@ -1237,10 +1237,9 @@ def record_names(config, provider_id, streams=None):
                  if isinstance(t, dict) and t.get("kind") == "slots" and g in selected}
         if not zones:
             return None
-        if streams is None:
-            from app.providers import catalog
-            streams = (catalog.load(provider_id) or {}).get("streams") or []
+        from app.providers import catalog
         with _NAMES_LOCK:
+            streams = (catalog.load(provider_id) or {}).get("streams") or []
             names = _read_names()
             changed = False
             for stream in streams:
