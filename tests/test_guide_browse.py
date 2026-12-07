@@ -975,6 +975,19 @@ class AiringsTest(GuideCase):
         self.assertEqual([(e[1], e[4]) for e in self.entries("football")],
                          [("Ravens at Bills", ["d:A/1"]), ("Jets at Patriots", ["d:A/2"]), ("", ["d:A/3"])])
 
+    def test_alternate_feed_is_no_place_of_the_main_channel(self):
+        self.config["providers"][0]["groups"] = ["Sports"]
+        self.catalog("p1", stream("1", "ESPN Alt HD", "Sports"), stream("2", "ESPN (ALT) 2", "Sports", "alt.us"),
+                     stream("3", "US| ESPN HD", "Sports"), stream("4", "ESPN Live", "Sports", "live.us"))
+        self.write("xmltv-p1", {i: [(NOW, NOW + 3 * HOUR, "College Football")] for i in ("alt.us", "live.us")})
+        self.write("dvr", {"T/1": [(NOW, NOW + 3 * HOUR, "College Football", "Alabama at Auburn")]},
+                   {"T/1": dvr("1", "ESPN", "200")})
+        items = self.browser.airings(Filters(), "college football", 0, 10)["items"]
+        places = [(a["subtitle"], [r["name"] for k in ("dvr", "providers") for r in a["places"][k]]) for a in items]
+        self.assertCountEqual(places, [("Alabama at Auburn", ["ESPN", "US| ESPN HD"]), ("", ["ESPN (ALT) 2"]),
+                                       ("", ["ESPN Live"])])
+        self.assertEqual((self.programs("s:p1/1"), self.row("s:p1/1").hd), (("", "", ""), True))
+
     def test_one_start_is_in_row_order(self):
         self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Cats")], "A/2": [(NOW, NOW + HOUR, "Cats", "Pilot")]},
                    {"A/1": dvr("1", "Cat Court"), "A/2": dvr("2", "Dog Den")})

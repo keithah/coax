@@ -16,6 +16,10 @@ class FillerTest(unittest.TestCase):
         ]:
             self.assertTrue(match.is_filler(title, names), title)
 
+    def test_alternate_feed_filler(self):
+        self.assertTrue(match.is_filler("ESPN Alt @ 11PM", ["US| ESPN ALT HD"]))
+        self.assertTrue(match.is_filler("MTV Live", ["MTV Live HD"]))
+
     def test_dash_needs_a_clock(self):
         self.assertFalse(match.is_filler("Survivor - 12", ["Survivor"]))
         self.assertTrue(match.is_filler("Fox Sports 1 - 11:00 PM", ["Fox Sports 1"]))
@@ -282,6 +286,31 @@ class StationsTest(unittest.TestCase):
         self.assertEqual(stations.find("x", call_sign="MTVHD"), ("1", "name"))
         self.assertIsNone(stations.find("x", call_sign="HG"))
 
+    def test_alternate_feeds_and_live_channels(self):
+        main = [channel("1", "ESPN", "ESPN"), channel("2", "MTV", "MTV"), channel("3", "CBS", "WJZDT"),
+                channel("4", "ESPN2", "ESPN2"), channel("5", "FOX 5"), channel("6", "Bally Sports Ohio", "BSOH")]
+        for name in ("ESPN Alt", "ESPN (ALT)", "ESPN ALT 2", "ESPN ALT2", "ESPN 2 Alt", "US| ESPN ALT HD", "ESPN-ALT",
+                     "ESPN_ALT", "ESPN [Alt]", "ALT| ESPN", "ESPN Alternate", "ESPN Live", "MTV Live", "MTV LIVE HD",
+                     "Bally Sports Ohio Alt", "CBS (WJZ) ALT", "CBS (ALT) (WJZ)", "WJZ Alt", "WJZ-DT (Alternate)",
+                     "FOX 5 Alt", "Alt", "Live"):
+            self.assertIsNone(match.Stations(main).find(name), name)
+        for name, call_sign in (("ESPN Alt", "ESPN"), ("MTV Live", "MTV"), ("CBS ALT", "WJZ")):
+            self.assertIsNone(match.Stations(main).find(name, call_sign=call_sign), name)
+        for name, want in (("US| ESPN HD", "1"), ("ESPN 2 FHD", "4"), ("MTV", "2"), ("CBS (WJZ) HD", "3")):
+            self.assertEqual(match.Stations(main).find(name), (want, "name"), name)
+        both = match.Stations(main + [channel("11", "ESPN ALT"), channel("12", "MTV Live"), channel("13", "ESPN Alt 2"),
+                                      channel("14", "ESPN2 Alt"), channel("15", "ABC News Live")])
+        for name, want in (("US| ESPN (Alt) HD", "11"), ("ESPN", "1"), ("MTV LIVE FHD", "12"), ("MTV", "2"),
+                           ("ESPN ALT2", "13"), ("ESPN2 ALT HD", "14"), ("US: ABC News Live HD", "15")):
+            self.assertEqual(both.find(name), (want, "name"), name)
+        self.assertIsNone(both.find("ABC News"))
+
+    def test_alternate_feed_in_channels_dvr_is_not_the_main_one(self):
+        alt = match.Stations([channel("1", "ESPN Alt", "ESPN"), channel("2", "WJZ Alt", "WJZDT")])
+        self.assertIsNone(alt.find("ESPN"))
+        self.assertIsNone(alt.find("CBS (WJZ)"))
+        self.assertEqual(alt.find("CBS (WJZ) ALT"), ("2", "name"))
+
     def test_other_scripts_are_not_reduced_to_their_digits(self):
         self.assertIsNone(match.Stations([channel("1", "Канал 1")]).find("قناة 1"))
 
@@ -301,6 +330,17 @@ class ChannelKeyTest(unittest.TestCase):
         for a, b in [("ESPN East", "ESPN West"), ("ESPN", "ESPN 2"), ("CBS (WJZ)", "CBS (WCBS)"),
                      ("ESPN (SPANISH)", "TNT (SPANISH)"), ("Comedy Central East", "Comedy.TV")]:
             self.assertNotEqual(self.key(a), self.key(b))
+
+    def test_alternate_feeds_and_live_channels(self):
+        names = ["ESPN", "ESPN Alt", "ESPN Alternate", "ESPN Live", "ESPN 2", "ESPN Alt 2", "ESPN 2 Alt", "ESPN Alt West",
+                 "WJZ", "WJZ Alt", "WJZ Alt 2", "WJZ Live"]
+        keys = {name: self.key(name) for name in names}
+        self.assertNotIn(None, keys.values())
+        self.assertEqual(len(set(keys.values())), len(names), keys)
+        for a, b in (("ESPN Alt", "US| ESPN (ALT) HD"), ("ESPN Alt 2", "ESPN ALT2 FHD"), ("WJZ-TV Alt", "CBS (WJZ) ALT")):
+            self.assertEqual(self.key(a), self.key(b))
+        for name in ("CBS Alt", "FOX 5 Live", "CBS Alternate", "ABC ALT 2", "Alt", "Live HD"):     # no city, no channel
+            self.assertIsNone(self.key(name), name)
 
     def test_subchannels(self):
         for name in ("CBS (WJZ)", "WJZ-TV", "X (WJZDT)", "X (WJZDT1)", "WJZ-DT1"):

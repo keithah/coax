@@ -325,8 +325,12 @@ _REGIONAL_MARKS = (
 # The mark of a prefix with a word that is not known. Like REGIONAL it is never allowed.
 UNKNOWN = "unknown"
 _PLAN_WORDS = backups.QUALITY | {"HQ", "LQ", "ULTRA", "PREMIUM", "PLATINUM", "GOLD", "BASIC", "EXCLUSIVE"}
+# Alternate feeds and "Live" channels have programs of their own. backups.describe drops ALT and LIVE, right for
+# backups. Here they stay, with the number after them: "ESPN Alt 2" is not "ESPN2 Alt".
+_OWN_WORDS = {"ALT", "ALTERNATE", "LIVE"}
+_OWN_FEED = re.compile(r"(?<![A-Z0-9])(ALT|ALTERNATE|LIVE)(?:[\W_]*(\d{1,2}))?(?![A-Z0-9])")
 # Besides countries, the words of a prefix that do not change which channel follows.
-_HARMLESS = _PLAN_WORDS | backups.FILLER | {
+_HARMLESS = (_PLAN_WORDS - _OWN_WORDS) | backups.FILLER | {
     "CHANNELS", "NETWORKS", "TEAMS", "EVENTS", "PPV", "LOCAL", "LOCALS", "SPORTS", "NEWS", "MOVIES", "KIDS", "FAMILY",
     "MUSIC", "ENTERTAINMENT", "DOCUMENTARY", "NFL", "NBA", "WNBA", "MLB", "NHL", "MLS", "NCAA", "NCAAF", "NCAAB", "UFC",
     "PGA", "NASCAR"}
@@ -466,7 +470,7 @@ _SUFFIX = re.compile(rf"({_BROADCAST.pattern}|.+-)(?:DT|TV|CD|LD)(\d*)")
 _NOT_CALLS = backups.QUALITY | set(backups.REGIONS) | {
     "KBO", "KHL", "KIDS", "WBC", "WHL", "WNBA", "WPT", "WSL", "WSOP", "WTA", "WWE"}
 
-_Name = collections.namedtuple("_Name", "marks call key compact feed")
+_Name = collections.namedtuple("_Name", "marks call key compact feed own")       # own: _OWN_FEED's words
 
 
 def _numbered(call, number):
@@ -514,7 +518,7 @@ def _is_network(text, d):
     words, left, i = _words(text), [], 0
     while i < len(words):
         n = 0 if words[i] == "MY" else _country_at(words, i)[1]       # MyNetworkTV, not Malaysia
-        if not n and words[i] not in _PLAN_WORDS | backups.FILLER:
+        if not n and words[i] not in _PLAN_WORDS | backups.FILLER | _OWN_WORDS:
             left.append(words[i])
         i += n or 1
     return bool(_NETWORK.fullmatch("".join(left)))
@@ -526,13 +530,19 @@ def _read(name):
     empty compact when that does not identify a channel (a bare network, no letters, another script)."""
     marks, rest, after = _split_prefixes(_fold_name(name[:500]))      # bounds the recursion below
     rest = re.sub("[|:]", " ", rest)       # or describe would drop an unknown prefix
-    d = backups.describe(rest)
-    compact = "" if _other_script(rest) or _is_network(rest, d) else d["compact"]
+    own = []
+
+    def keep(m):
+        own.append("%sFEED%s" % (m[1], int(m[2]) if m[2] else ""))       # one word that describe does not drop
+        return own[-1]
+    d = backups.describe(_OWN_FEED.sub(keep, rest.upper()))
+    code = backups.describe(rest)["code"] if own else d["code"]
+    compact = "" if _other_script(rest) or _is_network(rest, d) or d["compact"] == "".join(own) else d["compact"]
     if UNKNOWN in marks and not _read(after).compact:       # "XYZ| FOX" is as bare as "FOX"
         compact = ""
     # describe keeps one region word and drops the others: without them "Comedy Central East" is "Comedy TV".
     dropped = {backups.REGIONS[w] for w in d["words"] if w in backups.REGIONS} - {"EAST"}
-    return _Name(tuple(marks), _call_in(rest, d["code"]), d["key"], compact, (d["region"], *sorted(dropped)))
+    return _Name(tuple(marks), _call_in(rest, code), d["key"], compact, (d["region"], *sorted(dropped)), tuple(own))
 
 
 def channel_key(name, group, allowed):
@@ -542,7 +552,7 @@ def channel_key(name, group, allowed):
     if not marks(name, group) - {UNKNOWN} <= set(allowed):      # an unknown prefix is part of the key
         return None
     if n.call and UNKNOWN not in n.marks:
-        return "call", n.call
+        return "call", n.call, *n.own
     return ("name", n.compact, n.feed) if n.compact else None
 
 
@@ -587,19 +597,21 @@ class Stations:
         if found and not _NETWORK.fullmatch(call):
             # A cable channel's West feed can be given its East call sign. In a broadcast station's name the word
             # is a place ("West Palm Beach").
-            return self._only(found, countries, None if _is_broadcast(call) else n.feed)
+            return self._only(found, countries, n.own, None if _is_broadcast(call) else n.feed)
         if n.call or not n.compact:
             return None
-        named = self._only(self._names.get((n.key, n.feed), []) + self._names.get((n.compact, n.feed), []), countries)
+        named = self._only(self._names.get((n.key, n.feed), []) + self._names.get((n.compact, n.feed), []), countries,
+                           n.own)
         calls = self._calls_of.get(named[0]) if named else None
         return None if given and calls and given not in calls else named
 
     @staticmethod
-    def _only(found, countries, feed=None):
-        """The one station found, if a channel name it was found by has no mark of another country."""
+    def _only(found, countries, own, feed=None):
+        """The one station found, if a channel name it was found by has no mark of another country and is no other
+        feed."""
         if len({station for station, _ in found}) != 1:
             return None
-        if any(countries.issuperset(n.marks) and feed in (None, n.feed) for _, n in found):
+        if any(countries.issuperset(n.marks) and n.own == own and feed in (None, n.feed) for _, n in found):
             return found[0][0], "name"
         return None
 
