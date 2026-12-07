@@ -1810,8 +1810,8 @@ numbers and in the titles and episode names of programs. A program without an ep
 description, so a result can have the word only there. The grid keeps the channels that match, by name or by a program
 in the hours shown. **Airings** lists the programs that match, from now to as far as the guides go, soonest first, each
 with the places to watch it: *On your channels*, *In Channels DVR* and *Available from providers*. So a search for
-"raccoon bowl" finds next Sunday's game too. When a search matches too many programs to list, the page says there are
-more. Click a program for its details and every place.
+"raccoon bowl" finds next Sunday's game too. A broad search is read as you scroll: its count ends in a plus (*300+*) and
+grows. When it matches too many programs to list, the page says there are more. Click a program for its details and every place.
 
 The same airing on several channels is one entry only when the guides make it clear that it is the same. When they do
 not, you see two entries rather than one that sends you to the wrong channel.

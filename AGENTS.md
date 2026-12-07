@@ -476,6 +476,10 @@ in a bracket there, "[US/UK] Sports"), else at its end and in brackets (`_group_
 an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
 name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
+**Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
+until the page is full of entries that start at least four `START_SLACK` before the first program left out: those are the
+same, in the same place, however much is read. So "total" grows while one scrolls, and "more" says it is not all.
+
 **Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
 and have the same Gracenote program id (`EP`, `MV` only), or the same title and the same episode or matchup, or the same
 title on the same station or channel key with nothing that says they differ (two program ids do, also through a third

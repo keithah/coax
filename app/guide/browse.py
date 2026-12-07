@@ -23,7 +23,8 @@ from app.providers import catalog
 log = logging.getLogger("coax.guide.browse")
 
 MAX_AGE = 60     # seconds before rows are checked again when no file changed: programs end
-MAX_HITS = 5000  # programs read from one source for a search at any time
+FIRST_HITS = 400  # programs read from one source for the first airings of a search, then three times as many until a page is full
+MAX_HITS = 5000  # the most
 MAX_LIMIT = 200  # rows or airings in one answer
 MAX_PLACES = 20  # under each heading of an airing in a list
 MAX_HOURS = 6    # of the grid in one answer
@@ -154,19 +155,25 @@ class Browser:
 
     def airings(self, filters, text, offset, limit):
         """The airings a search finds that have not ended, soonest first, each with the first MAX_PLACES places under
-        each heading among the rows the filters keep. limit is 1 to MAX_LIMIT. "more" says the list ends early: a source
-        had over MAX_HITS programs. "now" says when: what has ended since is not in the next page's list."""
+        each heading among the rows the filters keep. limit is 1 to MAX_LIMIT. Merging all that a broad search finds takes
+        seconds, so only the first programs are read, enough for this page. "more" says there are others after the
+        "total". A page that reaches the total is the last: a source had over MAX_HITS programs, or that is all. "now"
+        says when: what has ended since is not in the next page's list."""
         offset, limit = _page(offset, limit)
         words, now = _words(text), int(self._now())
         sources = _by_source(self.rows(filters)) if words else {}
-        hits, cut = [], _EVER
-        for source, channels in sources.items():
-            found = _read(source, lambda r: r.search(" ".join(words), channels, now, _EVER, MAX_HITS + 1)) or []
-            if len(found) > MAX_HITS:
-                cut = min(cut, found[-1].start)     # the source's programs are complete before this start
-            hits += [(source, p) for p in found]
-        airings = _Airings(sources)
-        entries = airings.found([h for h in hits if h[1].start < cut], words, now)
+        steps = [FIRST_HITS * 3 ** i for i in range(20)]       # the same for every page, so the total never gets smaller
+        steps = [n for n in steps if offset + limit <= n < MAX_HITS] + [MAX_HITS]
+        for most in steps:
+            hits, cut = _first_hits(sources, words, now, most)
+            # No entry after the cut starts earlier than this, so what is before it is in the same place in a longer list.
+            # One more than the page: it must not look like the last. No more entries than programs: those are counted first.
+            sure, last = cut - 4 * match.START_SLACK, cut == _EVER or most == MAX_HITS
+            if last or sum(p.start < sure for _source, p in hits) > offset + limit:
+                airings = _Airings(sources)
+                entries = airings.found(hits, words, now)
+                if last or sum(e.best.start < sure for e in entries) > offset + limit:
+                    break
         if cut < _EVER:     # an entry has all its places only when every start that could join it is before the cut
             entries = [e for e in entries if e.last + match.START_SLACK < cut]
         entries.sort(key=lambda e: e.best.start)
@@ -374,6 +381,18 @@ def _by_source(rows):
         if row.source:
             out.setdefault(row.source, {}).setdefault(row.channel, []).append((position, row))
     return out
+
+
+def _first_hits(sources, words, now, most):
+    """([(source, program)] of the first `most` programs of each source that a search finds, the start before which they
+    are complete). Those from there on are left out."""
+    hits, cut = [], _EVER
+    for source, channels in sources.items():
+        found = _read(source, lambda r: r.search(" ".join(words), channels, now, _EVER, most + 1)) or []
+        if len(found) > most:
+            cut = min(cut, found[-1].start)
+        hits += [(source, p) for p in found]
+    return [h for h in hits if h[1].start < cut], cut
 
 
 def _matching(rows, words, start, stop):

@@ -611,6 +611,17 @@ for (const endsAt of [99, 3]) {
 return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
         self.assertEqual(got, [[5, True], [6, True]])
 
+    def test_the_count_grows_with_the_pages(self):
+        # The server reads a broad search only as far as a page needs.
+        got = self.run_js(self.QUIET + """
+const items = (from) => Array.from({ length: 50 }, (_, i) => ({ row: "c:" + (from + i), start: %d, stop: %d, title: "Cats", subtitle: "" })), out = [];
+let drawn = 0; renderControls = () => { drawn++; };
+kept.q = "cat"; load(); asked.pop().resolve({ items: items(0), total: 80, more: true, now: %d }); await settle(); asked.length = 0;
+out.push(airingsLabel(), hasMore("airings")); drawn = 0;
+loadMore("airings"); asked.pop().resolve({ items: items(50), total: 100, more: false, now: %d }); await settle();
+return [...out, airingsLabel(), hasMore("airings"), drawn > 0];""" % (THREE, SIX, THREE, THREE))
+        self.assertEqual(got, ["Airings (80+)", True, "Airings (100)", False, True])
+
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
 let n = 0; const places = (state) => ({ row: "c:" + n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });

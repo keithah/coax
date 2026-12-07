@@ -1173,6 +1173,36 @@ class AiringsTest(GuideCase):
         with mock.patch.object(browse, "MAX_HITS", 5):
             self.assertEqual((self.airings("cats")["total"], self.airings("cats")["more"]), (5, False))
 
+    def test_reading_only_what_a_page_needs_changes_no_page(self):
+        """Broad searches: many airings at one time, some with places in two guides that differ by minutes."""
+        self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})
+        for seed in range(12):
+            random = __import__("random").Random(seed)
+            for pid in ("p1", "p2"):
+                self.catalog(pid, *[stream(str(i), "Cat Channel %dx" % i, tvg_id="c%d" % i) for i in range(6)])
+                self.write("xmltv-" + pid, {"c%d" % i: [
+                    (NOW + slot * 600 + random.choice((0, 0, 60, 240, -240)), NOW + slot * 600 + 900, "Cats",
+                     random.choice(("", "One", "Two", "Three"))) for slot in range(random.choice((3, 20)))] for i in range(6)})
+
+            def pages(size):
+                got, totals = [], []
+                while not totals or len(got) < totals[-1]:
+                    answer = self.airings("cats", offset=len(got), limit=size)
+                    self.assertTrue(answer["items"])
+                    got += answer["items"]
+                    totals.append(answer["total"])
+                self.assertFalse(answer["more"])
+                return got, totals
+            with mock.patch.object(browse, "FIRST_HITS", browse.MAX_HITS):
+                whole, totals = pages(7)
+            self.assertEqual(set(totals), {len(whole)})
+            with mock.patch.object(browse, "FIRST_HITS", 5):
+                few, totals = pages(7)
+            with self.subTest(seed=seed):
+                self.assertEqual(few, whole)
+                self.assertEqual((totals, totals[-1]), (sorted(totals), len(whole)))
+                self.assertLess(totals[0], len(whole))
+
     def test_entry_whose_places_may_be_cut_off_is_left_out(self):
         """p2's airing at 121 minutes starts before the cut at 123, but p1's place for it is behind the cut."""
         self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})

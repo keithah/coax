@@ -251,6 +251,7 @@ async function ask(kind, values, offset, limit) {
       list[key].push(...got[key]);
     }
     list.pageFailed = error !== undefined;
+    renderControls();
     renderMore(kind, got?.[key] || []);
   } else if (error !== undefined) {
     S.failed[kind] = error;
@@ -266,7 +267,8 @@ async function ask(kind, values, offset, limit) {
   showState();
 }
 // The end is where the server has no more, not a page with nothing new.
-function placeNext(list, { total, now }, count, offset) {
+function placeNext(list, { total, more, now }, count, offset) {
+  Object.assign(list, { total, more });         // of a broad search the server counts only as far as it has read
   list.next = offset + count;
   list.end = !count || list.next >= total;
   list.now = now;
@@ -828,7 +830,7 @@ async function turnOn(row) {
 }
 
 // ---------- Results ----------
-// "5,000+" when the server stopped counting. Of nothing at all it cannot say how many there are.
+// "300+" when the server has not counted further. Of nothing at all it cannot say how many there are.
 const totalText = (list) => (!list.total && list.more ? "many" : fmtInt(list.total) + (list.more ? "+" : ""));
 const airingsLabel = () => (S.airings && !isStale("airings") && searchText() ? `Airings (${totalText(S.airings)})` : "Airings");
 const TOO_MANY = "Too many matches. Add another word or a filter.";
