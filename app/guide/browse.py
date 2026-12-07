@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from app import backups, channels_dvr, guide
 from app import config as configmod
-from app.guide import dvrguide, events, index, match, output, xmltv
+from app.guide import dvrguide, eventindex, events, index, match, output, xmltv
 from app.providers import catalog
 
 log = logging.getLogger("coax.guide.browse")
@@ -1008,7 +1008,11 @@ def _coax_programs(config, ch, copies, event, found, dvr, covered):
     (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. copies are its
     enabled ones in Channels DVR, event its main stream's key in the "events" index, found what Stations.find gave."""
     from_events = ("events", event, "own") if event in covered["events"] else None
-    if events.event_group(config, ch):
+    tag = events.event_group(config, ch)
+    if tag and tag.get("kind") == "teams":     # its own name says the team, not its stream's
+        key = eventindex.channel_key(ch.get("id"))
+        return ("events", key, "own") if key in covered["events"] else None
+    if tag:
         return from_events
     g = ch.get("guide") or {}
     xmltv_id, source = (g.get("xmltv_id") or "").strip(), "xmltv-" + xmltv._channel_provider(ch)

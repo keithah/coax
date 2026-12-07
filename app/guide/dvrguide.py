@@ -183,10 +183,13 @@ class Timer:
         self._wake.set()
 
     def on_config(self, old, new):
-        """Config listener: another Channels DVR address means the copy is another server's."""
+        """Config listener: another Channels DVR address means the copy is another server's. What the "events" index
+        reads changed (a team channel renamed, a group tagged): it is built again now."""
         if _url(old) != _url(new):
             _drop()
             self._wake.set()
+        if eventindex.inputs(old) != eventindex.inputs(new):
+            self.wake_events()
 
     def _run(self):
         while not self._stop.is_set():

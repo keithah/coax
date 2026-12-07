@@ -27,6 +27,12 @@ def _rebuild(config, now):
     failed, first = 0, None
     logins = guide.Logins(config)
     with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
+        def add(key, name, airing):
+            if airing is not None:
+                writer.channel(key, {"name": name})
+                writer.program(key, airing["start"].timestamp(), airing["stop"].timestamp(),
+                               airing["title"], airing["subtitle"], airing["desc"], airing["image"])
+
         for provider in config.get("providers") or []:
             if provider.get("enabled", True) is False:
                 continue
@@ -38,19 +44,42 @@ def _rebuild(config, now):
                     name = logins.text(stream.get("name"))
                     if name != stream.get("name"):
                         stream = {**stream, "name": name}
-                    airing = events.stream_airing(config, provider, stream, now=now, memo=memo)
-                    if airing is None:
-                        continue
-                    key = f"{pid}/{stream.get('stream_id')}"
-                    writer.channel(key, {"name": name})
-                    writer.program(key, airing["start"].timestamp(), airing["stop"].timestamp(),
-                                   airing["title"], airing["subtitle"], airing["desc"], airing["image"])
+                    add(f"{pid}/{stream.get('stream_id')}", name,
+                        events.stream_airing(config, provider, stream, now=now, memo=memo))
                 except Exception as e:  # noqa: BLE001 - one stream never stops the rebuild
                     failed += 1
                     if first is None:
                         first = f"{type(e).__name__}: {e}"
+        # A team channel's own name says its team, so it has an entry of its own (browse._coax_programs).
+        for ch in config.get("channels") or []:
+            try:
+                add(channel_key(ch.get("id")), ch.get("name") or "", events.channel_airing(config, ch, now=now, memo=memo))
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                if first is None:
+                    first = f"{type(e).__name__}: {e}"
         count = writer.commit()
     if failed:
         log.warning("event index: %d streams skipped after an error (first: %s)", failed, index._redact(first))
     index.note("events", "")
     return count
+
+
+def channel_key(channel_id):
+    """The key of a coax channel's own entry. A stream's is "<provider>/<stream id>"."""
+    return "c:%s" % channel_id
+
+
+def inputs(config):
+    """What the index reads in the config: when it changes, the index is built again at once. A team channel's name
+    and main stream count, other channels do not."""
+    providers = config.get("providers") or []
+    teams = {str(p.get("id")) for p in providers
+             if any(isinstance(t, dict) and t.get("kind") == "teams" for t in (p.get("event_groups") or {}).values())}
+    channels = []
+    for ch in config.get("channels") or [] if teams else []:
+        ref = events.main_ref(config, ch)
+        if ref and str(ref.get("provider")) in teams:
+            channels.append((ch.get("id"), ch.get("name"), ch.get("logo"), ref.get("provider"), ref.get("stream_id")))
+    return (config.get("timezone"), channels,
+            [(p.get("id"), p.get("enabled", True), p.get("groups"), p.get("event_groups")) for p in providers])

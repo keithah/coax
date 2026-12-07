@@ -240,6 +240,32 @@ class RowsTest(GuideCase):
         self.assertEqual(self.programs("s:p1/3"), ("", "", ""))
         self.assertEqual(self.programs("s:p1/4", all_groups=True), ("xmltv-p1", "cc", "own"))
 
+    def test_team_channel_shows_the_game_of_its_own_name(self):
+        """As the lineup XMLTV does (events._team): the channel's name first, so a renamed channel's game, or none."""
+        from app.guide import eventindex, events, schedule
+        now = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+        self.config["providers"][0].update(groups=["EPL"], event_groups={"EPL": {"kind": "teams", "league": "soccer/eng.1"}})
+        self.catalog("p1", stream("1", "EPL Team 01", "EPL"), stream("2", "Arsenal", "EPL"))
+        self.config["lineups"][0]["channels"] = [7, 8]
+        self.config["channels"] = [channel(7, "Arsenal", "p1/1"), channel(8, "My renamed channel", "p1/2")]
+        game = {"id": "1", "teams": ["Arsenal", "Chelsea"], "start": now + datetime.timedelta(minutes=30),
+                "place": "", "league": "Premier League"}
+        with mock.patch.object(schedule, "cached_games", lambda league, day: [game]), \
+                mock.patch.object(schedule, "cached_teams", lambda league: [{"name": "Arsenal"}, {"name": "Chelsea"}]), \
+                mock.patch.object(events.Espn, "_is", staticmethod(lambda name, team, level: name == team["name"])):
+            eventindex.rebuild(self.config, now=now)
+            with self.assertLogs("coax.guide.events", "WARNING"):      # channel 8 names no team
+                _channels, sent = events.entries(self.config, "main", now=now,
+                                                 guide=events.Guide({}, now=now, espn=events.Espn(offline=True)))
+        sent = {p.get("channel") for p in sent if p.findtext("sub-title") == "Arsenal at Chelsea"}
+        self.assertEqual(sent, {"coax-7"})
+        rows = {r["key"]: [(p["title"], p["subtitle"]) for p in r["programs"]]
+                for r in self.browser.grid(Filters(), "", NOW, 6, 0, 50)["rows"]}
+        self.assertEqual(rows["c:7"], [("Premier League", "Arsenal at Chelsea")])
+        self.assertEqual(rows["c:8"], [])
+        self.assertEqual(self.programs("c:8"), ("", "", ""))
+        self.assertEqual(self.programs("s:p1/2", source="provider:p1"), ("events", "p1/2", "own"))   # the stream's own
+
     def test_program_source_order(self):
         guide_both = {"mode": "gracenote", "station_id": "111", "xmltv_id": "cc"}
         self.catalog("p1", stream("1", "Comedy Central", tvg_id="cc"), stream("2", "Comedy Central", tvg_id="cc"))

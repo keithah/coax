@@ -1521,6 +1521,25 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         p = parse(name, zone, now)
         if p is not None and p["kind"] == "event":
             airing = _airing(p, guide.match(p), guide, zone)
+    return _shown(airing, logo)
+
+
+def channel_airing(config, ch, now=None, memo=None):
+    """stream_airing for a coax channel in a team group: its own name says the team, as in the lineup XMLTV
+    (team_state). None for any other channel. memo as in stream_airing."""
+    tag, stream = _event_stream(config, ch)
+    if (tag or {}).get("kind") != "teams":
+        return None
+    now = now or clock()
+    memo = {} if memo is None else memo
+    if "zone" not in memo:
+        memo["zone"] = _zone(config)
+    state = _team(config, ch, tag, stream, now, memo)
+    logo = ch.get("logo") or ""
+    return _shown(_team_airing(state, memo["zone"], logo) if state["game"] else None, logo)
+
+
+def _shown(airing, logo):
     if airing is None:
         return None
     title = airing["title"]

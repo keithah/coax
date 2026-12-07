@@ -512,6 +512,28 @@ class TimerTest(GuideCase):
         self.at(2)
         self.assertEqual(len(self.rebuilds), 2)
 
+    def test_what_the_event_index_reads_rebuilds_it_at_once(self):
+        self.store.config.update(providers=[{"id": "p1", "groups": ["EPL"],
+                                             "event_groups": {"EPL": {"kind": "teams", "league": "soccer/eng.1"}}}],
+                                 channels=[{"id": 7, "name": "Arsenal", "streams": [{"provider": "p1", "stream_id": "1"}]},
+                                           {"id": 8, "name": "Raccoon News", "streams": [{"provider": "p2", "stream_id": "1"}]}])
+        self.at(0)
+
+        def change(**fields):
+            old = self.store.config
+            self.store.config = {**old, **fields}
+            for listener in self.store.listeners:
+                listener(old, self.store.config)
+            self.at(1)
+            return len(self.rebuilds)
+        renamed = [{**self.store.config["channels"][0], "name": "Chelsea"}, self.store.config["channels"][1]]
+        self.assertEqual(change(channels=renamed), 2)
+        other = [renamed[0], {**renamed[1], "name": "Cat Court"}]
+        self.assertEqual(change(channels=other), 2)          # not in a team group
+        self.assertEqual(change(xmltv_sources=[]), 2)
+        self.assertEqual(change(providers=[{**self.store.config["providers"][0], "enabled": False}]), 3)
+        self.assertEqual(self.reads, [self.store.config["channels_dvr"]["url"]])
+
     def test_wake_during_a_rebuild_is_not_lost(self):
         def rebuild(config):
             self.rebuilds.append(config)

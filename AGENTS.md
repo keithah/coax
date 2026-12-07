@@ -438,7 +438,7 @@ for `events`. The files are not in backups; `cleanup.py` removes `guide-xmltv-*`
 | --- | --- | --- |
 | `xmltv-<id>` | `index.Sink`, from the parse of `xmltv._fetch_and_parse`: the same download, every id in it | each `xmltv.refresh`, unless the file is under 4 h old (`FRESH_SECONDS`) and this process indexed the same URL last (a restart indexes again) |
 | `dvr` | `dvrguide.read`: `/devices`, `/dvr/collections/channels`, then `/devices/<id>/guide`, one device and one day at a time | `Timer`, every 4 h; 15 min after a failure or while the copy has no program; at once for another DVR address |
-| `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, cached files only | `Timer`, at startup, every hour and after a provider refresh (`wake_events`) |
+| `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, and `events.channel_airing` for each team channel (`c:<channel id>`: its own name says the team, as in the lineup XMLTV), cached files only | `Timer`, at startup, every hour, after a provider refresh (`wake_events`) and after a config change it reads (`eventindex.inputs`) |
 
 A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
 if there were no index. `xmltv._refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
@@ -461,7 +461,7 @@ provider, group and name.
   it is `off`, with Turn on.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
   station by id, its XMLTV id, its event entry, then (only when it is in the DVR) a station matched by name. Stream: XMLTV by
-  tvg-id, event entry, matched station. In an event group: the event entry only.
+  tvg-id, event entry, matched station. In an event group: the event entry only, a team channel's own.
 - coax's own event entry read back from Channels DVR is never shown as the DVR's guide (`_coax_programs`).
 
 **Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
