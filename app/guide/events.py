@@ -48,6 +48,7 @@ Credits list them all):
   * Team logos from ESPN's public logo server.
 """
 
+import contextlib
 import datetime
 import difflib
 import hashlib
@@ -963,8 +964,9 @@ def slot_state(config, ch, now=None):
     return _slot(config, ch, tag, stream, now or clock())
 
 
-def _slot(config, ch, tag, stream, now):
-    """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream)."""
+def _slot(config, ch, tag, stream, now, names=None):
+    """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream). names, from
+    names_kept, holds the first-seen names instead of the file."""
     name = (stream or {}).get("name") or ""
     state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name}
     if not name.strip():
@@ -975,7 +977,10 @@ def _slot(config, ch, tag, stream, now):
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
     try:
-        day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
+        if names is None:
+            day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
+        else:
+            day, at = _note(names, tag["provider"], tag["stream_id"], name, zone_name)
     except Exception:  # noqa: BLE001 - a damaged names file must not take the playlist down
         log.exception("could not read the day a slot name was first seen")
         day, at = None, None
@@ -1210,6 +1215,28 @@ def seen(provider_id, stream_id, name, zone):
             except OSError as exc:
                 log.warning("could not keep the slot names: %s", exc)
         return found
+
+
+@contextlib.contextmanager
+def names_kept():
+    """The first-seen names for many slot readings (the "events" index): the file is read once, and what is new is
+    written once at the end, over what the file has then. A name another thread noted meanwhile is kept."""
+    with _NAMES_LOCK:
+        names = _read_names()
+    before = dict(names)
+    try:
+        yield names
+    finally:
+        new = {key: entry for key, entry in names.items() if before.get(key) is not entry}
+        if new:
+            with _NAMES_LOCK:
+                current = _read_names()
+                new = {key: entry for key, entry in new.items() if current.get(key) == before.get(key)}
+                try:
+                    if new:
+                        _write_names({**current, **new})
+                except OSError as exc:
+                    log.warning("could not keep the slot names: %s", exc)
 
 
 def record_names(config, provider_id):
@@ -1507,7 +1534,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             state = _team(config, ch, tag, stream, now, memo)
             airing = _team_airing(state, zone, logo) if state["game"] else None
         else:
-            state = _slot(config, ch, tag, stream, now)
+            state = _slot(config, ch, tag, stream, now, memo.get("names"))
             p = state["parsed"]
             if p is not None and p["kind"] == "event":
                 airing = _airing(p, guide.match(p), guide, zone)

@@ -23,10 +23,10 @@ def rebuild(config, now=None):
 
 def _rebuild(config, now):
     from app.providers import catalog
-    memo = {}
     failed, first = 0, None
     logins = guide.Logins(config)
-    with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
+    with events.names_kept() as names, index.Writer("events", now=now.timestamp(), logins=logins) as writer:
+        memo = {"names": names}
         def add(key, name, airing):
             if airing is not None:
                 writer.channel(key, {"name": name})

@@ -783,6 +783,40 @@ class EventIndexTest(unittest.TestCase):
         with open(events._names_path(), encoding="utf-8") as f:
             self.assertNotIn("somepass", f.read())
 
+    def test_slot_names_read_once_and_written_once(self):
+        tags = {"G": {"kind": "slots", "zone": "America/New_York"}}
+        streams = [{"name": "NFL %02d: 1pm Team%d at Team%d" % (i, i, i + 1)} for i in range(1, 6)]
+        real_read, real_write, reads, writes = events._read_names, events._write_names, [], []
+
+        def read():
+            reads.append(1)
+            return real_read()
+
+        def write(names):
+            writes.append(dict(names))
+            real_write(names)
+
+        def airing(config, provider, stream, **kw):     # meanwhile another thread notes a name: it is kept
+            if stream["stream_id"] == "3":
+                events.seen("p1", "99", "NFL 99: 4pm Raccoons at Cats", "America/New_York")
+                events.seen("p1", "4", stream_names[3], "America/Chicago")
+            return real(config, provider, stream, **kw)
+        real, stream_names = events.stream_airing, [s["name"] for s in streams]
+        with mock.patch.object(events, "_read_names", read), mock.patch.object(events, "_write_names", write), \
+                mock.patch.object(events, "stream_airing", airing):
+            self.assertEqual(self.build(streams, tags=tags), 5)
+        self.assertEqual(len(reads), 4)         # once for the rebuild, twice for the two seen() calls, once to write
+        self.assertEqual(len(writes), 3)
+        names = events._read_names()
+        self.assertEqual(sorted(names), ["p1/1", "p1/2", "p1/3", "p1/4", "p1/5", "p1/99"])
+        self.assertEqual(names["p1/4"], writes[1]["p1/4"])      # the other thread's, which came first
+        del reads[:], writes[:]
+        later = self.now + datetime.timedelta(hours=2)
+        with mock.patch.object(events, "_read_names", read), mock.patch.object(events, "_write_names", write):
+            self.build(streams, tags=tags, now=later)
+        self.assertEqual((len(reads), writes), (1, []))
+        self.assertEqual(events._read_names(), names)
+
     def build(self, streams, tags=None, groups=("G",), enabled=True, now=None):
         config = {"timezone": "America/New_York",
                   "providers": [{"id": "p1", "name": "One", "enabled": enabled, "groups": list(groups),
