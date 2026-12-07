@@ -137,10 +137,15 @@ class Writer:
     def __exit__(self, *exc):
         self.discard()
 
+    def _clean(self, field, value):
+        if isinstance(value, str):
+            return self._logins.link(value) if field in ("logo", "icon") else self._logins.text(value)
+        if isinstance(value, (list, tuple)):
+            return [v for v in (self._clean(field, v) for v in value) if v != ""]
+        return value
+
     def channel(self, channel, data):
-        clean = {"logo": self._logins.link, "icon": self._logins.link, "name": self._logins.text,
-                 "names": lambda names: [n for n in map(self._logins.text, names) if n]}
-        data = {k: clean[k](v) if k in clean else v for k, v in data.items()}
+        data = {k: v if k in ("id", "device") else self._clean(k, v) for k, v in data.items()}     # those two are keys
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
                          (str(channel), json.dumps(data, ensure_ascii=False)))
 

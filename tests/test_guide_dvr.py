@@ -134,8 +134,11 @@ class ReadTest(GuideCase):
         self.config["providers"] = [{"lines": [{"username": "someuser", "password": "somepass"}]}]
         self.dvr.channel(MAIN, "101").update(GuideName="http://host.example/live/someuser/somepass/9.ts",
                                              Logo="http://host.example/someuser/somepass/1.png")
+        for row in self.dvr.guide[MAIN]:
+            if row["Channel"].get("ChannelID") == "coax-1":
+                row["Channel"]["CallSign"] = "http://host.example/live/someuser/somepass/9.ts"
         self.read()
-        self.assertEqual([self.channels()[MAIN + "/coax-1"][k] for k in ("name", "logo")], ["", ""])
+        self.assertEqual([self.channels()[MAIN + "/coax-1"][k] for k in ("name", "logo", "call_sign")], ["", "", ""])
         with open(index.path("dvr"), "rb") as f:
             self.assertNotIn(b"somepass", f.read())
 

@@ -14,6 +14,8 @@ CACHE_DIR = "/data/cache"
 
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://.*", re.I)      # to the end of the line: a URL in an M3U can have spaces
 _LOGIN = re.compile(r"://[^/?#]*@|[?&](?:username|password)=[^&]", re.I)
+_QUERY_LOGIN = re.compile(r"[?&](username|password)=([^&#]*)", re.I)
+_USERINFO = re.compile(r"[^/?#]*://([^/?#]*)@")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
@@ -34,13 +36,27 @@ def no_url(text):
     return _URL.sub("", text).strip() if "://" in text else text
 
 
+def _url_logins(url):
+    """The (username, password) pairs in the address of a playlist or guide. By pattern: the address can be broken."""
+    query = {k.lower(): v for k, v in _QUERY_LOGIN.findall(url)}
+    pairs = [(query.get("username", ""), query.get("password", ""))]
+    userinfo = _USERINFO.match(url)
+    if userinfo:
+        pairs.append(tuple(userinfo[1].partition(":")[::2]))
+    # A "+" in an address can be a space or itself.
+    return [(decode(u), decode(p)) for u, p in pairs for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)]
+
+
 class Logins:
-    """Keeps stream URLs and the logins of a config's provider lines out of the guide indexes and the Guide page."""
+    """Keeps stream URLs and the logins of a config's providers (on their lines, in their playlist and guide addresses)
+    out of the guide indexes and the Guide page."""
 
     def __init__(self, config):
-        lines = [line for p in config.get("providers") or [] for line in p.get("lines") or [] if isinstance(line, dict)]
+        providers = config.get("providers") or []
+        lines = [line for p in providers for line in p.get("lines") or [] if isinstance(line, dict)]
         pairs = [(str(line.get("username") or ""), str(line.get("password") or "")) for line in lines]
-        self._paths = ["/%s/%s/" % pair for pair in pairs if all(pair)]
+        pairs += [pair for p in providers for key in ("m3u_url", "xmltv_url") for pair in _url_logins(p.get(key) or "")]
+        self._paths = ["/%s/%s/" % pair for pair in dict.fromkeys(pairs) if all(pair)]
         self._secrets = sorted({s for pair in pairs for s in pair} - {""})
         # A short one can be in any word: it counts only as a whole part of the URL.
         self._parts = re.compile("|".join(

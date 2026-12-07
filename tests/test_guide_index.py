@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.parse
 import xml.etree.ElementTree as ET
 from unittest import mock
 
@@ -307,6 +308,51 @@ class LoginsTest(unittest.TestCase):
                         ("http://img.example/x?username=other&password=other", False), ("", True)):
             with self.subTest(url=url):
                 self.assertEqual(self.logins.link(url), url if ok else "")
+
+    def test_logins_of_playlist_urls(self):
+        """An M3U provider has no login on its lines. The one in its addresses is in the stream URLs as well."""
+        for key in ("m3u_url", "xmltv_url"):
+            for url, user, password in (
+                    ("http://h.example/get.php?username=m3uuser&password=m3upass&type=m3u", "m3uuser", "m3upass"),
+                    ("http://h.example/get.php?type=m3u&PASSWORD=m3upass&Username=m3uuser#x", "m3uuser", "m3upass"),
+                    ("http://h.example/get.php?username=m%40u&password=p+w%2F1", "m@u", "p w/1"),
+                    ("http://h.example/get.php?username=m3uuser&password=m3u+pass", "m3uuser", "m3u+pass"),
+                    ("http://m3uuser:m3u%21pass@h.example/list.m3u", "m3uuser", "m3u!pass"),
+                    ("http://m3uuser:m3upass@[broken/list.m3u", "m3uuser", "m3upass")):
+                with self.subTest(key=key, url=url):
+                    logins = guide.Logins({"providers": [{"lines": [{"id": 1}], key: url}]})
+                    self.assertEqual(logins.text("h.example/live/%s/%s/1.ts" % (user, password)), "")
+                    for secret in (user, password):
+                        link = "http://img.example/%s/1.png" % urllib.parse.quote(secret, safe="")
+                        self.assertEqual(logins.link(link), "")
+                    self.assertEqual(logins.link("http://i.example/get/m3u/1.png"), "http://i.example/get/m3u/1.png")
+                    self.assertEqual(logins.text("M3U Cats"), "M3U Cats")
+
+    def test_short_logins_of_playlist_urls(self):
+        """As on a line: under 6 characters only as a whole part of a URL. An empty one is none."""
+        logins = guide.Logins({"providers": [
+            {"m3u_url": "http://h.example/get.php?username=cat&password=12345"},
+            {"m3u_url": "http://h.example/get.php?username=&password=", "xmltv_url": None},
+            {"m3u_url": "http://:@h.example/list.m3u", "xmltv_url": "http://h.example/guide.xml"}]})
+        for url, ok in (("http://img.example/cats/1.png", True), ("http://img.example/123456.png", True),
+                        ("http://img.example/x.png?v=123456", True), ("http://img.example/cat/1.png", False),
+                        ("http://img.example/x.png?v=12345", False), ("http://h.example//1.png", True)):
+            with self.subTest(url=url):
+                self.assertEqual(logins.link(url), url if ok else "")
+        self.assertEqual(logins.text("cat 12345"), "cat 12345")
+
+    def test_writer_cleans_every_text_of_a_channel(self):
+        url = "http://host.example/live/someuser/somepass/9.ts"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("dvr", now=1000, logins=self.logins)
+            w.channel("a", {"id": "a/1", "device": "d", "call_sign": url, "number": url, "source": "Cats " + url,
+                            "station": url, "collections": ["Dogs", url], "any": url, "hd": True, "favorite": None})
+            w.program("a", 1000, 2000, "Cats")
+            w.commit()
+            with index.Reader("dvr") as r:
+                self.assertEqual(r.channels(), {"a": {
+                    "id": "a/1", "device": "d", "call_sign": "", "number": "", "source": "Cats", "station": "",
+                    "collections": ["Dogs"], "any": "", "hd": True, "favorite": None}})
 
     def test_writer(self):
         url = "http://host.example/live/someuser/somepass/9.ts"
