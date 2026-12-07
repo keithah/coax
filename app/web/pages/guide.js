@@ -11,6 +11,7 @@ const SLOT = 1800;        // half an hour: the time row and the time menu
 const DAYS = 14;          // in the day menu; the indexes go no further
 const PAGE = 50;          // rows or airings in one request
 const MOST = 200;         // the most the server gives in one
+const SLACK = 300;        // match.START_SLACK, in seconds
 const LEAST = 240;        // a shorter program is drawn as if it had these seconds, so it can be clicked
 const TYPING = 250;       // ms after the last key before a search is asked
 
@@ -286,7 +287,8 @@ function loadMore(kind) {
   if (S.waiting[kind] || !hasMore(kind)) return;
   const { values, next, items } = S[kind];
   if (next !== null) ask(kind, values, next, PAGE);
-  else ask(kind, { ...values, since: items.at(-1)?.start || 0 }, 0, PAGE);      // from the last one's start, wherever it is now
+  // From the last one's start, wherever it is now. The guides of one airing can differ by SLACK: it can show an earlier start now.
+  else ask(kind, { ...values, since: Math.max(0, (items.at(-1)?.start || 0) - SLACK) }, 0, PAGE);
 }
 
 // ---------- Frame ----------

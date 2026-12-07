@@ -628,7 +628,7 @@ updateRow("s:p1/1", { state: "added", channel_id: 7 });
 all = [...[0, 0, 0].map((i, n) => airing(i, "c:9" + n)), ...all.flatMap((x, i) => (x.row !== "s:p1/1" ? [x] : i < 49 ? [] : [{ ...x, row: "c:7", places: { yours: [{ key: "c:7" }], dvr: [], providers: [] } }]))];
 for (loadMore("airings"); asked.length && offsets.length < 9; loadMore("airings")) await answer();
 return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE))
-        self.assertEqual(got, [[0, 42, 92], True])
+        self.assertEqual(got, [[0, 34, 84], True])
 
     def test_two_airings_with_streams_of_one_channel_are_two(self):
         # A channel that is turned off: its main stream and its backup have different guides.
@@ -638,6 +638,18 @@ kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("s:p1/1", 9)], tota
 loadMore("airings"); asked.pop().resolve({ items: [airing("s:p1/2", 9)], offset: 1, total: 2, more: false, now: 1 }); await settle();
 return S.airings.items.map((x) => x.row);""" % SIX)
         self.assertEqual(got, ["s:p1/1", "s:p1/2"])
+
+    def test_an_add_that_makes_the_next_airing_start_earlier(self):
+        # One airing, with starts some minutes apart in two guides: the add changes which of them it shows.
+        got = self.run_js(self.QUIET + """
+root = fake(); enterCell = () => {};
+const airing = (key, start) => ({ row: key, start, stop: %d, title: "Cats", subtitle: key, places: {} });
+kept.q = "cat"; load(); asked.pop().resolve({ items: [airing("a", 1700)], total: 2, more: false, now: 1 }); await settle(); asked.length = 0;
+updateRow("s:p1/1", { state: "added", channel_id: 7 }); loadMore("airings");
+const { p, resolve } = asked.pop(), after = [airing("b", 1600), airing("a", 1700)].filter((x) => x.start >= p.since);
+resolve({ items: after, offset: 2 - after.length, total: 2, more: false, now: 1 }); await settle();
+return S.airings.items.map((x) => x.row);""" % SIX)
+        self.assertEqual(got, ["a", "b"])
 
     def test_the_count_grows_with_the_pages(self):
         # The server reads a broad search only as far as a page needs.
