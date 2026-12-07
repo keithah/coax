@@ -652,11 +652,6 @@ class ProviderIndexTest(XmltvTestBase):
         index.commit_all([other])
 
     def test_an_index_does_not_clear_the_error_of_a_newer_download(self):
-        def download_fails():
-            mapping, self.mapping = self.mapping, {"http://p2.test/xmltv.gz": feed()}
-            self.refresh()
-            self.mapping = mapping
-
         def index_fails():
             with mock.patch.object(index, "_waiting", {}):      # so that it gets a sink
                 newer = index.provider_sink("p1", "http://p1.test/other")
@@ -665,7 +660,7 @@ class ProviderIndexTest(XmltvTestBase):
         def not_started():
             with mock.patch.object(index, "Writer", side_effect=OSError("disk full")):
                 self.assertIsNone(index.provider_sink("p1", "http://p1.test/other"))
-        for act in (download_fails, index_fails, not_started):
+        for act in (self.p1_is_down, index_fails, not_started):
             with self.subTest(act.__name__):
                 index._last_url.clear()
                 self.during_the_first_commit(act)
@@ -674,6 +669,53 @@ class ProviderIndexTest(XmltvTestBase):
                 index._last_url.clear()
                 self.refresh()
                 self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def p1_is_down(self):
+        mapping, self.mapping = self.mapping, {"http://p2.test/xmltv.gz": feed()}
+        self.refresh()
+        self.mapping = mapping
+
+    def test_a_download_that_works_again_clears_the_error(self):
+        """It has no index of its own: the one that is being built, or just was, is as good."""
+        for first in ("xmltv-p1", "xmltv-p2"):      # while p1 is built, and while p2 is and p1 is done
+            with self.subTest(first):
+                index._last_url.clear()
+                commit, done = index.Sink.commit, []
+
+                def committed(sink):
+                    if sink.source == first and not done:
+                        done.append(1)
+                        self.p1_is_down()
+                        self.assertTrue(index.status()["xmltv-p1"]["error"])
+                        self.refresh()
+                    commit(sink)
+                with mock.patch.object(index.Sink, "commit", committed):
+                    self.refresh()
+                self.assertEqual((done, index.status()["xmltv-p1"]["error"]), ([1], ""))
+
+    def test_an_older_index_that_fails_keeps_the_error_of_a_newer_download(self):
+        with mock.patch.object(index.Writer, "_commit", side_effect=OSError("disk full")):
+            self.during_the_first_commit(self.p1_is_down)
+        self.assertNotIn("disk full", index.status()["xmltv-p1"]["error"])
+        self.assertTrue(index.status()["xmltv-p1"]["error"])
+        self.assertIn("disk full", index.status()["xmltv-p2"]["error"])
+
+    def test_an_older_index_given_up_for_room_says_nothing_about_a_newer_one(self):
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+
+        def sink(pid, url, others=()):
+            out = index.provider_sink(pid, url, None, others)
+            out.element(ET.fromstring('<programme channel="c" start="%s"><title>Cats</title></programme>' % start))
+            return out
+        old = sink("p1", "http://p1.test/xmltv")
+        full = sink("p2", "http://p2.test/xmltv", [old])
+        new = sink("p1", "http://p1.test/other")
+        index.hand_over([old, full])
+        index.hand_over([new])
+        with mock.patch.object(full._writer, "commit", side_effect=index.NoRoom("not enough disk space")):
+            index.commit_all([old, full])
+        index.commit_all([new])
+        self.assertEqual([index.status()[s]["error"] for s in ("xmltv-p1", "xmltv-p2")], ["", "not enough disk space"])
 
     def test_an_older_index_that_fails_leaves_no_error_on_a_newer_one(self):
         old = self.sink()

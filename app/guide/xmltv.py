@@ -408,7 +408,7 @@ def _refresh(config, sinks):
                 from app.guide import index
                 result["error"] = index.error_text(e)
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
-                index.note_newest(f"xmltv-{pid}", result["error"])
+                index.note(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
 
         # A provider a lineup needs but that is not configured counts as failed too.

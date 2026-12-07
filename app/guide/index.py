@@ -11,6 +11,7 @@ it is stored or returned.
 
 import datetime
 import functools
+import itertools
 import json
 import logging
 import os
@@ -65,8 +66,10 @@ _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
 _lock = threading.Lock()
 _notes = {}
+_numbers = itertools.count(1)      # of the downloads, for note()
+_noted_at = {}   # source -> the number its note was last set or cleared for
 _logged = set()
-_skipped_fresh = set()   # sources whose sink was skipped as fresh in the download now being parsed
+_skipped = {}    # source without a sink in the download now being parsed -> the Sink that waits, None for a fresh file
 _waiting = {}    # source -> its newest Sink that is read and not committed yet
 _commit_lock = threading.Lock()     # one index is built at a time
 _last_url = {}   # source -> which XMLTV guide was last indexed in this process (_guide_of); memory only
@@ -458,21 +461,22 @@ def stamp(source):
     return (st.st_mtime_ns, st.st_size)
 
 
-def note(source, error):
-    """Remember why a source has no usable guide. An empty string clears it."""
+def note(source, error, at=None):
+    """Remember why a source has no usable guide. An empty string clears it. `at` is the number of the download it is about,
+    else this is the newest: an index can be built after a later download, and says nothing about that one."""
     with _lock:
-        if error:
-            _notes[source] = _redact(error)
-        else:
-            _notes.pop(source, None)
+        _note(source, error, at)
 
 
-def note_newest(source, error):
-    """note() for the download a refresh just made: an older one whose index is still being built does not clear it."""
-    with _lock:
-        if source in _waiting:
-            _waiting[source].outdated = True
-    note(source, error)
+def _note(source, error, at=None):
+    at = next(_numbers) if at is None else at
+    if at < _noted_at.get(source, 0):
+        return
+    _noted_at[source] = at
+    if error:
+        _notes[source] = _redact(error)
+    else:
+        _notes.pop(source, None)
 
 
 def status():
@@ -540,17 +544,16 @@ class Sink:
         self._keys = {}         # xmltv id -> name keys for the filler check
         self._failed = False
         self._closed = False
-        self.outdated = False   # a newer download of this source failed: its error stays
+        self._done = False      # its index is in place
+        self._at = next(_numbers)       # for note(): the newest download it has the guide of
 
     def _fail(self, error):
         if not self._failed:
-            self._failed = True
             text = error_text(error)
             log.warning("guide index %s failed: %s", self.source, text)
-            if self._closed:    # in its commit: a newer one can be waiting
-                note(self.source, text)
-            else:
-                note_newest(self.source, text)
+            with _lock:
+                self._failed = True
+                _note(self.source, text, self._at)
         writer, self._writer = self._writer, None
         if writer is not None:
             writer.discard()
@@ -622,10 +625,10 @@ class Sink:
             for xid, data in self._channels.items():
                 writer.channel(xid, data)
             writer.commit()
-            _last_url[self.source] = self.url
             with _lock:
-                if not self.outdated:
-                    _notes.pop(self.source, None)
+                _last_url[self.source] = self.url
+                self._done = True
+                _note(self.source, "", self._at)
         except Exception as e:  # noqa: BLE001
             self._fail(e)
         finally:
@@ -660,6 +663,8 @@ def commit_all(sinks):
                     newest = _waiting.get(sink.source) is sink
                 if newest:
                     sink.commit()
+                else:
+                    sink.discard()
     finally:
         with _lock:
             for sink in sinks:
@@ -681,13 +686,14 @@ def provider_sink(provider_id, url, provider=None, others=()):
     provider has the logins to keep out of the index, others as in Sink."""
     source = f"xmltv-{provider_id}"
     with _lock:
-        _skipped_fresh.discard(source)
+        _skipped.pop(source, None)
     try:
         url = _guide_of(url, provider)
         with _lock:
             same, waiting = _last_url.get(source) == url, _waiting.get(source)
-        if waiting is not None and waiting.url == url and not waiting._failed:
-            return None
+            if waiting is not None and waiting.url == url and not waiting._failed:
+                _skipped[source] = waiting
+                return None
         if same and waiting is None:    # one of another address would replace the file
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again
@@ -695,14 +701,14 @@ def provider_sink(provider_id, url, provider=None, others=()):
                     fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS
                 if fresh:
                     with _lock:
-                        _skipped_fresh.add(source)
+                        _skipped[source] = None
                     return None
         logins = guide.Logins({"providers": [provider or {}]})
         return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id), others)
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
         log.warning("guide index %s not started: %s", source, text)
-        note_newest(source, text)
+        note(source, text)
         if isinstance(e, NoRoom):
             _give_up(others, e)
         return None
@@ -717,10 +723,16 @@ def _guide_of(url, provider):
 
 
 def parsed_ok(provider_id):
-    """The download parsed fine. A fresh index that was skipped is healthy: clear any old error for it."""
+    """The download parsed fine, without a sink. A fresh index is healthy: clear any old error for it. One that is being
+    built clears it when it is done, and its own error is then about this download too."""
     source = f"xmltv-{provider_id}"
     with _lock:
-        skipped = source in _skipped_fresh
-        _skipped_fresh.discard(source)
-    if skipped:
-        note(source, "")
+        if source not in _skipped:
+            return
+        sink = _skipped.pop(source)
+        if sink is None:
+            _note(source, "")
+        elif not sink._failed:
+            sink._at = next(_numbers)
+            if sink._done:
+                _note(source, "", sink._at)
