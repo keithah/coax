@@ -108,6 +108,14 @@ class GuideCase(unittest.TestCase):
 
 
 class ReadTest(GuideCase):
+    def test_only_a_number_is_a_gracenote_station(self):
+        """A custom source gives the XMLTV id there. Beside the real station it made the name ambiguous."""
+        for given, station in (("990001", "990001"), (" 990001 ", "990001"), (990001, "990001"), ("Raccoon.us", ""),
+                               ("coax-5", ""), ("", ""), (None, ""), ("\u0663", "")):
+            with self.subTest(given=given):
+                device = {"DeviceID": "M3U-Attic", "Channels": [{"ID": "5", "GuideName": "Raccoon", "Station": given}]}
+                self.assertEqual(dvrguide._channels(device, {}, False)["5"]["station"], station)
+
     def test_channels_and_programs(self):
         count = self.read()
         channels = self.channels()

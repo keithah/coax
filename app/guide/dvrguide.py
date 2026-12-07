@@ -90,6 +90,12 @@ def _collections(config, call):
     return members
 
 
+def _station(value):
+    """The Gracenote station id. A custom source has the XMLTV id there ("Raccoon.us", "coax-5"), which is none."""
+    text = str(value or "").strip()
+    return text if text.isascii() and text.isdigit() else ""
+
+
 def _channels(device, members, favorites):
     """{channel id: its data in the index} of one device."""
     out = {}
@@ -101,7 +107,7 @@ def _channels(device, members, favorites):
             out[cid] = {
                 "id": cid, "device": device_id, "source": _text(device.get("FriendlyName")) or device_id,
                 "number": number, "name": _text(ch.get("GuideName")), "call_sign": "",
-                "station": str(ch.get("Station") or ""), "logo": _text(ch.get("Logo")),
+                "station": _station(ch.get("Station")), "logo": _text(ch.get("Logo")),
                 "hd": None if ch.get("HD") is None else bool(ch["HD"]),        # None: the name says
                 "favorite": bool(ch.get("Favorite")) if favorites else None,
                 "enabled": not (device.get("Disabled") or ch.get("Hidden") or ch.get("Enabled", 1) == 0),
