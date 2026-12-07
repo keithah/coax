@@ -68,6 +68,29 @@ class CountryTest(unittest.TestCase):
         ]:
             self.assertEqual(match.country("CNN", group), want, group)
 
+    def test_prefix_is_read_like_a_group(self):
+        for name, want in [
+            ("UK VIP| Comedy Central", "GBR"), ("[GERMANY HD] Comedy Central", "DEU"), ("US VIP| ESPN", "USA"),
+            ("UNITED KINGDOM\u2502 Sky News", "GBR"), ("[UK VIP] Sky News", "GBR"), ("|SOUTH KOREA| KBS", "KOR"),
+            ("NFL TEAMS| Ravens", None), ("[HD] ESPN", None), ("VIP| ESPN", None), ("ESPN | UK", None),
+            ("GERMANY: RTL", None), ("UK VIP: Sky News", None),
+        ]:
+            self.assertEqual(match.country(name, ""), want, name)
+
+    def test_provider_codes(self):
+        for code, want in [("GER", "DEU"), ("NED", "NLD"), ("HOL", "NLD"), ("POR", "PRT"), ("SUI", "CHE"),
+                           ("DEN", "DNK"), ("GRE", "GRC"), ("CRO", "HRV"), ("BUL", "BGR")]:
+            for name in ("%s| X", "%s: X", "[%s] X", "%s - X", "%s HD| X"):
+                self.assertEqual(match.country(name % code, ""), want, name % code)
+            self.assertEqual(match.country("X", code + " SPORTS"), want)
+
+    def test_regional_marks(self):
+        for mark in ("EX-YU", "EXYU", "LATAM", "LATINO", "ARAB", "ARABIC", "AFR", "AFRICA", "NORDIC", "SCANDINAVIA"):
+            for name in ("%s| X", "%s HD| X", "[%s] X", "%s: X", "%s - X"):
+                self.assertEqual(match.country(name % mark, ""), match.REGIONAL, name % mark)
+            self.assertEqual(match.country("X", mark + " SPORTS"), match.REGIONAL)
+        self.assertEqual(match.country("X", "SOUTH AFRICA"), "ZAF")
+
     def test_table_is_complete(self):
         rows = [line.split(None, 2) for line in match.COUNTRIES.strip().splitlines()]
         self.assertEqual(len(rows), 249)
@@ -133,6 +156,15 @@ class StationsTest(unittest.TestCase):
         self.assertIsNone(marked.find("US| Comedy Central"))
         self.assertIsNone(marked.find("Comedy Central"))
 
+    def test_provider_country_marks_match_nothing(self):
+        for mark in ("GER|", "UK VIP|", "[GERMANY HD]", "LATAM|", "ARAB:", "EXYU:", "EX-YU|"):
+            self.assertIsNone(self.stations.find(mark + " Comedy Central"), mark)
+            self.assertIsNone(self.stations.find(mark + " CBS (WJZ)"), mark)
+            self.assertIsNone(match.channel_key(mark + " Comedy Central", "", US), mark)
+            self.assertEqual(self.stations.find(mark + " Comedy Central", station_id="100"), ("100", "id"))
+        for mark in ("US VIP|", "VIP|", "NFL|", "4K|"):
+            self.assertEqual(self.stations.find(mark + " Comedy Central"), ("100", "name"), mark)
+
     def test_bare_networks(self):
         names = ["ABC", "CBS", "NBC", "FOX", "PBS", "CW", "The CW", "MyNetworkTV", "My Network TV", "Ion",
                  "Ion Television", "Telemundo", "Univision", "UniMás", "FOX 5"]
@@ -150,6 +182,25 @@ class StationsTest(unittest.TestCase):
         self.assertIsNone(self.stations.find("US| CBS (WXXX)"))
         self.assertIsNone(self.stations.find("Comedy Central (WXXX)"))
         self.assertIsNone(self.stations.find("CBS (WJZ)", call_sign="WPTV"))
+
+    def test_subchannels(self):
+        main, second = channel("1", "CBS", "WJZDT"), channel("2", "Start TV", "WJZDT2")
+        for name in ("CBS (WJZ)", "CBS (WJZ-TV)", "CBS (WJZDT)", "CBS (WJZDT1)", "CBS (WJZ-DT1)", "WJZ-DT1"):
+            self.assertEqual(match.Stations([main, second]).find(name), ("1", "name"), name)
+            self.assertIsNone(match.Stations([second]).find(name), name)
+        for name in ("Start (WJZ-DT2)", "Start (WJZDT2)", "Start WJZ-DT2", "Start (WJZ-2)"):
+            self.assertEqual(match.Stations([main, second]).find(name), ("2", "name"), name)
+            self.assertIsNone(match.Stations([main]).find(name), name)
+        self.assertEqual(match.Stations([main, second]).find("x", call_sign="WJZ-DT2"), ("2", "name"))
+        self.assertEqual(match.Stations([channel("1", "CBS", "WJZDT1")]).find("CBS (WJZ)"), ("1", "name"))
+
+    def test_other_codes_in_parentheses_are_part_of_the_name(self):
+        stations = match.Stations([channel("1", "MLB Network", "MLBHD"), channel("2", "CNN", "CNN"),
+                                   channel("3", "Fox Deportes (SPANISH)", "FOXD")])
+        for name in ("US| ORIOLES (MLB)", "Airport (CNN)"):
+            self.assertIsNone(stations.find(name), name)
+        self.assertEqual(stations.find("US| FOX DEPORTES (SPANISH) HD"), ("3", "name"))
+        self.assertEqual(stations.find("Orioles", call_sign="MLB"), ("1", "name"))
 
     def test_a_country_in_parentheses_is_no_call_sign(self):
         self.assertIsNone(self.stations.find("FOX NEWS (USA)"))
@@ -179,6 +230,17 @@ class ChannelKeyTest(unittest.TestCase):
         for a, b in [("ESPN East", "ESPN West"), ("ESPN", "ESPN 2"), ("CBS (WJZ)", "CBS (WCBS)"),
                      ("ESPN (SPANISH)", "TNT (SPANISH)"), ("Comedy Central East", "Comedy.TV")]:
             self.assertNotEqual(self.key(a), self.key(b))
+
+    def test_subchannels(self):
+        for name in ("CBS (WJZ)", "WJZ-TV", "X (WJZDT)", "X (WJZDT1)", "WJZ-DT1"):
+            self.assertEqual(self.key(name), self.key("WJZ"), name)
+        self.assertEqual(self.key("X (WJZDT2)"), self.key("WJZ-DT2"))
+        self.assertNotEqual(self.key("WJZ-DT2"), self.key("WJZ"))
+        self.assertNotEqual(self.key("WJZ-DT2"), self.key("WJZ-DT3"))
+
+    def test_words_shaped_like_call_signs(self):
+        for code in ("WEST", "WNBA", "KIDS", "CNN"):
+            self.assertNotEqual(self.key("Aces (%s)" % code), self.key("Liberty (%s)" % code), code)
 
     def test_none(self):
         for name, group in [("US| CBS HD", ""), ("FOX", ""), ("UK| Sky News", ""), ("Sky News", "UK NEWS"),

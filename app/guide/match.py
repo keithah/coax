@@ -310,10 +310,21 @@ ZW ZWE Zimbabwe
 # Codes that at the start of a name or group are television, the CW and the Big Ten Network, not Tuvalu, Curacao
 # and Bhutan.
 _NOT_MARKS = {"TV", "CW", "BTN"}
-_CODE = r"([A-Za-z]\.?[A-Za-z]\.?(?:[A-Za-z]\.?)?)"      # "US", "USA", "U.S", "U.S.A."
+# Codes providers use that are not ISO 3166. Left out: ENG, SPA and other language tags, CHI and PHI (US teams), PAR.
+_PROVIDER_CODES = {
+    "UK": "GBR", "SCO": "GBR", "IRE": "IRL", "GER": "DEU", "NED": "NLD", "HOL": "NLD", "POR": "PRT", "SUI": "CHE",
+    "DEN": "DNK", "GRE": "GRC", "CRO": "HRV", "BUL": "BGR", "ROM": "ROU", "SLO": "SVN", "KSA": "SAU", "UAE": "ARE",
+    "ALG": "DZA", "RSA": "ZAF", "URU": "URY", "VIE": "VNM"}
+# What country() gives for a mark that is a part of the world, not one country. Never an allowed country.
+REGIONAL = "regional"
+_REGIONAL_MARKS = ("EX-YU", "EXYU", "LATAM", "LATINO", "ARAB", "ARABIC", "AFR", "AFRICA", "NORDIC", "SCANDINAVIA")
 _BAR = "|\u2502\u2503"
-# "US| ", "US: ", "[US] " or "US - " at the start, after any symbols ("|US| ", a flag).
-_MARK = re.compile(rf"^[\W_]*?(?:\[\s*{_CODE}\s*\]|{_CODE}\s*[{_BAR}:]|{_CODE}\s+[-\u2013\u2014])\s*")
+# "US: " or "US - " ("USA", "U.S" too) at the start, after any symbols (a flag).
+_CODE_MARK = re.compile(rf"^[\W_]*([A-Z]\.?[A-Z]\.?(?:[A-Z]\.?)?|{'|'.join(_REGIONAL_MARKS)})"
+                        r"(?:\s*:|\s+[-\u2013\u2014])\s*", re.I)
+_BRACKET_MARK = re.compile(r"^[^\w\[]*\[([^\]]*)\]\s*")                        # "[US] ", "[GERMANY HD] "
+_BAR_MARK = re.compile(rf"^[\W_]*([^{_BAR}]+)[{_BAR}]\s*")                      # "US| ", "|US| ", "UK VIP| "
+_LONGEST_PREFIX = 20      # describe drops text this long before a bar; longer text is part of the name
 
 
 def _fold(text):
@@ -333,7 +344,8 @@ def _country_words(text):
 
 
 def _country_tables():
-    codes, names = {"UK": "GBR"}, {}
+    codes = dict(_PROVIDER_CODES)
+    names = {_country_words(mark): REGIONAL for mark in _REGIONAL_MARKS}
     for line in COUNTRIES.strip().splitlines():
         alpha2, alpha3, spellings = line.split(None, 2)
         codes[alpha2] = codes[alpha3] = alpha3
@@ -349,13 +361,6 @@ _CODES, _NAMES = _country_tables()
 _LONGEST_NAME = max(map(len, _NAMES))
 
 
-def _split_mark(text):
-    """(alpha-3 code or None, the rest) of a folded name."""
-    m = _MARK.match(text)
-    code = _CODES.get(next(g for g in m.groups() if g).replace(".", "").upper()) if m else None
-    return (code, text[m.end():]) if code else (None, text)
-
-
 @functools.lru_cache(maxsize=4096)
 def _group_country(group):
     words = _country_words(group)
@@ -365,8 +370,24 @@ def _group_country(group):
     return _CODES.get(words[0]) if words else None
 
 
+def _split_mark(text):
+    """(country or None, the rest) of a folded name."""
+    m = _CODE_MARK.match(text)
+    found = _group_country(m.group(1)) if m else None
+    if found:
+        return found, text[m.end():]
+    for pattern in (_BRACKET_MARK, _BAR_MARK):
+        m = pattern.match(text)
+        found = _group_country(m.group(1)) if m else None
+        if found:
+            return found, text[m.end():] if len(m.group(1)) <= _LONGEST_PREFIX else text
+    return None, text
+
+
 def country(name, group):
-    """The alpha-3 code of the country a stream's name, or else its group, is marked with; None without a mark."""
+    """The alpha-3 code of the country a stream's name, or else its group, is marked with; None without a mark.
+    A mark for several countries (EX-YU, LATAM, ARABIC) gives REGIONAL, which is no ISO code and never in the
+    allowed set, so such a stream matches nothing by name or call sign."""
     return _read(name or "").country or _group_country(group or "")
 
 
@@ -385,18 +406,44 @@ _NETWORK = re.compile(r"(?:ABC|CBS|NBC|FOX|PBS|CW|MY|MYTV|MYNETWORK|MYNETWORKTV|
                       r"(?:TELEVISION)?\d*")
 # US and Canadian broadcast stations: the call sign alone says which station it is.
 _BROADCAST = re.compile(r"[KW][A-Z]{2,3}|C[BFHIJK][A-Z]{2}")
-_BROADCAST_SUFFIX = re.compile(rf"({_BROADCAST.pattern})(?:DT|TV|CD|LD)\d*")     # "WJZDT", but not "MTV" or "HGTV"
+# "WJZDT" and "WJZ-DT", but not "MTV" or "HGTV".
+_SUFFIX = re.compile(rf"({_BROADCAST.pattern}|.+-)(?:DT|TV|CD|LD)(\d*)")
+# Words with the shape of a call sign that are feeds, leagues or topics.
+_NOT_CALLS = backups.QUALITY | set(backups.REGIONS) | {
+    "KBO", "KHL", "KIDS", "WBC", "WHL", "WNBA", "WPT", "WSL", "WSOP", "WTA", "WWE"}
 
 _Name = collections.namedtuple("_Name", "country call key compact feed")
 
 
+def _numbered(call, digits):
+    """A digit of 2 or more is a subchannel, with programs of its own: "WJZ-DT2" is "WJZ-2"."""
+    return f"{call}-{int(digits)}" if int(digits or 1) > 1 else call
+
+
 def _call(text):
-    """A call sign as it is compared: "WJZ-DT", "WJZDT2" and "WJZHD" are "WJZ". Empty for a network's name."""
+    """A call sign as it is compared: "WJZ-TV", "WJZDT", "WJZDT1" and "WJZHD" are "WJZ", "WJZDT2" is "WJZ-2".
+    Empty for a network's name."""
     call = re.sub(r"(?<=..)-?HD$", "", (text or "").strip().upper())
-    call = re.sub(r"-(?:DT|TV|CD|LD)\d*$", "", call)
-    m = _BROADCAST_SUFFIX.fullmatch(call)
-    call = m.group(1) if m else call
+    m = _SUFFIX.fullmatch(call)
+    call = _numbered(m.group(1).rstrip("-"), m.group(2)) if m else call
     return "" if _NETWORK.fullmatch(call) else call
+
+
+def _is_broadcast(call):
+    return bool(_BROADCAST.fullmatch(re.sub(r"-\d+$", "", call)))
+
+
+def _call_in(text, code):
+    """The broadcast call sign in a name, or "". code is the one describe found in parentheses. Any other code
+    ("MLB", "SPANISH", "USA") is part of the name."""
+    for found in (code, gracenote.explicit_callsign(text)):
+        call = _call(found)
+        if not _is_broadcast(call) or call in _NOT_CALLS or call in _CODES:
+            continue
+        # Both leave out what follows a hyphen, and with it the subchannel.
+        m = re.search(rf"\b{call}-[A-Z]*(\d+)\b", text.upper())
+        return _numbered(call, m.group(1)) if m else call
+    return ""
 
 
 @functools.lru_cache(maxsize=65536)
@@ -405,12 +452,10 @@ def _read(name):
     compact when that does not identify a channel (a bare network, no letters, another script)."""
     mark, rest = _split_mark(_fold(name))
     d = backups.describe(rest)
-    code = d["code"] if d["code"] not in _CODES else ""        # "TNT (USA)" is not the call sign of USA Network
-    call = _call(code) or _call(gracenote.explicit_callsign(rest))
     compact = "" if _NETWORK.fullmatch(d["compact"]) or _other_script(rest) else d["compact"]
     # describe keeps one region word and drops the others: without them "Comedy Central East" is "Comedy TV".
     dropped = {backups.REGIONS[w] for w in d["words"] if w in backups.REGIONS} - {"EAST"}
-    return _Name(mark, call, d["key"], compact, (d["region"], *sorted(dropped)))
+    return _Name(mark, _call_in(rest, d["code"]), d["key"], compact, (d["region"], *sorted(dropped)))
 
 
 def channel_key(name, group, allowed):
@@ -420,9 +465,8 @@ def channel_key(name, group, allowed):
     if marked and marked not in allowed:
         return None
     n = _read(name or "")
-    if _BROADCAST.fullmatch(n.call):
+    if n.call:
         return "call", n.call
-    # Any other code in parentheses ("SPANISH") is already in the compact name, and alone would not tell channels apart.
     return ("name", n.compact, n.feed) if n.compact else None
 
 
@@ -470,7 +514,7 @@ class Stations:
         if found:
             # A cable channel's West feed can be given its East call sign. In a broadcast station's name the word
             # is a place ("West Palm Beach").
-            return self._only(found, countries, None if _BROADCAST.fullmatch(call) else n.feed)
+            return self._only(found, countries, None if _is_broadcast(call) else n.feed)
         if n.call or not n.compact:
             return None
         return self._only(self._names.get((n.key, n.feed), set()) | self._names.get((n.compact, n.feed), set()),
