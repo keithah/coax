@@ -332,8 +332,8 @@ def refresh(config):
     sinks = []      # (provider id, search index) of each source read to its end
     try:
         with _refresh_lock:
-            summary = _refresh(config, sinks)
-            good = [sink for pid, sink in sinks if summary["providers"][pid]["ok"]]
+            summary, failed = _refresh(config, sinks)
+            good = [sink for pid, sink in sinks if pid not in failed]
             index.hand_over(good)
         # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
         index.commit_all(good)
@@ -344,6 +344,7 @@ def refresh(config):
 
 
 def _refresh(config, sinks):
+    """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     needs, lineup_providers = build_plan(config)
@@ -407,7 +408,7 @@ def _refresh(config, sinks):
                 from app.guide import index
                 result["error"] = index.error_text(e)
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
-                index.note(f"xmltv-{pid}", result["error"])
+                index.note_newest(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
 
         # A provider a lineup needs but that is not configured counts as failed too.
@@ -440,7 +441,7 @@ def _refresh(config, sinks):
         for writer in writers.values():
             writer.discard()
     summary["finished_at"] = _now()
-    return summary
+    return summary, failed
 
 
 def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):

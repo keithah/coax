@@ -467,6 +467,14 @@ def note(source, error):
             _notes.pop(source, None)
 
 
+def note_newest(source, error):
+    """note() for the download a refresh just made: an older one whose index is still being built does not clear it."""
+    with _lock:
+        if source in _waiting:
+            _waiting[source].outdated = True
+    note(source, error)
+
+
 def status():
     """{source: {"read_at": int | None, "programs": int, "error": str}} for every file or noted error."""
     sources = set(_notes)
@@ -532,13 +540,17 @@ class Sink:
         self._keys = {}         # xmltv id -> name keys for the filler check
         self._failed = False
         self._closed = False
+        self.outdated = False   # a newer download of this source failed: its error stays
 
     def _fail(self, error):
         if not self._failed:
             self._failed = True
             text = error_text(error)
             log.warning("guide index %s failed: %s", self.source, text)
-            note(self.source, text)
+            if self._closed:    # in its commit: a newer one can be waiting
+                note(self.source, text)
+            else:
+                note_newest(self.source, text)
         writer, self._writer = self._writer, None
         if writer is not None:
             writer.discard()
@@ -611,7 +623,9 @@ class Sink:
                 writer.channel(xid, data)
             writer.commit()
             _last_url[self.source] = self.url
-            note(self.source, "")
+            with _lock:
+                if not self.outdated:
+                    _notes.pop(self.source, None)
         except Exception as e:  # noqa: BLE001
             self._fail(e)
         finally:
@@ -637,6 +651,8 @@ def hand_over(sinks):
 
 def commit_all(sinks):
     """Build the indexes of sinks handed over, outside any lock of the lineups: this takes long. Never raises for an index."""
+    if not sinks:
+        return          # not even for those of another refresh
     try:
         with _commit_lock:
             for sink in sinks:
@@ -672,7 +688,7 @@ def provider_sink(provider_id, url, provider=None, others=()):
             same, waiting = _last_url.get(source) == url, _waiting.get(source)
         if waiting is not None and waiting.url == url and not waiting._failed:
             return None
-        if same:
+        if same and waiting is None:    # one of another address would replace the file
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again
                 with reader:
@@ -686,7 +702,7 @@ def provider_sink(provider_id, url, provider=None, others=()):
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
         log.warning("guide index %s not started: %s", source, text)
-        note(source, text)
+        note_newest(source, text)
         if isinstance(e, NoRoom):
             _give_up(others, e)
         return None

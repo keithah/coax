@@ -635,13 +635,61 @@ class ProviderIndexTest(XmltvTestBase):
     def test_a_refresh_while_an_index_is_built_does_not_build_it_again(self):
         def act():
             index.note("xmltv-p1", "an older error")
-            with mock.patch.object(index, "commit_all", lambda sinks: self.assertEqual(sinks, [])):
-                summary, _ = self.refresh()
+            summary, _ = self.refresh()         # nor does it wait for the one that is
             self.assertTrue(all(s["ok"] for s in [*summary["providers"].values(), *summary["lineups"].values()]), summary)
             self.assertEqual(index.status()["xmltv-p1"]["error"], "an older error")      # only a good index clears it
         self.assertEqual(self.during_the_first_commit(act), ["xmltv-p1", "xmltv-p2"])
         self.assertEqual(index.status()["xmltv-p1"]["error"], "")
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+
+    def test_an_address_changed_back_while_the_other_is_indexed(self):
+        """The index of the first address is still fresh, but the one being built would replace it."""
+        self.refresh()
+        other = index.provider_sink("p1", "http://p1.test/other")
+        self.addCleanup(other.discard)
+        index.hand_over([other])
+        self.assertIsInstance(self.sink(), index.Sink)
+        index.commit_all([other])
+
+    def test_an_index_does_not_clear_the_error_of_a_newer_download(self):
+        def download_fails():
+            mapping, self.mapping = self.mapping, {"http://p2.test/xmltv.gz": feed()}
+            self.refresh()
+            self.mapping = mapping
+
+        def index_fails():
+            with mock.patch.object(index, "_waiting", {}):      # so that it gets a sink
+                newer = index.provider_sink("p1", "http://p1.test/other")
+            newer._fail(OSError("disk full"))
+
+        def not_started():
+            with mock.patch.object(index, "Writer", side_effect=OSError("disk full")):
+                self.assertIsNone(index.provider_sink("p1", "http://p1.test/other"))
+        for act in (download_fails, index_fails, not_started):
+            with self.subTest(act.__name__):
+                index._last_url.clear()
+                self.during_the_first_commit(act)
+                self.assertTrue(index.status()["xmltv-p1"]["error"])
+                self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+                index._last_url.clear()
+                self.refresh()
+                self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def test_an_older_index_that_fails_leaves_no_error_on_a_newer_one(self):
+        old = self.sink()
+
+        def newer():
+            new = index.provider_sink("p1", "http://p1.test/other")
+            new.element(ET.fromstring('<programme channel="c" start="%s"><title>New</title></programme>'
+                                      % time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())))
+            index.hand_over([new])
+            return new
+        index.hand_over([old])
+        made = []
+        with mock.patch.object(old._writer, "commit", side_effect=lambda: made.append(newer()) or 1 / 0):
+            index.commit_all([old])
+        index.commit_all(made)
+        self.assertEqual((self.titles("xmltv-p1", "c"), index.status()["xmltv-p1"]["error"]), (["New"], ""))
 
     def test_of_two_guides_of_a_source_the_newer_stays(self):
         """The address changes while the index of the old one waits for its turn."""
