@@ -189,7 +189,8 @@ class Writer:
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         if count == 0 and self.source != "events" and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
-        db.execute("CREATE INDEX program_start ON program (start)")
+        # With what Reader.starting looks at, so it reads only the programs it wants.
+        db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
         db.execute("CREATE VIRTUAL TABLE search USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
         db.execute("INSERT INTO search (rowid, text) SELECT id, title || ' ' || subtitle || ' ' ||"
                    " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
@@ -335,6 +336,20 @@ class Reader:
             f"SELECT {_FIELDS} FROM program p JOIN want w ON w.channel = p.channel"
             " WHERE p.start BETWEEN ? AND ? ORDER BY p.start, p.id",
             (start - seconds, start + seconds)).fetchall()
+        return [Program(*r) for r in rows]
+
+    @_guarded(list)
+    def starting(self, spans, channels, fits):
+        """Programs that start in one of the (first, last) spans and for which fits(title, program_id) is true."""
+        if not channels:
+            return []
+        self._want(channels)
+        self._db.create_function("fits", 2, fits)
+        rows = []
+        for first, last in spans:
+            rows += self._db.execute(       # CROSS JOIN: by start, and only what fits is looked up in want
+                f"SELECT {_FIELDS} FROM program p CROSS JOIN want w ON w.channel = p.channel"
+                " WHERE p.start BETWEEN ? AND ? AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
         return [Program(*r) for r in rows]
 
 

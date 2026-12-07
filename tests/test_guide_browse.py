@@ -797,7 +797,8 @@ class AiringsTest(GuideCase):
         [airing] = got["items"]
         self.assertEqual({k: v for k, v in airing.items() if k != "places"}, {
             "title": "NFL Football", "subtitle": "Baltimore Ravens at Buffalo Bills", "desc": "Gracenote text",
-            "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR})
+            "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR,
+            "counts": {"yours": 1, "dvr": 1, "providers": 1}})
         self.assertEqual(self.places(airing), (["c:7"], ["d:HDHR/5.1"], ["s:p1/1"]))
         self.assertEqual(airing["places"]["yours"][0]["how"], "id")
         self.assertNotIn("programs", airing["places"]["yours"][0])
@@ -905,13 +906,93 @@ class AiringsTest(GuideCase):
                     return [Plain(h[1].start, h[1].title, h[1].subtitle, h[1].program_id, r.station, r.channel_key)
                             for r in rows if r.channel == h[1].channel]
                 for entry in expected:
+                    games = any(match.game_key(h[1].subtitle) for h in entry) and match.game_key(hit[1].subtitle)
                     if hit[1].start - entry[0][1].start <= 300 and any(
-                            match.same_airing(a, b) for h in entry for a in members(h) for b in members(hit)):
+                            match.same_airing(a, b) for h in entry if not games or match.game_key(h[1].subtitle)
+                            for a in members(h) for b in members(hit)):
                         entry.append(hit)
                         break
                 else:
                     expected.append([hit])
-            self.assertEqual([e.hits for e in browse._merge(list(hits), channels)], expected)
+            self.assertEqual([e.hits for e in browse._Airings(channels).merge(list(hits))], expected)
+
+    def test_places_whose_text_does_not_match_the_search(self):
+        self.catalog("p1", stream("1", "US| CBS (WJZ)", tvg_id="cbs"), stream("2", "US| CBS (WXYZ)", tvg_id="other"))
+        self.write("dvr", {"A/1": [(NOW + 60, NOW + HOUR, "NFL Football", "Ravens at Bills")]},
+                   {"A/1": dvr("1", "WJZ", "111")})
+        self.write("xmltv-p1", {"cbs": [(NOW, NOW + HOUR, "NFL FOOTBALL", "", "A much longer text " * 9)],
+                                "other": [(NOW, NOW + HOUR, "NFL Football")]})
+        [airing] = self.airings("ravens")["items"]
+        self.assertEqual(self.places(airing), ([], ["d:A/1"], ["s:p1/1"]))
+        self.assertEqual((airing["title"], airing["subtitle"], airing["start"]),
+                         ("NFL Football", "Ravens at Bills", NOW + 60))         # still what the search found
+        self.assertEqual(self.places(self.browser.airing(Filters(), "s:p1/1", NOW)), ([], ["d:A/1"], ["s:p1/1"]))
+        self.assertEqual(self.places(self.airings("ravens", source="dvr:A")["items"][0]), ([], ["d:A/1"], []))
+
+    def test_search_result_shows_what_the_search_found(self):
+        """Not the longer text of a place that says nothing about the search."""
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills")],
+                           "B/1": [(NOW, NOW + HOUR, "NFL Football", "", "A much longer text " * 9)]},
+                   {"A/1": dvr("1", "WJZ", "111"), "B/1": dvr("2", "WJZ", "111")})
+        self.assertEqual([(e[1], e[4]) for e in self.entries("ravens")], [("Ravens at Bills", ["d:A/1", "d:B/1"])])
+
+    def test_places_over_another_title(self):
+        """The same program id under another title, and then a place that has only that title."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Raccoons Live", "", "", "", "EP1")],
+                           "A/2": [(NOW, NOW + HOUR, "The Cat Show", "", "", "", "EP1")]},
+                   {"A/1": dvr("1", "Dog Den"), "A/2": dvr("2", "Cat Court")})
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "The cat show")]})
+        self.assertEqual([e[3:] for e in self.entries("raccoons")], [([], ["d:A/1", "d:A/2"], ["s:p1/1"])])
+
+    def test_ended_place_left_out(self):
+        self.write("dvr", {"A/1": [(NOW - HOUR, NOW + 60, "Cats", "Raccoon", "", "", "EP1")],
+                           "A/2": [(NOW - HOUR, NOW, "Cats", "", "", "", "EP1"), (NOW, NOW + HOUR, "Dogs")]},
+                   {"A/1": dvr("1", "One"), "A/2": dvr("2", "Two")})
+        self.assertEqual([e[4] for e in self.entries("raccoon")], [["d:A/1"]])
+        self.assertEqual(self.places(self.browser.airing(Filters(), "d:A/1", NOW - HOUR))[1], ["d:A/1"])
+        self.assertEqual(self.places(self.browser.airing(Filters(), "d:A/2", NOW - HOUR))[1], ["d:A/1", "d:A/2"])
+
+    def test_places_stay_within_five_minutes(self):
+        show = ("Raccoon Hour", "", "", "", "EP1")
+        starts = {"A/1": -200, "A/2": 0, "A/3": 150, "A/4": 320}
+        self.write("dvr", {k: [(NOW + s, NOW + HOUR, *show)] for k, s in starts.items()},
+                   {k: dvr(k[-1], "Cat " + k[-1]) for k in starts})
+        # The nearest starts first. A/1 and A/3 are more than 5 minutes apart.
+        self.assertEqual(self.places(self.browser.airing(Filters(), "d:A/2", NOW))[1], ["d:A/2", "d:A/3"])
+
+    def test_bare_title_never_joins_two_games(self):
+        """Two stations' streams share a guide id that says only "NFL Football". Each station has its own game."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="bare"), stream("2", "CBS (WCBS)", tvg_id="bare"),
+                     stream("3", "US| CBS (WJZ)", tvg_id="ravens"), stream("4", "US| CBS (WCBS)", tvg_id="jets"))
+        self.write("xmltv-p1", {"bare": [(NOW, NOW + HOUR, "NFL Football")],
+                                "ravens": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills")],
+                                "jets": [(NOW, NOW + HOUR, "NFL Football", "Jets at Patriots")]})
+        self.assertEqual([sorted(e[5]) for q in ("ravens", "jets") for e in self.entries(q)],
+                         [["s:p1/1", "s:p1/2", "s:p1/3"], ["s:p1/1", "s:p1/2", "s:p1/4"]])
+        self.assertEqual(self.airings("football")["total"], 2)
+        self.assertEqual(len(self.places(self.browser.airing(Filters(), "s:p1/1", NOW))[2]), 3)
+
+    def test_place_of_two_entries_is_listed_once(self):
+        """s:p1/1 and s:p1/2 share a guide that fits both airings. They stay two entries."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="both"), stream("2", "Dog Den", tvg_id="both"))
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Live", "Raccoon one")],
+                           "A/2": [(NOW, NOW + HOUR, "Live", "Raccoon two")]},
+                   {"A/1": dvr("1", "Cat Court"), "A/2": dvr("2", "Dog Den")})
+        self.write("xmltv-p1", {"both": [(NOW, NOW + HOUR, "Live")]})
+        self.assertEqual(self.airings("raccoon")["total"], 2)
+        self.assertEqual([e[4:] for e in self.entries("raccoon")],
+                         [(["d:A/1"], ["s:p1/1", "s:p1/2"]), (["d:A/2"], [])])
+
+    def test_places_per_heading_are_limited_with_counts(self):
+        n = browse.MAX_PLACES + 5
+        self.catalog("p1", *[stream(str(i), "Cam %d" % i, tvg_id="cc") for i in range(n)])
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        keys, counts = ["s:p1/%d" % i for i in range(n)], {"yours": 0, "dvr": 0, "providers": n}
+        [airing] = self.airings("cats")["items"]
+        self.assertEqual((airing["counts"], self.places(airing)[2]), (counts, keys[:browse.MAX_PLACES]))
+        airing = self.browser.airing(Filters(), "s:p1/3", NOW)
+        self.assertEqual((airing["counts"], self.places(airing)[2]), (counts, keys))
 
     def test_airing_of_a_grid_program(self):
         self.three_places()

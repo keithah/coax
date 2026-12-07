@@ -131,6 +131,16 @@ class IndexTest(unittest.TestCase):
             self.assertEqual([p.title for p in r.near(n + 100, 300, {"c1"})], ["A"])
             self.assertEqual(r.near(n + 100, 300, set()), [])
 
+    def test_starting(self):
+        n = self.now
+        self.write("dvr", [(n, n + 60, "A"), (n + 100, n + 200, "B"), (n + 300, n + 400, "C", "", "", "", "EP1"),
+                           (n + 5000, n + 6000, "A"), (n + 9000, n + 9100, "A")])
+        with index.open_reader("dvr", now=n) as r:
+            found = r.starting([(n, n + 300), (n + 5000, n + 5000)], {"c1"}, lambda t, pid: t == "A" or pid == "EP1")
+            self.assertEqual([(p.title, p.start - n) for p in found], [("A", 0), ("C", 300), ("A", 5000)])
+            self.assertEqual(r.starting([(n, n + 300)], {"c2"}, lambda t, pid: True), [])
+            self.assertEqual(r.starting([(n, n + 300)], set(), lambda t, pid: True), [])
+
     def test_covered(self):
         n = self.now
         w = index.Writer("dvr", now=n)
