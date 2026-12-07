@@ -12,13 +12,14 @@ const DAYS = 14;          // in the day menu; the indexes go no further
 const PAGE = 50;          // rows or airings in one request
 const MOST = 200;         // the most the server gives in one
 const SLACK = 300;        // match.START_SLACK, in seconds
+const QUALITY = { "4k": "4K", fhd: "FHD or better", hd: "HD or better", sd: "SD" };   // browse.QUALITIES
 const LEAST = 240;        // a shorter program is drawn as if it had these seconds, so it can be clicked
 const TYPING = 250;       // ms after the last key before a search is asked
 
 // What stays when you go to another page and come back, until the browser page is reloaded. The groups ticked stay
 // in this browser also after a reload.
 const GROUPS_KEY = "coax.guide.groups";
-const kept = { q: "", source: "", collection: "", favorites: false, hd: false, allGroups: false, view: "grid",
+const kept = { q: "", source: "", collection: "", favorites: false, quality: "", allGroups: false, view: "grid",
   groups: readGroups() };
 
 function readGroups() {
@@ -51,7 +52,7 @@ function mergeGroups(all, shown, ticked) {
   return [...all.filter((k) => !seen.has(k)), ...ticked];
 }
 function resetFilters() {
-  Object.assign(kept, { source: "", collection: "", favorites: false, hd: false, groups: [] });
+  Object.assign(kept, { source: "", collection: "", favorites: false, quality: "", groups: [] });
   saveGroups();
 }
 
@@ -168,7 +169,7 @@ function searchText() {
 }
 function filterValues() {
   return { q: searchText(), source: kept.source, collection: kept.collection, favorites: kept.favorites ? 1 : "",
-    hd: kept.hd ? 1 : "", all_groups: kept.allGroups ? 1 : "", groups: groupsValue() };
+    quality: kept.quality, all_groups: kept.allGroups ? 1 : "", groups: groupsValue() };
 }
 function groupsValue() {
   const list = S.info ? sentGroups() : [];
@@ -207,7 +208,7 @@ function dropGoneFilters() {
   if (!sources.includes(kept.source)) kept.source = "";
   if (!collections.includes(kept.collection)) kept.collection = "";
   kept.favorites = kept.favorites && has.favorites;
-  kept.hd = kept.hd && has.hd;
+  if (!(has.qualities || []).includes(kept.quality)) kept.quality = "";
   kept.allGroups = kept.allGroups && providers.length > 0;
   const known = new Set((S.info.groups || []).map((g) => g.key));
   if (kept.groups.some((k) => !known.has(k))) {
@@ -476,7 +477,9 @@ function filtersHtml() {
     ${collections.length ? `<select class="input input-sm" data-filter="collection" aria-label="Collection">
       <option value="">All collections</option>${collections.map((c) => option(c, c, kept.collection)).join("")}</select>` : ""}
     ${(S.info.groups || []).length ? `<button class="btn btn-sm gd-toggle" data-groups aria-pressed="${sentGroups().length > 0}">${esc(groupsLabel())}</button>` : ""}
-    ${has.favorites ? toggle("favorites", "Favorites") : ""}${has.hd ? toggle("hd", "HD") : ""}`;
+    ${(has.qualities || []).length ? `<select class="input input-sm" data-filter="quality" aria-label="Quality">
+      <option value="">Any quality</option>${has.qualities.map((q) => option(q, QUALITY[q], kept.quality)).join("")}</select>` : ""}
+    ${has.favorites ? toggle("favorites", "Favorites") : ""}`;
 }
 function renderFilters() {
   if (!S.info) return renderControls();
@@ -489,7 +492,7 @@ function groupsLabel() {
   const n = sentGroups().length;
   return n ? `Groups (${fmtInt(n)})` : "Groups";
 }
-const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.hd || (S.info && sentGroups().length));
+const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.quality || (S.info && sentGroups().length));
 
 // What the controls show of the state, in place: the focus stays on them.
 function renderControls() {

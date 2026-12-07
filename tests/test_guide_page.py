@@ -253,14 +253,14 @@ return out;""")
     def test_query(self):
         got = self.run_js("""
 const out = [query()];
-Object.assign(kept, { q: "  cat   court ", source: "provider:p1", collection: "Cats", favorites: true, hd: true, allGroups: true });
+Object.assign(kept, { q: "  cat   court ", source: "provider:p1", collection: "Cats", favorites: true, quality: "fhd", allGroups: true });
 S.when = { day: "2026-12-07", time: "20:00" };
 out.push(query());
 kept.q = "c"; S.when = { start: 1796598000 };
 out.push(query());
 return out;""")
         self.assertEqual({k: v for k, v in got[0].items() if v}, {"hours": 3})
-        self.assertEqual(got[1], {"q": "cat court", "source": "provider:p1", "collection": "Cats", "favorites": 1, "hd": 1,
+        self.assertEqual(got[1], {"q": "cat court", "source": "provider:p1", "collection": "Cats", "favorites": 1, "quality": "fhd",
                                   "all_groups": 1, "groups": "", "day": "2026-12-07", "time": "20:00", "hours": 3})
         self.assertEqual((got[2]["q"], got[2]["start"]), ("", 1796598000))
 
@@ -1184,17 +1184,30 @@ return out;""" % (THREE, SIX, json.dumps(self.airing(yours=1, providers=25))))
         got = self.run_js("""
 const bad = %s;
 S.info = { ...S.info, dvr_sources: [{ id: bad, name: bad }], providers: [{ id: bad, name: bad }], collections: [bad],
-  has: { favorites: true, hd: true }, ages: [{ id: bad, name: bad, read_at: null, error: bad }] };
+  has: { favorites: true, qualities: ["hd"] }, ages: [{ id: bad, name: bad, read_at: null, error: bad }] };
 return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; return agesHtml(); }).join("");""" % json.dumps(bad))
         self.assertNotIn("<img onerror", got)
+
+    def test_gone_quality_dropped(self):
+        got = self.run_js("""
+S.info.has = { qualities: ["hd"] };
+kept.quality = "4k";
+dropGoneFilters();
+const gone = kept.quality;
+kept.quality = "hd";
+dropGoneFilters();
+return [gone, kept.quality, query().quality];""")
+        self.assertEqual(got, ["", "hd", "hd"])
 
     def test_filters_without_data_are_not_drawn(self):
         self.assertEqual(self.run_js("return filtersHtml();").strip(), "")
         got = self.run_js("""
-S.info = { ...S.info, dvr_sources: [{ id: "HDHR", name: "Tuner" }], providers: [{ id: "p1", name: "One" }], has: { favorites: false, hd: true } };
+S.info = { ...S.info, dvr_sources: [{ id: "HDHR", name: "Tuner" }], providers: [{ id: "p1", name: "One" }], has: { favorites: false, qualities: ["4k", "hd"] } };
 return filtersHtml();""")
         self.assertRegex(got, r'(?s)<optgroup label="Channels DVR"><option value="dvr:HDHR".*<optgroup label="Providers"><option value="provider:p1"')
-        self.assertIn(">HD<", got)
+        self.assertRegex(got, r'(?s)<select[^>]*data-filter="quality"[^>]*>\s*<option value="">Any quality</option>'
+                              r'<option value="4k" >4K</option><option value="hd" >HD or better</option></select>')
+        self.assertNotIn("FHD", got)
         self.assertNotIn("Favorites", got)
         self.assertNotIn("collections", got)
 
