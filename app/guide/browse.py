@@ -518,21 +518,28 @@ class _Keys:
 
 
 class _Near:
-    """The titles and program ids of some hits, each near the starts it has there."""
+    """The titles and program ids of some programs, each near the starts it has there. found is {program: the starts it
+    was looked up for}, but has the (name, start it was looked up for) that were asked already."""
 
-    def __init__(self, hits, slack, but=()):
+    def __init__(self, found, slack, but):
         self.slack = slack
-        self.names, self.starts, self._at = set(), set(), set()
-        for _source, p in hits:
+        self.names, self.starts, self.asked = set(), set(), set()
+        self._at = collections.defaultdict(set)         # (name, start // slack): the starts it is looked up for
+        for p, origins in found.items():
             for name in (match._plain(p.title), ("id", p.program_id)):
-                if name not in but and name not in ("", ("id", "")):
+                new = {o for o in origins if (name, o) not in but} if name not in ("", ("id", "")) else ()
+                if new:
                     self.names.add(name)
                     self.starts.add(p.start)
-                    self._at.update((name, p.start // slack + i) for i in (-1, 0, 1))
+                    self.asked.update((name, o) for o in new)
+                    for i in (-1, 0, 1):
+                        self._at[name, p.start // slack + i] |= new
 
-    def has(self, start, title, program_id):
-        slot = start // self.slack
-        return (match._plain(title), slot) in self._at or (("id", program_id), slot) in self._at
+    def origins(self, program):
+        """The starts that a program is found for."""
+        slot = program.start // self.slack
+        return (self._at.get((match._plain(program.title), slot), set())
+                | self._at.get((("id", program.program_id), slot), set()))
 
 
 class _Airings:
@@ -749,12 +756,14 @@ class _Airings:
             trial = _Entry()
             for hit, carriers in own.items():
                 trial.add(hit, carriers)
-            kept = {}
-            for hit, carriers in more.items():          # those with a name come first
-                one = _one(hit, carriers)
-                if trial.takes(one) if one.named or not trial.named else trial.agrees(one):
-                    trial.add(hit, carriers)
-                    kept[hit] = carriers
+            kept, before = {}, None
+            while len(kept) != before:          # again: one can agree only with another that came later
+                before = len(kept)
+                for hit, carriers in more.items():          # those with a name come first
+                    one = _one(hit, carriers)
+                    if hit not in kept and (trial.takes(one) if one.named or not trial.named else trial.agrees(one)):
+                        trial.add(hit, carriers)
+                        kept[hit] = carriers
             named = {hit for hit in trial.hits if match.names(hit[1].subtitle)}
             any_, with_name = _Under(self._keys), _Under(self._keys)
             any_.add(trial, trial)
@@ -781,14 +790,22 @@ class _Airings:
     def _pool(self, hits, after):
         """The hits and every program that ends after `after` and can be one airing with them, or with one that can."""
         pool, asked = dict.fromkeys(hits), set()
+        found = {p: {p.start} for _source, p in pool}
         while True:         # again for a title or program id that came with what was added
-            near = _Near(pool, 2 * match.START_SLACK, asked)        # that far apart are two that each fit one other
+            # That far apart are two that each fit one other. Once for each start of the hits, so that a title many
+            # programs have does not lead from one to the next through the day.
+            near = _Near(found, 2 * match.START_SLACK, asked)
             if not near.names:
                 return pool
-            asked |= near.names
-            pool.update(dict.fromkeys(hit for hit in self._near(near) if hit[1].stop > after))
+            asked |= near.asked
+            more = {hit: origins for hit, origins in self._near(near) if hit[1].stop > after}
+            pool.update(dict.fromkeys(more))
+            found = {}
+            for (_source, p), origins in more.items():
+                found[p] = found.get(p, set()) | origins
 
     def _near(self, near):
+        """[(hit, the starts it is found for)]"""
         slack, spans = near.slack, []
         for start in sorted(near.starts):
             if spans and start - slack <= spans[-1][1]:
@@ -798,9 +815,9 @@ class _Airings:
 
         def fits(title, program_id):
             return match._plain(title) in near.names or ("id", program_id) in near.names
-        return [(source, p) for source, channels in self._sources.items()
+        return [((source, p), origins) for source, channels in self._sources.items()
                 for p in _read(source, lambda r: r.starting(spans, channels, fits)) or ()
-                if near.has(p.start, p.title, p.program_id)]
+                if (origins := near.origins(p))]
 
 
 class _Views:

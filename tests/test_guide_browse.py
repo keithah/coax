@@ -1818,6 +1818,21 @@ class AiringsTest(GuideCase):
         self.assertEqual(self.places(item)[2], ["s:p1/1", "s:p1/2"])
         self.check_opened("evening", "s:p1/1")
 
+    def test_title_looked_up_for_one_airing_is_looked_up_for_another(self):
+        """Owl TV's copy has the program id and the title of the first airing, which finds Yak News's copy."""
+        self.catalog("p1", *(stream(str(i), name, tvg_id=str(i)) for i, name in
+                             enumerate(("Cat Court", "Dog Den", "Owl TV", "Yak News"), 1)))
+        for later in (HOUR, 550):
+            stop = NOW + 3 * HOUR
+            self.write("xmltv-p1", {"1": [(NOW, stop, "Cats Live", "Ravens Special")],
+                                    "2": [(NOW + later, stop, "Evening Sports", "Ravens Night", "", "", "EP1")],
+                                    "3": [(NOW + later, stop, "Cats Live", "Pilot", "", "", "EP1")],
+                                    "4": [(NOW + later + 100, stop, "Cats Live", "Pilot")]})
+            with self.subTest(later=later):
+                self.assertEqual([self.places(a)[2] for a in self.airings("ravens")["items"]],
+                                 [["s:p1/1"], ["s:p1/2", "s:p1/3", "s:p1/4"]])
+                self.check_opened("ravens", "s:p1/1", "s:p1/2")
+
     def test_two_programs_at_one_start_open_by_what_they_say(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
         self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "Pilot"), (NOW, NOW + HOUR, "Cats", "Finale"),
