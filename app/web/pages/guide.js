@@ -247,8 +247,8 @@ async function ask(kind, values, offset, limit) {
         return loadMore(kind);
       }
       placeNext(list, got, got[key].length, got.offset ?? offset);
-      const have = new Set(list[key].flatMap((x) => idsOf(x, true)));        // the page can start earlier, with what is there
-      got[key] = got[key].filter((x) => !idsOf(x).some((id) => have.has(id)));
+      const have = new Set(list[key].flatMap(idsOf));        // the page can start earlier, with what is there
+      got[key] = got[key].filter((x) => !isThere(x, have, list.made));
       list[key].push(...got[key]);
     }
     list.pageFailed = error !== undefined;
@@ -275,11 +275,21 @@ function placeNext(list, { total, more, now }, count, offset) {
   Object.assign(list, { total: more && !list.end ? Math.max(list.total || 0, total) : total, more });
   list.now = now;
 }
-// What tells that a row or an airing is there: an airing by the program of any of its places, since it can show another one
-// after an action. One on screen also by the channels of its streams: after an add the server can have only the channel.
-// Not one that comes: two airings can have streams of one channel. Nor by a place with no `said`: two can share that.
-const idsOf = (x, shown) => (x.key ? [x.key] : [{ ...x, key: x.row }, ...Object.values(x.places || {}).flat()].filter((r) => r.said !== null)
-  .flatMap((r) => [r.key, ...(shown && r.channel_id ? [`c:${r.channel_id}`] : [])].map((key) => JSON.stringify([key, r.start, r.said]))));
+// What is on screen: a row by its key, an airing by the program of each of its places, since it can show another one after an
+// action. Also by the channels of its streams: after an add the server can have only the channel. A place with no `said` does
+// not count: two airings can share it.
+const idOf = (r, key = r.key) => JSON.stringify([key, r.start, r.said]);
+const placesOf = (x) => Object.values(x.places || {}).flat().filter((r) => r.said !== null);
+const idsOf = (x) => (x.key ? [x.key] : [idOf(x, x.row), ...placesOf(x).flatMap((r) => [idOf(r), ...(r.channel_id ? [idOf(r, `c:${r.channel_id}`)] : [])])]);
+// Whether one that comes is there: with every place, since after an action it can have got some of another airing. A channel
+// made or turned on since (`made`) can be a new place. Of more places than are listed others can be listed now: then the
+// program it shows tells.
+function isThere(x, have, made = []) {
+  if (x.key) return have.has(x.key);
+  const places = placesOf(x), known = (r) => have.has(idOf(r)), before = places.filter((r) => !made.includes(r.key));
+  if (!places.length || Object.entries(x.places).some(([k, list]) => list.length < x.counts?.[k])) return have.has(idOf(x, x.row));
+  return before.length ? before.every(known) : places.some(known);
+}
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
 const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end;
@@ -664,14 +674,17 @@ function act(button) {
 }
 // After an action: the row changes wherever it shows, and nothing else does. A new list can have it elsewhere, or only
 // the channel it is on.
-function updateRow(key, changes) {
+function updateRow(key, changes, newChannel = true) {
   invalidate("channels");
   if (!S) return;
   const rows = shownRows().filter((r) => r.key === key);
   for (const row of rows) Object.assign(row, changes);
   S.acted++;
   if (S.grid) S.grid.next = Math.max(0, S.grid.next - 1);      // the server's list can be a row shorter now
-  if (S.airings) S.airings.next = null;       // and this one by any number: the channel can have another guide
+  if (S.airings) {
+    S.airings.next = null;       // and this one by any number: the channel can have another guide
+    if (newChannel && rows[0]?.channel_id) (S.airings.made ||= []).push(`c:${rows[0].channel_id}`);
+  }
   for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {
     if (el.dataset.key !== key) continue;
     const button = el.contains(document.activeElement) && document.activeElement;
@@ -798,7 +811,7 @@ async function backupDialog(row) {
     try {
       await api.setChannelStreams(channel.id, [streamOf(row)], "append");
       // The answer's names can hold a login: the name is the one that was listed.
-      updateRow(row.key, { state: "added", channel_id: channel.id, channel_name: channel.name });
+      updateRow(row.key, { state: "added", channel_id: channel.id, channel_name: channel.name }, false);
       toast(`Added as the last backup of ${channel.name}.`, "", "ok");
       m.close();
     } catch (e) {

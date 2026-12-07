@@ -480,7 +480,8 @@ name (`match.is_filler`; the channel's name or a time is none, so a channel with
 until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
 same, in the same place, however much is read. So "total" grows while one scrolls, and "more" says it is not all. After an
 action the list can have changed anywhere, so the page asks for the next airings from three times `START_SLACK` before the
-start of its last one (`since`): the programs of one entry are within that. It knows what it has by each place's own program (`start`, `said`), not by the one shown.
+start of its last one (`since`): the programs of one entry are within that. It knows what it has by each place's own program (`start`, `said`), not by the one shown,
+and leaves out an airing only when every place is on screen (`isThere`): a place can go from one entry to another.
 A place that only `_Airings.fill` added has no `said`: entries of two pages can share it.
 
 **Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
