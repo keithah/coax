@@ -490,7 +490,7 @@ a source for a search (`more`: the list ends early), the grid search has no limi
 
 Invariants: no stream, probe or provider line from this page, and no new provider request. The DVR guide is read on its own
 timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an
-index, a log or an answer (`guide.Logins` in every Writer and `_Views`; `index.error_text` for errors, which have no address
+index, a log or an answer (`guide.Logins` in every Writer, which leaves out a channel key with one and its programs, and `_Views`; `index.error_text` for errors, which have no address
 at all). An index problem never stops or changes a lineup's guide.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)

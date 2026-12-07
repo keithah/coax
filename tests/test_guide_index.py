@@ -399,6 +399,23 @@ class LoginsTest(unittest.TestCase):
                     "id": "a/1", "device": "d", "call_sign": "", "number": "", "source": "Cats", "station": "",
                     "collections": ["Dogs"], "any": "", "hd": True, "favorite": None}})
 
+    def test_key_with_a_url_or_login_is_left_out(self):
+        url = "http://host.example/live/someuser/somepass/9.ts"
+        bad = [url, "host.example/live/someuser/somepass/9.ts", "x?username=someuser&password=somepass"]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("xmltv-p1", now=1000, logins=self.logins)
+            with mock.patch.object(w._logins, "text", wraps=w._logins.text) as text:
+                for key in bad + ["cats.us"]:
+                    w.channel(key, {"names": ["Cats"]})
+                    for start in (1000, 2000, 3000):
+                        w.program(key, start, start + 1000, "Cats")
+                self.assertEqual(sum(1 for c in text.call_args_list if c.args[0] in bad), len(bad))     # once a key
+            self.assertEqual(w.commit(), 3)
+            with index.Reader("xmltv-p1") as r:
+                self.assertEqual(list(r.channels()), ["cats.us"])
+            with open(index.path("xmltv-p1"), "rb") as f:
+                self.assertNotIn(b"somepass", f.read())
+
     def test_writer(self):
         url = "http://host.example/live/someuser/somepass/9.ts"
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):

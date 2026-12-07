@@ -145,6 +145,7 @@ class Writer:
         self._rows = []
         self._done = False
         self.programs = 0       # written so far
+        self._keys = {}         # channel key: whether it can be stored
         try:
             self._db = sqlite3.connect(self.tmp)
             self._db.execute("PRAGMA journal_mode=OFF")
@@ -167,12 +168,24 @@ class Writer:
             return [v for v in (self._clean(field, v) for v in value) if v != ""]
         return value
 
+    def _stored(self, channel):
+        """A key with a URL or login in it is never stored: its channel and programs are left out. Checked once a key."""
+        key = str(channel)
+        ok = self._keys.get(key)
+        if ok is None:
+            ok = self._keys[key] = self._logins.text(key) == key
+        return ok
+
     def channel(self, channel, data):
+        if not self._stored(channel):
+            return
         data = {k: v if k in ("id", "device") else self._clean(k, v) for k, v in data.items()}     # those two are keys
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
                          (str(channel), json.dumps(data, ensure_ascii=False)))
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id=""):
+        if not self._stored(channel):
+            return
         start = int(start)
         stop = int(stop) if stop is not None else None
         named, title = bool(title), self._logins.text(title)
