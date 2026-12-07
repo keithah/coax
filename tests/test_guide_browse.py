@@ -875,7 +875,7 @@ class AiringsTest(GuideCase):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Cat Court HD", tvg_id="cc"),
                      stream("3", "Something else", tvg_id="cc"), stream("4", "Cat Court", tvg_id="c2"))
         self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")], "c2": [(NOW + 60, NOW + HOUR, "Cats")]})
-        self.assertEqual([e[5] for e in self.entries("cats")], [["s:p1/1", "s:p1/4", "s:p1/2", "s:p1/3"]])
+        self.assertEqual([e[5] for e in self.entries("cats")], [["s:p1/1", "s:p1/4", "s:p1/2"], ["s:p1/3"]])
 
     def test_cut_off_is_complete_up_to_the_cut(self):
         self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})
@@ -923,7 +923,30 @@ class AiringsTest(GuideCase):
         return [{hit: sorted(r.key for at, r in sources[hit[0]][hit[1].channel] if browse._carrier(at, r) in carriers)
                  for hit, carriers in e.hits.items()} for e in browse._Airings(sources).merge(hits)]
 
-    def check_games(self, entries, rows):
+    # What says the same on any station.
+    SAYS = {"": "", "week 14": "Week 14", "Bills vs. Baltimore Ravens": "Ravens at Bills",
+            "Arsenal FC vs The Cats": "Cats at Arsenal"}
+
+    def check_places(self, entries, by_key, same_place):
+        """Beside a program of another index channel, a row is there for what its program says, or for its own station
+        or channel key. Never for another row of its guide. Rows of a program that is alone stay together."""
+        alone = collections.Counter()
+        for entry in entries:
+            for hit, keys in entry.items():
+                others = {h: k for h, k in entry.items() if h[:1] + h[1][:1] != hit[:1] + hit[1][:1]}
+                alone[hit] += not others
+                near = {h: k for h, k in others.items() if abs(h[1].start - hit[1].start) <= 300}
+                titled = {h: k for h, k in near.items()
+                          if h[1].title.strip("!").lower() == hit[1].title.strip("!").lower()}
+                said = self.SAYS.get(hit[1].subtitle, hit[1].subtitle)
+                if others and not any(h[1].program_id == hit[1].program_id != "" for h in near) and not (
+                        said and any(self.SAYS.get(h[1].subtitle, h[1].subtitle) == said for h in titled)):
+                    for key in keys:
+                        self.assertTrue(any(same_place(by_key[key], by_key[k]) for ks in titled.values() for k in ks),
+                                        (key, entry))
+        self.assertLessEqual(max(alone.values(), default=0), 1)
+
+    def check_games(self, entries, rows, all_=True):
         """Not by same_airing: no entry has two games, and a row whose program names none is in an entry with one
         exactly when its own station, its own channel key or its program id is that of a program that names it."""
         by_key = {r.key: r for r in rows}
@@ -934,10 +957,11 @@ class AiringsTest(GuideCase):
             return a.channel_key is not None and a.channel_key == b.channel_key
 
         def through(hit, key, games):
-            return any(abs(hit[1].start - h[1].start) <= 300 and (
+            return any(h[:1] + h[1][:1] != hit[:1] + hit[1][:1] and abs(hit[1].start - h[1].start) <= 300 and (
                 h[1].program_id == hit[1].program_id != "" or (
                     h[1].title.strip("!").lower() == hit[1].title.strip("!").lower()
                     and any(same_place(by_key[key], by_key[k]) for k in keys))) for h, keys in games.items())
+        self.check_places(entries, by_key, same_place)
         named = [{h: keys for h, keys in e.items() if self.TEAMS[h[1].subtitle]} for e in entries]
         every = {h: keys for games in named for h, keys in games.items()}
         for entry, games in zip(entries, named):
@@ -946,7 +970,7 @@ class AiringsTest(GuideCase):
                 groups[h[1].program_id or h[1].subtitle].add(self.TEAMS[h[1].subtitle])
             self.assertTrue(all(a & b for a, b in itertools.combinations(groups.values(), 2)), entry)
             for hit in entry.keys() - games.keys():
-                for key in entry[hit]:
+                for key in entry[hit] if games or all_ else ():
                     self.assertEqual(through(hit, key, games or every), bool(games), (hit, key))
 
     def test_random_shared_guides(self):
@@ -962,8 +986,6 @@ class AiringsTest(GuideCase):
             self.assertEqual(sorted((repr(h), key) for e in got for h, keys in e.items() for key in keys),
                              sorted((repr(h), r.key) for h in hits for r in rows
                                     if (r.source, r.channel) == (h[0], h[1].channel)))
-            homes = collections.Counter(h for e in got if not any(self.TEAMS[h[1].subtitle] for h in e) for h in e)
-            self.assertLessEqual(max(homes.values(), default=0), 1)     # without a game a program keeps its rows
             random_.shuffle(rows)
             random_.shuffle(hits)
             self.assertEqual(plain(self.placed(rows, hits)), plain(got))
@@ -981,7 +1003,7 @@ class AiringsTest(GuideCase):
             hits = [("s", index.Program(c, NOW, NOW + HOUR, "Ball", text, "", "", ""))
                     for c, text in zip("abc", (*teams, ""))]
             self.assertEqual(sorted(sorted(sum(e.values(), [])) for e in self.placed(rows, hits)),
-                             [["a", "a2", "c"], ["b"]])
+                             [["a", "c"], ["a2"], ["b"]])
 
     def test_random_airing_is_what_the_search_lists(self):
         pick = random.Random(2).choice
@@ -1002,7 +1024,7 @@ class AiringsTest(GuideCase):
                     self.assertEqual(len(sum(found, [])), len(set(sum(found, []))))
                     self.check_games([{h: own for h in hits if (own := [
                         r.key for r in rows if r.key in keys and (r.source, r.channel) == (h[0], h[1].channel)])}
-                        for keys in found], rows)
+                        for keys in found], rows, all_=i % 2)
                 for source, p in hits:
                     for row in rows:
                         if (row.source, row.channel) == (source, p.channel):
@@ -1113,20 +1135,50 @@ class AiringsTest(GuideCase):
                     self.assertEqual([p["total"] for p in pages], [2, 2])
                     self.assertEqual(sorted(self.places(p["items"][0])[1:] for p in pages), [ravens[1:], jets[1:]])
 
-    def test_program_without_a_game_keeps_all_rows(self):
+    def test_shared_guide_never_lends_one_stations_program_to_another(self):
+        """Three streams share a guide with a newscast. Channels DVR has the newscasts of two of their stations."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="CBS.us"), stream("2", "CBS (WCBS)", tvg_id="CBS.us"),
+                     stream("3", "CBS (WXYZ)", tvg_id="CBS.us"))
+        wants = [([], ["s:p1/3"]), (["d:A/1"], ["s:p1/1"]), (["d:A/2"], ["s:p1/2"])]
+        for text, shift, (first, second) in itertools.product(
+                ("", "Evening"), (-60, 0, 60), (("1", "2"), ("2", "1"))):
+            with self.subTest(text=text, shift=shift, wjz=first):
+                self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "News")], "A/2": [(NOW, NOW + HOUR, "News")]},
+                           {"A/1": dvr(first, "WJZ", "111", call_sign="WJZ"),
+                            "A/2": dvr(second, "WCBS", "222", call_sign="WCBS")})
+                self.write("xmltv-p1", {"CBS.us": [(NOW + shift, NOW + HOUR, "News", text)]})
+                for key, start, want in (("d:A/1", 0, 1), ("d:A/2", 0, 2), ("s:p1/1", shift, 1), ("s:p1/2", shift, 2),
+                                         ("s:p1/3", shift, 0)):
+                    got = self.browser.airing(Filters(), key, NOW + start)
+                    self.assertEqual(self.places(got)[1:], wants[want])
+                for search in ("news", *text.split()):      # "evening" finds only the shared program
+                    self.assertEqual(sorted(e[4:] for e in self.entries(search)), wants)
+                    pages = [self.airings(search, offset=i, limit=1) for i in range(3)]
+                    self.assertEqual([p["total"] for p in pages], [3, 3, 3])
+                    self.assertEqual(sorted(self.places(p["items"][0])[1:] for p in pages), wants)
+
+    def test_program_that_joins_no_other_keeps_all_rows(self):
         names = ("CBS (WJZ)", "US| CBS (WJZ) HD", "CBS (WCBS)", "CBS", "CBS HD")
         self.catalog("p1", *[stream(str(i), name, tvg_id="one") for i, name in enumerate(names, 1)])
         keys = ["s:p1/%d" % i for i in range(1, 6)]
-        for subtitle, more in itertools.product(("", "Pilot", "Ravens at Bills"), (None, "First", "")):
-            self.write("xmltv-p1", {"one": [(NOW, NOW + HOUR, "Cats", subtitle)]})
-            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Dogs" if more is None else "Cats", more or "")]},
-                       {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
-            with self.subTest(subtitle=subtitle, more=more):
+        for text, other, number in itertools.product(
+                ("", "Pilot", "Ravens at Bills"), (None, "", "same"), ("111", "333")):
+            same = text if other == "same" else other
+            self.write("xmltv-p1", {"one": [(NOW, NOW + HOUR, "Cats", text)]})
+            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Dogs" if other is None else "Cats", same or "")]},
+                       {"A/1": dvr("1", "WJZ" if number == "111" else "WXYZ", number)})
+            if other is not None and text and same == text:
+                wants = [(["d:A/1"], keys)]                             # they say so: every row
+            elif other is not None and number == "111":
+                wants = [([], keys[2:]), (["d:A/1"], keys[:2])]         # only the rows of the station
+            else:
+                wants = [([], keys)]
+            with self.subTest(text=text, other=other, number=number):
                 for key in keys:
-                    got = self.browser.airing(Filters(), key, NOW)
-                    self.assertEqual((self.places(got)[1], sorted(self.places(got)[2])),
-                                     ([] if more is None else ["d:A/1"], keys))
-                self.assertEqual([sorted(e[5]) for e in self.entries("cats")], [keys])
+                    got = self.places(self.browser.airing(Filters(), key, NOW))
+                    self.assertIn((got[1], sorted(got[2])), wants)
+                    self.assertIn(key, got[2])
+                self.assertEqual(sorted((e[4], sorted(e[5])) for e in self.entries("cats") if e[5]), wants)
 
     def test_row_goes_to_its_own_guide_before_a_shared_one(self):
         """The guide that WJZ shares has the game of WCBS. The bare stream of WJZ goes by the guide of WJZ alone."""

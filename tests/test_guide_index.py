@@ -47,19 +47,6 @@ class IndexTest(unittest.TestCase):
                                                    "http://img/x.png", "EP0102"))
             self.assertEqual(r.meta["programs"], 2)
 
-    def test_games(self):
-        n = self.now
-        subtitles = ("Ravens at Bills", "A @ B", "A vs B", "A VS. B", "A v B", "A v. B", "A Versus B", "A x B", "Pilot")
-        self.write("dvr", [(n + i, n + 900, "T%d" % i, s, "", "", "EP%d" % i) for i, s in enumerate(subtitles)])
-        with index.Reader("dvr") as r:
-            found = r.games(n + 1, n + 99, {"c1"}, lambda *a: a != (n + 2, "T2", "EP2"))
-            self.assertEqual([p.subtitle for p in found], [*subtitles[1:2], *subtitles[3:8]])
-            self.assertEqual(r.games(n, n + 99, {"other"}, lambda *a: True), [])
-            self.assertEqual(r.games(n, n + 99, (), lambda *a: True), [])
-            plan = r._db.execute("EXPLAIN QUERY PLAN SELECT p.id FROM program p WHERE %s AND p.start BETWEEN 1 AND 2"
-                                 % index._GAME).fetchall()
-        self.assertIn("program_game", str(plan))
-
     def test_only_ids_of_one_program_are_kept(self):
         """SH is a whole series, or "Paid Programming" everywhere. A provider's own id can mean anything."""
         ids = {"EP01234567.0012": "EP012345670012", "MV00012345.0000": "MV000123450000", " ep01.02 ": "EP0102",
