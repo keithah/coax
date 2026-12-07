@@ -79,7 +79,7 @@ Clicking a program opens its details (title, episode, time, description, picture
 | Row | Programs, first that has any |
 | --- | --- |
 | Channels DVR channel | its Channels DVR guide, then a matched station |
-| coax channel in Channels DVR | the same; shown once, as the coax channel |
+| coax channel in Channels DVR | its Channels DVR guide, then its own guide as in the next row, then a matched station; shown once, as the coax channel |
 | coax channel not in Channels DVR | its station if a DVR channel has it, its XMLTV id, then its event entries |
 | Provider stream | its provider's XMLTV by tvg-id, then event names, then a matched station |
 

@@ -193,7 +193,6 @@ class RowsTest(unittest.TestCase):
 
     def test_program_source_order(self):
         guide_both = {"mode": "gracenote", "station_id": "111", "xmltv_id": "cc"}
-        self.config["lineups"][0].update(guide="xmltv", channels=[7, 8])
         self.catalog("p1", stream("1", "Comedy Central", tvg_id="cc"), stream("2", "Comedy Central", tvg_id="cc"))
         self.config["channels"] = [channel(7, "Comedy Central", "p1/1", guide=guide_both),
                                    channel(8, "Comedy Central", "p1/1", guide=guide_both)]
@@ -233,10 +232,11 @@ class RowsTest(unittest.TestCase):
         self.index("xmltv-p1", ["rc"])
         self.dvr({MAIN + "/coax-7": dvr("1", "Raccoons at Cats")}, [MAIN + "/coax-7"])
         events, own = ("events", "p1/1", "own"), ("dvr", MAIN + "/coax-7", "own")
+        xmltv = ("xmltv-p1", "rc", "own")
         for expected, fields in (
                 (events, {"mode": "none"}),
                 (events, {"mode": "xmltv", "xmltv_id": "not covered"}),
-                (events, {"mode": "gracenote", "xmltv_id": "rc"}),      # a hint for Auto-match, not its guide
+                (xmltv, {"mode": "gracenote", "xmltv_id": "rc"}),       # not sent to Channels DVR, but its own
                 (own, {"mode": "xmltv", "xmltv_id": "rc"}),
                 (own, {"mode": "gracenote", "station_id": "111"})):
             with self.subTest(guide=fields):
@@ -251,19 +251,30 @@ class RowsTest(unittest.TestCase):
         self.dvr({"A/1": dvr("1", "Comedy Central", "111"), "A/2": dvr("2", "Raccoon News", "222"),
                   MAIN + "/coax-7": dvr("3", "Comedy Central")}, ["A/1", "A/2"])
         xmltv, by_name = ("xmltv-p1", "cc", "own"), ("dvr", "A/1", "name")
-        hint = {"mode": "gracenote", "xmltv_id": "cc"}       # for Auto-match, unless the lineup sends XMLTV ids
-        # (stream, lineup guide, channel guide) and the programs when Channels DVR has the channel, and when it has not
-        for ref, sent, fields, listed, not_listed in (
-                ("p1/1", "per-channel", {"mode": "gracenote", "station_id": "222"}, *[("dvr", "A/2", "id")] * 2),
-                ("p1/1", "per-channel", {"mode": "xmltv", "xmltv_id": "cc"}, xmltv, xmltv),
-                ("p1/1", "both", hint, xmltv, xmltv),
-                ("p1/1", "per-channel", hint, by_name, ("", "", "")),
-                ("p1/2", "per-channel", hint, *[("events", "p1/2", "own")] * 2),
-                ("p1/1", "per-channel", {"mode": "none"}, by_name, ("", "", ""))):
-            with self.subTest(ref=ref, sent=sent, guide=fields):
-                self.config = {**self.config, "lineups": [{"id": "main", "guide": sent, "channels": [7, 8]}],
+        # (stream, channel guide) and the programs when Channels DVR has the channel, and when it has not
+        for ref, fields, listed, not_listed in (
+                ("p1/1", {"mode": "gracenote", "station_id": "222"}, *[("dvr", "A/2", "id")] * 2),
+                ("p1/1", {"mode": "xmltv", "xmltv_id": "cc"}, xmltv, xmltv),
+                ("p1/2", {"mode": "xmltv", "xmltv_id": "not covered"}, *[("events", "p1/2", "own")] * 2),
+                ("p1/1", {"mode": "none"}, by_name, ("", "", ""))):
+            with self.subTest(ref=ref, guide=fields):
+                self.config = {**self.config,
                                "channels": [channel(i, "Comedy Central", ref, guide=fields) for i in (7, 8)]}
                 self.assertEqual((self.programs("c:7"), self.programs("c:8")), (listed, not_listed))
+
+    def test_covered_xmltv_hint_is_the_channels_guide(self):
+        """A stream added without a station keeps its tvg-id as a hint for Auto-match, and the programs it had."""
+        self.catalog("p1", stream("1", "Comedy Central", tvg_id="cc"))
+        self.index("xmltv-p1", ["cc"])
+        own = ("xmltv-p1", "cc", "own")
+        self.assertEqual(self.programs("s:p1/1"), own)
+        self.config = {**self.config, "channels": [channel(7, "Comedy Central", "p1/1", guide={
+            "mode": "gracenote", "station_id": "", "xmltv_id": "cc", "xmltv_provider": "p1"})]}
+        with self.subTest("not in Channels DVR"):
+            self.assertEqual(self.programs("c:7"), own)
+        self.dvr({"A/1": dvr("1", "Comedy Central", "111"), MAIN + "/coax-7": dvr("2", "Comedy Central")}, ["A/1"])
+        with self.subTest("in Channels DVR without programs"):
+            self.assertEqual(self.programs("c:7"), own)
 
     def test_event_copy_never_used_beside_one_with_a_guide(self):
         self.catalog("p1", stream("1", "Raccoons at Cats"))

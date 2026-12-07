@@ -249,10 +249,6 @@ def _dvr_rows(dvr, covered, allowed):
 
 def _coax_rows(config, dvr, covered, allowed):
     off = output.off_providers(config)
-    lineups = collections.defaultdict(list)       # channel id: the lineups it is in
-    for lineup in config.get("lineups") or []:
-        for cid in lineup.get("channels") or []:
-            lineups[str(cid)].append(lineup)
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
@@ -269,8 +265,7 @@ def _coax_rows(config, dvr, covered, allowed):
         call_sign = g.get("call_sign") or "" if matched[0] else ""
         found = dvr.stations.find(*matched, station, call_sign, allowed)
         event = "%s/%s" % (ref.get("provider"), main.get("stream_id")) if main else ""
-        programs = _coax_programs(config, ch, lineups.get(str(ch.get("id"))), copies, event, found, dvr, covered)
-        source, channel, how = programs or ("", "", "")
+        source, channel, how = _coax_programs(config, ch, copies, event, found, dvr, covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=name,
@@ -284,33 +279,27 @@ def _coax_rows(config, dvr, covered, allowed):
     return rows
 
 
-def _coax_programs(config, ch, lineups, copies, event, found, dvr, covered):
-    """(source, channel, how) of a coax channel's programs, or None: its guide in Channels DVR, then the guide set in
-    coax (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. lineups are
-    those it is in, copies its enabled ones in Channels DVR, event its main stream's key in the "events" index, found
-    what Stations.find gave."""
+def _coax_programs(config, ch, copies, event, found, dvr, covered):
+    """(source, channel, how) of a coax channel's programs, or None: its guide in Channels DVR, then its own in coax
+    (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. copies are its
+    enabled ones in Channels DVR, event its main stream's key in the "events" index, found what Stations.find gave."""
     from_events = ("events", event, "own") if event in covered["events"] else None
     if events.event_group(config, ch):
         return from_events
     g = ch.get("guide") or {}
     xmltv_id, source = (g.get("xmltv_id") or "").strip(), "xmltv-" + xmltv._channel_provider(ch)
-    # An XMLTV id no lineup sends is only a hint for Auto-match.
-    sent = any(_guide_sent(lineup, g) == "xmltv" for lineup in lineups or [{}])
-    from_xmltv = (source, xmltv_id, "own") if sent and xmltv_id in covered[source] else None
+    # Also an id kept only as a hint for Auto-match: it is the provider's own for the stream.
+    from_xmltv = (source, xmltv_id, "own") if xmltv_id in covered[source] else None
     for key, _data, lineup in copies:
         # Without a guide of its own in a lineup, what Channels DVR has there is coax's event entry coming back, with
         # its early start (events.lineup_events).
-        has_guide = _guide_sent(lineup, g) in ("gracenote", "xmltv" if from_xmltv else None)
+        sent = events.guide_source(lineup.get("guide") or "per-channel", g)
+        has_guide = sent == "gracenote" or (sent == "xmltv" and from_xmltv)
         if key in covered["dvr"] and (has_guide or not from_events):
             return "dvr", key, "own"
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None
     return by_id or from_xmltv or from_events or (station if copies else None)
-
-
-def _guide_sent(lineup, g):
-    """The guide a lineup sends Channels DVR for a channel with guide g: "gracenote", "xmltv" or ""."""
-    return events.guide_source(lineup.get("guide") or "per-channel", g)
 
 
 def _streams_on_channels(config, entries):
