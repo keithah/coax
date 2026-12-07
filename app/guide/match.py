@@ -334,7 +334,8 @@ REGIONAL = "regional"
 _REGIONAL_MARKS = (
     "EX-YU", "EXYU", "LATAM", "LATINO", "LATIN", "LAT", "ARAB", "ARABIC", "AFR", "AFRICA", "AFRICAN", "NORDIC",
     "SCANDINAVIA", "SCANDINAVIAN", "EU", "EUROPE", "EUROPEAN", "BALKAN", "BALKANS", "ASIA", "ASIAN", "CARIBBEAN",
-    "BENELUX", "MENA", "MIDDLE EAST")
+    "BENELUX", "MENA", "MIDDLE EAST",
+    "LATIN AMERICA", "SOUTH AMERICA", "CENTRAL AMERICA")
 # The mark of a prefix with a word that is not known. Like REGIONAL it is never allowed.
 UNKNOWN = "unknown"
 _PLAN_WORDS = backups.QUALITY | {"HQ", "LQ", "ULTRA", "PREMIUM", "PLATINUM", "GOLD", "BASIC", "EXCLUSIVE"}
@@ -408,12 +409,52 @@ def _country_at(words, i):
     return None, 0
 
 
+_BRACKETS = re.compile(r"[(\[{]([^)\]}]*)[)\]}]?")
+# A dash needs a space: "Drive-In" is one word.
+_SEPARATOR = re.compile(rf"[{_BAR}:/]|\s[-\u2013\u2014]|[-\u2013\u2014]\s")
+# Codes that at the end of a group are "&" ("Music & TV"), a time zone, National Geographic, SiriusXM and a conference.
+_NOT_ENDS = {"AND", "EST", "ET", "GEO", "SXM", "MAC"}
+# Codes that are ordinary words: in a group only as "IT", not "it".
+_ORDINARY = {"AM", "AS", "AT", "BE", "DO", "IN", "IS", "IT", "ME", "MY", "NO", "SO", "TO"}
+
+
+def _trimmed(text):
+    """The words of a part of a group, without quality words and numbers around them."""
+    words = _words(text)
+    keep = [i for i, w in enumerate(words) if not (w.isdigit() or w in _PLAN_WORDS or w in backups.FILLER)]
+    return words[keep[0]:keep[-1] + 1] if keep else ()
+
+
+def _end_marks(text, start=False):
+    """The country a part of a group ends with, and with start also the one it starts with. Two letters other than UK
+    count only when there is nothing else."""
+    words, marks = _trimmed(text), []
+    lengths = range(min(len(words), _LONGEST_NAME), 0, -1)
+    names = [next((words[:n] for n in lengths if words[:n] in _COUNTRY_OF), None)] if start else []
+    last = next((words[-n:] for n in lengths if words[-n:] in _COUNTRY_OF), None)
+    if last and words[:-len(last)][-1:] != ("NEW",):        # New Mexico, New Jersey, New England
+        names.append(last)
+    for name in filter(None, names):
+        code = name[0] if len(name) == 1 else ""
+        short = len(code) == 2 and code != "UK"
+        if code not in _NOT_ENDS and not (short and (len(words) > 1 or (code in _ORDINARY and code not in text))):
+            marks.append(_COUNTRY_OF[name])
+    return marks
+
+
 @functools.lru_cache(maxsize=4096)
-def _group_country(group):
-    """A group is free text: only its first words count, after quality and plan words."""
-    words = _words(_fold_name(group))
+def _group_marks(group):
+    """The countries a group says. A group is free text: only its first words count, after quality and plan words, and
+    without a country there its last words and what is in brackets."""
+    text = _FLAG.sub(lambda m: " (%s) " % _flag_mark(m).strip(" |"), _fold(group))
+    words = _words(text)
     start = next((i for i, w in enumerate(words) if w not in _PLAN_WORDS), len(words))
-    return _country_at(words, start)[0]
+    first = _country_at(words, start)[0]
+    if first:
+        return (first,)
+    found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
+    parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
+    return tuple(dict.fromkeys(found + (_end_marks(parts[-1]) if parts else [])))
 
 
 def _prefix_marks(prefix):
@@ -451,15 +492,15 @@ def country(name, group):
     Quality and plan words before the mark are skipped, and a flag emoji counts as its country's code.
     A mark for several countries (EX-YU, LATAM, ARABIC) gives REGIONAL, which is no ISO code and never in the
     allowed set, so such a stream matches nothing by name or call sign."""
-    return next((m for m in _read(name or "").marks if m != UNKNOWN), None) or _group_country(group or "")
+    return next((m for m in _read(name or "").marks if m != UNKNOWN), None) or next(
+        iter(_group_marks(group or "")), None)
 
 
 def marks(name, group):
     """Every country mark of a stream's name, with UNKNOWN for a prefix that is not known, and its group's when the name
     says no country. A stream matches a station by name or call sign only when all of them are allowed."""
     found = set(_read(name or "").marks)
-    in_group = None if found - {UNKNOWN} else _group_country(group or "")
-    return found | {in_group} if in_group else found
+    return found if found - {UNKNOWN} else found.union(_group_marks(group or ""))
 
 
 def regions(config):

@@ -70,7 +70,7 @@ class CountryTest(unittest.TestCase):
     def test_words_and_networks_are_not_marks(self):
         for name in ("TV| ESPN", "[TV] ESPN", "CW - WPIX", "BTN: Ohio State", "USA Network", "IN Demand", "PAC-12"):
             self.assertIsNone(match.country(name, ""), name)
-        for group in ("TV SHOWS", "CW AFFILIATES", "INDIANA LOCALS", "SPORTS UK", "NEWS GERMANY", "ROMANCE", "", None):
+        for group in ("TV SHOWS", "CW AFFILIATES", "INDIANA LOCALS", "ROMANCE", "", None):
             self.assertIsNone(match.country("CNN", group), group)
 
     def test_group_names(self):
@@ -81,6 +81,36 @@ class CountryTest(unittest.TestCase):
             ("Trinidad & Tobago", "TTO"), ("St. Lucia", "LCA"), ("US Virgin Islands", "VIR"), ("Türkiye", "TUR"),
         ]:
             self.assertEqual(match.country("CNN", group), want, group)
+
+    def test_country_at_the_end_of_a_group_or_in_brackets(self):
+        stations = match.Stations([channel("200", "ESPN", "ESPN")])
+        for group, want in [
+            ("Sports (UK)", "GBR"), ("Sports | UK", "GBR"), ("Sports UK", "GBR"), ("Sky UK HD", "GBR"),
+            ("SPORTS | UK | VIP", "GBR"), ("Sports - Australia", "AUS"), ("DAZN Germany", "DEU"), ("BeIN France", "FRA"),
+            ("Sports | New Zealand", "NZL"), ("Sports GER", "DEU"), ("Sports [CAN] 4K", "CAN"), ("News in Canada", "CAN"),
+            ("Sports (AU)", "AUS"), ("Sports | DE", "DEU"), ("Sports - au", "AUS"), ("Sports: CA", "CAN"),
+            ("Sports (AU HD)", "AUS"), ("Sports | IT", "ITA"), ("Sports (NO)", "NOR"), ("Sports (UK only)", "GBR"),
+            ("Sports (Sky Germany)", "DEU"), ("Sports " + UK_FLAG, "GBR"), ("Sports UK 2", "GBR"),
+            ("Sports | Latin America", match.REGIONAL), ("Music African", match.REGIONAL),
+        ]:
+            self.assertEqual(match.country("ESPN", group), want, group)
+            self.assertIsNone(stations.find("ESPN", group), group)
+            self.assertIsNone(match.channel_key("ESPN", group, US), group)
+            self.assertEqual(match.country("US| ESPN", group), "USA", group)     # what the name says comes first
+            self.assertEqual(stations.find("US| ESPN", group), ("200", "name"), group)
+        self.assertIsNone(stations.find("ESPN", "Sports (US/UK)"))
+
+    def test_ordinary_groups_still_match(self):
+        stations = match.Stations([channel("200", "ESPN", "ESPN")])
+        for group in ("USA | Sports", "Sports US", "US Locals", "Kids", "Sports | US", "Sports (US)", "Sports (USA)",
+                      "Sports USA", "Sports - United States", "USA", "Sports " + US_FLAG, "US| SPORTS HD", "Sports", "PPV",
+                      "Movies Drive-In", "DIY How-To", "Plug - In", "Sports to Be In", "What Is It", "Sports (no ads)",
+                      "Locals New Mexico", "Locals - New Jersey", "Sports New England", "US Locals Georgia",
+                      "PPV Events EST", "PPV (ET)", "Events | EST", "Documentary | Nat Geo", "Radio | SXM", "NCAA MAC",
+                      "Music & TV", "Movies (TV)", "Sports (HD)", "24/7", "Big Ten | BTN", "Locals CW", "Sports AU",
+                      "Entertainment", "News", "Family | Kids", "NFL", "MLB Teams", "A&E / Lifetime", "()", "|", ""):
+            self.assertEqual(stations.find("ESPN", group), ("200", "name"), group)
+            self.assertIsNotNone(match.channel_key("ESPN", group, US), group)
 
     def test_prefix_is_read_like_a_group(self):
         for name, want in [
@@ -99,7 +129,7 @@ class CountryTest(unittest.TestCase):
             (UK_FLAG + " SPORTS", "GBR"), ("VIP | UK", "GBR"), ("4K UK SPORTS", "GBR"), ("German", "DEU"),
             ("DUTCH NEWS", "NLD"), ("French", "FRA"), ("Polish", "POL"), ("Turkish", "TUR"), ("Deutschland", "DEU"),
             ("Italia", "ITA"), ("Polska", "POL"), ("BRASIL", "BRA"), ("French Guiana", "GUF"),
-            ("English", None), ("Spanish", None), ("Sports | UK", None), ("VIP", None),
+            ("English", None), ("Spanish", None), ("VIP", None),
         ] + [(g, match.REGIONAL) for g in ("EU", "EUROPE", "BALKAN", "ASIA", "CARIBBEAN", "BENELUX", "MENA", "LAT")]:
             self.assertEqual(match.country("X", group), want, group)
         self.assertIsNone(match.country("Ravens at Bills | X", ""))      # "at" is not Austria
