@@ -1539,6 +1539,20 @@ def channel_airing(config, ch, now=None, memo=None):
     return _shown(_team_airing(state, memo["zone"], logo) if state["game"] else None, logo)
 
 
+def placed(name, zone, now, start, title, subtitle):
+    """Whether a program in Channels DVR is the game Gracenote placed for an undated name ("1pm Ravens at Bills"), as
+    entries places it (Guide.match): the same two teams at that time of day. The program is coax's own airing coming
+    back, or one of a game the name no longer has."""
+    p = parse(name, zone, now)
+    if not p or p["kind"] != "undated":
+        return False
+    guide = Guide({}, now=now, espn=Espn(offline=True))
+    sides = _sides(subtitle) or _sides(title)
+    guide._games = [{"series": SERIES.get(p["league"]), "program": "", "start": start, "live": False, "alt": False,
+                     "teams": [(side, "") for side in sides]}]
+    return guide.match(p) is not None
+
+
 def _shown(airing, logo):
     if airing is None:
         return None

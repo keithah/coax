@@ -331,6 +331,27 @@ class RowsTest(GuideCase):
         with self.subTest("damaged"), self.assertLogs("coax.guide.index", "WARNING"):
             self.assertEqual(self.programs("c:7"), ("", "", ""))
 
+    def test_undated_name_that_gracenote_placed_shows_the_dvr_copy(self):
+        """"1pm Ravens at Bills" has no day: the lineup XMLTV sends the game only when Gracenote places it, and the
+        DVR copy has it. Only while its one program is still that game at that time of day."""
+        self.catalog("p1", stream("1", "NFL | 02 - 1pm Ravens at Bills"))
+        self.config["channels"] = [channel(7, "NFL 02", "p1/1", guide={"mode": "gracenote", "station_id": ""})]
+        self.config["lineups"][0]["channels"] = [7]
+        key, game = MAIN + "/coax-7", (NOW + HOUR, NOW + 4 * HOUR, "NFL Football", "Baltimore Ravens at Buffalo Bills")
+        for expected, programs in (
+                (("dvr", key, "own"), [game]),
+                (("dvr", key, "own"), [(NOW - 3 * HOUR, NOW - HOUR, "NFL Football", "Eagles at Cowboys"), game]),
+                (("", "", ""), [(NOW + HOUR, NOW + 4 * HOUR, "NFL Football", "Eagles at Cowboys")]),
+                (("", "", ""), [(NOW + 5 * HOUR, NOW + 8 * HOUR, "NFL Football", "Ravens at Bills")]),
+                (("", "", ""), [game, (NOW + 5 * HOUR, NOW + 8 * HOUR, "NFL Football", "Eagles at Cowboys")])):
+            with self.subTest(programs=programs):
+                self.write("dvr", {key: programs}, {key: dvr("802", "NFL 02")})
+                self.assertEqual(self.programs("c:7"), expected)
+        self.write("dvr", {key: [game]}, {key: dvr("802", "NFL 02")})
+        self.assertEqual(self.browser.airings(Filters(), "ravens", 0, 50)["total"], 1)
+        self.catalog("p1", stream("1", "NFL | 02 - 1pm Eagles at Cowboys"))
+        self.assertEqual(self.programs("c:7"), ("", "", ""))
+
     def test_dvr_copy_that_cannot_be_an_event_entry_is_used(self):
         """Whatever the events index has: a lineup that sends no XMLTV, or a station set in Channels DVR."""
         self.catalog("p1", stream("1", "Raccoons at Cats"))

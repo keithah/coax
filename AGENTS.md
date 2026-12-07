@@ -462,7 +462,9 @@ provider, group and name.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
   station by id, its XMLTV id, its event entry, then (only when it is in the DVR) a station matched by name. Stream: XMLTV by
   tvg-id, event entry, matched station. In an event group: the event entry only, a team channel's own.
-- coax's own event entry read back from Channels DVR is never shown as the DVR's guide (`_coax_programs`).
+- coax's own event entry read back from Channels DVR is never shown as the DVR's guide (`_coax_programs`), except for
+  an undated name ("1pm Ravens at Bills"), which has no event entry: in the place of one, the copy's one program that
+  has not ended, while it is still the game Gracenote places for the name (`events.placed`, as `Guide.match`).
 
 **Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
 sign or name (`how` `name`, labeled "matched by name" everywhere). Never a similar name, a shared guide id, a bare network

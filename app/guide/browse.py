@@ -862,11 +862,11 @@ class _Covered(dict):
 
     def __init__(self, stamps, now):
         super().__init__()
-        self._stamps, self._now = stamps, now
+        self._stamps, self.now = stamps, now
         self._unknown = set()
 
     def __missing__(self, source):
-        found = _read(source, _covered, self._now) if self._stamps.get(source) else None
+        found = _read(source, _covered, self.now) if self._stamps.get(source) else None
         if found is None and source in self._stamps:
             self._unknown.add(source)
         self[source] = found or frozenset()
@@ -988,7 +988,8 @@ def _coax_rows(config, dvr, covered, allowed, logins):
         call_sign = "" if blocked else g.get("call_sign") or ""
         found = dvr.stations.find(*matched, station, call_sign, allowed)
         event = "%s/%s" % (ref.get("provider"), main.get("stream_id")) if main else ""
-        source, channel, how = _coax_programs(config, ch, copies, event, found, dvr, covered) or ("", "", "")
+        source, channel, how = _coax_programs(config, ch, copies, (main or {}).get("name") or "", event, found, dvr,
+                                              covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
@@ -1003,10 +1004,11 @@ def _coax_rows(config, dvr, covered, allowed, logins):
     return rows
 
 
-def _coax_programs(config, ch, copies, event, found, dvr, covered):
+def _coax_programs(config, ch, copies, name, event, found, dvr, covered):
     """(source, channel, how) of a coax channel's programs, or None: its guide in Channels DVR, then its own in coax
     (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. copies are its
-    enabled ones in Channels DVR, event its main stream's key in the "events" index, found what Stations.find gave."""
+    enabled ones in Channels DVR, name and event its main stream's name and key in the "events" index, found what
+    Stations.find gave."""
     from_events = ("events", event, "own") if event in covered["events"] else None
     tag = events.event_group(config, ch)
     if tag and tag.get("kind") == "teams":     # its own name says the team, not its stream's
@@ -1026,9 +1028,25 @@ def _coax_programs(config, ch, copies, event, found, dvr, covered):
         if key in covered["dvr"] and (data.get("station") or lineup_guide == "gracenote" or sent == "gracenote"
                                       or (sent == "xmltv" and covered.maybe(source, xmltv_id))):
             return "dvr", key, "own"
+    # A time with no day: the event entry coax sends when Gracenote placed it, read back from Channels DVR.
+    placed = next((("dvr", key, "own") for key, _data, _lineup in copies
+                   if key in covered["dvr"] and _placed(config, name, key, covered.now)), None)
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None
-    return by_id or from_xmltv or from_events or (station if copies else None)
+    return by_id or from_xmltv or from_events or placed or (station if copies else None)
+
+
+def _placed(config, name, key, now):
+    """The copy's one program that has not ended is the game Gracenote placed for the name (events.placed)."""
+    if not any(c.isdigit() for c in name):
+        return False
+    programs = (_read("dvr", lambda r: r.programs([key], now, _EVER)) or {}).get(key, [])
+    if len(programs) != 1:
+        return False
+    zone = events._zone(config)
+    p = programs[0]
+    return events.placed(name, zone, datetime.datetime.fromtimestamp(now, zone),
+                         datetime.datetime.fromtimestamp(p.start, datetime.timezone.utc), p.title, p.subtitle)
 
 
 def channel_name(ch, logins):
