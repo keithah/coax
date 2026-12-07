@@ -70,7 +70,7 @@ def _error(exc):
     if isinstance(exc, channels_dvr.DvrError) and isinstance(exc.__context__, requests.RequestException):
         return "could not reach Channels DVR: " + index.error_text(exc.__context__)
     text, name = index.error_text(exc), type(exc).__name__
-    return text if text == name or isinstance(exc, (channels_dvr.DvrError, ValueError)) else "%s: %s" % (name, text)
+    return text if text == name or isinstance(exc, (channels_dvr.DvrError, ValueError, index.NoRoom)) else "%s: %s" % (name, text)
 
 
 def _collections(config, call):

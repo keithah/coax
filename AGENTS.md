@@ -442,7 +442,9 @@ for `events` when no stream failed and for `dvr` when no channel is enabled. The
 
 A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
 if there were no index. `xmltv._refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
-files are in place, and not for a source that failed. Until then each source's temporary file stays open.
+files are in place, and not for a source that failed. Until then each source's temporary file stays open. An index leaves
+500 MB of the volume free (`RESERVE`, checked at the start and at each batch): with less it is given up, with every other
+open sink ("not enough disk space"), so the downloads and lineup files have their room.
 
 **Rows.** `Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
 (`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls

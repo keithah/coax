@@ -576,6 +576,46 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual(order[2:], ["xmltv-p1", "xmltv-p2"])
         self.assertEqual(self.leftovers(), [])
 
+    def test_an_index_leaves_the_room_the_lineup_files_need(self):
+        """The volume fills up while the second source is read: the index of the first goes too, before the files of the
+        guide are written. Every write of the guide fails while there is an index file beside it."""
+        self.refresh()
+        lineups = self.lineups()
+        index._last_url.clear()
+        programs, write = [], xmltv._write_json_atomic
+
+        def disk_usage(folder):
+            return mock.Mock(total=1 << 40, free=0 if "xmltv-p2" in programs else 1 << 39)
+
+        def program(writer, *args, **more):
+            programs.append(writer.source)
+            return add(writer, *args, **more)
+
+        def write_ids(path, data):
+            if "xmltv-ids-p2" in path and glob.glob(os.path.join(guide.CACHE_DIR, ".tmp-guide-*")):
+                raise OSError("no space")
+            return write(path, data)
+        add = index.Writer.program
+        with mock.patch.object(index, "BATCH", 1), mock.patch("shutil.disk_usage", disk_usage), \
+                mock.patch.object(index.Writer, "program", program), \
+                mock.patch.object(xmltv, "_write_json_atomic", write_ids):
+            summary, _ = self.refresh()
+        self.assertTrue(all(s["ok"] for s in [*summary["providers"].values(), *summary["lineups"].values()]), summary)
+        self.assertEqual(self.lineups(), lineups)
+        self.assertEqual({s["error"] for s in index.status().values()}, {"not enough disk space"})
+        self.assertGreater(index.status()["xmltv-p1"]["programs"], 0)      # the last good one stays
+
+    def test_no_index_is_started_without_room(self):
+        with mock.patch("shutil.disk_usage", return_value=mock.Mock(total=1 << 40, free=index.RESERVE - 1)):
+            self.refresh()
+        self.assertEqual({(s["programs"], s["error"]) for s in index.status().values()}, {(0, "not enough disk space")})
+        self.assertTrue(self.lineups())
+        for unknown in ({"return_value": mock.Mock(total=0, free=0)}, {"side_effect": OSError("no answer")}):
+            with mock.patch("shutil.disk_usage", **unknown):
+                self.refresh()
+            self.assertGreater(index.status()["xmltv-p1"]["programs"], 0)
+            os.unlink(index.path("xmltv-p1"))
+
     def test_failed_refresh_drops_every_open_index(self):
         with mock.patch("app.guide.schedule.refresh", side_effect=RuntimeError("stopped")):
             with self.assertRaises(RuntimeError):

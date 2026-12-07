@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -33,6 +34,7 @@ DESC_MAX = 400
 TITLE_MAX = 500         # also of a subtitle, before it is compared: that takes the square of its length
 
 BATCH = 5000
+RESERVE = 500 * 1024 * 1024     # bytes an index leaves free: downloads and lineup files are written beside it
 MAX_GUESSED_STOP_GAP = 6 * 3600
 
 Program = namedtuple("Program", "channel start stop title subtitle desc image program_id")
@@ -120,6 +122,19 @@ def one_program_id(value):
     return value if _ONE_PROGRAM.fullmatch(value) else ""
 
 
+class NoRoom(Exception):
+    """The volume has no room for an index beside what the lineups need."""
+
+
+def _check_room(folder):
+    try:
+        disk = shutil.disk_usage(folder)
+    except OSError:
+        return
+    if disk.total and disk.free < RESERVE:      # a network volume can say 0 for both
+        raise NoRoom("not enough disk space")
+
+
 def _unlink(p):
     try:
         os.unlink(p)
@@ -141,6 +156,7 @@ class Writer:
         self.now = time.time() if now is None else now
         folder = os.path.dirname(self.final)
         os.makedirs(folder, exist_ok=True)
+        _check_room(folder)
         fd, self.tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-guide-", suffix=".db")
         os.close(fd)
         self._db = None
@@ -206,6 +222,7 @@ class Writer:
             self._flush()
 
     def _flush(self):
+        _check_room(os.path.dirname(self.tmp))
         if self._rows:
             self._db.executemany(
                 "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id)"
@@ -494,13 +511,15 @@ def _catalog_names(provider_id):
 class Sink:
     """Takes the <channel> and <programme> elements of one XMLTV download and builds a source's index.
     element(), commit() and discard() never raise: the first error is logged and noted, and the sink goes quiet.
+    others are the sinks of this refresh that are not committed yet: without room they go too.
     """
 
-    def __init__(self, source, url, writer, catalog_names):
+    def __init__(self, source, url, writer, catalog_names, others=()):
         self.source = source
         self.url = url          # _guide_of the address
         self._writer = writer
         self._catalog = catalog_names
+        self._others = others
         self._channels = {}     # xmltv id -> {"names": [...], "icon": str}
         self._keys = {}         # xmltv id -> name keys for the filler check
         self._failed = False
@@ -515,6 +534,8 @@ class Sink:
         writer, self._writer = self._writer, None
         if writer is not None:
             writer.discard()
+        if isinstance(error, NoRoom):
+            _give_up(self._others, error)
 
     def element(self, elem):
         if self._failed or self._closed:
@@ -598,10 +619,16 @@ class Sink:
                 log.warning("guide index %s discard failed: %s", self.source, _redact(e))
 
 
-def provider_sink(provider_id, url, provider=None):
+def _give_up(sinks, error):
+    for sink in list(sinks):
+        if not (sink._failed or sink._closed):
+            sink._fail(error)
+
+
+def provider_sink(provider_id, url, provider=None, others=()):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
     under FRESH_SECONDS old and was built from this same URL, or when no sink can be made. provider has the logins to
-    keep out of the index."""
+    keep out of the index, others as in Sink."""
     source = f"xmltv-{provider_id}"
     with _lock:
         _skipped_fresh.discard(source)
@@ -619,11 +646,13 @@ def provider_sink(provider_id, url, provider=None):
                         _skipped_fresh.add(source)
                     return None
         logins = guide.Logins({"providers": [provider or {}]})
-        return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id))
+        return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id), others)
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
         log.warning("guide index %s not started: %s", source, text)
         note(source, text)
+        if isinstance(e, NoRoom):
+            _give_up(others, e)
         return None
 
 
