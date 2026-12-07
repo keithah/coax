@@ -717,6 +717,28 @@ class ProviderIndexTest(XmltvTestBase):
         index.commit_all([new])
         self.assertEqual([index.status()[s]["error"] for s in ("xmltv-p1", "xmltv-p2")], ["", "not enough disk space"])
 
+    def read_damaged_p1(self):
+        with open(index.path("xmltv-p1"), "wb") as f:
+            f.write(b"not a database" * 100)
+        self.assertIsNone(index.open_reader("xmltv-p1"))
+        self.assertTrue(index.status()["xmltv-p1"]["error"])
+
+    def test_a_damaged_file_read_while_its_index_is_built_leaves_no_error(self):
+        self.during_the_first_commit(self.read_damaged_p1)
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+        with index.open_reader("xmltv-p1"):
+            pass
+
+    def test_a_damaged_file_keeps_the_error_of_a_newer_download(self):
+        def act():
+            self.p1_is_down()
+            errors.append(index.status()["xmltv-p1"]["error"])
+            self.read_damaged_p1()
+        errors = []
+        self.during_the_first_commit(act)
+        self.assertTrue(errors[0])
+        self.assertEqual(index.status()["xmltv-p1"]["error"], errors[0])
+
     def test_an_older_index_that_fails_leaves_no_error_on_a_newer_one(self):
         old = self.sink()
 

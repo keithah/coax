@@ -360,7 +360,7 @@ class Reader:
         self.damaged = True
         text = _redact(err)
         log.warning("guide index %s unreadable: %s", self.source, text)
-        note(self.source, f"damaged: {text}")
+        _note_damaged(self.source, text)
 
     def _now(self):
         return int(time.time() if self.now is None else self.now)
@@ -448,7 +448,7 @@ def open_reader(source, now=None):
             _logged.add(key)
         if first:
             log.warning("guide index %s unreadable: %s", source, text)
-        note(source, f"damaged: {text}")
+        _note_damaged(source, text)
         return None
 
 
@@ -477,6 +477,13 @@ def _note(source, error, at=None):
         _notes[source] = _redact(error)
     else:
         _notes.pop(source, None)
+
+
+def _note_damaged(source, text):
+    """The file in place cannot be read. That is about no download: the next index clears it, also one being built, and the
+    error of a download stays."""
+    with _lock:
+        _notes.setdefault(source, _redact(f"damaged: {text}"))
 
 
 def status():
