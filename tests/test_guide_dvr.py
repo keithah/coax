@@ -559,9 +559,14 @@ class WiringTest(GuideCase):
         self.assertIsNone(app._browser)         # not made before the timer runs
         with mock.patch("app.guide.browse._build", return_value=[]) as build:
             timer.tick()
+            self.assertEqual(build.call_count, 0)       # nobody has opened the page
+            app.browser.info()
+            timer.tick()
+            self.assertEqual(build.call_count, 1)
+            timer.wake_events()
             timer.tick()
             app.browser.info()
-        self.assertEqual(build.call_count, 1)
+        self.assertEqual(build.call_count, 2)
 
     def test_main_goes_on_without_it(self):
         with mock.patch.object(dvrguide, "Timer", side_effect=RuntimeError("no")), self.assertLogs("coax", "ERROR"):

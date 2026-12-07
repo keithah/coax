@@ -518,6 +518,7 @@ class RowsTest(GuideCase):
 
     def test_prepare_builds_once_for_a_new_index(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
+        self.keys()
         builds = self.builds()
         for source in ("events", "dvr", "xmltv-p1"):
             builds.clear()
@@ -530,12 +531,28 @@ class RowsTest(GuideCase):
             self.assertEqual(self.programs("s:p1/1")[2], "own" if source == "xmltv-p1" else "")
             self.assertEqual(len(builds), 1, source)        # the request found them ready
 
+    def test_prepare_waits_for_the_first_request(self):
+        """Nobody has opened the page: no memory and no work for it."""
+        self.catalog("p1", stream("1", "Raccoon News"))
+        builds = self.builds()
+        with mock.patch.object(self.browser._catalogs, "get", side_effect=AssertionError("read")):
+            for source in ("events", "dvr"):
+                self.index(source)
+                self.browser.prepare()
+        self.assertEqual(builds, [])
+        self.assertEqual(self.keys(), ["s:p1/1"])
+        self.browser.prepare()
+        self.assertEqual(len(builds), 1)                # the request's
+        self.index("events", ["p1/1"])
+        self.browser.prepare()
+        self.browser.prepare()
+        self.assertEqual(len(builds), 2)
+
     def test_prepare_leaves_the_rest_to_requests(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
         self.index("xmltv-p1", ["rn"], stop=NOW + 90)
         self.assertEqual(self.keys(), ["s:p1/1"])
         builds = self.builds()
-        self.browser.prepare()                          # a request was first
         self.config = {**self.config, "channels": [channel(7, "Raccoon News", "p1/1")]}
         self.browser.prepare()
         self.clock = NOW + 3600                         # a program ended
@@ -545,6 +562,7 @@ class RowsTest(GuideCase):
 
     def test_prepare_tries_a_failed_build_once(self):
         self.catalog("p1", stream("1", "Raccoon News"))
+        self.keys()
         self.index("events")
         with mock.patch.object(browse, "_build", side_effect=RuntimeError("no")) as build:
             with self.assertRaises(RuntimeError):
@@ -555,6 +573,7 @@ class RowsTest(GuideCase):
 
     def test_prepare_is_quiet_with_nothing_to_show(self):
         self.config = {}
+        self.assertEqual(self.keys(), [])
         self.index("events")
         with self.assertNoLogs("coax", "INFO"):
             self.browser.prepare()
@@ -564,6 +583,7 @@ class RowsTest(GuideCase):
 
     def test_request_during_prepare_waits_for_its_rows(self):
         self.catalog("p1", stream("1", "Raccoon News"))
+        self.keys()
         self.index("events")
         builds, started, go, real, got = [], threading.Event(), threading.Event(), browse._build, []
 

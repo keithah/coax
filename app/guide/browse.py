@@ -88,7 +88,7 @@ class Browser:
         self._now = now
         self._lock = threading.Lock()     # held for a build
         self._built = None                # replaced whole, so a request never sees half of it
-        self._prepared = None             # the index stamps prepare() last saw
+        self._prepared = None             # the index stamps prepare() last built for
 
     def rows(self, filters, also=""):
         """The rows the filters keep, in page order. The list is the caller's, the rows are shared. A stream on an
@@ -283,11 +283,14 @@ class Browser:
                 for c, why in [*likely.values(), *rest]]
 
     def prepare(self):
-        """Build the rows when an index was replaced since the last call, unless a request has: for a timer, so the first
-        request after a change finds them ready. Nothing else is looked at, not even a failed build again: a config
-        change and programs that ended wait for the next request."""
+        """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
+        nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
+        even a failed build again: a config change and programs that ended wait for the next request."""
+        built = self._built
+        if built is None:
+            return
         stamps = _index_stamps(self._get_config())
-        if stamps != self._prepared:
+        if stamps != self._prepared and not stamps.items() <= built.stamps.items():
             self._prepared = stamps
             self._all_rows()
 

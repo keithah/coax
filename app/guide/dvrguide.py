@@ -2,7 +2,8 @@
 
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
 never /devices/ANY/guide. Timer runs it every 4 hours, and rebuilds the "events" index (app.guide.eventindex) every
-hour and after a provider refresh. After a new index it has the Guide page's rows built (Browser.prepare)."""
+hour and after a provider refresh. After a new index it has the rows of an opened Guide page built
+(Browser.prepare)."""
 
 import logging
 import re
