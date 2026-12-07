@@ -2579,8 +2579,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guide_filters(self):
         q = self.query
+        groups = []
+        if q.get("groups"):
+            try:
+                groups = json.loads(q["groups"])
+            except ValueError:
+                groups = None
+            if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+                raise bad_request("groups must be a JSON list of group keys")
         return lazy("app.guide.browse").Filters(
-            source=q.get("source") or "", collection=q.get("collection") or "",
+            source=q.get("source") or "", collection=q.get("collection") or "", groups=frozenset(groups),
             **{key: q.get(key) in ("1", "true") for key in ("favorites", "hd", "all_groups")})
 
     def _guide_page(self):

@@ -43,6 +43,7 @@ class Row:
     number: str = ""
     logo: str = ""
     group: str = ""
+    group_key: str = ""             # "c:<group>" or "p:<provider>:<group>" with no login in it; "" without a group
     source_name: str = ""           # "coax", the Channels DVR source or the provider
     hd: bool = False
     favorite: bool = False
@@ -67,6 +68,7 @@ class Filters(NamedTuple):
     favorites: bool = False
     hd: bool = False
     all_groups: bool = False
+    groups: frozenset = frozenset()  # group keys: when not empty, only rows in one of these groups
 
 
 class _Built(NamedTuple):
@@ -110,7 +112,8 @@ class Browser:
             elif kind and (kind != "dvr" or wanted not in row.dvr_sources):
                 continue
             if ((filters.collection and filters.collection not in row.collections)
-                    or (filters.favorites and not row.favorite) or (filters.hd and not row.hd)):
+                    or (filters.favorites and not row.favorite) or (filters.hd and not row.hd)
+                    or (filters.groups and row.group_key not in filters.groups)):
                 continue
             out.append(row)
         return out
@@ -236,6 +239,7 @@ class Browser:
             "dvr_sources": [{"id": device, "name": name} for device, name in
                             sorted(devices.items(), key=lambda d: (output._name_key(d[1]), d[0]))],
             "providers": names,
+            "groups": _groups(rows),
             "collections": sorted({c for row in rows for c in row.collections}, key=lambda c: (output._name_key(c), c)),
             # HD also goes by name, so it works without Channels DVR.
             "has": {"favorites": favorites, "hd": any(row.hd for row in rows)},
@@ -1027,6 +1031,18 @@ class _Dvr:
         return ("dvr", key, found[1]) if key else None
 
 
+def _groups(rows):
+    """What the Groups filter offers: coax channel groups by name, then each provider's groups in row order."""
+    coax, streams = {}, {}
+    for row in rows:
+        if row.group_key:
+            (coax if row.kind == "coax" else streams).setdefault(row.group_key, row)
+    return [{"key": key, "name": key[2:], "provider": "", "picked": True}
+            for key in sorted(coax, key=lambda k: (output._name_key(k[2:]), k))] + [
+        {"key": key, "name": key.split(":", 2)[2], "provider": row.provider, "picked": row.picked}
+        for key, row in streams.items()]
+
+
 def _is_hd(name, flags=()):
     """Channels DVR's flag when it gives one, else what the name says."""
     flags = [f for f in flags if f is not None]
@@ -1090,6 +1106,7 @@ def _coax_rows(config, dvr, covered, allowed, logins):
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
             logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
+            group_key="c:" + logins.text(group) if group else "",
             source_name="coax", hd=_is_hd(name, [d.get("hd") for d in data]),
             favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
@@ -1192,6 +1209,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
         state, channel_id = on_channel.get((pid, sid), ("", None))
         groups[group].append(Row(
             key="s:" + key, kind="stream", name=name or "Stream " + sid, logo=stream.get("logo") or "", group=group,
+            group_key="p:%s:%s" % (pid, logins.text(group)) if group else "",
             source_name=provider_name, hd=_is_hd(name),
             provider=pid, stream_id=sid, channel_id=channel_id, state=state, picked=group in selected,
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),

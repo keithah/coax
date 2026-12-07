@@ -156,6 +156,13 @@ class BrowseTest(GuideApiCase):
         self.assertEqual(keys(collection="None such"), [])
         self.assertIn("s:p1/4", keys(all_groups=1))
         self.assertNotIn("s:p1/4", keys(all_groups=0))
+        self.assertEqual(keys(groups='["p:p1:Games"]'), ["s:p1/3"])
+        self.assertEqual(keys(groups=""), keys())
+        for bad in ("nope", '{"a": 1}', "[1]"):
+            with self.subTest(groups=bad):
+                status, data = self.request("GET", "/api/guide/grid", groups=bad)
+                self.assertEqual(status, 400, data)
+                self.assertIn("groups", data["error"])
 
         found = self.get("/api/guide/airings", q="comedy night")
         self.assertEqual((found["total"], found["more"], found["limit"]), (1, False, 50))
@@ -272,7 +279,12 @@ class BrowseTest(GuideApiCase):
                                  (expected[0], [{"provider": "p1", "stream_id": sid}]))
                 answers += [options, view]
         answers += [self.get("/api/guide/grid"), self.get("/api/guide/grid", source="provider:p1"),
-                    self.get("/api/guide/airings", q="raccoon")]
+                    self.get("/api/guide/airings", q="raccoon"), self.get("/api/guide")]
+        self.assertIn({"key": "p:p1:Mine", "name": "Mine", "provider": "p1", "picked": True},
+                      answers[-1]["groups"])
+        self.assertEqual({r["key"] for r in self.get("/api/guide/grid", source="provider:p1",
+                                                     groups='["p:p1:Mine"]')["rows"]},
+                         {"s:p1/1", "s:p1/2", "s:p1/3", "s:p1/6"})
         for answer in answers:
             for secret in ("host.example", "someuser", "somepass"):
                 self.assertNotIn(secret, json.dumps(answer))

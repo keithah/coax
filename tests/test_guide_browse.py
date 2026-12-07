@@ -534,6 +534,36 @@ class RowsTest(GuideCase):
         self.assertEqual(self.keys(collection="Pets", favorites=True), ["d:A/1"])
         self.assertEqual(self.keys(collection="None such"), [])
 
+    def groups_setup(self):
+        self.config["providers"][0]["groups"] = ["Sports", "News"]
+        self.catalog("p1", stream("1", "Ball", "Sports"), stream("2", "Talk", "News"), stream("3", "Toons", "Kids"))
+        self.config["channels"] = [channel(7, "Cat Court", group="Sports")]
+        self.dvr({"A/1": dvr("1", "Antenna")})
+
+    def test_groups_filter_keeps_only_ticked_groups(self):
+        self.groups_setup()
+        self.assertEqual(self.keys(groups=frozenset({"p:p1:Sports"})), ["s:p1/1"])
+        self.assertEqual(self.keys(groups=frozenset({"c:Sports"})), ["c:7"])
+        self.assertEqual(self.keys(groups=frozenset({"c:Sports", "p:p1:Sports"})), ["c:7", "s:p1/1"])
+
+    def test_groups_filter_with_unknown_key_keeps_nothing(self):
+        self.groups_setup()
+        self.assertEqual(self.keys(groups=frozenset({"p:p9:Nope"})), [])
+
+    def test_group_names_with_colons_commas_and_emoji(self):
+        self.config["providers"][0]["groups"] = ["PPV: 1, 2", "Sports ⚽"]
+        self.catalog("p1", stream("1", "Fight", "PPV: 1, 2"), stream("2", "Ball", "Sports ⚽"))
+        self.assertEqual(self.keys(groups=frozenset({"p:p1:PPV: 1, 2"})), ["s:p1/1"])
+        self.assertEqual(self.keys(groups=frozenset({"p:p1:Sports ⚽"})), ["s:p1/2"])
+
+    def test_info_lists_groups(self):
+        self.groups_setup()
+        self.assertEqual(self.browser.info()["groups"], [
+            {"key": "c:Sports", "name": "Sports", "provider": "", "picked": True},
+            {"key": "p:p1:Kids", "name": "Kids", "provider": "p1", "picked": False},
+            {"key": "p:p1:News", "name": "News", "provider": "p1", "picked": True},
+            {"key": "p:p1:Sports", "name": "Sports", "provider": "p1", "picked": True}])
+
     def test_hd_by_name(self):
         self.catalog("p1", stream("1", "A FHD"), stream("2", "B HD"), stream("3", "C 4K"), stream("4", "D"),
                      stream("5", "E SD"))
@@ -951,6 +981,7 @@ class GridTest(GuideCase):
         self.assertEqual(self.browser.info(), {
             "zone": "America/New_York", "dvr": {"configured": False}, "dvr_sources": [],
             "providers": [{"id": "p1", "name": "One"}, {"id": "p2", "name": "No guide"}, {"id": "p4", "name": "p4"}],
+            "groups": [{"key": "p:p1:News", "name": "News", "provider": "p1", "picked": True}],
             "collections": [], "has": {"favorites": False, "hd": False},
             "ages": [{"id": "xmltv-p1", "name": "One", "read_at": None, "error": ""}]})
 
