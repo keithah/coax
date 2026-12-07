@@ -211,15 +211,16 @@ class Writer:
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
             self._rows = []
 
-    def commit(self):
-        """Finish the file and replace the old one. Returns the program count."""
+    def commit(self, empty=False):
+        """Finish the file and replace the old one. Returns the program count. Without a program the old one stays,
+        unless it has none either or `empty` says that this is right."""
         try:
-            return self._commit()
+            return self._commit(empty)
         except BaseException:
             self.discard()
             raise
 
-    def _commit(self):
+    def _commit(self, empty):
         db = self._db
         self._flush()
         db.execute("CREATE INDEX program_channel_start ON program (channel, start)")
@@ -230,7 +231,7 @@ class Writer:
         db.execute("UPDATE program SET stop = start + 3600 WHERE stop IS NULL")
         db.execute("DELETE FROM program WHERE stop <= ?", (int(self.now) - KEEP_BEFORE,))
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
-        if count == 0 and self.source != "events" and _existing_programs(self.source) > 0:
+        if count == 0 and not empty and self.source != "events" and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")

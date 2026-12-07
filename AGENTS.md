@@ -432,7 +432,7 @@ request. No WAL (appdata can be a FUSE or network file system). Programs are kep
 (`KEEP_BEFORE`, `KEEP_AHEAD`), descriptions to 400 characters. `search` (FTS5) has title and subtitle, and the description only
 without a subtitle; it is contentless (`content=''`): only its rowid can be read, the text is in `program`. `ends` has the
 last stop of each channel, so `covered()` never reads the programs. A write without any program keeps the old file, except
-for `events` when no stream failed. The files are not in backups; `cleanup.py` removes `guide-xmltv-*` of deleted sources.
+for `events` when no stream failed and for `dvr` when no channel is enabled. The files are not in backups; `cleanup.py` removes `guide-xmltv-*` of deleted sources.
 
 | Source | Filled | When |
 | --- | --- | --- |

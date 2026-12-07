@@ -33,15 +33,17 @@ def read(config, call=channels_dvr._call, now=None):
     members = _collections(config, call)
     # Without the field anywhere, nothing says which channels are favorites.
     favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])
+    empty = True        # no channel is enabled
     with index.Writer(SOURCE, now=now, logins=guide.Logins(config)) as writer:
         for device in devices:
             channels = _channels(device, members, favorites)
             enabled = {cid: data for cid, data in channels.items() if data["enabled"]}
             if enabled:
+                empty = False
                 _programs(config, call, now, str(device["DeviceID"]), enabled, writer)
             for data in channels.values():      # after the programs: the call signs come with them
                 writer.channel(_key(data), data)
-        return writer.commit()
+        return writer.commit(empty)
 
 
 def _list(answer, path):

@@ -325,6 +325,15 @@ class ReadTest(GuideCase):
             self.read(NOW + 4 * HOUR)
         self.assertEqual(index.stamp("dvr"), before)
 
+    def test_no_enabled_channel_left_replaces_the_copy(self):
+        self.read()
+        for ch in self.dvr.devices[0]["Channels"]:
+            ch["Hidden"] = True
+        self.dvr.devices[1]["Disabled"] = True
+        self.assertEqual(self.read(now=NOW + HOUR), 0)
+        self.assertEqual({c["enabled"] for c in self.channels().values()}, {False})
+        self.assertEqual(self.titles(MAIN + "/coax-1"), [])
+
     def test_collections_failure_is_not_fatal(self):
         for broken in (DvrError("failed for http://me:hunter2@dvr.example password=hunter2"), None):
             if broken:
