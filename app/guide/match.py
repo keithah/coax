@@ -626,6 +626,17 @@ def channel_key(name, group, allowed):
     return ("name", n.compact, n.feed) if n.compact else None
 
 
+def countries(name, group, allowed):
+    """The countries a stream is marked with, as same_airing compares them beside the channel key: a US and a UK channel can
+    have one name. () without a mark, and when only one country is allowed."""
+    return tuple(sorted(marks(name, group) - {UNKNOWN})) if len(allowed) > 1 else ()
+
+
+def same_country(a, b):
+    """Two countries() that can be of one channel."""
+    return not a or not b or not set(a).isdisjoint(b)
+
+
 class Stations:
     """The Gracenote stations of the Channels DVR channels, to look up the one a stream carries."""
 
@@ -848,8 +859,8 @@ def same_subtitle(a, b):
 
 
 def same_airing(a, b):
-    """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one. Different
-    episodes or games never are, also on one station: one of the two guides is another station's."""
+    """Two airings (start, title, subtitle, program_id, station, channel_key, countries) from different sources are one.
+    Different episodes or games never are, also on one station: one of the two guides is another station's."""
     if abs(a.start - b.start) > START_SLACK:
         return False
     if a.program_id and a.program_id == b.program_id:
@@ -863,4 +874,5 @@ def same_airing(a, b):
         return False        # two episodes or movies, whatever station
     if a.station and b.station:
         return a.station == b.station
-    return a.channel_key is not None and a.channel_key == b.channel_key
+    return (a.channel_key is not None and a.channel_key == b.channel_key
+            and (a.channel_key[0] == "call" or same_country(a.countries, b.countries)))     # one call sign is one station

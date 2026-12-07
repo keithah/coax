@@ -479,7 +479,8 @@ name (`match.is_filler`; the channel's name or a time is none, so a channel with
 **Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
 and have the same Gracenote program id (`EP`, `MV` only), or the same title and the same episode or matchup, or the same
 title on the same station or channel key with nothing that says they differ (two program ids do, also through a third
-program without one). Different episodes, parts or games never share an entry, also on one station. Rows that share a guide id can be different stations: another program brings in only the rows
+program without one, and with several Auto-match regions the countries two names are marked with; a name without a mark
+goes with a marked one, unless it can be that of two countries). Different episodes, parts or games never share an entry, also on one station. Rows that share a guide id can be different stations: another program brings in only the rows
 of its own station, unless the two programs say the same. The result never depends on the order of rows, sources or starts.
 This holds for all content, not only games: a duplicate entry is acceptable, a wrong place is not.
 

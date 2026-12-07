@@ -1292,6 +1292,48 @@ class AiringsTest(GuideCase):
             turned = [(s, p._replace(start=NOW + 300 - i)) for i, (s, p) in enumerate(hits)]
             self.assertEqual(plain(self.placed(rows, near), False), plain(self.placed(rows, turned), False))
 
+    def test_channels_of_two_countries_are_not_one(self):
+        self.config["gracenote"] = {"regions": [{"country": "USA"}, {"country": "GBR"}]}
+        names = {"us": "US| Comedy Central", "uk": "UK| Comedy Central", "no": "Comedy Central"}
+        for some, wants in ((("us", "uk"), [["us"], ["uk"]]), (("us", "no"), [["us", "no"]]), (("no", "uk"), [["no", "uk"]]),
+                            (("us", "no", "uk"), [["us"], ["no"], ["uk"]])):        # it can be either
+            for order in itertools.permutations(some):
+                self.catalog("p1", *(stream(key, names[key], tvg_id=key) for key in order))
+                self.write("xmltv-p1", {key: [(NOW + 60 * i, NOW + HOUR, "Paid Programming")] for i, key in enumerate(order)})
+                with self.subTest(order=order):
+                    want = sorted(sorted("s:p1/" + key for key in keys) for keys in wants)
+                    self.assertEqual(sorted(sorted(e[5]) for e in self.entries("paid")), want)
+                    self.assertEqual(sorted(map(list, {tuple(sorted(self.places(self.browser.airing(
+                        Filters(), "s:p1/" + key, NOW + 60 * i))[2])) for i, key in enumerate(order)})), want)
+
+    def test_coax_channel_is_of_the_country_of_its_stream(self):
+        """coax takes the prefix off the name."""
+        self.config["gracenote"] = {"regions": [{"country": "USA"}, {"country": "GBR"}]}
+        self.catalog("p1", stream("1", "UK| Comedy Central", tvg_id="uk"), stream("2", "US| Comedy Central", tvg_id="us"),
+                     stream("3", "UK| Comedy Central HD", tvg_id="hd"))
+        self.config["channels"] = [channel(7, "Comedy Central", "p1/1", guide={"mode": "xmltv", "xmltv_id": "uk"})]
+        self.write("xmltv-p1", {key: [(NOW, NOW + HOUR, "Paid Programming")] for key in ("uk", "us", "hd")})
+        self.assertEqual(sorted((e[3], sorted(e[5])) for e in self.entries("paid")),
+                         [([], ["s:p1/2"]), (["c:7"], ["s:p1/3"])])
+
+    def test_random_countries(self):
+        random_ = random.Random(4)
+        pick = random_.choice
+        for _ in range(300):
+            rows, hits = self.random_guides(pick, range(NOW, NOW + 1500, 100), ("",))
+            for r in rows:
+                r.station, r.countries = "", pick(((), (), ("USA",), ("GBR",))) if r.channel_key else ()
+            hits = [(s, p._replace(subtitle=pick(("", "", "Pilot %d" % i)))) for i, (s, p) in enumerate(hits)]
+            got, by_key = self.placed(rows, hits), {r.key: r for r in rows}
+            for entry in got:
+                if len(entry) > 1:
+                    of = {(by_key[k].channel_key, by_key[k].countries) for keys in entry.values() for k in keys}
+                    self.assertFalse(any((key, ("GBR",)) in of for key, countries in of if countries == ("USA",)), entry)
+            random_.shuffle(rows)
+            random_.shuffle(hits)
+            self.assertEqual(sorted(sorted(sum(e.values(), [])) for e in self.placed(rows, hits)),
+                             sorted(sorted(sum(e.values(), [])) for e in got))
+
     def test_station_counts_before_the_channel_key(self):
         def row(key, station, channel_key):
             return browse.Row(key=key, kind="stream", name=key, source="s", channel=key[0], station=station,

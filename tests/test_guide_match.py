@@ -468,9 +468,10 @@ class ChannelKeyTest(unittest.TestCase):
         self.assertIsNotNone(self.key("UK| Sky News", allowed={"GBR"}))
 
 
-def airing(title="", subtitle="", start=1000, program_id="", station="", name="", group=""):
-    return types.SimpleNamespace(start=start, title=title, subtitle=subtitle, program_id=program_id,
-                                 station=station, channel_key=match.channel_key(name, group, US))
+def airing(title="", subtitle="", start=1000, program_id="", station="", name="", group="", allowed=US):
+    return types.SimpleNamespace(start=start, title=title, subtitle=subtitle, program_id=program_id, station=station,
+                                 channel_key=match.channel_key(name, group, allowed),
+                                 countries=match.countries(name, group, allowed))
 
 
 class SameAiringTest(unittest.TestCase):
@@ -478,6 +479,18 @@ class SameAiringTest(unittest.TestCase):
         a, b = airing(**a), airing(**b)
         self.assertIs(match.same_airing(a, b), want)
         self.assertIs(match.same_airing(b, a), want)
+
+    def test_channels_of_two_countries(self):
+        for want, a, b in [(False, ("US| Comedy Central", ""), ("UK| Comedy Central", "")),
+                           (False, ("Comedy Central", "US COMEDY"), ("Comedy Central", "UK COMEDY")),
+                           (True, ("US| Comedy Central", ""), ("Comedy Central HD", "US COMEDY")),
+                           (True, ("US| Comedy Central", ""), ("Comedy Central", "")),
+                           (True, ("Comedy Central", ""), ("UK| Comedy Central", "")),
+                           (True, ("US/UK| Comedy Central", ""), ("UK| Comedy Central", ""))]:
+            with self.subTest(a=a, b=b):
+                a, b = ({"title": "Cats", "name": name, "group": group, "allowed": {"USA", "GBR"}} for name, group in (a, b))
+                self.check(want, a, b)
+                self.check(True, {**a, "subtitle": "Pilot"}, {**b, "subtitle": "Pilot"})
 
     def matchup(self, want, a, b, title="NFL Football"):
         self.check(want, dict(title=title, subtitle=a), dict(title=title, subtitle=b))

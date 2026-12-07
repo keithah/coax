@@ -9,6 +9,7 @@ URLs never reach a Row, and logins never an answer."""
 import collections
 import dataclasses
 import datetime
+import itertools
 import logging
 import threading
 import time
@@ -53,8 +54,9 @@ class Row:
     source: str = ""                # the index source and channel of its programs
     channel: str = ""
     how: str = ""                   # "own" programs, or a station's by "id" or "name"; "" without a guide
-    station: str = ""               # station and channel_key are for match.same_airing
+    station: str = ""               # station, channel_key and countries are for match.same_airing
     channel_key: tuple | None = None
+    countries: tuple = ()
 
 
 class Filters(NamedTuple):
@@ -392,13 +394,13 @@ def _matching(rows, words, start, stop):
 
 
 # What match.same_airing compares: a program as one row has it.
-_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key")
+_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries")
 
 
 def _carrier(position, row):
-    """What tells the rows of one index channel apart: (station, channel key, position). The position is only for a row
-    with neither, which is like no other row."""
-    return row.station, row.channel_key, None if row.station or row.channel_key is not None else position
+    """What tells the rows of one index channel apart: (station, channel key, countries, position). The position is only
+    for a row without a station and channel key, which is like no other row."""
+    return row.station, row.channel_key, row.countries, None if row.station or row.channel_key is not None else position
 
 
 class _Entry:
@@ -496,25 +498,25 @@ class _Keys:
     the same airing have a key in common, so only members under one key are compared."""
 
     def __init__(self, program, carriers):
-        def member(station, channel_key):
-            return _Member(program.start, program.title, program.subtitle, program.program_id, station, channel_key)
+        def member(*place):
+            return _Member(program.start, program.title, program.subtitle, program.program_id, *place)
 
         self.text, self.places = {}, {}
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
         if program.program_id:
-            self.text["id", program.program_id] = member("", None)
+            self.text["id", program.program_id] = member("", None, ())
         if title and match.says(program.subtitle):
-            self.text["subtitle", title, subtitle] = member("", None)
+            self.text["subtitle", title, subtitle] = member("", None, ())
             game = match.game_key(program.subtitle)
             if game:
-                self.text["game", title, game] = member("", None)
+                self.text["game", title, game] = member("", None, ())
         for carrier in carriers:
-            station, channel_key, _position = carrier
+            station, channel_key, _countries, _position = carrier
             keys = self.places[carrier] = {}
             if title and station:
-                keys["station", title, station] = member(station, channel_key)
+                keys["station", title, station] = member(*carrier[:3])
             if title and channel_key is not None:
-                keys["channel", title, channel_key] = member(station, channel_key)
+                keys["channel", title, channel_key] = member(*carrier[:3])
 
 
 class _Near:
@@ -565,7 +567,7 @@ class _Airings:
             carriers = {}
             for position, row in self._sources[at[0]][at[1]]:
                 carriers.setdefault(_carrier(position, row), position)
-            self._known[at] = dict(sorted(carriers.items(), key=lambda c: (c[0][0], repr(c[0][1]), c[1])))
+            self._known[at] = dict(sorted(carriers.items(), key=lambda c: (c[0][0], repr(c[0][1:3]), c[1])))
         return self._known[at]
 
     def _keys(self, hit):
@@ -586,12 +588,13 @@ class _Airings:
         program = hit[1]
         subtitle = match._plain(program.subtitle)
         return (not (subtitle or program.program_id), subtitle, program.program_id, match._plain(program.title),
-                [(c[0], repr(c[1])) for c in self._carriers(hit)], program.title, program.subtitle, hit[0],
+                [(c[0], repr(c[1:3])) for c in self._carriers(hit)], program.title, program.subtitle, hit[0],
                 program.channel, program.start)
 
     def merge(self, hits):
         """The entries of [(source, program)]. Every row of a program is in one entry."""
         hits = dict.fromkeys(sorted(dict.fromkeys(hits), key=self._order))
+        self._one_country(hits)
         linked = self._linked(hits)
         named = {hit: self._carriers(hit) for hit in hits if match.names(hit[1].subtitle)}
         groups = self._alike(named)
@@ -669,6 +672,23 @@ class _Airings:
     def _alike(self, hits):
         """Groups of {hit: carriers} by what the programs say. Each says the same as one of another index channel."""
         return self._settle([_one(hit, carriers) for hit, carriers in hits.items()], place=False)[0]
+
+    def _one_country(self, hits):
+        """Take the channel key from the rows that can be a channel of two countries ("Cats" beside "US| Cats" and
+        "UK| Cats"): they would link the two, or go with the first."""
+        def near(key, start):       # all programs of an entry are within three times START_SLACK
+            return [(key, start // (3 * match.START_SLACK) + i) for i in (-1, 0, 1)]
+        places = [(keys, key, member) for hit in hits for keys in self._keys(hit).places.values()
+                  for key, member in keys.items() if key[0] == "channel" and key[2][0] != "call"]
+        marked = collections.defaultdict(set)
+        for _keys, key, member in places:
+            if member.countries:
+                for at in near(key, member.start):
+                    marked[at].add(member.countries)
+        for keys, key, member in places if marked else ():
+            can_be = [c for c in marked.get(near(key, member.start)[1], ()) if match.same_country(c, member.countries)]
+            if any(not match.same_country(a, b) for a, b in itertools.combinations(can_be, 2)):
+                del keys[key]
 
     def _linked(self, hits):
         """{hit: the carriers that another index channel can have the same station or channel key as}"""
@@ -998,7 +1018,7 @@ def _dvr_rows(dvr, covered, allowed, logins):
             favorite=bool(data.get("favorite")),
             collections=tuple(data.get("collections") or ()), dvr_sources=(data.get("device"),),
             source=source, channel=channel, how=how, station=found[0] if found else "",
-            channel_key=match.channel_key(name, "", allowed)))
+            channel_key=match.channel_key(name, "", allowed), countries=match.countries(name, "", allowed)))
     return rows
 
 
@@ -1033,7 +1053,9 @@ def _coax_rows(config, dvr, covered, allowed, logins):
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
-            channel_key=match.channel_key(*matched, allowed)))
+            channel_key=match.channel_key(*matched, allowed),
+            countries=() if blocked else match.countries(name, group, allowed) or (
+                match.countries(main.get("name"), main.get("group"), allowed) if main else ())))
     return rows
 
 
@@ -1131,7 +1153,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
             source_name=provider_name, hd=_is_hd(name),
             provider=pid, stream_id=sid, channel_id=channel_id, state=state, picked=group in selected,
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
-            channel_key=match.channel_key(name, group, allowed)))
+            channel_key=match.channel_key(name, group, allowed), countries=match.countries(name, group, allowed)))
     rows = []
     for group in sorted(groups, key=lambda g: (output._name_key(g), g)):
         rows += sorted(groups[group], key=lambda r: output._name_key(r.name))
