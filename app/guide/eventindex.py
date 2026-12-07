@@ -17,7 +17,7 @@ def rebuild(config, now=None):
         return _rebuild(config, now or events.clock())
     except Exception as e:  # noqa: BLE001 - the guide never stops over its event index
         log.exception("event index not built")
-        index.note("events", f"event index not built: {e}")
+        index.note("events", f"event index not built: {index.error_text(e)}")
         return 0
 
 

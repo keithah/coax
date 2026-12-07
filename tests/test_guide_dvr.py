@@ -8,7 +8,10 @@ import urllib.parse
 import weakref
 from unittest import mock
 
-from app import guide, main, server
+import requests
+import urllib3
+
+from app import channels_dvr, guide, main, server
 from app.channels_dvr import DvrError
 from app.config import ConfigStore
 from app.guide import dvrguide, index
@@ -396,6 +399,19 @@ class TimerTest(GuideCase):
         status = index.status()["dvr"]
         self.assertEqual((status["read_at"], status["programs"]), (NOW, 9))
         self.assertIn("could not reach", status["error"])
+
+    def test_failure_never_shows_the_address(self):
+        refused = requests.ConnectionError(urllib3.exceptions.MaxRetryError(
+            urllib3.HTTPConnectionPool("dvr.example", 8089), "/tok_SECRET/devices", OSError("refused")))
+        timer = self.make(read=dvrguide.read)
+        self.store.config["channels_dvr"] = {"url": "http://keith:hunter2@dvr.example:8089/tok_SECRET"}
+        with mock.patch.object(channels_dvr.requests, "request", side_effect=refused), \
+                self.assertLogs("coax.guide.dvrguide", "WARNING") as logs:
+            self.at(0, timer)
+        error = index.status()["dvr"]["error"]
+        self.assertEqual(error, "could not reach Channels DVR: connection failed (OSError)")
+        self.assertIn(error, logs.output[0])
+        self.assertEqual([m for m in ("dvr.example", "SECRET", "hunter2") if m in str(logs.output)], [])
 
     def test_no_url_no_call(self):
         self.store.config = {"channels_dvr": {"url": " "}}

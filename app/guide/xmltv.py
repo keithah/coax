@@ -394,10 +394,10 @@ def _refresh(config):
                     log.warning("XMLTV for provider %s lacks %d channel ids: %s", pid,
                                 len(result["missing"]), ", ".join(result["missing"][:10]))
             except Exception as e:   # one provider never stops the others
-                log.warning("XMLTV refresh failed for provider %s: %s", pid, e)
-                result["error"] = str(e)
                 from app.guide import index
-                index.note(f"xmltv-{pid}", str(e))
+                result["error"] = index.error_text(e)
+                log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
+                index.note(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
 
         # A provider a lineup needs but that is not configured counts as failed too.

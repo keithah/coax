@@ -6,10 +6,11 @@ hour and after a provider refresh. After a new index it has the rows of an opene
 (Browser.prepare)."""
 
 import logging
-import re
 import threading
 import time
 import urllib.parse
+
+import requests
 
 from app import channels_dvr, guide
 from app.guide import eventindex, index, match
@@ -22,8 +23,6 @@ TIMEOUT = 30            # seconds for one answer, at most about a megabyte
 CHECK_SECONDS = 60
 RETRY_SECONDS = 15 * 60
 EVENTS_SECONDS = 3600
-
-_LOGIN = re.compile(r"://[^/\s]+@")
 
 
 def read(config, call=channels_dvr._call, now=None):
@@ -63,9 +62,11 @@ def _key(data):
 
 
 def _error(exc):
-    """Error text without logins, the Channels DVR address's own included. The page shows it."""
-    ours = isinstance(exc, (channels_dvr.DvrError, ValueError))
-    return index._redact(_LOGIN.sub("://", str(exc) if ours else "%s: %s" % (type(exc).__name__, exc)))
+    """Error text without any address, Channels DVR's own included. The page shows it."""
+    if isinstance(exc, channels_dvr.DvrError) and isinstance(exc.__context__, requests.RequestException):
+        return "could not reach Channels DVR: " + index.error_text(exc.__context__)
+    text, name = index.error_text(exc), type(exc).__name__
+    return text if text == name or isinstance(exc, (channels_dvr.DvrError, ValueError)) else "%s: %s" % (name, text)
 
 
 def _collections(config, call):

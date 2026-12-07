@@ -9,6 +9,9 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from unittest import mock
 
+import requests
+import urllib3
+
 from app import guide
 from app.guide import eventindex, events, index, xmltv
 from tests.test_event_groups import boards
@@ -588,6 +591,43 @@ class ProviderIndexTest(XmltvTestBase):
         self.mapping["http://p1.test/xmltv"] = OSError("connection refused")
         self.refresh()
         self.assertIn("connection refused", index.status()["xmltv-p1"]["error"])
+
+    def test_failed_download_never_shows_the_address(self):
+        def http(status, url):
+            response = requests.Response()
+            response.status_code, response.url, response.reason = status, url, "Not Found"
+            return requests.HTTPError("%s Client Error: Not Found for url: %s" % (status, url), response=response)
+
+        refused = requests.ConnectionError(urllib3.exceptions.MaxRetryError(
+            urllib3.HTTPConnectionPool("guide.example", 80), "/epg/tok_SECRET/guide.xml", OSError("refused")))
+        for error, shown in (
+                (http(404, "http://bob:hunter2@guide.example/epg.xml"), "HTTP 404"),
+                (http(403, "http://guide.example/epg/tok_SECRET/guide.xml"), "HTTP 403"),
+                (http(500, "http://guide.example/epg.xml?apikey=KEYKEY1"), "HTTP 500"),
+                (refused, "connection failed (OSError)"),
+                (requests.ReadTimeout("HTTPConnectionPool(host='guide.example', port=80): Read timed out."), "timed out"),
+                (requests.exceptions.MissingSchema("Invalid URL 'guide.example/epg?apikey=KEYKEY1'"),
+                 "request failed (MissingSchema)"),
+                (urllib3.exceptions.LocationParseError("guide.example/tok_SECRET"), "request failed (LocationParseError)"),
+                (RuntimeError("no guide at http://bob:hunter2@guide.example/epg.xml"), "no guide at"),
+                (RuntimeError("failed: %s" % refused), "failed:"),
+                (RuntimeError("http://guide.example/tok_SECRET"), "RuntimeError")):
+            with self.subTest(shown=shown, error=type(error).__name__):
+                self.mapping["http://p1.test/xmltv"] = error
+                with self.assertLogs("coax.guide.xmltv", "WARNING") as logs:
+                    self.refresh()
+                self.assertEqual(index.status()["xmltv-p1"]["error"], shown)
+                self.assertIn(shown, logs.output[0])
+                self.assertEqual([m for m in ("guide.example", "SECRET", "hunter2", "KEYKEY1") if m in str(logs.output)], [])
+
+    def test_index_errors_never_show_an_address(self):
+        error = OSError("cannot read http://guide.example/epg/tok_SECRET/guide.xml")
+        for what, name in ((index, "Writer"), (index.Writer, "program"), (index.Writer, "_commit")):
+            with self.subTest(name), mock.patch.object(what, name, side_effect=error):
+                with self.assertLogs("coax.guide.index", "WARNING") as logs:
+                    self.refresh()
+                self.assertEqual(index.status()["xmltv-p1"]["error"], "cannot read")
+                self.assertNotIn("SECRET", str(logs.output))
 
     def test_one_download_per_source(self):
         _, fake = self.refresh()

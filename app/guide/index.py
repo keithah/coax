@@ -57,6 +57,7 @@ CREATE TABLE ends (channel TEXT PRIMARY KEY, stop INTEGER NOT NULL);
 
 _TIME = re.compile(r"^(\d{8}|\d{10}|\d{12}|\d{14})\s*(Z|[+-]\d{4})?$")
 _ONE_PROGRAM = re.compile(r"(?:EP|MV)[0-9]+")
+_POOL = re.compile(r"HTTPS?ConnectionPool\(.*")      # the host and path of a request, in another error's text
 _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
 _lock = threading.Lock()
@@ -70,6 +71,22 @@ def _redact(text):
     # Imported lazily: app.hub imports the guide package.
     from app.hub import _redact as redact
     return redact(str(text))
+
+
+def error_text(exc):
+    """Why something failed, without any address: that of a guide can have a login or token in any part of it."""
+    name = type(exc).__name__
+    if type(exc).__module__.split(".")[0] in ("requests", "urllib3", "http"):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status:
+            return "HTTP %s" % status
+        if "Timeout" in name:
+            return "timed out"
+        if name == "ConnectionError":
+            reason = getattr(exc.args[0] if exc.args else None, "reason", None)
+            return "connection failed" + (" (%s)" % type(reason).__name__ if reason else "")
+        return "request failed (%s)" % name
+    return _redact(guide.no_url(_POOL.sub("", str(exc)))).strip() or name
 
 
 def path(source):
@@ -472,7 +489,7 @@ class Sink:
     def _fail(self, error):
         if not self._failed:
             self._failed = True
-            text = _redact(error)
+            text = error_text(error)
             log.warning("guide index %s failed: %s", self.source, text)
             note(self.source, text)
         writer, self._writer = self._writer, None
@@ -583,8 +600,9 @@ def provider_sink(provider_id, url, provider=None):
         logins = guide.Logins({"providers": [provider or {}]})
         return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id))
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
-        log.warning("guide index %s not started: %s", source, _redact(e))
-        note(source, _redact(e))
+        text = error_text(e)
+        log.warning("guide index %s not started: %s", source, text)
+        note(source, text)
         return None
 
 
