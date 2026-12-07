@@ -196,21 +196,22 @@ class Browser:
     def info(self):
         """What the filter bar offers, and when each guide was read."""
         config, rows = self._get_config(), self._all_rows()
+        logins = guide.Logins(config)
         with_rows = {device for row in rows for device in row.dvr_sources}
         devices, favorites = {}, False
         for data in _dvr_channels(config).values():
             if data.get("enabled", True) and data.get("device") in with_rows:
-                devices.setdefault(data["device"], data.get("source") or data["device"])
+                devices.setdefault(data["device"], logins.text(data.get("source")) or data["device"])
                 favorites = favorites or data.get("favorite") is not None
         providers = [p for p in config.get("providers") or [] if p.get("enabled", True) is not False]
-        names = [{"id": str(p.get("id")), "name": p.get("name") or str(p.get("id"))} for p in providers]
+        names = [{"id": str(p.get("id")), "name": logins.text(p.get("name")) or str(p.get("id"))} for p in providers]
         status, configured = index.status(), bool(dvrguide._url(config))
         if "dvr" in status and not dvrguide.stamp(config):
             status["dvr"]["read_at"] = None         # another server's
         guides = [("dvr", "Channels DVR")] if configured else []
         guides += [("xmltv-" + n["id"], n["name"]) for p, n in zip(providers, names)
                    if "xmltv-" + n["id"] in status or _has_xmltv(p)]
-        guides += [("xmltv-%s" % x.get("id"), x.get("name") or str(x.get("id")))
+        guides += [("xmltv-%s" % x.get("id"), logins.text(x.get("name")) or str(x.get("id")))
                    for x in config.get("xmltv_sources") or [] if x.get("enabled", True) is not False]
         return {
             "zone": str(events._zone(config)), "dvr": {"configured": configured},
@@ -975,7 +976,7 @@ def _dvr_rows(dvr, covered, allowed, logins):
         source, channel, how = programs or ("", "", "")
         rows.append(Row(
             key="d:" + key, kind="dvr", name=name, number=str(data.get("number") or ""), logo=data.get("logo") or "",
-            source_name=data.get("source") or data.get("device") or "", hd=_is_hd(name, [data.get("hd")]),
+            source_name=logins.text(data.get("source")) or data.get("device") or "", hd=_is_hd(name, [data.get("hd")]),
             favorite=bool(data.get("favorite")),
             collections=tuple(data.get("collections") or ()), dvr_sources=(data.get("device"),),
             source=source, channel=channel, how=how, station=found[0] if found else "",
@@ -1086,7 +1087,7 @@ def streams_on_channels(config, entries):
 def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
     """One provider's streams by group and name. Sorted a group at a time: name keys are large."""
     pid = str(provider.get("id"))
-    provider_name = provider.get("name") or pid
+    provider_name = logins.text(provider.get("name")) or pid
     selected = set(provider.get("groups") or [])
     event_groups = selected.intersection(provider.get("event_groups") or {})
     xmltv_source = "xmltv-" + pid

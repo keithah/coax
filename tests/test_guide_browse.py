@@ -918,6 +918,22 @@ class GridTest(GuideCase):
             "collections": [], "has": {"favorites": False, "hd": False},
             "ages": [{"id": "xmltv-p1", "name": "One", "read_at": None, "error": ""}]})
 
+    def test_names_of_sources_hold_no_login(self):
+        """The id stands for a name with nothing else in it. The Channels DVR copy can be from before a login was set."""
+        url = "http://host.example/get.php?username=someuser&password=somepass"
+        self.config.update(channels_dvr={"url": "http://dvr.example:8089"},
+                           xmltv_sources=[{"id": "x1", "name": "Cat Guide " + url, "url": url}])
+        self.config["providers"][0].update(name=url, xmltv_url=url)
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        self.write("dvr", {"HDHR/1": [(NOW, NOW + HOUR, "Cats")]},
+                   {"HDHR/1": dvr("1", "WJZ", source="live/someuser/somepass/1")})
+        info, rows = self.browser.info(), self.grid()["rows"]
+        self.assertEqual((info["providers"], info["dvr_sources"]), ([{"id": "p1", "name": "p1"}], [{"id": "HDHR", "name": "HDHR"}]))
+        self.assertEqual([a["name"] for a in info["ages"]], ["Channels DVR", "p1", "Cat Guide"])
+        self.assertEqual([r["source_name"] for r in rows], ["HDHR", "p1"])
+        self.assertNotIn("somepass", json.dumps([info, rows, self.browser.airings(Filters(), "cats", 0, 50)]))
+
     def test_ages_of_standalone_xmltv_sources(self):
         self.config["xmltv_sources"] = [{"id": "x1", "name": "Cat Guide", "url": "http://x.example/g.xml"},
                                         {"id": "x2", "name": "", "url": "http://x.example/h.xml"},
