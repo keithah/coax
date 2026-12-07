@@ -322,15 +322,14 @@ class _Entry:
         self.best = None        # the program it shows
         self.first = ()         # start and row position of the first program that may be shown
 
-    def takes(self, program):
-        """False for a program too far from one it has, and for a game other than one it has. With one program id, two
-        subtitles are one game."""
-        if max(self.last, program.start) - min(self.start, program.start) > match.START_SLACK:
+    def takes(self, other):
+        """Two entries can be one: no start is too far from another, and no game is another one. With one program id,
+        two subtitles are one game."""
+        if max(self.last, other.last) - min(self.start, other.start) > match.START_SLACK:
             return False
-        if not match.game_key(program.subtitle):
-            return True
-        names = {program.subtitle} | self.games.get(program.program_id, set())
-        return all(any(match.same_game(a, b) for a in names for b in subtitles) for subtitles in self.games.values())
+        return all(any(match.same_game(a, b) for a in names | other.games.get(key, set())
+                       for b in theirs | self.games.get(their_key, set()))
+                   for key, names in self.games.items() for their_key, theirs in other.games.items())
 
     def add(self, hit, carriers):
         program = hit[1]
@@ -340,6 +339,12 @@ class _Entry:
             self.games.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
         if game or not self.games:
             self.start, self.last = min(self.start, program.start), max(self.last, program.start)
+
+
+def _one(hit, carriers):
+    entry = _Entry()
+    entry.add(hit, carriers)
+    return entry
 
 
 class _Under:
@@ -452,21 +457,27 @@ class _Airings:
         """The entries of [(source, program)]. Every row of a program is in one entry."""
         entries, games, others = [], _Under(), _Under()
 
-        def join(under, hit, carriers, entry=None):
+        def join(into, under, one, entry):
             if entry is None:
-                entry = _Entry(len(entries))
-                entries.append(entry)
-            entry.add(hit, carriers)
-            under.add(entry, _members(hit[1], carriers), len(carriers))
+                entry = _Entry(len(into))
+                into.append(entry)
+            for hit, carriers in one.hits.items():
+                entry.add(hit, carriers)
+                under.add(entry, _members(hit[1], carriers), len(carriers))
 
-        rest = []
+        def members(one, by_text=False):
+            return [m for hit, carriers in one.hits.items() for m in _members(hit[1], carriers)
+                    if not by_text or _by_text(m[0])]
+
+        named, by_name, rest = [], _Under(), []
         for hit in sorted(dict.fromkeys(hits), key=self._order):
             if match.game_key(hit[1].subtitle):
-                carriers = self._carriers(hit)
-                members = _members(hit[1], carriers)
-                join(games, hit, carriers, games.find(members, lambda e: e.takes(hit[1])))
+                one = _one(hit, self._carriers(hit))
+                join(named, by_name, one, by_name.find(members(one, True), one.takes))
             else:
                 rest.append(hit)
+        for one in named:       # then those that a later program links, and one game written two ways on one station
+            join(entries, games, one, games.find(members(one), one.takes))
         for hit in rest:
             left = []
             for carrier in self._carriers(hit):
@@ -476,9 +487,9 @@ class _Airings:
                 else:
                     left.append(carrier)
             if left:
-                members = _members(hit[1], left)
-                join(others, hit, left, others.find([m for m in members if _by_text(m[0])], lambda e: e.takes(hit[1]))
-                     or others.find(members, lambda e: e.takes(hit[1])))
+                one = _one(hit, left)
+                join(entries, others, one, others.find(members(one, True), one.takes)
+                     or others.find(members(one), one.takes))
         return entries
 
     def _show(self, entry, hits):
@@ -537,7 +548,7 @@ class _Airings:
                 game = match.game_key(hit[1].subtitle)
                 if full.games and not game:
                     free = [c for c in free if games.find(_members(hit[1], [c]))]
-                elif not entry.takes(hit[1]):
+                elif not entry.takes(_one(hit, carriers)):
                     continue
                 if free:
                     entry.add(hit, free)

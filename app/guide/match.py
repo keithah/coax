@@ -636,6 +636,33 @@ def _same_team(a, b):
     return not before or not (_SCHOOL_WORDS.intersection(before) or _SCHOOL_WORDS.issuperset(short))
 
 
+# After a team's name these make another team of it ("Boston College", "Kansas City"), as the school words do.
+_OTHER_AFTER = _SCHOOL_WORDS | {"college", "university", "city", "valley"}
+_NOTE = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\]|,.*|\s[-\u2013\u2014]\s.*|\sweek\s+\d+|\slive)\s*$", re.I)
+
+
+def _same_team_longer(a, b):
+    """_same_team, or one with more words after it ("Michigan", "Michigan Wolverines")."""
+    if _same_team(a, b):
+        return True
+    a, b = ([w for w in _plain(t).split() if w not in _CLUB_WORDS] for t in (a, b))
+    short, long = sorted((a, b), key=len)
+    return bool(short) and long[:len(short)] == short and not (
+        _OTHER_AFTER.intersection(long[len(short):]) or _SCHOOL_WORDS.issuperset(short))
+
+
+def _without_notes(sides):
+    """Two teams without what follows them: "(Live)", ", Week 14"."""
+    if not sides:
+        return sides
+    last = sides[1]
+    while True:
+        shorter = _NOTE.sub("", last)
+        if shorter == last or not _plain(shorter):
+            return [sides[0], last]
+        last = shorter
+
+
 @functools.lru_cache(maxsize=8192)
 def _same_matchup(a, b):
     """Two subtitles name the same two teams, in either order. Stricter than events._same_game, which looks for one
@@ -646,8 +673,8 @@ def _same_matchup(a, b):
 
 @functools.lru_cache(maxsize=8192)
 def game_key(subtitle):
-    """A key equal for any two subtitles that same_game accepts, so only those with one key need comparing. None for a
-    subtitle that names no game. Of each team it has the words from the last one that is no school word: the end that
+    """A key equal for any two subtitles that _same_matchup accepts, so only those with one key need comparing. None for
+    a subtitle that names no game. Of each team it has the words from the last one that is no school word: the end that
     the longer and the shorter name share."""
     ends = set()
     for side in events._sides(subtitle or ""):
@@ -658,9 +685,15 @@ def game_key(subtitle):
     return frozenset(ends) or None
 
 
+@functools.lru_cache(maxsize=8192)
 def same_game(a, b):
-    """Two subtitles that each name a game (game_key) name the same one."""
-    return _plain(a) == _plain(b) or _same_matchup(a, b)
+    """Two subtitles that each name a game (game_key) can be the same one, written two ways. Enough only for programs
+    on one station: elsewhere _same_matchup has to say so."""
+    if _plain(a) == _plain(b) or _same_matchup(a, b):
+        return True
+    a, b = _without_notes(events._sides(a)), _without_notes(events._sides(b))
+    return bool(a and b) and any(
+        _same_team_longer(a[0], x) and _same_team_longer(a[1], y) for x, y in (b, b[::-1]))
 
 
 def same_airing(a, b):
@@ -676,7 +709,7 @@ def same_airing(a, b):
     subtitle, other = _plain(a.subtitle or ""), _plain(b.subtitle or "")
     if subtitle and other and (subtitle == other or _same_matchup(a.subtitle, b.subtitle)):
         return True
-    if game_key(a.subtitle) and game_key(b.subtitle):
+    if game_key(a.subtitle) and game_key(b.subtitle) and not same_game(a.subtitle, b.subtitle):
         return False
     if a.station and b.station:
         return a.station == b.station

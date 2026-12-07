@@ -383,6 +383,36 @@ class SameAiringTest(unittest.TestCase):
             self.check(True, dict(title=t, subtitle=ravens, program_id="EP1", **same),
                        dict(title=t, subtitle="BAL at BUF", program_id="EP1", **same))
 
+    def test_one_game_written_two_ways_on_one_station(self):
+        ways = ((True, "Ohio State at Michigan", "Ohio State Buckeyes at Michigan Wolverines"),
+                (True, "Michigan vs. Ohio State", "Ohio State Buckeyes at Michigan Wolverines"),
+                (True, "Ravens at Bills", "Ravens at Bills (Live)"),
+                (True, "Ravens at Bills", "Ravens at Bills, Week 14"),
+                (True, "Ravens at Bills", "Ravens at Bills - Sunday Night"),
+                (True, "Ravens at Bills", "Ravens at Bills LIVE"),
+                (True, "Ravens at Bills", "Baltimore Ravens at Buffalo Bills \u2013 Week 14 (Live) [HD]"),
+                (True, "Ravens at Bills Week 14", "Bills vs Ravens (New)"),
+                (True, "Kansas City at Denver", "Kansas City Chiefs at Denver Broncos"),
+                (True, "Kansas at Iowa", "Kansas Jayhawks at Iowa Hawkeyes (Live)"),
+                (False, "Kansas at Iowa", "Kansas State at Iowa State"),
+                (False, "Kansas at Iowa", "Kansas State Wildcats at Iowa State Cyclones, Live"),
+                (False, "Kansas Jayhawks at Iowa Hawkeyes", "Kansas State Wildcats at Iowa State Cyclones"),
+                (False, "Boston at Iowa", "Boston College at Iowa"), (False, "Kansas at Iowa", "Kansas City at Iowa"),
+                (False, "Michigan at Ohio", "Michigan at Ohio State Buckeyes"),
+                (False, "New York Jets at Bills", "New York Giants at Bills"),
+                (False, "Ravens at Bills (Live)", "Jets at Bills (Live)"), (False, "Ravens at Bills", "BAL at BUF"),
+                (False, "Ravens at (Live)", "Jets at (Live)"))
+        for want, a, b in ways:
+            a, b = dict(title="Football", subtitle=a), dict(title="Football", subtitle=b)
+            for same in (dict(station="1"), dict(name="ESPN")):
+                with self.subTest(a=a, b=b):
+                    self.check(want, {**a, **same}, {**b, **same})
+        for _want, a, b in ways[:6]:
+            a, b = dict(title="Football", subtitle=a), dict(title="Football", subtitle=b)
+            for x, y in ((dict(station="1"), dict(station="2")), ({}, {}), (dict(name="ESPN"), dict(name="ESPN2"))):
+                with self.subTest(a=a, b=b, x=x):
+                    self.check(False, {**a, **x}, {**b, **y})
+
     def test_no_subtitle_on_bare_networks(self):
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="FOX"))
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="CBS"))

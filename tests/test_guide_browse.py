@@ -903,7 +903,8 @@ class AiringsTest(GuideCase):
 
     TEAMS = {"": "", "Week 14": "", "week 14": "", "Pilot": "", "Ravens at Bills": "RB",
              "Bills vs. Baltimore Ravens": "RB", "Arsenal FC vs The Cats": "AC", "Cats at Arsenal": "AC",
-             "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS"}
+             "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS", "Ravens at Bills (Live)": "RB",
+             "Kansas Jayhawks at Iowa Hawkeyes, Week 14": "KI", "Kansas State Wildcats at Iowa State Cyclones": "KSIS"}
 
     def random_guides(self, pick, starts, ids=("", "", "", "EP1", "EP2")):
         """Rows of which many share a guide, and a program or two for each guide."""
@@ -1199,6 +1200,37 @@ class AiringsTest(GuideCase):
                     for key, start, game in (("d:A/1", NOW, right), ("s:p1/1", NOW + shift, wrong)):
                         got = self.browser.airing(Filters(), key, start)
                         self.assertEqual((got["subtitle"], self.places(got)[1:]), (game, games[game]))
+
+    def test_one_game_written_two_ways_on_one_station(self):
+        """Cam 3 has no station in common with Channels DVR, but the words of the stream that has."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="a"), stream("2", "Cam 2", tvg_id="b"),
+                     stream("3", "Cam 3", tvg_id="c"), stream("4", "CBS (WJZ)", tvg_id="d"))
+        for (long, short), shift in itertools.product((
+                ("Ohio State Buckeyes at Michigan Wolverines", "Ohio State at Michigan"),
+                ("Ravens at Bills (Live)", "Ravens at Bills"),
+                ("Ravens at Bills", "Ravens at Bills, Week 14")), (-60, 0, 60)):
+            with self.subTest(long=long, shift=shift):
+                self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Football", long)]},
+                           {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
+                self.write("xmltv-p1", {"a": [(NOW + shift, NOW + HOUR, "Football", short)],
+                                        "b": [(NOW, NOW + HOUR, "Football", "Kansas at Iowa")],
+                                        "c": [(NOW, NOW + HOUR, "Football", short)],
+                                        "d": [(NOW, NOW + HOUR, "Football")]})
+                want = ["d:A/1"], ["s:p1/1", "s:p1/3", "s:p1/4"]
+                self.assertEqual([(e[4], sorted(e[5])) for e in self.entries(short.split()[0])], [want])
+                self.assertEqual(self.airings("football")["total"], 2)
+                for key, start in (("d:A/1", 0), ("s:p1/1", shift), ("s:p1/3", 0), ("s:p1/4", 0)):
+                    got = self.places(self.browser.airing(Filters(), key, NOW + start))
+                    self.assertEqual((got[1], sorted(got[2])), want)
+
+    def test_one_program_id_with_two_texts_is_one_game(self):
+        """"BAL at BUF" is the game of its program id, so also the one that another id has with that game's words."""
+        programs = (("Ravens at Bills", "EP1"), ("BAL at BUF", "EP1"), ("Bills vs. Ravens", "EP2"),
+                    ("B-more at Buffalo", "EP2"))
+        self.write("dvr", {"A/%d" % i: [(NOW, NOW + HOUR, "Football", text, "", "", pid)]
+                           for i, (text, pid) in enumerate(programs)},
+                   {"A/%d" % i: dvr(str(i), "Cam %d" % i) for i in range(4)})
+        self.assertEqual([e[4] for e in self.entries("football")], [["d:A/0", "d:A/1", "d:A/2", "d:A/3"]])
 
     def test_short_team_name_never_joins_two_games(self):
         """"Cats at Dogs" is either game. "Miami Cats" and "Boston Cats" are not one team."""
