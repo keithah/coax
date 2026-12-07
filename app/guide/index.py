@@ -35,7 +35,7 @@ DESC_MAX = 400
 TITLE_MAX = 500         # also of a subtitle, before it is compared: that takes the square of its length
 
 BATCH = 5000
-RESERVE = 500 * 1024 * 1024     # bytes an index leaves free: downloads and lineup files are written beside it
+RESERVE = 500 * 1024 * 1024     # with fewer bytes free no index goes on: downloads and lineup files are written beside it
 MAX_GUESSED_STOP_GAP = 6 * 3600
 
 Program = namedtuple("Program", "channel start stop title subtitle desc image program_id")
