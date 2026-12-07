@@ -1096,3 +1096,8 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
   .gd-place .btn { height: 36px; }
   .gd-when { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 }
+@media (max-width: 380px) {     /* "Wed, Dec 16" and "12:30 PM" in full */
+  .gd-time { gap: 4px; }
+  .gd-time .btn { width: 26px; padding: 0; }
+  .gd-time select.input { padding: 0 15px 0 6px; font-size: 12.5px; background-position: calc(100% - 9px) 16px, calc(100% - 4px) 16px; }
+}
