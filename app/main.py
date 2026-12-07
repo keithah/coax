@@ -75,6 +75,17 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
+def start_guide(store):
+    """Keep the Guide page's Channels DVR and event indexes fresh, in their own thread."""
+    try:
+        timer = importlib.import_module("app.guide.dvrguide").Timer(store)
+        store.listeners.append(timer.on_config)
+        return timer.start()
+    except Exception:  # noqa: BLE001 - coax works without the Guide page
+        log.exception("the guide index timer failed to start")
+        return None
+
+
 def start_plex(store, plays):
     """The Plex facade. It always runs its watcher, which listens only while Settings has Plex switched on and the
     sidecar is claimed, so switching it on (or claiming the sidecar) needs no restart."""
@@ -183,6 +194,7 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
+    app.guide = start_guide(store)
     try:
         vod = importlib.import_module("app.vod")
         app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
@@ -237,6 +249,8 @@ def main(argv=None):
         httpd.server_close()
         if app.fcsync is not None:
             app.fcsync.stop()
+        if app.guide is not None:
+            app.guide.stop()
         if app.plex is not None:
             app.plex.stop()
         for server in (app.jellyfin, app.emby):

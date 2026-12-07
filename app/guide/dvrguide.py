@@ -1,0 +1,242 @@
+"""The "dvr" guide source: every channel of Channels DVR and the programs of the enabled ones, read in the background.
+
+read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
+never /devices/ANY/guide. Timer runs it every 4 hours, and rebuilds the "events" index (app.guide.eventindex) every
+hour and after a provider refresh."""
+
+import logging
+import re
+import threading
+import time
+import urllib.parse
+
+from app import channels_dvr
+from app.guide import eventindex, index, match
+
+log = logging.getLogger("coax.guide.dvrguide")
+
+SOURCE = "dvr"
+DAY = 86400
+TIMEOUT = 30            # seconds for one answer, at most about a megabyte
+CHECK_SECONDS = 60
+RETRY_SECONDS = 15 * 60
+EVENTS_SECONDS = 3600
+
+_LOGIN = re.compile(r"://[^/\s]+@")
+
+
+def read(config, call=channels_dvr._call, now=None):
+    """Read the Channels DVR guide into the "dvr" index. Returns the program count. Any failure raises and leaves the
+    old index in place."""
+    now = int(time.time() if now is None else now)
+    devices = [d for d in _list(call(config, "GET", "/devices", timeout=TIMEOUT), "/devices") if d.get("DeviceID")]
+    members = _collections(config, call)
+    # Without the field anywhere, nothing says which channels are favorites.
+    favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])
+    with index.Writer(SOURCE, now=now) as writer:
+        for device in devices:
+            channels = _channels(device, members, favorites)
+            enabled = {cid: data for cid, data in channels.items() if data["enabled"]}
+            if enabled:
+                _programs(config, call, now, str(device["DeviceID"]), enabled, writer)
+            for data in channels.values():      # after the programs: the call signs come with them
+                writer.channel(_key(data), data)
+        return writer.commit()
+
+
+def _list(answer, path):
+    """The objects in an answer. Channels DVR sends null for an empty list."""
+    if answer is None:
+        return []
+    if not isinstance(answer, list):
+        raise ValueError("Channels DVR did not answer %s with a list" % path)
+    return [item for item in answer if isinstance(item, dict)]
+
+
+def _text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _key(data):
+    return "%s/%s" % (data["device"], data["id"])
+
+
+def _error(exc):
+    """Error text without logins, the Channels DVR address's own included. The page shows it."""
+    ours = isinstance(exc, (channels_dvr.DvrError, ValueError))
+    return index._redact(_LOGIN.sub("://", str(exc) if ours else "%s: %s" % (type(exc).__name__, exc)))
+
+
+def _collections(config, call):
+    """{channel id: [names of the collections that list it]}. Empty when they cannot be read."""
+    path = "/dvr/collections/channels"
+    members = {}
+    try:
+        for collection in _list(call(config, "GET", path, timeout=TIMEOUT), path):
+            name = _text(collection.get("name"))
+            for cid in collection.get("items") or []:
+                names = members.setdefault(str(cid), [])
+                if name and name not in names:
+                    names.append(name)
+    except Exception as e:  # noqa: BLE001 - the guide is worth having without them
+        log.warning("Channel collections not read: %s", _error(e))
+        return {}
+    return members
+
+
+def _channels(device, members, favorites):
+    """{channel id: its data in the index} of one device."""
+    out = {}
+    device_id = str(device["DeviceID"])
+    for ch in device.get("Channels") or []:
+        number = str(ch.get("GuideNumber") or "")
+        cid = str(ch.get("ID") or number)       # an HDHomeRun's channels have no ID
+        if cid:
+            out[cid] = {
+                "id": cid, "device": device_id, "source": _text(device.get("FriendlyName")) or device_id,
+                "number": number, "name": _text(ch.get("GuideName")), "call_sign": "",
+                "station": str(ch.get("Station") or ""), "logo": _text(ch.get("Logo")), "hd": bool(ch.get("HD")),
+                "favorite": bool(ch.get("Favorite")) if favorites else None,
+                "enabled": not (device.get("Disabled") or ch.get("Hidden") or ch.get("Enabled", 1) == 0),
+                "collections": members.get(cid, [])}
+    return out
+
+
+def _programs(config, call, now, device_id, channels, writer):
+    """Write the programs of one device's enabled channels and fill in their call signs."""
+    newest = {}         # channel id: start of the last program written
+    end = now + index.KEEP_AHEAD
+    for begin in range(now - index.KEEP_BEFORE, end, DAY):
+        path = "/devices/%s/guide?time=%d&duration=%d" % (
+            urllib.parse.quote(device_id, safe=""), begin, min(DAY, end - begin))
+        _day(_list(call(config, "GET", path, timeout=TIMEOUT), path), device_id, channels, newest, writer)
+
+
+def _day(rows, device_id, channels, newest, writer):
+    for row in rows:
+        about = row.get("Channel") or {}
+        data = channels.get(str(about.get("ChannelID") or ""))
+        if data is None or about.get("DeviceID", device_id) != device_id:
+            continue
+        data["call_sign"] = data["call_sign"] or _text(about.get("CallSign"))
+        names = match.name_keys([data["name"], _text(about.get("Name"))])
+        airings = [a for a in row.get("Airings") or [] if isinstance(a, dict) and isinstance(a.get("Time"), int)]
+        for a in sorted(airings, key=lambda a: a["Time"]):
+            start, source, title = a["Time"], a.get("Source"), _text(a.get("Title"))
+            if start <= newest.get(data["id"], 0):
+                continue        # it began in the day before and is in both answers
+            gracenote = source == "tms"
+            if not title or source == "placeholder" or (not gracenote and match.is_filler_keys(title, names)):
+                continue
+            newest[data["id"]] = start
+            length, program_id = a.get("Duration"), _text(a.get("ProgramID"))
+            # SH ids are shared by different programs, such as "Paid Programming" on two stations.
+            one_program = gracenote and program_id.startswith(("EP", "MV"))
+            writer.program(
+                _key(data), start, start + length if isinstance(length, int) else None, title,
+                _text(a.get("EventTitle")) or _text(a.get("EpisodeTitle")),
+                _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
+                program_id if one_program else "")
+
+
+def _url(config):
+    return ((config.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
+
+
+def _drop():
+    index._unlink(index.path(SOURCE))
+    index.note(SOURCE, "")
+
+
+class Timer:
+    """One background thread for both indexes. Register with store.listeners.append(timer.on_config)."""
+
+    def __init__(self, store, read=read, rebuild=eventindex.rebuild, clock=time.time):
+        self.store = store
+        self._read = read
+        self._rebuild = rebuild
+        self._clock = clock
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._events_due = threading.Event()
+        self._events_at = 0             # so once at startup
+        self._failed = ("", 0)          # the address of the last failed read, and when
+        self.thread = None
+
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._run, name="guide-index", daemon=True)
+            self.thread.start()
+        return self
+
+    def stop(self):
+        """Never waits: a read under way ends with the process and its temporary file is never used."""
+        self._stop.set()
+        self._wake.set()
+
+    def wake_events(self):
+        """Provider streams changed: rebuild the "events" index now."""
+        self._events_due.set()
+        self._wake.set()
+
+    def on_config(self, old, new):
+        """Config listener: another Channels DVR address means the copy is another server's."""
+        if _url(old) != _url(new):
+            _drop()
+            self._wake.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            self._wake.clear()
+            self.tick()
+            self._wake.wait(CHECK_SECONDS)
+
+    def tick(self):
+        """Do what is due. Never raises."""
+        for what, job in (("event index", self._events), ("Channels DVR guide", self._guide)):
+            if self._stop.is_set():
+                return
+            try:
+                job()
+            except Exception as e:  # noqa: BLE001 - the thread never dies
+                log.warning("%s: %s", what, _error(e))
+
+    def _events(self):
+        now = self._clock()
+        if self._events_due.is_set() or not 0 <= now - self._events_at < EVENTS_SECONDS:
+            self._events_due.clear()    # before the rebuild: a refresh during it counts for the next one
+            self._events_at = now
+            self._rebuild(self.store.get())
+
+    def _guide(self):
+        config, now = self.store.get(), self._clock()
+        url = _url(config)
+        if not url:
+            _drop()                     # the address may have been cleared while coax was off
+            return
+        if not self._due(url, now):
+            return
+        error = ""
+        try:
+            count = self._read(config, now=now)
+        except Exception as e:  # noqa: BLE001 - the old copy stays
+            error = _error(e)
+        if _url(self.store.get()) != url:
+            _drop()                     # the address changed during the read; on_config has asked for the next one
+            return
+        index.note(SOURCE, error)
+        if error:
+            self._failed = (url, now)
+            log.warning("Channels DVR guide not read, next try in %d minutes: %s", RETRY_SECONDS // 60, error)
+        else:
+            log.info("Channels DVR guide read: %s programs", count)
+
+    def _due(self, url, now):
+        failed_url, failed_at = self._failed
+        if failed_url == url and 0 <= now - failed_at < RETRY_SECONDS:
+            return False
+        reader = index.open_reader(SOURCE)
+        if reader is None:              # no copy, or a damaged one
+            return True
+        with reader:
+            return not 0 <= now - reader.meta["read_at"] < index.FRESH_SECONDS

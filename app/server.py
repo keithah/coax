@@ -228,6 +228,7 @@ class App:
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
+        self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
@@ -345,6 +346,8 @@ class App:
                 auto = self.on_refresh(provider, report)
                 if auto:
                     result["auto_added"] = auto
+            elif self.guide is not None:
+                self.guide.wake_events()
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -403,6 +406,8 @@ class App:
             lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not record slot names for provider %s", provider.get("id"))
+        if self.guide is not None:
+            self.guide.wake_events()      # reads the names just recorded
         try:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
