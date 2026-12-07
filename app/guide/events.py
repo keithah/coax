@@ -48,7 +48,6 @@ Credits list them all):
   * Team logos from ESPN's public logo server.
 """
 
-import contextlib
 import datetime
 import difflib
 import hashlib
@@ -964,18 +963,23 @@ def slot_state(config, ch, now=None):
     return _slot(config, ch, tag, stream, now or clock())
 
 
+def _slot_zone(tag):
+    """(name, ZoneInfo) of the zone a slot group's names are in."""
+    name = tag.get("zone") or DEFAULT_SLOT_ZONE
+    try:
+        return name, zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
+
+
 def _slot(config, ch, tag, stream, now, names=None):
     """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream). names, from
-    names_kept, holds the first-seen names instead of the file."""
+    record_names, holds the first-seen names instead of the file."""
     name = (stream or {}).get("name") or ""
     state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name}
     if not name.strip():
         return state      # the stream is gone or nameless: nothing to show
-    zone_name = tag.get("zone") or DEFAULT_SLOT_ZONE
-    try:
-        group_zone = zoneinfo.ZoneInfo(zone_name)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
+    zone_name, group_zone = _slot_zone(tag)
     try:
         if names is None:
             day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
@@ -1220,41 +1224,22 @@ def seen(provider_id, stream_id, name, zone):
         return found
 
 
-@contextlib.contextmanager
-def names_kept():
-    """The first-seen names for many slot readings (the "events" index): the file is read once, and what is new is
-    written once at the end, over what the file has then. A name another thread noted meanwhile is kept."""
-    with _NAMES_LOCK:
-        names = _read_names()
-    before = dict(names)
-    try:
-        yield names
-    finally:
-        new = {key: entry for key, entry in names.items() if before.get(key) is not entry}
-        if new:
-            with _NAMES_LOCK:
-                current = _read_names()
-                new = {key: entry for key, entry in new.items() if current.get(key) == before.get(key)}
-                try:
-                    if new:
-                        _write_names({**current, **new})
-                except OSError as exc:
-                    log.warning("could not keep the slot names: %s", exc)
-
-
-def record_names(config, provider_id):
-    """After a catalog refresh: note the name of every stream in the provider's selected slot groups, so the
-    day a name first appeared is the refresh that brought it. One file write. Never raises."""
+def record_names(config, provider_id, streams=None):
+    """After a catalog refresh, and before the "events" index reads the provider's slots: note the name of every stream
+    in its selected slot groups, so the day a name first appeared is the refresh that brought it, and the same for all
+    who read it later. streams are the catalog's, if it is loaded. One file read and at most one write. Returns the
+    names with the file's others, None without a slot group or after an error. Never raises."""
     try:
         provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
         tags = (provider or {}).get("event_groups") or {}
         selected = set((provider or {}).get("groups") or [])
-        zones = {g: t.get("zone") for g, t in tags.items()
-                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected and t.get("zone")}
+        zones = {g: _slot_zone(t)[0] for g, t in tags.items()
+                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected}
         if not zones:
-            return
-        from app.providers import catalog
-        streams = (catalog.load(provider_id) or {}).get("streams") or []
+            return None
+        if streams is None:
+            from app.providers import catalog
+            streams = (catalog.load(provider_id) or {}).get("streams") or []
         with _NAMES_LOCK:
             names = _read_names()
             changed = False
@@ -1267,9 +1252,14 @@ def record_names(config, provider_id):
                 _note(names, provider_id, stream.get("stream_id"), stream.get("name") or "", zone)
                 changed = changed or names.get(key) != before
             if changed:
-                _write_names(names)
+                try:
+                    _write_names(names)
+                except OSError as exc:
+                    log.warning("could not keep the slot names: %s", exc)
+        return names
     except Exception:  # noqa: BLE001 - never break a refresh
         log.exception("could not record slot names for provider %s", provider_id)
+        return None
 
 
 def lineup_events(config, lineup_id, now=None, covered=None):

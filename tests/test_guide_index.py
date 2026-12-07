@@ -919,17 +919,35 @@ class EventIndexTest(unittest.TestCase):
         with mock.patch.object(events, "_read_names", read), mock.patch.object(events, "_write_names", write), \
                 mock.patch.object(events, "stream_airing", airing):
             self.assertEqual(self.build(streams, tags=tags), 5)
-        self.assertEqual(len(reads), 4)         # once for the rebuild, twice for the two seen() calls, once to write
-        self.assertEqual(len(writes), 3)
+        self.assertEqual(len(reads), 3)         # once for the rebuild, twice for the two seen() calls
+        self.assertEqual(len(writes), 2)
         names = events._read_names()
         self.assertEqual(sorted(names), ["p1/1", "p1/2", "p1/3", "p1/4", "p1/5", "p1/99"])
-        self.assertEqual(names["p1/4"], writes[1]["p1/4"])      # the other thread's, which came first
+        self.assertEqual(names["p1/4"], writes[0]["p1/4"])
         del reads[:], writes[:]
         later = self.now + datetime.timedelta(hours=2)
         with mock.patch.object(events, "_read_names", read), mock.patch.object(events, "_write_names", write):
             self.build(streams, tags=tags, now=later)
         self.assertEqual((len(reads), writes), (1, []))
         self.assertEqual(events._read_names(), names)
+
+    def test_one_first_day_for_the_index_and_the_lineup(self):
+        """The lineup notes a new name before midnight, and the rebuild gets to it after."""
+        self.now = datetime.datetime(2026, 12, 6, 23, 50, tzinfo=NY)
+        tags = {"G": {"kind": "slots", "zone": "America/New_York"}}
+        names = ["NFL 01: 11:59pm Raccoons at Cats", "NFL 02: 11:59pm Ravens at Bills"]
+        real = events.stream_airing
+
+        def airing(config, provider, stream, **kw):
+            if stream["stream_id"] == "2":
+                events.seen("p1", "2", names[1], "America/New_York")
+                self.now += datetime.timedelta(minutes=20)
+            return real(config, provider, stream, **kw)
+        with mock.patch.object(events, "stream_airing", airing):
+            self.build([{"name": name} for name in names], tags=tags)
+        start = datetime.datetime(2026, 12, 6, 23, 59, tzinfo=NY).timestamp()
+        self.assertEqual({key: p.start for key, [p] in self.programs()[1].items()}, {"p1/1": start, "p1/2": start})
+        self.assertEqual({entry["day"] for entry in events._read_names().values()}, {"2026-12-06"})
 
     def test_name_saved_with_its_url_keeps_its_day(self):
         """Saved before names were kept without their URL."""

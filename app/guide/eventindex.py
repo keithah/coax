@@ -35,8 +35,9 @@ def _rebuild(config, now):
     from app.providers import catalog
     failed, first = 0, None
     logins = guide.Logins(config)
-    with events.names_kept() as names, index.Writer("events", now=now.timestamp(), logins=logins) as writer:
-        memo = {"names": names}
+    with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
+        memo = {}
+
         def add(key, name, airing):
             if airing is not None:
                 writer.channel(key, {"name": name})
@@ -48,6 +49,7 @@ def _rebuild(config, now):
                 continue
             pid = provider.get("id")
             streams = (catalog.load(pid) or {}).get("streams") or []
+            memo["names"] = events.record_names(config, pid, streams)
             for stream in streams:
                 try:
                     # Before it is read: a URL cut into title and teams could not be recognized in the Writer.
