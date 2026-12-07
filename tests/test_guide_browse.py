@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import browse, index, match
+from app.guide import browse, dvrguide, index, match
 from app.guide.browse import Browser, Filters
 from app.providers import catalog
 from app.server import CatalogCache
@@ -112,6 +112,25 @@ class GuideCase(unittest.TestCase):
 
 class RowsTest(GuideCase):
     # Which rows there are
+
+    def test_a_copy_of_another_server_that_comes_during_a_build(self):
+        self.config["channels_dvr"] = {"url": "http://one.example:8089"}
+        stamp = dvrguide.stamp
+
+        def write(url):
+            w = index.Writer("dvr", now=NOW, origin=dvrguide._origin({"channels_dvr": {"url": url}}))
+            w.channel("D/1", {**dvr("5", "Raccoon News"), "device": "D", "id": "1"})
+            w.program("D/1", NOW, NOW + 3600, "Raccoon Hour")
+            w.commit()
+
+        def replaced(config):
+            found = stamp(config)
+            write("http://two.example:8089")
+            return found
+        write("http://one.example:8089")
+        self.assertEqual(set(browse._dvr_channels(self.config)), {"D/1"})
+        with mock.patch.object(dvrguide, "stamp", replaced):
+            self.assertEqual(browse._dvr_channels(self.config), {})
 
     def test_stream_on_enabled_channel_not_doubled(self):
         self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Raccoon News 2"), stream("3", "Cat Court"))

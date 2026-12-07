@@ -986,7 +986,9 @@ def _read(source, what, now=None):
 
 
 def _dvr_channels(config):
-    return (_read("dvr", index.Reader.channels) if dvrguide.stamp(config) else None) or {}
+    # The origin again: the copy can be replaced by another server's after stamp().
+    return (_read("dvr", lambda r: r.channels() if dvrguide.is_of(r.origin, config) else None)
+            if dvrguide.stamp(config) else None) or {}
 
 
 class _Dvr:

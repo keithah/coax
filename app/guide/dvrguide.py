@@ -164,6 +164,12 @@ def _origin(config):
     return hashlib.sha256(_url(config).encode()).hexdigest()[:16]
 
 
+def is_of(origin, config):
+    """Whether a copy with this origin is of the config's server. One from before the origin was kept counts until it is
+    read again (_due)."""
+    return origin in ("", _origin(config))
+
+
 @functools.lru_cache(maxsize=4)
 def _origin_of(path, stamp):
     with index.Reader(SOURCE) as reader:
@@ -172,10 +178,10 @@ def _origin_of(path, stamp):
 
 def stamp(config):
     """index.stamp of the copy, None when it is another server's: the address changed while coax was off, or during a
-    read. A copy from before the origin was kept counts until it is read again (_due)."""
+    read."""
     found = index.stamp(SOURCE)
     try:
-        return found if found and _origin_of(index.path(SOURCE), found) in ("", _origin(config)) else None
+        return found if found and is_of(_origin_of(index.path(SOURCE), found), config) else None
     except Exception:  # noqa: BLE001 - damaged: whoever reads it says so
         return found
 
