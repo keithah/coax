@@ -598,6 +598,26 @@ const again = asked.map((a) => [a.name, a.p.offset]); asked.pop()?.resolve({ ite
 return [again, S.airings.items.map((a) => a.places.providers[0].state), asked.length];""")
         self.assertEqual(got, [[["guideAirings", 1]], ["added", "added"], 0])
 
+    def test_details_of_one_of_two_programs_at_one_start(self):
+        got = self.run_js(r"""
+const programs = [["Cats", "Pilot"], ["Cats", ""], ['"Dogs" & <Owls>', "Pilot"]].map(([title, subtitle]) => ({ row: "c:1", start: %d, stop: %d, title, subtitle }));
+const plain = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const button = (p) => {
+  const el = fake({ dataset: {}, closest: (s) => (s === "button" ? el : null) });
+  const html = airingHtml({ ...p, desc: "", places: { yours: [], dvr: [], providers: [] }, counts: {} }).match(/<button [^>]*>/)[0];
+  for (const [, name, value] of html.matchAll(/data-(\w+)(?:="(.*?)")?/g)) el.dataset[name] = plain(value || "");
+  return el;
+};
+S.grid = { values: {}, rows: [{ key: "c:1", programs }] }; S.airings = { values: {}, items: programs };
+const out = [], focused = [];
+for (const view of ["grid", "airings"]) for (const p of programs) { kept.view = view; onClick({ target: button(p) }); const a = asked.pop().p; out.push([a.row, a.start, a.title, a.subtitle]); }
+const shown = programs.map((p, i) => Object.assign(button(p), { focus() { focused.push(i); } }));
+root = fake({ querySelectorAll: (s) => (s === "[data-program]" ? shown : []) });
+for (const p of programs) refocus(button(p), null);
+return [out, focused];""" % (THREE, SIX))
+        self.assertEqual(got, [[["c:1", THREE, "Cats", "Pilot"], ["c:1", THREE, "Cats", ""],
+                                ["c:1", THREE, '"Dogs" & <Owls>', "Pilot"]] * 2, [0, 1, 2]])
+
     def test_an_action_while_the_details_are_out(self):
         got = self.run_js(self.SHOWN + """
 kept.view = "grid"; programDialog("s:p1/1", { start: %d, stop: %d, title: "Cats" });

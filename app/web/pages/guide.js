@@ -344,7 +344,7 @@ function onClick(e) {
   const d = el.dataset;
   if ("program" in d) {
     focusOn(el);
-    programDialog(d.row, shownProgram(d.row, Number(d.start)));
+    programDialog(d.row, shownProgram(d));
   } else if (d.action) act(el);
   else if (d.view) {
     kept.view = d.view;
@@ -469,7 +469,9 @@ function channelHtml(row, inGrid = false) {
     <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${actionsHtml(row, inGrid)}`;
 }
 // What the details need, on everything that opens them.
-const programAttrs = (key, start) => `data-program data-row="${esc(key)}" data-start="${esc(start)}"`;
+const programAttrs = (key, p) => `data-program data-row="${esc(key)}" data-start="${esc(p.start)}" data-title="${esc(p.title)}" data-subtitle="${esc(p.subtitle)}"`;
+// Two programs of a channel can have one start.
+const isProgram = (d, p) => Number(d.start) === Number(p.start) && d.title === p.title && d.subtitle === (p.subtitle || "");
 const emptyText = (row) => (row.how ? "Nothing listed at this time" : "No guide");
 
 // Programs as they are drawn: cut where the next one starts, none shorter than can be clicked, none over another.
@@ -495,7 +497,7 @@ function cellHtml(p, start, stop) {
   const pct = (sec) => Number((sec / (stop - start) * 100).toFixed(3));
   const label = [titleText(p), spanText(p), p.row && channelText(p.row)].filter(Boolean).join(", ");
   return `<div class="gd-cell" role="gridcell" style="left:${pct(from - start)}%;width:${pct(to - from)}%">
-    <button class="gd-prog" tabindex="-1" ${programAttrs(p.row?.key, p.start)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(spanText(p))}">
+    <button class="gd-prog" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(spanText(p))}">
       ${p.start < start ? `<span class="gd-earlier">${icon("chevron")}</span>` : ""}<span class="gd-prog-text"><span class="gd-title ellip">${esc(p.title)}</span><span class="gd-sub ellip">${esc(p.subtitle || spanText(p))}</span></span></button></div>`;
 }
 function rowHtml(row, start, stop) {
@@ -511,7 +513,7 @@ function nowNextHtml(row, at) {
   const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
   const isNow = Math.abs(at - Date.now() / 1000) < 90;
   const line = (label, p) => `<div class="gd-nn"><span class="gd-nn-when">${esc(label)}</span>${p
-    ? `<button class="gd-nn-prog" ${programAttrs(row.key, p.start)} aria-label="${esc(`${titleText(p)}, ${spanText(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(spanText(p))}</span></button>`
+    ? `<button class="gd-nn-prog" ${programAttrs(row.key, p)} aria-label="${esc(`${titleText(p)}, ${spanText(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(spanText(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
   return `<li class="gd-item">${placeHtml(row)}${on || next
     ? line(isNow ? "Now" : timeText(at, S.info.zone), on) + (next ? line("Next", next) : "") + (later ? line("Later", later) : "")
@@ -520,7 +522,7 @@ function nowNextHtml(row, at) {
 
 const PLACES = [["yours", "On your channels"], ["dvr", "In Channels DVR"], ["providers", "Available from providers"]];
 function airingHtml(a) {
-  const open = programAttrs(a.row, a.start), when = `${dayText(a.start)}, ${spanText(a)}`;
+  const open = programAttrs(a.row, a), when = `${dayText(a.start)}, ${spanText(a)}`;
   return `<li class="gd-airing"><div class="gd-when"><b>${esc(dayText(a.start))}</b><span>${esc(spanText(a))}</span>${a.start <= nowSec() ? `<span class="badge badge-accent">On now</span>` : ""}</div>
     <div class="gd-what"><h3><button class="gd-link" ${open} aria-label="${esc(`${titleText(a)}, ${when}`)}">${esc(a.title)}</button></h3>
       ${a.subtitle ? `<p class="gd-episode">${esc(a.subtitle)}</p>` : ""}${a.desc ? `<p class="gd-desc">${esc(a.desc)}</p>` : ""}
@@ -531,7 +533,7 @@ function placesHtml(a) {
   return `<div class="gd-places">${PLACES.filter(([key]) => a.places[key].length).map(([key, heading]) => {
     const left = a.counts[key] - a.places[key].length;
     return `<div><h4>${heading}</h4><ul>${a.places[key].map((row) => `<li>${placeHtml(row)}</li>`).join("")}</ul>${left > 0
-      ? `<button class="gd-link small" ${programAttrs(a.row, a.start)} aria-label="${esc(`and ${fmtInt(left)} more, ${heading}: ${a.title}`)}">and ${fmtInt(left)} more</button>` : ""}</div>`;
+      ? `<button class="gd-link small" ${programAttrs(a.row, a)} aria-label="${esc(`and ${fmtInt(left)} more, ${heading}: ${a.title}`)}">and ${fmtInt(left)} more</button>` : ""}</div>`;
   }).join("")}</div>`;
 }
 
@@ -549,10 +551,10 @@ function openDialog({ onClose, ...options }) {
 }
 // To what is now in the place of a button that is gone. `place` is the element with the row's key that it was in.
 function refocus(button, place) {
-  const { row, start } = button.dataset, dialog = place?.isConnected && place.closest(".modal");
+  const d = button.dataset, dialog = place?.isConnected && place.closest(".modal");
   if (dialog) return focusOn($("button", place) || $("[data-close]", dialog));      // Tab stays in it only from a control
   if (place && !place.isConnected) place = $$("[data-key]", root).find((x) => x.dataset.key === place.dataset.key);
-  const same = row && $$("[data-program]", root).find((x) => x.dataset.row === row && x.dataset.start === start);
+  const same = d.row && $$("[data-program]", root).find((x) => x.dataset.row === d.row && isProgram(d, x.dataset));
   const to = same || (place?.matches(".gd-channel") ? nearestButton(place.parentElement) : place);
   focusOn(to || $("#gdBox", root));
 }
@@ -592,9 +594,9 @@ async function askFor(m, request, title, draw = (html) => html) {
 }
 
 // The program of a button in the list on screen.
-function shownProgram(key, start) {
-  const programs = kept.view === "grid" ? S.grid.rows.find((r) => r.key === key).programs : S.airings.items.filter((a) => a.row === key);
-  return programs.find((p) => p.start === start);
+function shownProgram(d) {
+  const programs = kept.view === "grid" ? S.grid.rows.find((r) => r.key === d.row).programs : S.airings.items.filter((a) => a.row === d.row);
+  return programs.find((p) => isProgram(d, p));
 }
 function detailsHtml(p, rest) {
   const now = nowSec(), picture = /^(https?:\/\/|\/)/i.test(p.image || "")
@@ -611,7 +613,7 @@ async function programDialog(row, program) {
     if (button) act(button);
   });
   $("[data-close]", m.el).setAttribute("autofocus", "");       // not an action, however soon they come
-  const request = () => api.guideAiring({ ...values, row, start: program.start }).catch((e) => {
+  const request = () => api.guideAiring({ ...values, row, start: program.start, title: program.title, subtitle: program.subtitle }).catch((e) => {
     if (e.status === 404) return null;
     throw e;
   });

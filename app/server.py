@@ -2605,7 +2605,8 @@ class Handler(BaseHTTPRequestHandler):
         start = parse_int(self.query.get("start"), "start", low=0)
         if not self.query.get("row"):
             raise bad_request("row is required")
-        airing = self.app.browser.airing(self._guide_filters(), self.query["row"], start, self.query.get("q"))
+        airing = self.app.browser.airing(self._guide_filters(), self.query["row"], start, self.query.get("q"),
+                                         self.query.get("title"), self.query.get("subtitle"))
         if airing is None:
             raise not_found("this program is no longer in the guide")
         return airing

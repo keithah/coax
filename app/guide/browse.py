@@ -174,15 +174,18 @@ class Browser:
         return {"total": len(entries), "more": cut < _EVER, "now": now, "offset": offset, "limit": limit,
                 "items": [views.airing(e, sources, MAX_PLACES) for e in page]}
 
-    def airing(self, filters, row_key, start, text=""):
+    def airing(self, filters, row_key, start, text="", title="", subtitle=""):
         """The airing of the program that starts at `start` on a row, with every place among the rows the filters keep.
-        None when there is none (any more). With the search that found it, it shows what airings() shows: the best of
-        the programs found, not of all."""
+        None when there is none (any more). The title and subtitle, as the page has them, tell two at one start apart.
+        With the search that found it, it shows what airings() shows: the best of the programs found, not of all."""
         rows = self.rows(filters, also=row_key)     # the page keeps the row of a stream added since its list was loaded
         row = next((r for r in rows if r.key == row_key), None)
         if row is None or not row.source or not 0 <= start < _EVER:
             return None
-        found = _read(row.source, lambda r: r.near(start, 0, [row.channel]))
+        found, views = _read(row.source, lambda r: r.near(start, 0, [row.channel])) or (), _Views(self._get_config())
+        if title:
+            said = {"title": title, "subtitle": subtitle or ""}
+            found = [p for p in found if views.program(p).items() >= said.items()]
         if not found:
             return None
         sources, now, words = _by_source(rows), int(self._now()), _words(text)
@@ -191,7 +194,7 @@ class Browser:
             hits = _read(row.source, lambda r: r.search(" ".join(words), [row.channel], start, start + 1, -1)) or ()
             program = next((p for p in found if p in hits), program)
         entry = _Airings(sources).of(row, program, now if program.stop > now else 0, words)
-        return _Views(self._get_config()).airing(entry, sources)
+        return views.airing(entry, sources)
 
     def info(self):
         """What the filter bar offers, and when each guide was read."""
@@ -826,7 +829,7 @@ class _Views:
 
     def airing(self, entry, sources, limit=None):
         """limit is for the places under each heading; "counts" has them all. "row" is the first row with the program
-        that is shown: Browser.airing finds the entry by it and the start."""
+        that is shown: Browser.airing finds the entry by it, the start and what it says."""
         places = {"yours": [], "dvr": [], "providers": []}
         rows = {position: row for (source, p), carriers in entry.hits.items()
                 for position, row in sources[source][p.channel] if _carrier(position, row) in carriers}

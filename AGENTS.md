@@ -484,11 +484,11 @@ of its own station, unless the two programs say the same. The result never depen
 This holds for all content, not only games: a duplicate entry is acceptable, a wrong place is not.
 
 **Routes** (`server.py`, "the Guide page"): `GET /api/guide` (filters, ages), `/api/guide/grid`, `/api/guide/airings`,
-`/api/guide/airing` (`row`, `start`: one entry with every place), `/api/guide/add` and `/api/guide/backup-targets`
-(`provider`, `stream_id`); `POST /api/guide/add` makes the channel, only with a guide from the GET's `choices`, and answers 409
-with the channel when the stream is on one. Add as backup and Turn on use the channel routes. At most 200 rows or airings, 6
-hours and 20 places per heading in one answer; Airings reads at most 5,000 programs of
-a source for a search (`more`: the list ends early), the grid search has no limit.
+`/api/guide/airing` (`row`, `start`, `title`, `subtitle`: one entry with every place), `/api/guide/add` and
+`/api/guide/backup-targets` (`provider`, `stream_id`); `POST /api/guide/add` makes the channel, only with a guide from
+the GET's `choices`, and answers 409 with the channel when the stream is on one. Add as backup and Turn
+on use the channel routes. At most 200 rows or airings, 6 hours and 20 places per heading in one answer; Airings reads at
+most 5,000 programs of a source for a search (`more`: the list ends early), the grid search has no limit.
 
 Invariants: no stream, probe or provider line from this page, and no new provider request. The DVR guide is read on its own
 timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an

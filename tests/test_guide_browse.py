@@ -1806,6 +1806,19 @@ class AiringsTest(GuideCase):
         self.check_opened("cats", "s:p1/1")
         self.check_opened("dogs", "s:p1/1")
 
+    def test_two_programs_at_one_start_open_by_what_they_say(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "Pilot"), (NOW, NOW + HOUR, "Cats", "Finale"),
+                                       (NOW, NOW + HOUR, "Dogs")]})
+        items = self.airings("cats")["items"] + self.airings("dogs")["items"]
+        self.assertEqual(len(items), 3)
+        for item in items:
+            for text in ("", "cats", "dogs"):
+                one = self.browser.airing(Filters(), item["row"], item["start"], text, item["title"], item["subtitle"])
+                self.assertEqual((one["title"], one["subtitle"]), (item["title"], item["subtitle"]))
+        for gone in (("Cats", ""), ("Cats", "Other"), ("Dogs", "Pilot"), ("Owls", "")):
+            self.assertIsNone(self.browser.airing(Filters(), "s:p1/1", NOW, "", *gone), gone)
+
     def test_airing_already_over(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
         self.write("xmltv-p1", {"cc": [(NOW - HOUR, NOW - 60, "Cats"), (NOW, NOW + HOUR, "Dogs")]})
