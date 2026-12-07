@@ -650,6 +650,19 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual(index.status()["xmltv-p1"]["error"], "")
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
 
+    def test_a_guide_without_programs_that_waits_does_not_stand_in_for_a_good_one(self):
+        self.refresh()
+        index._last_url.clear()
+        empty = self.sink()
+        index.hand_over([empty])
+        committed = mock.Mock(side_effect=index.Sink.commit)
+        with mock.patch.object(index.Sink, "commit", lambda sink: committed(sink)):
+            self.refresh()
+        self.assertEqual([c.args[0].source for c in committed.call_args_list], ["xmltv-p1", "xmltv-p2"])
+        index.commit_all([empty])
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual((index.status()["xmltv-p1"]["error"], index._waiting, self.leftovers()), ("", {}, []))
+
     def test_an_address_changed_back_while_the_other_is_indexed(self):
         """The index of the first address is still fresh, but the one being built would replace it."""
         self.refresh()

@@ -567,6 +567,11 @@ class Sink:
         if isinstance(error, NoRoom):
             _give_up(self._others, error)
 
+    def has_programs(self):
+        """False also when it failed. Without one its index can be refused ("no programs")."""
+        writer = self._writer
+        return not self._failed and writer is not None and writer.programs > 0
+
     def element(self, elem):
         if self._failed or self._closed:
             return
@@ -689,7 +694,7 @@ def _give_up(sinks, error):
 
 def provider_sink(provider_id, url, provider=None, others=()):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
-    under FRESH_SECONDS old and was built from this same URL, or is being built from it, or when no sink can be made.
+    under FRESH_SECONDS old and was built from this same URL, or is being built from it with programs, or when no sink can be made.
     provider has the logins to keep out of the index, others as in Sink."""
     source = f"xmltv-{provider_id}"
     with _lock:
@@ -698,7 +703,7 @@ def provider_sink(provider_id, url, provider=None, others=()):
         url = _guide_of(url, provider)
         with _lock:
             same, waiting = _last_url.get(source) == url, _waiting.get(source)
-            if waiting is not None and waiting.url == url and not waiting._failed:
+            if waiting is not None and waiting.url == url and waiting.has_programs():
                 _skipped[source] = waiting
                 return None
         if same and waiting is None:    # one of another address would replace the file
