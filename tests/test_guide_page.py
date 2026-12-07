@@ -1188,6 +1188,30 @@ S.info = { ...S.info, dvr_sources: [{ id: bad, name: bad }], providers: [{ id: b
 return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; return agesHtml(); }).join("");""" % json.dumps(bad))
         self.assertNotIn("<img onerror", got)
 
+    # ---- the channel column
+    def test_channel_width_clamped(self):
+        self.assertEqual(self.run_js("return [channelWidth(100), channelWidth(999), channelWidth(250.6), channelWidth(NaN)];"),
+                         [160, 480, 251, 236])
+
+    def test_channel_width_read(self):
+        for stored, expected in (("300", 300), ("abc", 236), ("9999", 480), (None, 236)):
+            with self.subTest(stored=stored):
+                store = self.STORE + ("" if stored is None else 'stored["coax.guide.channelWidth"] = %s;\n' % json.dumps(stored))
+                self.assertEqual(self.run_js("return readChannelWidth();", store=store), expected)
+        failing = "globalThis.localStorage = { getItem() { throw new Error('denied'); } };\nconst stored = {};\n"
+        self.assertEqual(self.run_js("return readChannelWidth();", store=failing), 236)
+
+    def test_channel_width_saved(self):
+        got = self.run_js("""
+root = { querySelector: () => null, querySelectorAll: () => [] };
+setChannelWidth(300.2);
+return [S.channelWidth, stored["coax.guide.channelWidth"]];""")
+        self.assertEqual(got, [300, "300"])
+
+    def test_channel_width_keys(self):
+        self.assertEqual(self.run_js("""return [nextWidth(236, "ArrowRight"), nextWidth(236, "ArrowLeft"), nextWidth(470, "ArrowRight"),
+  nextWidth(300, "Home"), nextWidth(300, "End"), nextWidth(300, "Enter")];"""), [252, 220, 480, 160, 480, None])
+
     def test_gone_quality_dropped(self):
         got = self.run_js("""
 S.info.has = { qualities: ["hd"] };

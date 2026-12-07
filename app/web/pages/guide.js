@@ -46,6 +46,62 @@ function sentGroups() {
   const offered = new Set(offeredGroups().map((g) => g.key));
   return kept.groups.filter((k) => offered.has(k));
 }
+// The channel column of the grid can be dragged wider; its width stays in this browser.
+const CHANNEL = { key: "coax.guide.channelWidth", min: 160, max: 480, base: 236, step: 16 };   // px, app.css --gd-channel
+function channelWidth(px) {
+  return Number.isFinite(px) ? Math.min(CHANNEL.max, Math.max(CHANNEL.min, Math.round(px))) : CHANNEL.base;
+}
+function readChannelWidth() {
+  try {
+    const stored = localStorage.getItem(CHANNEL.key);
+    return stored == null ? CHANNEL.base : channelWidth(Number(stored));
+  } catch { return CHANNEL.base; }
+}
+function applyChannelWidth() {
+  $(".gd-card", root)?.style.setProperty("--gd-channel", `${S.channelWidth}px`);
+  $(".gd-resize", root)?.setAttribute("aria-valuenow", String(S.channelWidth));
+}
+function setChannelWidth(px, save = true) {
+  S.channelWidth = channelWidth(px);
+  applyChannelWidth();
+  if (save) try { localStorage.setItem(CHANNEL.key, String(S.channelWidth)); } catch {}
+}
+// The width a key on the handle gives, or null for a key it does not use.
+function nextWidth(width, key) {
+  const to = { ArrowRight: width + CHANNEL.step, ArrowLeft: width - CHANNEL.step, Home: CHANNEL.min, End: CHANNEL.max }[key];
+  return to === undefined ? null : channelWidth(to);
+}
+function resizeHtml() {
+  return `<div class="gd-resize" role="separator" aria-orientation="vertical" aria-label="Channel column width" tabindex="0"
+    aria-valuemin="${CHANNEL.min}" aria-valuemax="${CHANNEL.max}" aria-valuenow="${S.channelWidth}"></div>`;
+}
+function onResizeDown(e) {
+  const handle = e.target.closest?.(".gd-resize");
+  if (!handle || e.button !== 0) return;
+  e.preventDefault();
+  const from = e.clientX, was = S.channelWidth;
+  handle.setPointerCapture(e.pointerId);
+  handle.classList.add("dragging");
+  const move = (m) => setChannelWidth(was + m.clientX - from, false);
+  const up = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", up);
+    handle.removeEventListener("pointercancel", up);
+    handle.classList.remove("dragging");
+    setChannelWidth(S.channelWidth);
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", up);
+  handle.addEventListener("pointercancel", up);
+}
+function onResizeKey(e) {
+  if (!e.target.matches?.(".gd-resize")) return;
+  const to = nextWidth(S.channelWidth, e.key);
+  if (to === null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setChannelWidth(to);
+}
 // What the dialog's Apply keeps: the ticked groups it did not show, then those ticked in it.
 function mergeGroups(all, shown, ticked) {
   const seen = new Set(shown);
@@ -63,6 +119,7 @@ const turns = { grid: 0, airings: 0 };    // counts requests; an answer to an ol
 function freshState() {
   return {
     info: null,           // api.guide()
+    channelWidth: CHANNEL.base,   // px of the grid's channel column
     when: {},             // the time asked for: {} for now, {day, time} or {start}
     grid: null,           // {rows, total, start, stop, values, when, next, end}; values and when: what it was asked with,
                           // next: where the server's next page starts, null when its list may have changed, end: it has no more
@@ -89,7 +146,9 @@ export function mount(el) {
   S.narrow = matchMedia("(max-width: 900px)");
   S.narrow.addEventListener("change", onWidth);
   S.clock = setInterval(tick, 60000);
+  S.channelWidth = readChannelWidth();
   renderFrame();
+  applyChannelWidth();
   loadInfo();             // not awaited: the router moves the focus after mount, and a search may be typed by then
 }
 
@@ -412,6 +471,9 @@ function renderFrame() {
   });
   root.addEventListener("change", onChange);
   root.addEventListener("click", onClick);
+  root.addEventListener("pointerdown", onResizeDown);
+  root.addEventListener("keydown", onResizeKey, true);       // before the grid's own arrow keys
+  root.addEventListener("dblclick", (e) => { if (e.target.matches?.(".gd-resize")) setChannelWidth(CHANNEL.base); });
   $("#gdBox", root).addEventListener("keydown", onGridKey);
   placeAges();
   renderControls();
@@ -1027,8 +1089,8 @@ function gridHtml() {
   }
   const times = slots(start, stop);
   return `<div class="gd-table" role="grid" aria-label="Programs by channel and time. Arrow keys move between programs.">
-    <div class="gd-head" role="presentation" aria-hidden="true"><div class="gd-corner">${esc(dayText(start))}</div>
-      <div class="gd-times">${times.map((t, i) => `<span style="left:${i / times.length * 100}%">${esc(timeText(t, S.info.zone))}</span>`).join("")}</div></div>
+    <div class="gd-head" role="presentation"><div class="gd-corner"><span data-day aria-hidden="true">${esc(dayText(start))}</span>${resizeHtml()}</div>
+      <div class="gd-times" aria-hidden="true">${times.map((t, i) => `<span style="left:${i / times.length * 100}%">${esc(timeText(t, S.info.zone))}</span>`).join("")}</div></div>
     <div role="rowgroup" data-list>${rows.map((r) => rowHtml(r, start, stop)).join("")}</div>
     <div class="gd-now" aria-hidden="true" hidden></div></div>`;
 }
@@ -1163,7 +1225,7 @@ function tick() {
   drawNow();
   if (S.grid && S.today !== dayOf(nowSec()) && !document.activeElement?.closest(".gd-time select")) {    // not under an open menu
     renderTime();
-    const corner = $(".gd-corner", root);
+    const corner = $(".gd-corner [data-day]", root);
     if (corner) corner.textContent = dayText(S.grid.start);
   }
   if (S.grid && unpinned(S.when) && unpinned(S.grid.when) && nowSec() >= S.grid.stop) {
