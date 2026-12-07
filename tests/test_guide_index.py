@@ -12,7 +12,7 @@ from unittest import mock
 import requests
 import urllib3
 
-from app import guide
+from app import config as configmod, guide
 from app.guide import eventindex, events, index, xmltv
 from tests.test_event_groups import boards
 from tests.test_guide_xmltv import FakeDownloads, XmltvTestBase, make_config
@@ -227,9 +227,18 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir.name), ["guide-dvr.db"])
 
     def test_bad_source_name(self):
-        for bad in ("../x", "a/b", "", "x y"):
-            with self.assertRaises(ValueError):
+        for bad in ("../x", "a/b", "", "x y", "-x", "x" * 65, "xmltv-../x", "xmltv-a/b", "xmltv-x y",
+                    "xmltv-" + "x" * 65):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
                 index.path(bad)
+
+    def test_every_id_the_config_allows(self):
+        for source_id in ("x" * 58, "x" * 59, "x" * 64, "_x", "-"):
+            self.assertTrue(configmod.ID_PATTERN.match(source_id))
+            source = "xmltv-" + source_id
+            with self.subTest(source=source):
+                self.write(source, [(self.now, self.now + 600, "Show")])
+                self.assertEqual(index.status()[source], {"read_at": self.now, "programs": 1, "error": ""})
 
     def test_damaged_file(self):
         with open(index.path("dvr"), "w") as f:

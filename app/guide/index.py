@@ -92,8 +92,15 @@ def error_text(exc):
     return _redact(guide.no_url(_POOL.sub("", str(exc)))).strip() or name
 
 
+def _is_source(source):
+    """The name can be in a file name. After "xmltv-" it is an id of the config, which can have 64 characters itself."""
+    return bool(re.fullmatch("xmltv-[A-Za-z0-9_-]{1,64}|[A-Za-z0-9][A-Za-z0-9_-]{0,63}", source))
+
+
 def path(source):
-    return os.path.join(guide.cache_dir(), f"guide-{guide.check_id(source, 'guide source')}.db")
+    if not _is_source(source):
+        raise ValueError(f"invalid guide source: {source!r}")
+    return os.path.join(guide.cache_dir(), f"guide-{source}.db")
 
 
 def parse_time(text):
@@ -468,11 +475,8 @@ def status():
     for name in names:
         if name.startswith("guide-") and name.endswith(".db"):
             src = name[len("guide-"):-len(".db")]
-            try:
-                guide.check_id(src)
-            except ValueError:
-                continue
-            sources.add(src)
+            if _is_source(src):
+                sources.add(src)
     out = {}
     for src in sorted(sources):
         with _lock:
