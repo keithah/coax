@@ -498,6 +498,10 @@ function channelHtml(row, inGrid = false) {
 const programAttrs = (key, p) => `data-program data-row="${esc(key)}" data-start="${esc(p.start)}" data-title="${esc(p.title)}" data-subtitle="${esc(p.subtitle)}"`;
 // Two programs of a channel can have one start. The browser makes every line end in an attribute "\n".
 const sameText = (a, b) => a === (b || "").replace(/\r\n?/g, "\n");
+const sameWords = (a, b) => a.title === b.title && (a.subtitle || "") === (b.subtitle || "");
+// The other programs a row has at the start of one. Only the first is drawn: the details have the others.
+const alsoAt = (row, p) => (row?.programs || []).filter((o, i, all) => o.start === p.start && !sameWords(o, p) && all.findIndex((x) => x.start === o.start && sameWords(x, o)) === i);
+const alsoText = (row, p) => { const n = alsoAt(row, p).length; return n ? `${n} more at this time` : ""; };
 const isProgram = (d, p) => Number(d.start) === Number(p.start) && sameText(d.title, p.title) && sameText(d.subtitle, p.subtitle);
 const emptyText = (row) => (row.how ? "Nothing listed at this time" : "No guide");
 
@@ -522,10 +526,11 @@ function laidOut(programs, start, stop) {
 function cellHtml(p, start, stop) {
   const from = p.from ?? Math.max(p.start, start), to = p.to ?? Math.min(p.stop, stop);
   const pct = (sec) => Number((sec / (stop - start) * 100).toFixed(3));
-  const label = [titleText(p), spanText(p), p.row && channelText(p.row)].filter(Boolean).join(", ");
+  const also = alsoText(p.row, p), when = [spanText(p), also].filter(Boolean).join(", ");
+  const label = [titleText(p), when, p.row && channelText(p.row)].filter(Boolean).join(", ");
   return `<div class="gd-cell" role="gridcell" style="left:${pct(from - start)}%;width:${pct(to - from)}%">
-    <button class="gd-prog" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(spanText(p))}">
-      ${p.start < start ? `<span class="gd-earlier">${icon("chevron")}</span>` : ""}<span class="gd-prog-text"><span class="gd-title ellip">${esc(p.title)}</span><span class="gd-sub ellip">${esc(p.subtitle || spanText(p))}</span></span></button></div>`;
+    <button class="gd-prog" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(when)}">
+      ${p.start < start ? `<span class="gd-earlier">${icon("chevron")}</span>` : ""}<span class="gd-prog-text"><span class="gd-title ellip">${esc(p.title)}</span><span class="gd-sub ellip">${esc(also || p.subtitle || spanText(p))}</span></span></button></div>`;
 }
 function rowHtml(row, start, stop) {
   const cells = laidOut(row.programs, start, stop);
@@ -539,8 +544,9 @@ function nowNextHtml(row, at) {
   const on = row.programs.find((p) => p.start <= at && p.stop > at), next = row.programs.find((p) => p.start > at);
   const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
   const isNow = Math.abs(at - Date.now() / 1000) < 90;
+  const when = (p) => [spanText(p), alsoText(row, p)].filter(Boolean).join(", ");
   const line = (label, p) => `<div class="gd-nn"><span class="gd-nn-when">${esc(label)}</span>${p
-    ? `<button class="gd-nn-prog" ${programAttrs(row.key, p)} aria-label="${esc(`${titleText(p)}, ${spanText(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(spanText(p))}</span></button>`
+    ? `<button class="gd-nn-prog" ${programAttrs(row.key, p)} aria-label="${esc(`${titleText(p)}, ${when(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(when(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
   return `<li class="gd-item">${placeHtml(row)}${on || next
     ? line(isNow ? "Now" : timeText(at, S.info.zone), on) + (next ? line("Next", next) : "") + (later ? line("Later", later) : "")
@@ -631,11 +637,21 @@ function detailsHtml(p, rest) {
   return `<div class="gd-about">${picture}<div><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span>${p.start <= now && p.stop > now ? ` <span class="badge badge-accent">On now</span>` : ""}</p>
     ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>${rest}`;
 }
+// The other programs of the channel at that start, each opens its own details.
+const alsoHtml = (also) => (!also.length ? "" : `<div class="gd-also"><h4>Also listed on this channel at this time</h4><ul>${also.map((p, i) =>
+  `<li><button class="gd-link" data-also="${i}">${esc(titleText(p))}</button></li>`).join("")}</ul></div>`);
 // The details of a program and every place to watch it. `row` is the key of a channel that has it.
 async function programDialog(row, program) {
   const values = S[kept.view].values;       // of the list on screen: a search may be typed and not asked yet
+  const also = kept.view === "grid" ? alsoAt(S.grid.rows.find((r) => r.key === row), program) : [];
   const m = openDialog({ title: program.title, wide: true, onClose() { if (S) S.details = null; } });
   m.el.addEventListener("click", (e) => {
+    const other = e.target.closest("[data-also]");
+    if (other) {
+      m.close();
+      programDialog(row, also[other.dataset.also]);
+      return;
+    }
     const button = e.target.closest("[data-action]");
     if (button) act(button);
   });
@@ -647,17 +663,17 @@ async function programDialog(row, program) {
   let airing, acted;
   do {            // again when an action was done meanwhile: it can be from before
     acted = S.acted;
-    airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, html));
+    airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, alsoHtml(also) + html));
   } while (airing && S.acted !== acted);
   if (airing === undefined) return;
   if (!airing) {
-    m.body.innerHTML = `<p>This program is no longer in the guide.</p>`;
+    m.body.innerHTML = `<p>This program is no longer in the guide.</p>${alsoHtml(also)}`;
     return;
   }
   S.details = airing;
   $("h2", m.el).textContent = airing.title;
   m.el.setAttribute("aria-label", airing.title);
-  m.body.innerHTML = detailsHtml(airing, placesHtml(airing));
+  m.body.innerHTML = detailsHtml(airing, alsoHtml(also) + placesHtml(airing));
 }
 
 // ---------- Adding a stream ----------

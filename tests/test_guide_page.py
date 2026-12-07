@@ -609,6 +609,29 @@ for (const [before, after] of [
 return out;""" % (SIX, THREE), now=THREE)
         self.assertEqual(got, [[True, 51, 2]] * 2)
 
+    def test_two_programs_at_one_start(self):
+        pilot, finale, copy = (program(THREE, SIX, "Cats", s) for s in ("Pilot", "Finale", "Pilot"))
+        shown = row(pilot, finale, copy, program(SIX, SIX + HOUR))
+        for function, args in (("rowHtml", (THREE, SIX)), ("nowNextHtml", (THREE,))):
+            with self.subTest(function):
+                html = self.html(function, shown, *args)
+                self.assertEqual(html.count('data-subtitle="Pilot"'), 1)
+                self.assertNotIn('data-subtitle="Finale"', html)
+                self.assertIn("1 more at this time", html)
+                self.assertNotIn("more at this time", self.html(function, row(pilot, copy), *args))
+        got = self.run_js("""
+const row = %s, a = %s, out = []; kept.view = "grid"; S.grid = { values: {}, rows: [row] };
+const open = async (p) => { programDialog(row.key, p); const m = modals.at(-1), before = m.body.innerHTML; asked.pop().resolve({ ...a, subtitle: p.subtitle }); await settle(); return [m, before]; };
+const [m, before] = await open(row.programs[0]);
+for (const html of [before, m.body.innerHTML]) out.push([html.match(/data-also="\\d+"/g), html.includes("Cats: Finale")]);
+const button = { dataset: { also: "0" } };
+m.el.on.click({ target: { closest: (s) => (s === "[data-also]" ? button : null) } });
+out.push([m.closed, modals.length, asked.at(-1).p.subtitle]); asked.length = 0;
+out.push((await open(row.programs[3]))[0].body.innerHTML.includes("data-also"));
+kept.view = "airings"; S.airings = { values: {}, items: [] }; out.push((await open(row.programs[0]))[0].body.innerHTML.includes("data-also"));
+return out;""" % (json.dumps(shown), json.dumps(self.airing(yours=1))))
+        self.assertEqual(got, [[['data-also="0"'], True]] * 2 + [[True, 2, "Finale"], False, False])
+
     def test_a_program_with_a_carriage_return_opens(self):
         # The browser makes every line end in an attribute "\\n".
         got = self.run_js(r"""

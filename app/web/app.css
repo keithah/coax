@@ -1025,7 +1025,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-loading { padding: 8px 16px; }
 .gd-loading > div { display: flex; gap: 14px; padding: 20px 0; }
 
-.gd-airings, .gd-list, .gd-places ul { list-style: none; margin: 0; padding: 0; }
+.gd-airings, .gd-list, .gd-places ul, .gd-also ul { list-style: none; margin: 0; padding: 0; }
 .gd-airing { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 4px 16px; padding: 16px; border-bottom: 1px solid var(--border); }
 .gd-when { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 13px; color: var(--text-2); }
 .gd-when b { color: var(--text); font-weight: 600; }
@@ -1035,6 +1035,8 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-link:hover { text-decoration: underline; }
 .gd-episode { color: var(--text-2); overflow-wrap: anywhere; }
 .gd-desc { margin-top: 4px; max-width: 80ch; font-size: 13px; color: var(--text-3); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.gd-also { margin-top: 12px; }
+.gd-also h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .gd-places { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .gd-places ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 0 16px; }
 .gd-places h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
@@ -1049,7 +1051,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-at { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-2); }
 .gd-at b { color: var(--text); font-weight: 600; }
 .gd-text { margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
-.gd-about + .gd-places, .gd-about + .gd-error, .gd-about + .gd-wait { margin-top: 18px; }
+.gd-about + .gd-places, .gd-about + .gd-error, .gd-about + .gd-wait, .gd-also + .gd-places, .gd-also + .gd-error, .gd-also + .gd-wait { margin-top: 18px; }
 .gd-wait { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
 .modal .gd-error { margin: 0; }
 .gd-from, .gd-targets .r-main { overflow-wrap: anywhere; }
