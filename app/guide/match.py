@@ -437,6 +437,14 @@ def country(name, group):
     return next((m for m in _read(name or "").marks if m != UNKNOWN), None) or _group_country(group or "")
 
 
+def marks(name, group):
+    """Every country mark of a stream's name, with UNKNOWN for a prefix that is not known, and its group's when the name
+    says no country. A stream matches a station by name or call sign only when all of them are allowed."""
+    found = set(_read(name or "").marks)
+    in_group = None if found - {UNKNOWN} else _group_country(group or "")
+    return found | {in_group} if in_group else found
+
+
 def regions(config):
     """The countries of the Auto-match regions, the United States when none is set."""
     found = (config.get("gracenote") or {}).get("regions") or []
@@ -531,8 +539,7 @@ def channel_key(name, group, allowed):
     """A key equal for two names of one channel. None for a country not allowed and for a name that does not
     say which channel it is, such as a bare network."""
     n = _read(name or "")
-    marks = set(n.marks) - {UNKNOWN} or {_group_country(group or "")} - {None}
-    if not marks <= set(allowed):
+    if not marks(name, group) - {UNKNOWN} <= set(allowed):      # an unknown prefix is part of the key
         return None
     if n.call and UNKNOWN not in n.marks:
         return "call", n.call
@@ -567,10 +574,10 @@ class Stations:
         station = str(station_id or "").strip()
         if station in self._ids:
             return station, "id"
+        if not marks(name, group) <= set(allowed):
+            return None
         n = _read(name or "")
         marked = country(name, group)
-        if not {*n.marks, *([marked] if marked else [])} <= set(allowed):
-            return None
         countries = {marked} if marked else set(allowed)
         given = _call(call_sign)
         if given and n.call and given != n.call:

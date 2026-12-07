@@ -353,14 +353,22 @@ class RowsTest(unittest.TestCase):
         self.assertEqual((row.station, row.how), ("", ""))
 
     def test_coax_channel_of_a_foreign_stream_matches_nothing_by_name(self):
-        """coax takes the "UK|" off a channel's name: its main stream still says it."""
-        self.catalog("p1", stream("1", "UK| Comedy Central"), stream("2", "US| Comedy Central"))
-        self.config["channels"] = [channel(7, "Comedy Central", "p1/1"), channel(8, "Comedy Central", "p1/2")]
+        """coax takes the prefix off a channel's name: its main stream still has it."""
         self.dvr({"A/1": dvr("1", "Comedy Central", "111"), MAIN + "/coax-7": dvr("2", "Comedy Central"),
                   MAIN + "/coax-8": dvr("3", "Comedy Central")}, ["A/1"])
-        self.assertEqual(self.programs("c:8"), ("dvr", "A/1", "name"))
-        self.assertEqual(self.programs("c:7"), ("", "", ""))
-        self.assertEqual((self.row("c:7").station, self.row("c:7").channel_key), ("", None))
+        self.config["channels"] = [channel(7, "Comedy Central", "p1/1"), channel(8, "Comedy Central", "p1/1", guide={
+            "mode": "gracenote", "station_id": "111", "call_sign": "COMEDY"})]
+        self.catalog("p1", stream("1", "US| Comedy Central"))
+        self.assertEqual(self.programs("c:7"), ("dvr", "A/1", "name"))
+        names = ("UK| Comedy Central", "TATA| Comedy Central", "XYZ| Comedy Central", "GO: Comedy Central",
+                 "US| UK| Comedy Central")
+        for i, (name, group) in enumerate([(n, "News") for n in names] + [("Comedy Central", "UK News")]):
+            with self.subTest(name=name, group=group):
+                self.catalog("p1", stream("1", name, group))
+                os.utime(os.path.join(self.cache, "catalog-p1.json"), (i, i))
+                row = self.row("c:7")
+                self.assertEqual((row.how, row.station, row.channel_key), ("", "", None))
+                self.assertEqual(self.programs("c:8"), ("dvr", "A/1", "id"))
 
     def test_no_guide_row_stays(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))

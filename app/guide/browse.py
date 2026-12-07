@@ -271,11 +271,11 @@ def _coax_rows(config, dvr, covered, allowed):
         g = ch.get("guide") or {}
         ref = events.main_ref(config, ch)
         main = catalog.find_stream(ref.get("provider"), ref.get("stream_id")) if ref else None
-        # coax takes a country prefix off the names it saves. The stream still has it.
-        marked = match.country(main.get("name"), main.get("group")) if main else None
-        matched = ("", "") if marked and marked not in allowed else (name, group)
+        # coax takes the prefix off the names it saves. The stream still has it.
+        blocked = main and not match.marks(main.get("name"), main.get("group")) <= allowed
+        matched = ("", "") if blocked else (name, group)
         station = (g.get("station_id") or "").strip()
-        call_sign = g.get("call_sign") or "" if matched[0] else ""
+        call_sign = "" if blocked else g.get("call_sign") or ""
         found = dvr.stations.find(*matched, station, call_sign, allowed)
         event = "%s/%s" % (ref.get("provider"), main.get("stream_id")) if main else ""
         source, channel, how = _coax_programs(config, ch, copies, event, found, dvr, covered) or ("", "", "")
