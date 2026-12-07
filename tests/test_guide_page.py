@@ -196,6 +196,17 @@ return out;""")
         self.assertRegex(gap, r"(?s)>Now<.*Nothing listed.*>Next<.*Second")
         self.assertNotIn(">Next<", self.html("nowNextHtml", row(shows[1]), THREE + 600))
 
+    def test_a_match_later_on_is_shown(self):
+        def html(*hits, at=THREE + 600):
+            shows = [program(THREE + i * HOUR, THREE + (i + 1) * HOUR, "Show %d" % i) for i in range(5)]
+            return self.html("nowNextHtml", row(*[{**p, "hit": True} if i in hits else p for i, p in enumerate(shows)]), at)
+        self.assertRegex(html(3, 4), r'(?s)>Now<.*Show 0.*>Next<.*Show 1.*>Later<.*data-start="%d".*Show 3' % (THREE + 3 * HOUR))
+        self.assertNotIn("Show 4", html(3, 4))
+        for hits in ((), (0,), (1,), (0, 3), (1, 3)):       # none, or one of the matches is on screen already
+            with self.subTest(hits):
+                self.assertNotIn(">Later<", html(*hits))
+        self.assertNotIn(">Later<", html(0, at=THREE + HOUR + 600))       # it is over
+
     # ---- times
     def test_time_in_coax_zone(self):
         self.assertEqual(self.html("timeText", THREE, "America/New_York"), "3:00 PM")

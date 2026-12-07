@@ -129,20 +129,22 @@ class Browser:
 
     def grid(self, filters, text, start, hours, offset, limit):
         """A page of rows with their programs in the hours (1 to MAX_HOURS) from start. A search keeps the rows with
-        every word in the name or number, or in one program of those hours. limit is 1 to MAX_LIMIT."""
+        every word in the name or number, or in one program of those hours. In a row kept only for its programs, those
+        with the words have "hit". limit is 1 to MAX_LIMIT."""
         offset, limit = _page(offset, limit)
         start = min(max(start, 0), _EVER)       # SQLite refuses larger numbers
         stop = start + min(max(hours, 1), MAX_HOURS) * 3600
-        rows, words = self.rows(filters), _words(text)
+        rows, words, hits = self.rows(filters), _words(text), {}
         if words:
-            rows = _matching(rows, words, start, stop)
+            rows, hits = _matching(rows, words, start, stop)
         page = rows[offset:offset + limit]
         programs = {source: _read(source, lambda r: r.programs(channels, start, stop)) or {}
                     for source, channels in _by_source(page).items()}
         views = _Views(self._get_config())
         return {"total": len(rows), "offset": offset, "limit": limit, "start": start, "stop": stop, "rows": [
             {**views.row(row), "programs": [
-                views.program(p) for p in programs.get(row.source, {}).get(row.channel, ())]} for row in page]}
+                {**views.program(p), "hit": True} if p in hits.get(row.key, ()) else views.program(p)
+                for p in programs.get(row.source, {}).get(row.channel, ())]} for row in page]}
 
     def airings(self, filters, text, offset, limit):
         """The airings a search finds that have not ended, soonest first, each with the first MAX_PLACES places under
@@ -348,8 +350,9 @@ def _by_source(rows):
 
 
 def _matching(rows, words, start, stop):
+    """(the rows a search keeps, {row key: the programs it found} for those that have the words only in a program)"""
     folded = [_fold(w) for w in words]
-    keep, others = set(), []
+    keep, others, hits = set(), [], {}
     for row in rows:
         text = _fold("%s %s" % (row.name, row.number))
         if all(w in text for w in folded):
@@ -357,10 +360,10 @@ def _matching(rows, words, start, stop):
         else:
             others.append(row)
     for source, channels in _by_source(others).items():
-        found = _read(source, lambda r: r.search(" ".join(words), channels, start, stop, -1)) or ()     # -1: all
+        found = set(_read(source, lambda r: r.search(" ".join(words), channels, start, stop, -1)) or ())     # -1: all
         for channel in {p.channel for p in found}:
-            keep.update(row.key for _position, row in channels[channel])
-    return [row for row in rows if row.key in keep]
+            hits.update((row.key, found) for _position, row in channels[channel])
+    return [row for row in rows if row.key in keep or row.key in hits], hits
 
 
 # What match.same_airing compares: a program as one row has it.

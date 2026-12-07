@@ -600,6 +600,30 @@ class GridTest(GuideCase):
         self.assertEqual((self.found("before"), self.found("later")), ([], []))
         self.assertEqual(self.found("later", start=NOW + HOUR), ["s:p1/1"])
 
+    def test_grid_search_marks_the_programs_it_found(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Raccoon TV", tvg_id="cc"),
+                     stream("3", "Dog Den", tvg_id="dd"))
+        self.write("xmltv-p1", {
+            "cc": [(NOW, NOW + HOUR, "Cats"), (NOW + HOUR, NOW + 2 * HOUR, "Crème", "The Raccoon"),
+                   (NOW + 2 * HOUR, NOW + 3 * HOUR, "Raccoons")],
+            "dd": [(NOW, NOW + HOUR, "Raccoon")]})
+
+        def hits(text):
+            return {r["key"]: [p.get("hit") for p in r["programs"]] for r in self.grid(text)["rows"]}
+        # Raccoon TV is there for its name, though it has the same programs.
+        self.assertEqual(hits("raccoon"), {"s:p1/1": [None, True, True], "s:p1/2": [None] * 3, "s:p1/3": [True]})
+        self.assertEqual(hits("creme racc"), {"s:p1/1": [None, True, None], "s:p1/2": [None, True, None]})
+        self.assertEqual(hits(""), {"s:p1/1": [None] * 3, "s:p1/2": [None] * 3, "s:p1/3": [None]})
+
+    def test_grid_search_asks_each_source_once(self):
+        self.catalog("p1", *[stream(str(i), "Cam %d" % i, tvg_id="c%d" % i) for i in range(30)])
+        self.write("xmltv-p1", {"c%d" % i: [(NOW, NOW + HOUR, "Cats")] for i in range(30)})
+        self.assertEqual(len(self.found("cats")), 30)
+        for method in ("search", "programs"):
+            with mock.patch.object(index.Reader, method, autospec=True, side_effect=getattr(index.Reader, method)) as asked:
+                self.found("cats")
+            self.assertEqual(asked.call_count, 1, method)
+
     def test_search_without_a_word(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
         self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})

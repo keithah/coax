@@ -455,15 +455,17 @@ function rowHtml(row, start, stop) {
     <div class="gd-track" role="presentation">${cells.map((p) => cellHtml({ ...p, row }, start, stop)).join("")
       || `<div class="gd-none" role="gridcell"><span>${emptyText(row)}</span></div>`}</div></div>`;
 }
-// A channel with what is on at a time and what comes after it.
+// A channel with what is on at a time and what comes after it. With a search, also the program it was found by when
+// that is neither.
 function nowNextHtml(row, at) {
   const on = row.programs.find((p) => p.start <= at && p.stop > at), next = row.programs.find((p) => p.start > at);
+  const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
   const isNow = Math.abs(at - Date.now() / 1000) < 90;
   const line = (label, p) => `<div class="gd-nn"><span class="gd-nn-when">${esc(label)}</span>${p
     ? `<button class="gd-nn-prog" ${programAttrs(row.key, p.start)} aria-label="${esc(`${titleText(p)}, ${spanText(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(spanText(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
   return `<li class="gd-item"><div class="gd-place">${channelHtml(row)}</div>${on || next
-    ? line(isNow ? "Now" : timeText(at, S.info.zone), on) + (next ? line("Next", next) : "")
+    ? line(isNow ? "Now" : timeText(at, S.info.zone), on) + (next ? line("Next", next) : "") + (later ? line("Later", later) : "")
     : `<div class="gd-nn-none gd-nn-empty">${emptyText(row)}</div>`}</li>`;
 }
 
