@@ -617,6 +617,16 @@ const at = (...has) => { const rows = has.map((h, i) => line(i, h)), box = fake(
 return [at(true, true, true), at(true, false, false, true), at(true, false, false), at(false, false)];""")
         self.assertEqual(got, [1, 3, 0, "box"])
 
+    def test_focus_after_an_action_in_the_details_stays_on_a_control_there(self):
+        # A place without a button left has nothing after it to tab to in the dialog: Tab would leave it.
+        got = self.run_js("""
+let focused; const control = (name) => fake({ focus() { focused = name; } }), close = control("close"), box = control("box");
+root = fake({ querySelector: () => box });
+const dialog = fake({ querySelector: () => close }), at = (button) => {
+  refocus(fake({ isConnected: false }), Object.assign(control("place"), { closest: (s) => (s === ".modal" ? dialog : null), querySelector: () => button })); return focused; };
+return [at(control("Turn on")), at(null)];""")
+        self.assertEqual(got, ["Turn on", "close"])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):

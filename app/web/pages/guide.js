@@ -549,7 +549,8 @@ function openDialog({ onClose, ...options }) {
 }
 // To what is now in the place of a button that is gone. `place` is the element with the row's key that it was in.
 function refocus(button, place) {
-  const { row, start } = button.dataset;
+  const { row, start } = button.dataset, dialog = place?.isConnected && place.closest(".modal");
+  if (dialog) return focusOn($("button", place) || $("[data-close]", dialog));      // Tab stays in it only from a control
   if (place && !place.isConnected) place = $$("[data-key]", root).find((x) => x.dataset.key === place.dataset.key);
   const same = row && $$("[data-program]", root).find((x) => x.dataset.row === row && x.dataset.start === start);
   const to = same || (place?.matches(".gd-channel") ? nearestButton(place.parentElement) : place);
