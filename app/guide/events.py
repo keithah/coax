@@ -1471,6 +1471,62 @@ def _airing(p, game, guide, zone):
             "teams": guide.team_ids(p), "key": p["key"]}
 
 
+_NOT_A_PROGRAM = re.compile(r"^(?:up next:|no (?:event|game) (?:scheduled|today))", re.I)
+
+
+def stream_airing(config, provider, stream, now=None, memo=None):
+    """What one provider stream says is on, for the Guide page's search: {"title", "subtitle", "desc", "image",
+    "start", "stop"} with aware datetimes, or None. The stream is read as a channel holding only it would be, so
+    the page and the M3U read a name the same way: a stream in a tagged and selected slot or team group, or any
+    stream whose name parse reads as a dated event. start is the listed start (the kickoff), never START_PAD
+    earlier. No network: cached schedules only, no Channels DVR lookup, no team ids. A slot with no time on its name
+    is on from the current hour for GENERIC_HOURS, as in entries. Idle slots, team streams with no game, and
+    titles that are only placeholder text give None. memo (one rebuild's) shares the zone, the Guide and the
+    team schedules between streams."""
+    now = now or clock()
+    memo = {} if memo is None else memo
+    name = stream.get("name") or ""
+    logo = stream.get("logo") or ""
+    if "zone" not in memo:
+        memo["zone"] = _zone(config)
+    zone = memo["zone"]
+    if ("guide",) not in memo:
+        memo[("guide",)] = Guide({}, now=now, espn=Espn(offline=True))
+    guide = memo[("guide",)]
+    group = stream.get("group")
+    tags = provider.get("event_groups") or {}
+    tag = tags.get(group) if group and group in (provider.get("groups") or []) else None
+    airing = None
+    if isinstance(tag, dict) and tag.get("kind") in ("slots", "teams"):
+        tag = {**tag, "provider": provider.get("id"), "stream_id": stream.get("stream_id")}
+        ch = {"streams": [{"provider": provider.get("id"), "stream_id": stream.get("stream_id")}]}
+        if tag["kind"] == "teams":
+            state = _team(config, ch, tag, stream, now, memo)
+            airing = _team_airing(state, zone, logo) if state["game"] else None
+        else:
+            state = _slot(config, ch, tag, stream, now)
+            p = state["parsed"]
+            if p is not None and p["kind"] == "event":
+                airing = _airing(p, guide.match(p), guide, zone)
+            elif p is None or p["kind"] == "untimed":
+                title = p["event"] if p is not None else name.strip()
+                if title and (p is not None or state["visible"]):
+                    hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
+                    airing = {"title": title, "name": title, "desc": "", "image": "", "kickoff": hour,
+                              "start": hour, "stop": hour + datetime.timedelta(hours=GENERIC_HOURS)}
+    elif any(c.isdigit() for c in name):    # a dated event needs a date and a time: most names have no digit
+        p = parse(name, zone, now)
+        if p is not None and p["kind"] == "event":
+            airing = _airing(p, guide.match(p), guide, zone)
+    if airing is None:
+        return None
+    title = airing["title"]
+    if not title.strip() or PLACEHOLDER.match(title.strip()) or _NOT_A_PROGRAM.match(title.strip()):
+        return None
+    return {"title": title, "subtitle": airing["name"] if airing["name"] != title else "", "desc": airing["desc"],
+            "image": airing["image"] or logo, "start": airing["kickoff"], "stop": airing["stop"]}
+
+
 # Child order of a program element in the XMLTV DTD, which strict readers check.
 _ORDER = ("title", "sub-title", "desc", "date", "category", "icon", "episode-num", "video", "new", "live", "team-id")
 

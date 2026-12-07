@@ -1,3 +1,4 @@
+import datetime
 import glob
 import os
 import tempfile
@@ -6,7 +7,8 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import index, xmltv
+from app.guide import eventindex, events, index, xmltv
+from tests.test_event_groups import boards
 from tests.test_guide_xmltv import FakeDownloads, XmltvTestBase, make_config
 
 
@@ -249,9 +251,6 @@ class IndexTest(unittest.TestCase):
         self.assertIsInstance(st["dvr"]["read_at"], int)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 def stamp(seconds):
     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(seconds))
@@ -422,3 +421,132 @@ class ProviderIndexTest(XmltvTestBase):
         with mock.patch("app.providers.catalog.load", lambda pid: catalog if pid == "p1" else None):
             self.refresh()
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+
+
+NY = datetime.timezone(datetime.timedelta(hours=-5))
+
+
+class EventIndexTest(unittest.TestCase):
+    """The "events" source: airings read from provider stream names and cached schedules."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for patcher in (mock.patch.object(guide, "CACHE_DIR", self.dir.name),
+                        mock.patch.object(events, "clock", lambda: self.now)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        index._notes.clear()
+        self.now = datetime.datetime(2026, 12, 6, 9, tzinfo=NY)
+
+    def build(self, streams, tags=None, groups=("G",), enabled=True, now=None):
+        config = {"timezone": "America/New_York",
+                  "providers": [{"id": "p1", "name": "One", "enabled": enabled, "groups": list(groups),
+                                 "event_groups": tags or {}}]}
+        data = {"streams": [{"stream_id": str(i), "group": "G", "logo": "http://logo.test/%d.png" % i, **s}
+                            for i, s in enumerate(streams, 1)]}
+        with mock.patch("app.providers.catalog.load", lambda pid: data if pid == "p1" else None):
+            return eventindex.rebuild(config, now=now or self.now)
+
+    def programs(self):
+        with index.open_reader("events") as r:
+            channels = r.channels()
+            found = r.programs(list(channels), 0, 2 ** 40)
+        return channels, found
+
+    def test_listed_start(self):
+        self.assertEqual(self.build([{"name": "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"}]), 1)
+        channels, found = self.programs()
+        self.assertEqual(channels, {"p1/1": {"name": "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"}})
+        [p] = found["p1/1"]
+        self.assertEqual(p.start, int(datetime.datetime(2026, 12, 6, 13, tzinfo=NY).timestamp()))
+        self.assertEqual((p.title, p.subtitle), ("NFL Football", "Ravens at Bills"))
+        self.assertEqual(p.image, events.ESPN_LEAGUE_LOGO % "nfl")    # the airing's picture before the stream's logo
+
+    def test_slot_group_zone(self):
+        tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
+        self.build([{"name": "NFL 02: 1pm Ravens at Bills"}], tags=tags)
+        _channels, found = self.programs()
+        chicago = datetime.timezone(datetime.timedelta(hours=-6))
+        self.assertEqual(found["p1/1"][0].start, int(datetime.datetime(2026, 12, 6, 13, tzinfo=chicago).timestamp()))
+
+    def test_idle_slot_has_nothing(self):
+        tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
+        self.assertEqual(self.build([{"name": "NFL 03: NO EVENT"}], tags=tags), 0)
+        self.assertEqual(self.programs()[0], {})
+
+    def test_untimed_slot_listed_from_the_hour(self):
+        tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
+        self.build([{"name": "NFL Game Pass 03: MNF Field Pass"}], tags=tags)
+        [p] = self.programs()[1]["p1/1"]
+        self.assertEqual(p.start, int(datetime.datetime(2026, 12, 6, 9, tzinfo=NY).timestamp()))
+        self.assertEqual(p.stop - p.start, 3 * 3600)
+        self.assertIn("MNF Field Pass", p.title)
+
+    def test_team_channel_game(self):
+        self.now = datetime.datetime(2026, 12, 3, 12, tzinfo=NY)
+        tags = {"G": {"kind": "teams", "league": "soccer/eng.1"}}
+        with boards():
+            self.build([{"name": "EPL: Arsenal"}, {"name": "EPL: Nobody FC"}], tags=tags)
+        channels, found = self.programs()
+        self.assertEqual(list(channels), ["p1/1"])
+        [p] = found["p1/1"]
+        kickoff = datetime.datetime(2026, 12, 3, 20, tzinfo=datetime.timezone.utc)
+        self.assertEqual(p.start, int(kickoff.timestamp()))    # kickoff, not the pregame pad
+        self.assertEqual((p.title, p.subtitle), ("Premier League", "Chelsea at Arsenal"))
+        self.assertEqual(p.image, "https://logo.test/ars.png")
+
+    def test_ordinary_name_has_nothing(self):
+        self.assertEqual(self.build([{"name": "US| CNN HD"}, {"name": "US| ESPN 2 HD"}]), 0)
+
+    def test_placeholder_never_written(self):
+        tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
+        self.assertEqual(self.build([{"name": "NFL 01: TBD"}, {"name": "NFL 02: Will be updated soon"}],
+                                    tags=tags), 0)
+
+    def test_untagged_group_gives_nothing_for_slot_names(self):
+        self.assertEqual(self.build([{"name": "NFL 02: 1pm Ravens at Bills"}]), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "event-names.json")))
+
+    def test_unselected_tag_ignored(self):
+        tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
+        self.assertEqual(self.build([{"name": "NFL 02: 1pm Ravens at Bills"}], tags=tags, groups=("Other",)), 0)
+
+    def test_no_network(self):
+        boom = OSError("no network in tests")
+        with mock.patch("requests.get", side_effect=boom), mock.patch("requests.Session.request", side_effect=boom), \
+                mock.patch("urllib.request.urlopen", side_effect=boom):
+            self.assertEqual(self.build([{"name": "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"}]), 1)
+
+    def test_provider_off(self):
+        self.assertEqual(self.build([{"name": "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"}], enabled=False), 0)
+
+    def test_one_bad_stream_is_skipped_and_logged_once(self):
+        real = events.stream_airing
+
+        def flaky(config, provider, stream, **kw):
+            if stream["name"].startswith("BAD"):
+                raise ValueError("boom")
+            return real(config, provider, stream, **kw)
+        with mock.patch.object(events, "stream_airing", flaky), self.assertLogs("coax.guide.eventindex", "WARNING") as logs:
+            n = self.build([{"name": "BAD 1"}, {"name": "BAD 2"},
+                            {"name": "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"}])
+        self.assertEqual(n, 1)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("2 streams", logs.output[0])
+
+    def test_failure_keeps_old_index_notes_and_clears(self):
+        name = "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"
+        self.build([{"name": name}])
+        with mock.patch.object(index.Writer, "commit", side_effect=OSError("disk full")), \
+                self.assertLogs("coax.guide.eventindex", "ERROR"):
+            self.assertEqual(self.build([{"name": name}]), 0)
+        self.assertIn("disk full", index.status()["events"]["error"])
+        self.assertEqual(index.status()["events"]["programs"], 1)
+        self.assertEqual([f for f in os.listdir(self.dir.name) if f.startswith(".tmp")], [])
+        self.build([{"name": name}])
+        self.assertEqual(index.status()["events"]["error"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()
