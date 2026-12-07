@@ -899,9 +899,20 @@ class AiringsTest(GuideCase):
         """The lookup by keys gives what comparing every pair gives."""
         pick = random.Random(1).choice
         Plain = collections.namedtuple("Plain", "start title subtitle program_id station channel_key")
+        teams_of = {"": "", "Pilot": "", "pilot": "", "FC at Cats": "", "Ravens at Bills": "RB",
+                    "Bills vs. Baltimore Ravens": "RB", "Arsenal FC vs The Cats": "AC", "Cats at Arsenal": "AC",
+                    "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS"}
         subtitles = ("", "", "", "Ravens at Bills", "Bills vs. Baltimore Ravens", "Pilot", "pilot",
                      "Arsenal FC vs The Cats", "Cats at Arsenal", "Kansas at Iowa",
                      "Kansas State at Iowa State", "FC at Cats")
+
+        def other_game(entry, hit):
+            """Not by same_airing. The entry has a game the hit does not have, by teams or program id."""
+            def names(h):
+                return {teams_of[o[1].subtitle] for o in [h] + [e for e in entry if h[1].program_id]
+                        if o is h or o[1].program_id == h[1].program_id} - {""}
+            return bool(teams_of[hit[1].subtitle]) and any(
+                teams_of[h[1].subtitle] and not names(h) & names(hit) for h in entry)
         for _ in range(1000):
             rows = [browse.Row(key=str(i), kind="stream", name="", source="s", channel=str(pick(range(8))),
                                station=pick(("", "", "1", "2")), channel_key=pick((None, ("name", "A"), ("name", "B"))))
@@ -916,15 +927,16 @@ class AiringsTest(GuideCase):
                     return [Plain(h[1].start, h[1].title, h[1].subtitle, h[1].program_id, r.station, r.channel_key)
                             for r in rows if r.channel == h[1].channel]
                 for entry in expected:
-                    games = any(match.game_key(h[1].subtitle) for h in entry) and match.game_key(hit[1].subtitle)
-                    if hit[1].start - entry[0][1].start <= 300 and any(
-                            match.same_airing(a, b) for h in entry if not games or match.game_key(h[1].subtitle)
-                            for a in members(h) for b in members(hit)):
+                    if hit[1].start - entry[0][1].start <= 300 and not other_game(entry, hit) and any(
+                            match.same_airing(a, b) for h in entry for a in members(h) for b in members(hit)):
                         entry.append(hit)
                         break
                 else:
                     expected.append([hit])
-            self.assertEqual([e.hits for e in browse._Airings(channels).merge(list(hits))], expected)
+            got = [e.hits for e in browse._Airings(channels).merge(list(hits))]
+            self.assertEqual(got, expected)
+            for entry in got:
+                self.assertFalse(any(other_game(entry, hit) for hit in entry))
 
     def test_places_whose_text_does_not_match_the_search(self):
         self.catalog("p1", stream("1", "US| CBS (WJZ)", tvg_id="cbs"), stream("2", "US| CBS (WXYZ)", tvg_id="other"))
@@ -982,6 +994,55 @@ class AiringsTest(GuideCase):
                          [["s:p1/1", "s:p1/2", "s:p1/3"], ["s:p1/1", "s:p1/2", "s:p1/4"]])
         self.assertEqual(self.airings("football")["total"], 2)
         self.assertEqual(len(self.places(self.browser.airing(Filters(), "s:p1/1", NOW))[2]), 3)
+
+    def test_guide_id_with_another_stations_game(self):
+        """Two stations' streams share a guide id that has the game of one. Channels DVR has both."""
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="CBS.us"), stream("2", "CBS (WCBS)", tvg_id="CBS.us"))
+        ravens, jets = (["d:A/1"], []), (["d:A/2"], ["s:p1/2", "s:p1/1"])
+        for shift in (-60, 0, 60):
+            for first, second in (("1", "2"), ("2", "1")):
+                with self.subTest(shift=shift, wjz=first):
+                    self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills")],
+                                       "A/2": [(NOW, NOW + HOUR, "NFL Football", "Jets at Patriots")]},
+                               {"A/1": dvr(first, "WJZ", "111", call_sign="WJZ"),
+                                "A/2": dvr(second, "WCBS", "222", call_sign="WCBS")})
+                    self.write("xmltv-p1", {"CBS.us": [(NOW + shift, NOW + HOUR, "NFL Football", "Jets at Patriots")]})
+                    self.assertEqual([r.station for r in self.rows(source="provider:p1")], ["222", "111"])
+                    games = {"Ravens at Bills": ravens, "Jets at Patriots": jets}
+                    for text, want in (("ravens", ["Ravens at Bills"]), ("jets", ["Jets at Patriots"]),
+                                       ("football", sorted(games))):
+                        self.assertEqual(sorted((e[1], e[4:]) for e in self.entries(text)),
+                                         sorted((g, games[g]) for g in want))
+                    for key, game in (("d:A/1", "Ravens at Bills"), ("d:A/2", "Jets at Patriots"),
+                                      ("s:p1/1", "Jets at Patriots"), ("s:p1/2", "Jets at Patriots")):
+                        got = self.browser.airing(Filters(), key, NOW + (shift if key[0] == "s" else 0))
+                        self.assertEqual((got["subtitle"], self.places(got)[1:]), (game, games[game]))
+
+    def test_wrong_guide_id_is_its_own_entry(self):
+        self.catalog("p1", stream("1", "CBS (WJZ)", tvg_id="CBS.us"))
+        for right, wrong in (("Ravens at Bills", "Jets at Patriots"), ("Jets at Patriots", "Ravens at Bills")):
+            for shift in (-60, 0, 60):
+                with self.subTest(right=right, shift=shift):
+                    self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", right)]},
+                               {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
+                    self.write("xmltv-p1", {"CBS.us": [(NOW + shift, NOW + HOUR, "NFL Football", wrong)]})
+                    games = {right: (["d:A/1"], []), wrong: ([], ["s:p1/1"])}
+                    for text in ("ravens", "jets", "football"):
+                        self.assertEqual({e[1]: e[4:] for e in self.entries(text)}, {
+                            g: p for g, p in games.items() if text in "football " + g.lower()})
+                    for key, start, game in (("d:A/1", NOW, right), ("s:p1/1", NOW + shift, wrong)):
+                        got = self.browser.airing(Filters(), key, start)
+                        self.assertEqual((got["subtitle"], self.places(got)[1:]), (game, games[game]))
+
+    def test_short_team_name_never_joins_two_games(self):
+        """"Cats at Dogs" is either game. "Miami Cats" and "Boston Cats" are not one team."""
+        self.catalog("p1", *[stream(str(i), "Cam %d" % i, tvg_id="g%d" % i) for i in (1, 2, 3)])
+        for names in (("Cats at Dogs", "Miami Cats at Dogs", "Boston Cats at Dogs"),
+                      ("Miami Cats at Dogs", "Cats at Dogs", "Boston Cats at Dogs")):
+            self.write("xmltv-p1", {"g%d" % i: [(NOW, NOW + HOUR, "Pet Ball", n)] for i, n in enumerate(names, 1)})
+            self.assertEqual([len(e[5]) for e in self.entries("cats")], [2, 1])
+            got = self.browser.airing(Filters(), "s:p1/1", NOW)
+            self.assertEqual(len(self.places(got)[2]), 2)
 
     def test_place_of_two_entries_is_listed_once(self):
         """s:p1/1 and s:p1/2 share a guide that fits both airings. They stay two entries."""

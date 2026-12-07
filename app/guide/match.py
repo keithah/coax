@@ -646,8 +646,8 @@ def _same_matchup(a, b):
 
 @functools.lru_cache(maxsize=8192)
 def game_key(subtitle):
-    """A key equal for any two subtitles _same_matchup accepts, so only those with one key need comparing. None for a
-    subtitle without two teams. Of each team it has the words from the last one that is no school word: the end that
+    """A key equal for any two subtitles that same_game accepts, so only those with one key need comparing. None for a
+    subtitle that names no game. Of each team it has the words from the last one that is no school word: the end that
     the longer and the shorter name share."""
     ends = set()
     for side in events._sides(subtitle or ""):
@@ -658,8 +658,14 @@ def game_key(subtitle):
     return frozenset(ends) or None
 
 
+def same_game(a, b):
+    """Two subtitles that each name a game (game_key) name the same one."""
+    return _plain(a) == _plain(b) or _same_matchup(a, b)
+
+
 def same_airing(a, b):
-    """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one."""
+    """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one. Different
+    games never are, also on one station: one of the two guides is another station's."""
     if abs(a.start - b.start) > START_SLACK:
         return False
     if a.program_id and a.program_id == b.program_id:
@@ -670,6 +676,8 @@ def same_airing(a, b):
     subtitle, other = _plain(a.subtitle or ""), _plain(b.subtitle or "")
     if subtitle and other and (subtitle == other or _same_matchup(a.subtitle, b.subtitle)):
         return True
+    if game_key(a.subtitle) and game_key(b.subtitle):
+        return False
     if a.station and b.station:
         return a.station == b.station
     return a.channel_key is not None and a.channel_key == b.channel_key

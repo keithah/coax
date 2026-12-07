@@ -307,10 +307,24 @@ class _Entry:
     def __init__(self, order, start):
         self.order, self.start, self.last = order, start, start
         self.hits = []          # [(source, program)]
-        self.game = False       # one of them names the teams
+        self.games = {}         # {program id, or the subtitle without one: the subtitles with it that name a game}
         self.best = None        # the program it shows
         self.rank = ()
         self.asked = set()      # the titles and program ids looked up for it
+
+    def takes(self, program):
+        """False for a game other than one it has. With one program id, two subtitles are one game."""
+        if not match.game_key(program.subtitle):
+            return True
+        names = {program.subtitle} | self.games.get(program.program_id, set())
+        return all(any(match.same_game(a, b) for a in names for b in subtitles) for subtitles in self.games.values())
+
+    def add(self, hit):
+        program = hit[1]
+        self.hits.append(hit)
+        self.start, self.last = min(self.start, program.start), max(self.last, program.start)
+        if match.game_key(program.subtitle):
+            self.games.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
 
 
 def _members(program, carriers):
@@ -338,10 +352,7 @@ def _members(program, carriers):
 
 
 class _Airings:
-    """Finds the programs that are one airing. sources is _by_source of the rows.
-
-    A program that names a game joins an entry that has one only through a member that names a game too: the same
-    station's bare "NFL Football" fits any game."""
+    """Finds the programs that are one airing. sources is _by_source of the rows."""
 
     def __init__(self, sources):
         self._sources = sources
@@ -367,10 +378,8 @@ class _Airings:
         return hit[1].channel in self._stations
 
     def _add(self, entry, hit, show=True):
+        entry.add(hit)
         program = hit[1]
-        entry.hits.append(hit)
-        entry.start, entry.last = min(entry.start, program.start), max(entry.last, program.start)
-        entry.game = entry.game or match.game_key(program.subtitle) is not None
         if show:
             text = len(program.title) + len(program.subtitle) + len(program.desc)
             rank = self._gracenote(hit), text, -self._position(hit)
@@ -379,19 +388,17 @@ class _Airings:
 
     def merge(self, hits):
         """The entries of [(source, program)], by start and then row order. A program joins the first entry with a
-        member that is the same airing."""
+        member that is the same airing, unless the entry has another game: a bare "NFL Football" fits any."""
         hits.sort(key=lambda h: (h[1].start, self._position(h)))
         entries = []
         under = collections.defaultdict(list)       # key: [(entry, member)]
         seen = set()        # a second member of an entry like one already under the key would change nothing
         for hit in hits:
             start, members, entry = hit[1].start, self._members(hit), None
-            game = match.game_key(hit[1].subtitle)
             for key, member in members:
                 for other, theirs in under.get(key, ()):
                     if (start - other.start <= match.START_SLACK and (entry is None or other.order < entry.order)
-                            and not (game and other.game and not match.game_key(theirs.subtitle))
-                            and match.same_airing(theirs, member)):
+                            and match.same_airing(theirs, member) and other.takes(hit[1])):
                         entry = other
             if entry is None:
                 entry = _Entry(len(entries), start)
@@ -448,17 +455,17 @@ class _Airings:
         before, first = len(entry.hits), entry.start
         members = [m for hit in entry.hits for m in self._members(hit)]
         while members:
-            found = {}              # hit: whether it fits a member that names a game
+            found = set()
             for key, theirs in members:
                 for hit, member in pool.get(key, ()):
                     if abs(hit[1].start - first) <= match.START_SLACK and hit not in used \
                             and match.same_airing(theirs, member):
-                        found[hit] = found.get(hit, False) or match.game_key(theirs.subtitle) is not None
+                        found.add(hit)
             members = []
             for hit in sorted(found, key=lambda h: (abs(h[1].start - first), self._position(h))):
                 start = hit[1].start
                 if (max(entry.last, start) - min(entry.start, start) <= match.START_SLACK
-                        and (found[hit] or not entry.game or not match.game_key(hit[1].subtitle))):
+                        and entry.takes(hit[1])):
                     used.add(hit)
                     self._add(entry, hit, show)
                     members += self._members(hit)

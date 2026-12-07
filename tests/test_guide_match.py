@@ -374,6 +374,15 @@ class SameAiringTest(unittest.TestCase):
         for subtitle in (None, "", "Pilot", "FC at Cats"):
             self.assertIsNone(match.game_key(subtitle))
 
+    def test_different_games_on_one_station(self):
+        t, ravens, jets = "NFL Football", "Ravens at Bills", "Jets at Patriots"
+        for same in (dict(station="1"), dict(name="ESPN"), dict(station="1", name="ESPN")):
+            self.check(False, dict(title=t, subtitle=ravens, **same), dict(title=t, subtitle=jets, **same))
+            self.check(True, dict(title=t, subtitle=ravens, **same), dict(title=t, **same))
+            self.check(True, dict(title=t, subtitle=ravens, **same), dict(title=t, subtitle="Week 14", **same))
+            self.check(True, dict(title=t, subtitle=ravens, program_id="EP1", **same),
+                       dict(title=t, subtitle="BAL at BUF", program_id="EP1", **same))
+
     def test_no_subtitle_on_bare_networks(self):
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="FOX"))
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="CBS"))
