@@ -514,6 +514,64 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertIn("no programs", index.status()["xmltv-p1"]["error"])
         self.assertEqual(self.leftovers(), [])
 
+    def test_lineup_files_do_not_wait_for_the_index(self):
+        order = []
+        finish, commit = xmltv._LineupWriter.finish, index.Sink.commit
+
+        def finished(writer, path):
+            finish(writer, path)
+            order.append(os.path.basename(path))
+
+        def committed(sink):
+            order.append(sink.source)
+            commit(sink)
+
+        with mock.patch.object(xmltv._LineupWriter, "finish", finished), \
+                mock.patch.object(index.Sink, "commit", committed):
+            self.refresh()
+        self.assertEqual(sorted(order[:2]), ["xmltv-main.xml", "xmltv-uk.xml"])
+        self.assertEqual(order[2:], ["xmltv-p1", "xmltv-p2"])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_failed_refresh_drops_every_open_index(self):
+        with mock.patch("app.guide.schedule.refresh", side_effect=RuntimeError("stopped")):
+            with self.assertRaises(RuntimeError):
+                self.refresh()
+        self.assertEqual(self.leftovers(), [])
+        self.assertFalse(os.path.exists(index.path("xmltv-p1")))
+        self.assertEqual(index._last_url, {})
+        self.refresh()          # not taken for a fresh index
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+
+    def test_source_that_fails_after_its_parse_keeps_its_error(self):
+        real = xmltv._write_json_atomic
+
+        def write(path, data):
+            if data.get("provider") == "p1":
+                raise OSError("no space")
+            real(path, data)
+
+        with mock.patch.object(xmltv, "_write_json_atomic", write):
+            summary, _ = self.refresh()
+        self.assertFalse(summary["providers"]["p1"]["ok"])
+        self.assertIn("no space", index.status()["xmltv-p1"]["error"])
+        self.assertFalse(os.path.exists(index.path("xmltv-p1")))
+        self.assertTrue(os.path.exists(index.path("xmltv-p2")))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_index_error_after_the_lineup_files_changes_nothing(self):
+        self.refresh()
+        before = self.lineups()
+        index._last_url.clear()
+        with mock.patch.object(index.Writer, "_commit", side_effect=OSError("disk full")):
+            summary, _ = self.refresh()
+        self.assertTrue(summary["providers"]["p1"]["ok"], summary)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertEqual(self.lineups(), before)
+        self.assertIn("disk full", index.status()["xmltv-p1"]["error"])
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual(self.leftovers(), [])
+
     def test_success_clears_note(self):
         index.note("xmltv-p1", "old trouble")
         self.refresh()

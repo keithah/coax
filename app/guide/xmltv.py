@@ -349,6 +349,7 @@ def _refresh(config):
         writers[lineup_id] = _LineupWriter(folder, lineup_id)
 
     failed = set()
+    sinks = []      # (provider id, search index) of each source read to its end, finished after the lineup files
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -381,7 +382,7 @@ def _refresh(config):
                         for coax_id in xid_coax:
                             if coax_id in lineup_members.get(lineup_id, ()):
                                 route.setdefault(coax_id, []).append(writer)
-                available, found = _fetch_and_parse(url, provider, wanted, route, folder)
+                available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
@@ -425,9 +426,14 @@ def _refresh(config):
             except Exception as e:
                 log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
                 summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+        for pid, sink in sinks:
+            if pid not in failed:
+                sink.commit()
     finally:
         for writer in writers.values():
             writer.discard()
+        for _, sink in sinks:
+            sink.discard()
     summary["finished_at"] = _now()
     return summary
 
@@ -541,12 +547,13 @@ def _coax_id(xid):
         return None
 
 
-def _fetch_and_parse(url, provider, wanted, route, folder):
+def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
     harmless: the provider is marked failed, so those lineups are discarded. The provider's search index is
-    fed from the same parse and committed only when it finishes; a failure there never reaches the guide.
+    fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
+    failure there never reaches the guide.
     """
     from app.guide import index
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
@@ -562,7 +569,7 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
                 sink.discard()
             raise
         if sink is not None:
-            sink.commit()
+            sinks.append((str(provider.get("id")), sink))
         else:
             index.parsed_ok(provider.get("id"))
         return result
