@@ -566,6 +566,7 @@ if (!closed) await send();
 return { off, sent, closed, then, again: asked.map((a) => a.p), toasts, state: states()[0][0], problem: m.el.querySelector(".gd-problem").innerHTML };""" % (
                         json.dumps(self.TARGETS), meanwhile, answer))
                     self.assertEqual((got["off"], got["sent"]), (True, [8]))
+                    self.assertEqual(got["closed"], answer.startswith("resolve"))
                     if got["closed"]:
                         self.assertEqual((got["state"], got["toasts"]), ("added Café Owl", [["Added as the last backup of Café Owl.", "", "ok"]]))
                     else:
