@@ -214,7 +214,7 @@ async function fetchList(kind, values, offset, limit, wanted) {
 }
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
-  const turn = ++turns[kind], st = S, { asked, when, acted } = S, moved = S[kind]?.moved;
+  const turn = ++turns[kind], st = S, { asked, when, acted } = S;
   S.waiting[kind] = offset ? "page" : "list";
   if (offset) S[kind].pageFailed = false;
   else {
@@ -230,10 +230,9 @@ async function ask(kind, values, offset, limit) {
   }
   if (S !== st || turn !== turns[kind]) return;
   delete S.waiting[kind];
-  // A row it has can be from before an action: asked again, once for each action.
-  if (!offset && error === undefined && S.acted !== acted) return ask(kind, values, 0, limit);
-  // An action while the page was out: it started too late in the list as it is now.
-  if (offset && error === undefined && S[kind].moved !== moved) return loadMore(kind);
+  // A row it has can be from before an action, and a page can start too late in the list as it is now: asked again,
+  // once for each action.
+  if (error === undefined && S.acted !== acted) return offset ? loadMore(kind) : ask(kind, values, 0, limit);
   const key = kind === "grid" ? "rows" : "items";
   if (offset) {
     const list = S[kind];

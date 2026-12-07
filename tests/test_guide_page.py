@@ -552,6 +552,16 @@ return [await answer("off"), await answer("added"), asked.length];""")
         self.assertEqual(got, [[[["guideGrid", 0], ["guideAirings", 0]], None, None],
                                [[["guideGrid", 0], ["guideAirings", 0]], "added", "added"], 0])
 
+    def test_an_action_while_a_page_of_airings_is_out(self):
+        got = self.run_js(self.QUIET + """
+const places = (state) => ({ places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
+kept.q = "cat"; load(); asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle(); asked.length = 0;
+root = fake(); loadMore("airings"); updateRow("s:p1/1", { state: "added" });
+asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle();
+const again = asked.map((a) => [a.name, a.p.offset]); asked.pop()?.resolve({ items: [places("added")], total: 2, more: false }); await settle();
+return [again, S.airings.items.map((a) => a.places.providers[0].state), asked.length];""")
+        self.assertEqual(got, [[["guideAirings", 1]], ["added", "added"], 0])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):
