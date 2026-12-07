@@ -452,7 +452,7 @@ const emptyText = (row) => (row.how ? "Nothing listed at this time" : "No guide"
 
 // Programs as they are drawn: cut where the next one starts, none shorter than can be clicked, none over another.
 function laidOut(programs, start, stop) {
-  const cells = programs.filter((p, i) => !i || p.start !== programs[i - 1].start)      // one listed twice
+  const cells = programs.filter((p, i) => p.start < stop && (!i || p.start !== programs[i - 1].start))   // one listed twice
     .map((p, i, all) => ({ ...p, to: Math.min(p.stop, stop, all[i + 1]?.start ?? stop) })).filter((p) => p.to > start);
   const least = Math.min(LEAST, (stop - start) / cells.length);
   let edge = start;

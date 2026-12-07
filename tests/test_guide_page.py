@@ -86,6 +86,11 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
         self.assertIn("left:83.333%;width:16.667%", late)
         self.assertNotIn("gd-earlier", late)
 
+    def test_programs_after_the_window_are_not_drawn(self):
+        # A grid answer for six hours, drawn in three after the page got wider.
+        self.assertEqual(self.spans(program(THREE, THREE + HOUR), program(SIX, SIX + HOUR), program(SIX + HOUR, SIX + 2 * HOUR)),
+                         [(0.0, 33.333)])
+
     def test_cell_is_a_button_with_a_full_label(self):
         html = self.html("rowHtml", row(program(THREE, THREE + HOUR, "Cat Courtroom", "The Missing Tuna")), THREE, SIX)
         self.assertRegex(html, r'<button [^>]*data-program data-row="c:1" data-start="%d"' % THREE)
