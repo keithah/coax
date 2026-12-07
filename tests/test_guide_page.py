@@ -662,6 +662,19 @@ loadMore("airings"); asked.pop().resolve({ items: items(50), total: 100, more: f
 return [...out, airingsLabel(), hasMore("airings"), drawn > 0];""" % (THREE, SIX, THREE, THREE))
         self.assertEqual(got, ["Airings (80+)", True, "Airings (100)", False, True])
 
+    def test_the_count_does_not_go_back_after_an_add(self):
+        # The page after an add is a first one for the server, which then reads and counts less.
+        got = self.run_js(self.QUIET + """
+root = fake(); enterCell = () => {}; let n = 0; const out = [];
+const answer = async (total, more) => { asked.pop().resolve({ items: [{ row: "c:" + n, start: 5000 + n, stop: %d, title: "Cats", subtitle: "", places: {} }], offset: n++, total, more, now: 1 });
+  await settle(); asked.length = 0; out.push([airingsLabel(), hasMore("airings")]); };
+kept.q = "cat"; load(); await answer(1967, true);
+updateRow("s:p1/1", { state: "added", channel_id: 7 });
+for (const [total, more] of [[650, true], [1960, true], [1950, false]]) { loadMore("airings"); await answer(total, more); }
+S.airings.total = 9; loadMore("airings"); await answer(5, true);     // the last page: as far as the server reads
+return out;""" % SIX)
+        self.assertEqual(got, [["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,967+)", True], ["Airings (1,950)", True], ["Airings (5+)", False]])
+
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
 let n = 0; const places = (state) => ({ row: "c:" + n, start: n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });

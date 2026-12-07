@@ -269,9 +269,10 @@ async function ask(kind, values, offset, limit) {
 }
 // The end is where the server has no more, not a page with nothing new.
 function placeNext(list, { total, more, now }, count, offset) {
-  Object.assign(list, { total, more });         // of a broad search the server counts only as far as it has read
+  // Of a broad search the server counts only as far as it has read, and after an action it starts again with less.
   list.next = offset + count;
   list.end = !count || list.next >= total;
+  Object.assign(list, { total: more && !list.end ? Math.max(list.total || 0, total) : total, more });
   list.now = now;
 }
 // What tells that a row or an airing is there: an airing by any of its places. One on screen also by the channels of its streams:
