@@ -1169,9 +1169,9 @@ class AiringsTest(GuideCase):
                     self.assertEqual(sorted(self.places(p["items"][0])[1:] for p in pages), wants)
 
     def both_orders(self, texts, shared=False, title="Live"):
-        """The texts in each entry of a search for the title, when Channels DVR has the first text on WJZ and the provider
-        the others on the same station, or on a guide of WJZ and WCBS. Then the same with the texts turned around.
-        airing() of every row has to give one of the entries."""
+        """The texts in each entry of a search for the title, when Channels DVR has the first text on WJZ and the
+        provider the others on the same station, or on a guide of WJZ and WCBS. Then the same with the texts turned
+        around. airing() of every row has to give one of the entries."""
         out = []
         for first, *others in (texts, texts[::-1]):
             names = [(name, i) for name in ("CBS (WJZ)", "CBS (WCBS)")[:1 + shared] for i in range(len(others))]
@@ -1210,6 +1210,59 @@ class AiringsTest(GuideCase):
                       ["S05E03 Pilot", "Pilot", ""]):
             self.assertEqual(self.both_orders(texts), [[sorted(texts)]] * 2)
         self.assertEqual(self.both_orders(["", ""], title="Casablanca"), [[["", ""]]] * 2)
+
+    def test_same_episode_on_several_affiliates_is_one_entry(self):
+        """Channels DVR and the provider write it two ways, on three stations each."""
+        calls = ("WJZ", "111"), ("WCBS", "222"), ("KCAL", "333")
+        x = "The Chinese Restaurant"
+        ways = [([x], ["S02E11 " + x]), (["The Deal"], ["Ep. 3 - The Deal"]),
+                (["Ravens at Bills"], ["Ravens at Bills (Live)"]),
+                (["Ohio State at Michigan"], ["Ohio State Buckeyes at Michigan Wolverines"]),
+                ([x], ["S02E11 " + x, "S2 E11 " + x, x]),
+                (["S02E11 " + x, "S2 E11 " + x, x], ["S2 E11 " + x, x, x + " (New)"])]
+        streams = {n: [stream(str(i), "CBS (%s)" % call, tvg_id="g%d" % (i % n)) for i, (call, _) in enumerate(calls)]
+                   for n in (1, 3)}
+        want = [["d:A/0", "d:A/1", "d:A/2", "s:p1/0", "s:p1/1", "s:p1/2"]]
+        for (ours, theirs), shift, numbers, pid in itertools.product(
+                ways + [(b, a) for a, b in ways], (-60, 0, 60), ("123", "321"), ("", "EP000169160011")):
+            with self.subTest(dvr=ours, provider=theirs, shift=shift, numbers=numbers, pid=pid):
+                self.catalog("p1", *streams[len(theirs)])
+                self.write("dvr", {"A/%d" % i: [(NOW, NOW + HOUR, "Seinfeld", ours[i % len(ours)], "", "", pid)]
+                                   for i in range(3)},
+                           {"A/%d" % i: dvr(numbers[i], call, station, call_sign=call)
+                            for i, (call, station) in enumerate(calls)})
+                self.write("xmltv-p1", {"g%d" % i: [(NOW + shift, NOW + HOUR, "Seinfeld", text)]
+                                        for i, text in enumerate(theirs)})
+                self.assertEqual([sorted(e[4] + e[5]) for e in self.entries("seinfeld")], want)
+                for key in want[0]:
+                    got = self.browser.airing(Filters(), key, NOW + (shift if key[0] == "s" else 0))
+                    self.assertEqual([sorted(sum(self.places(got), []))], want)
+
+    def test_random_names_never_decide_by_the_alphabet(self):
+        """The same named program on one station or channel key is in one entry. Other words give the same entries."""
+        random_ = random.Random(3)
+        ways = ("%s", "%s", "%s (New)", "S05E03 %s", "S5 E3 - %s", "%s HD", "Ep. 3: %s", "%s at Dogs",
+                "%s Rovers at Dogs", "%s at Dogs (Live)")
+        for _ in range(600):
+            rows, hits = self.random_guides(random_.choice, range(NOW, NOW + 301, 100), ("",))
+            said = [(random_.choice(ways), random_.randrange(3)) for _ in hits]
+            shapes = []
+            for words in itertools.permutations(("Alpha", "Mike", "Zulu")):
+                named = [(s, p._replace(subtitle=way % words[n])) for (s, p), (way, n) in zip(hits, said)]
+                number = {hit: i for i, hit in enumerate(named)}
+                entries = [{number[h]: keys for h, keys in e.items()} for e in self.placed(rows, named)]
+                shapes.append(sorted(sorted((i, *keys) for i, keys in e.items()) for e in entries))
+            self.assertEqual([s for s in shapes if s != shapes[0]], [])
+            by_key = {r.key: r for r in rows}
+            for one, other in itertools.combinations(entries, 2):
+                for (i, keys), (j, others) in itertools.product(one.items(), other.items()):
+                    (source, p), (way, n), (source2, p2), (way2, n2) = hits[i], said[i], hits[j], said[j]
+                    if (n == n2 and (" at " in way) == (" at " in way2) and (source, p.channel) != (source2, p2.channel)
+                            and p.title.strip("!").lower() == p2.title.strip("!").lower()):
+                        for a, b in itertools.product(keys, others):
+                            a, b = by_key[a], by_key[b]
+                            self.assertFalse(a.station == b.station if a.station and b.station else
+                                             a.channel_key is not None and a.channel_key == b.channel_key, (a, b))
 
     def test_program_that_joins_no_other_keeps_all_rows(self):
         names = ("CBS (WJZ)", "US| CBS (WJZ) HD", "CBS (WCBS)", "CBS", "CBS HD")

@@ -499,11 +499,8 @@ class _Airings:
                     rest[hit] = []
 
         # One episode or game written two ways is found by its station.
-        entries, named_at = [], _Under(self._keys)
-        for group in groups:
-            for one in self._apart(group, linked):
-                self._put(one, entries, named_at.find(one, one.takes, text=False), named_at,
-                          text=False, only=named)
+        entries, named_at = self._settle([one for group in groups for one in self._apart(group, linked)],
+                                         text=False, only=named)
 
         # Every row of the rest on its own: does its station have one with a name? What names nothing never links two.
         for hit, left in rest.items():
@@ -547,16 +544,20 @@ class _Airings:
         entry.join(one)
         under.add(entry, one, **how)
 
-    def _alike(self, hits):
-        """Groups of {hit: carriers} by what the programs say. Each says the same as one of another index channel."""
-        groups = [_one(hit, carriers) for hit, carriers in hits.items()]
-        kinds = {key[0] for hit in hits for key in self._keys(hit).text}
-        for _ in range(2 if kinds - {"subtitle"} else len(kinds)):      # again for groups that a later program links
+    def _settle(self, groups, text=True, place=True, only=None):
+        """(the groups with those that fit put together, the _Under of them). Again until none fits another: a later
+        group can link two earlier ones, and their order is only that of the alphabet."""
+        while True:
             found, under = [], _Under(self._keys)
             for one in groups:
-                self._put(one, found, under.find(one, one.takes, place=False), under, place=False)
+                self._put(one, found, under.find(one, one.takes, text, place), under, text=text, place=place, only=only)
+            if len(found) == len(groups):
+                return found, under
             groups = found
-        return groups
+
+    def _alike(self, hits):
+        """Groups of {hit: carriers} by what the programs say. Each says the same as one of another index channel."""
+        return self._settle([_one(hit, carriers) for hit, carriers in hits.items()], place=False)[0]
 
     def _linked(self, hits):
         """{hit: the carriers that another index channel can have the same station or channel key as}"""
