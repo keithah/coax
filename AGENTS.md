@@ -430,9 +430,9 @@ files, and makes no request of its own. Only `dvrguide.read` does, to Channels D
 A `Writer` builds a temporary file and renames it over the old one; a `Reader` opens it read-only and immutable, one per
 request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 3 h ago to 14 days ahead
 (`KEEP_BEFORE`, `KEEP_AHEAD`), descriptions to 400 characters. `search` (FTS5) has title and subtitle, and the description only
-without a subtitle. `ends` has the last stop of each channel, so `covered()` never reads the programs. A write without any
-program keeps the old file, except for `events`. The files are not in backups; `cleanup.py` removes `guide-xmltv-*` of
-deleted sources.
+without a subtitle; it is contentless (`content=''`): only its rowid can be read, the text is in `program`. `ends` has the
+last stop of each channel, so `covered()` never reads the programs. A write without any program keeps the old file, except
+for `events`. The files are not in backups; `cleanup.py` removes `guide-xmltv-*` of deleted sources.
 
 | Source | Filled | When |
 | --- | --- | --- |
@@ -441,12 +441,14 @@ deleted sources.
 | `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, cached files only | `Timer`, at startup, every hour and after a provider refresh (`wake_events`) |
 
 A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
-if there were no index.
+if there were no index. `xmltv._refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
+files are in place, and not for a source that failed. Until then each source's temporary file stays open.
 
 **Rows.** `Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
 (`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls
-`Browser.prepare` at every check (60 s): it builds only when an index file is new (at least hourly, after the `events`
-rebuild), so the first request after that does not wait. A config change is built by the next request. Keys:
+`Browser.prepare` at every check (60 s): once a request has built rows in this process, it builds them again when an index
+file is new (at least hourly, after the `events` rebuild), so the next request does not wait. Before that it does nothing:
+the first request after a start builds them. A config change is built by the next request. Keys:
 `c:<channel id>`, `d:<device>/<id>`, `s:<provider>/<stream id>`. Order: coax and DVR channels by number, then streams by
 provider, group and name.
 
