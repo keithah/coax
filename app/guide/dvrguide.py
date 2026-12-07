@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.parse
 
-from app import channels_dvr
+from app import channels_dvr, guide
 from app.guide import eventindex, index, match
 
 log = logging.getLogger("coax.guide.dvrguide")
@@ -33,7 +33,7 @@ def read(config, call=channels_dvr._call, now=None):
     members = _collections(config, call)
     # Without the field anywhere, nothing says which channels are favorites.
     favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])
-    with index.Writer(SOURCE, now=now) as writer:
+    with index.Writer(SOURCE, now=now, logins=guide.Logins(config)) as writer:
         for device in devices:
             channels = _channels(device, members, favorites)
             enabled = {cid: data for cid, data in channels.items() if data["enabled"]}

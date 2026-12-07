@@ -553,7 +553,7 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT, provider)
-        sink = index.provider_sink(str(provider.get("id")), url)
+        sink = index.provider_sink(str(provider.get("id")), url, provider)
         try:
             with open_source(tmp) as stream:
                 result = parse_source(stream, wanted, route, sink)

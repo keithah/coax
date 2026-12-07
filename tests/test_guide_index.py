@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 from app import guide
@@ -272,7 +273,61 @@ def feed(extra=""):
         '%s</tv>\n' % (a, b, a, b, b, c, a, b, a, b, extra)).encode()
 
 
+class LoginsTest(unittest.TestCase):
+    """guide.Logins, and the Writer that applies it to every source."""
+
+    def setUp(self):
+        self.logins = guide.Logins({"providers": [{"lines": [
+            {"username": "someuser", "password": "somepass"}, {"username": "ab", "password": "p w/1"}, None]}, {}]})
+
+    def test_text(self):
+        for text, want in (
+                ("Cats", "Cats"), ("ab", "ab"), ("24/7 Cats", "24/7 Cats"), ("Fate//Zero: A", "Fate//Zero: A"),
+                ("http://host.example/x", ""), ("Cats rtmp://host.example/a b/c", "Cats"),
+                ("host.example/live/someuser/somepass/1.ts", ""), ("/ab/p w/1/1.ts", ""), (None, ""),
+                ("host.example/get.php?username=x&password=y", "")):
+            with self.subTest(text=text):
+                self.assertEqual(self.logins.text(text), want)
+
+    def test_link(self):
+        for url, ok in (("http://img.example/ok.png", True), ("http://host.example/someuser/somepass/1.png", False),
+                        ("http://img.example/x?u=%73omeuser", False), ("http://img.example/ab/x.png", False),
+                        ("http://img.example/cab/x.png", True), ("http://img.example/x?p=p+w%2F1", False),
+                        ("http://me:secret@img.example/x.png", False), ("http://img.example/a@b.png", True),
+                        ("http://img.example/x?username=other&password=other", False), ("", True)):
+            with self.subTest(url=url):
+                self.assertEqual(self.logins.link(url), url if ok else "")
+
+    def test_writer(self):
+        url = "http://host.example/live/someuser/somepass/9.ts"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("dvr", now=1000, logins=self.logins)
+            w.channel("a", {"id": "a", "name": url, "logo": url})
+            w.channel("b", {"names": [url, "Cats"], "icon": "http://img.example/b.png"})
+            w.program("a", 1000, 2000, url)
+            w.program("b", 1000, 2000, "Cats", "Pilot " + url, "Text " + url, url)
+            self.assertEqual(w.commit(), 1)
+            with index.Reader("dvr") as r:
+                self.assertEqual(r.channels(), {"a": {"id": "a", "name": "", "logo": ""},
+                                                "b": {"names": ["Cats"], "icon": "http://img.example/b.png"}})
+                self.assertEqual(r.programs(["a", "b"], 0, 9999),
+                                 {"b": [index.Program("b", 1000, 2000, "Cats", "Pilot", "Text", "", "")]})
+
+
 class ProviderIndexTest(XmltvTestBase):
+    def test_provider_logins_never_stored(self):
+        provider = {"id": "p1", "lines": [{"username": "someuser", "password": "somepass"}]}
+        sink = index.provider_sink("p1", "http://p1.test/xmltv", provider)
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        sink.element(ET.fromstring('<channel id="c"><display-name>http://h.example/x</display-name>'
+                                   '<icon src="http://h.example/someuser/somepass/c.png"/></channel>'))
+        sink.element(ET.fromstring('<programme channel="c" start="%s"><title>Cats</title>'
+                                   '<icon src="http://h.example/someuser/somepass/p.png"/></programme>' % start))
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual(r.channels(), {"c": {"names": [], "icon": ""}})
+            self.assertEqual([p.image for p in r.programs(["c"], 0, 2 ** 40)["c"]], [""])
+
     def setUp(self):
         super().setUp()
         index._notes.clear()
@@ -468,9 +523,44 @@ class EventIndexTest(unittest.TestCase):
         index._notes.clear()
         self.now = datetime.datetime(2026, 12, 6, 9, tzinfo=NY)
 
+    def test_no_stream_url_or_login_stored(self):
+        url = "http://host.example/live/someuser/somepass/9.ts"
+        game = "NFL 01: Ravens at Bills @ 06 Dec 01:00 PM ET"
+        streams = [{"name": url}, {"name": "http 01: " + url}, {"name": "host.example/live/someuser/somepass/9.ts"},
+                   {"name": "NFL 04: Field Pass " + url}, {"name": game + " " + url},
+                   {"name": "NFL 06: Field Pass", "logo": "http://host.example/someuser/somepass/1.png"}]
+        for tags in ({"G": {"kind": "slots", "zone": "America/New_York"}}, None):
+            with self.subTest(tags=tags):
+                self.build(streams, tags=tags)
+                channels, found = self.programs()
+                self.assertEqual(channels["p1/5"], {"name": game})
+                [p] = found["p1/5"]
+                self.assertEqual((p.title, p.subtitle), ("NFL Football", "Ravens at Bills"))
+                self.assertNotIn("p1/1", channels)          # a URL says nothing about what is on
+                self.assertNotIn("p1/3", channels)
+                with open(index.path("events"), "rb") as f:
+                    data = f.read()
+                for secret in (b"someuser", b"somepass", b"host.example"):
+                    self.assertNotIn(secret, data)
+        self.build(streams, tags={"G": {"kind": "slots", "zone": "America/New_York"}})
+        channels, found = self.programs()
+        self.assertEqual(channels["p1/4"], {"name": "NFL 04: Field Pass"})
+        self.assertEqual(found["p1/6"][0].image, "")
+
+    def test_slot_name_with_a_url_keeps_its_first_day(self):
+        """The guide sent to Channels DVR and this index note the same name, or each would reset the other's day."""
+        name = "NFL 02: 1pm Ravens at Bills http://host.example/live/someuser/somepass/9.ts"
+        first = events.seen("p1", "1", name, "America/New_York")
+        self.now += datetime.timedelta(days=1)
+        self.build([{"name": name}], tags={"G": {"kind": "slots", "zone": "America/New_York"}})
+        self.assertEqual(events.seen("p1", "1", name, "America/New_York"), first)
+        with open(events._names_path(), encoding="utf-8") as f:
+            self.assertNotIn("somepass", f.read())
+
     def build(self, streams, tags=None, groups=("G",), enabled=True, now=None):
         config = {"timezone": "America/New_York",
                   "providers": [{"id": "p1", "name": "One", "enabled": enabled, "groups": list(groups),
+                                 "lines": [{"username": "someuser", "password": "somepass"}],
                                  "event_groups": tags or {}}]}
         data = {"streams": [{"stream_id": str(i), "group": "G", "logo": "http://logo.test/%d.png" % i, **s}
                             for i, s in enumerate(streams, 1)]}

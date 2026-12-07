@@ -107,10 +107,12 @@ def _unlink(p):
 
 
 class Writer:
-    """Builds a new index in a temporary file; commit() renames it over the old one."""
+    """Builds a new index in a temporary file; commit() renames it over the old one. logins (guide.Logins) has the
+    logins to keep out of it."""
 
-    def __init__(self, source, now=None):
+    def __init__(self, source, now=None, logins=None):
         self.source = source
+        self._logins = logins or guide.Logins({})
         self.final = path(source)
         self.now = time.time() if now is None else now
         folder = os.path.dirname(self.final)
@@ -136,20 +138,26 @@ class Writer:
         self.discard()
 
     def channel(self, channel, data):
+        clean = {"logo": self._logins.link, "icon": self._logins.link, "name": self._logins.text,
+                 "names": lambda names: [n for n in map(self._logins.text, names) if n]}
+        data = {k: clean[k](v) if k in clean else v for k, v in data.items()}
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
                          (str(channel), json.dumps(data, ensure_ascii=False)))
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id=""):
         start = int(start)
         stop = int(stop) if stop is not None else None
+        named, title = bool(title), self._logins.text(title)
+        if named and not title:
+            return              # only a URL
         if stop is not None and stop <= start:
             stop = None
         if start > self.now + KEEP_AHEAD:
             return
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
-        self._rows.append((str(channel), start, stop, title or "", subtitle or "",
-                           (desc or "")[:DESC_MAX], image or "", _clean_program_id(program_id)))
+        self._rows.append((str(channel), start, stop, title, self._logins.text(subtitle),
+                           self._logins.text(desc)[:DESC_MAX], self._logins.link(image), _clean_program_id(program_id)))
         if len(self._rows) >= BATCH:
             self._flush()
 
@@ -525,9 +533,10 @@ class Sink:
                 log.warning("guide index %s discard failed: %s", self.source, _redact(e))
 
 
-def provider_sink(provider_id, url):
+def provider_sink(provider_id, url, provider=None):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
-    under FRESH_SECONDS old and was built from this same URL, or when no sink can be made."""
+    under FRESH_SECONDS old and was built from this same URL, or when no sink can be made. provider has the logins to
+    keep out of the index."""
     source = f"xmltv-{provider_id}"
     with _lock:
         _skipped_fresh.discard(source)
@@ -543,7 +552,8 @@ def provider_sink(provider_id, url):
                     with _lock:
                         _skipped_fresh.add(source)
                     return None
-        return Sink(source, url, Writer(source), _catalog_names(provider_id))
+        logins = guide.Logins({"providers": [provider or {}]})
+        return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id))
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         log.warning("guide index %s not started: %s", source, _redact(e))
         note(source, _redact(e))

@@ -4,6 +4,7 @@ it. Cached files only: no provider, ESPN or Channels DVR request is made here.""
 
 import logging
 
+from app import guide
 from app.guide import events, index
 
 log = logging.getLogger("coax.guide.eventindex")
@@ -24,7 +25,8 @@ def _rebuild(config, now):
     from app.providers import catalog
     memo = {}
     failed, first = 0, None
-    with index.Writer("events", now=now.timestamp()) as writer:
+    logins = guide.Logins(config)
+    with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
         for provider in config.get("providers") or []:
             if provider.get("enabled", True) is False:
                 continue
@@ -32,11 +34,15 @@ def _rebuild(config, now):
             streams = (catalog.load(pid) or {}).get("streams") or []
             for stream in streams:
                 try:
+                    # Before it is read: a URL cut into title and teams could not be recognized in the Writer.
+                    name = logins.text(stream.get("name"))
+                    if name != stream.get("name"):
+                        stream = {**stream, "name": name}
                     airing = events.stream_airing(config, provider, stream, now=now, memo=memo)
                     if airing is None:
                         continue
                     key = f"{pid}/{stream.get('stream_id')}"
-                    writer.channel(key, {"name": stream.get("name") or ""})
+                    writer.channel(key, {"name": name})
                     writer.program(key, airing["start"].timestamp(), airing["stop"].timestamp(),
                                    airing["title"], airing["subtitle"], airing["desc"], airing["image"])
                 except Exception as e:  # noqa: BLE001 - one stream never stops the rebuild

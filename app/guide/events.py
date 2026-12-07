@@ -1161,7 +1161,10 @@ def _read_names():
 
 def _note(names, provider_id, stream_id, name, zone):
     """Record now for a name that is new on its stream (in names); return (the day it was first seen, the moment
-    or None). An entry written before the moment was kept has no moment: its day still counts."""
+    or None). An entry written before the moment was kept has no moment: its day still counts. A URL in the name is
+    left out, as the "events" index reads the names without."""
+    from app import guide
+    name = guide.no_url(name)
     key = "%s/%s" % (provider_id, stream_id)
     entry = names.get(key)
     if isinstance(entry, dict) and entry.get("name") == name:

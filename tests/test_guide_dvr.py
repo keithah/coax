@@ -129,6 +129,16 @@ class ReadTest(GuideCase):
         with index.Reader("dvr") as r:
             self.assertEqual(r.meta, {"read_at": NOW, "programs": 9})
 
+    def test_stream_url_and_login_never_stored(self):
+        """A coax channel made from a stream without a name has the stream's URL for a name in Channels DVR too."""
+        self.config["providers"] = [{"lines": [{"username": "someuser", "password": "somepass"}]}]
+        self.dvr.channel(MAIN, "101").update(GuideName="http://host.example/live/someuser/somepass/9.ts",
+                                             Logo="http://host.example/someuser/somepass/1.png")
+        self.read()
+        self.assertEqual([self.channels()[MAIN + "/coax-1"][k] for k in ("name", "logo")], ["", ""])
+        with open(index.path("dvr"), "rb") as f:
+            self.assertNotIn(b"somepass", f.read())
+
     def test_subtitle_is_the_event_then_the_episode(self):
         self.read()
         subtitles = {p.title: p.subtitle for p in self.programs(MAIN + "/coax-1")}

@@ -9,13 +9,11 @@ import collections
 import dataclasses
 import datetime
 import logging
-import re
 import threading
 import time
-import urllib.parse
 from typing import NamedTuple
 
-from app import backups, channels_dvr
+from app import backups, channels_dvr, guide
 from app.guide import dvrguide, events, index, match, output, xmltv
 from app.providers import catalog
 
@@ -28,8 +26,6 @@ MAX_HOURS = 6    # of the grid in one answer
 MAX_TEXT = 200   # characters of a search that count
 
 _EVER = 1 << 62  # later than any program
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://.*", re.I)      # to the end of the line: a URL in an M3U can have spaces
-_LOGIN = re.compile(r"://[^/?#]*@|[?&](?:username|password)=[^&]", re.I)
 
 
 @dataclasses.dataclass(slots=True, eq=False)
@@ -368,45 +364,30 @@ def _merge(hits, sources):
     return entries
 
 
-def _no_url(text):
-    """The text without URLs. A stream without a name in its M3U is named by its URL, login included."""
-    return _URL.sub("", text).strip() if "://" in text else text
-
-
 class _Views:
     """The JSON of rows and airings, without the logins of the providers in the config."""
 
     _PLACES = {"coax": "yours", "dvr": "dvr", "stream": "providers"}
 
     def __init__(self, config):
-        logins = {str((line or {}).get(k) or "") for p in config.get("providers") or [] for line in p.get("lines") or []
-                  for k in ("username", "password")} - {""}
-        # A short one can be in any word: it counts only as a whole part of the URL.
-        self._logins = re.compile("|".join(
-            [re.escape(s) if len(s) >= 6 else r"(?<![^/?&=:@\n])%s(?![^/?&=:@#\n])" % re.escape(s)
-             for s in sorted(logins)] or ["(?!)"]))
-
-    def _link(self, url):
-        plain = "\n".join((url, urllib.parse.unquote(url), urllib.parse.unquote_plus(url)))
-        return "" if _LOGIN.search(plain) or self._logins.search(plain) else url
+        self._logins = guide.Logins(config)
 
     def row(self, row):
-        return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number, "logo": self._link(row.logo),
-                "group": row.group, "source_name": row.source_name, "provider": row.provider,
+        return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number,
+                "logo": self._logins.link(row.logo), "group": row.group, "source_name": row.source_name, "provider": row.provider,
                 "stream_id": row.stream_id, "channel_id": row.channel_id, "state": row.state, "how": row.how}
 
-    @staticmethod
-    def program(program):
-        return {"start": program.start, "stop": program.stop, "title": _no_url(program.title),
-                "subtitle": _no_url(program.subtitle)}
+    def program(self, program):
+        return {"start": program.start, "stop": program.stop, "title": self._logins.text(program.title),
+                "subtitle": self._logins.text(program.subtitle)}
 
     def airing(self, entry, sources):
         places = {"yours": [], "dvr": [], "providers": []}
         rows = dict(pair for source, p in entry.hits for pair in sources[source][p.channel])
         for _position, row in sorted(rows.items(), key=lambda r: r[0]):
             places[self._PLACES[row.kind]].append(self.row(row))
-        return {**self.program(entry.best), "desc": _no_url(entry.best.desc), "image": self._link(entry.best.image),
-                "places": places}
+        return {**self.program(entry.best), "desc": self._logins.text(entry.best.desc),
+                "image": self._logins.link(entry.best.image), "places": places}
 
 
 def _has_xmltv(provider):
@@ -510,21 +491,21 @@ def _is_hd(name, flags=()):
 
 def _build(config, entries, covered):
     dvr = _Dvr(config, _read("dvr", index.Reader.channels) or {}, covered["dvr"])
-    allowed = match.regions(config)
-    rows = _dvr_rows(dvr, covered, allowed) + _coax_rows(config, dvr, covered, allowed)
+    allowed, logins = match.regions(config), guide.Logins(config)
+    rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
     on_channel = _streams_on_channels(config, entries)
     for provider in config.get("providers") or []:
         entry = entries.get(str(provider.get("id")))
         if entry:
-            rows += _stream_rows(provider, entry, on_channel, dvr, covered, allowed)
+            rows += _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins)
     return rows
 
 
-def _dvr_rows(dvr, covered, allowed):
+def _dvr_rows(dvr, covered, allowed, logins):
     rows = []
     for key, data in dvr.others:
-        name = _no_url(data.get("name") or "")
+        name = logins.text(data.get("name"))
         own = str(data.get("station") or "").strip()
         found = dvr.stations.find(name, "", own, data.get("call_sign") or "", allowed)
         programs = ("dvr", key, "own") if key in covered["dvr"] else dvr.programs(found)
@@ -539,14 +520,14 @@ def _dvr_rows(dvr, covered, allowed):
     return rows
 
 
-def _coax_rows(config, dvr, covered, allowed):
+def _coax_rows(config, dvr, covered, allowed, logins):
     off = output.off_providers(config)
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or (not copies and "coax-%s" % ch.get("id") in dvr.hidden):
             continue
-        name, group = _no_url(ch.get("name") or ""), ch.get("group") or ""
+        name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}
         ref = events.main_ref(config, ch)
         main = catalog.find_stream(ref.get("provider"), ref.get("stream_id")) if ref else None
@@ -611,7 +592,7 @@ def _streams_on_channels(config, entries):
     return out
 
 
-def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
+def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
     """One provider's streams by group and name. Sorted a group at a time: name keys are large."""
     pid = str(provider.get("id"))
     provider_name = provider.get("name") or pid
@@ -623,7 +604,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
     for sid, stream in entry["by_id"].items():
         if stream.get("stream_id") in (None, ""):
             continue
-        name, group = _no_url(stream.get("name") or ""), stream.get("group") or ""
+        name, group = logins.text(stream.get("name")), stream.get("group") or ""
         key = "%s/%s" % (pid, sid)
         tvg_id = stream.get("tvg_id") or ""
         station = str(stream.get("station_id") or "").strip()
