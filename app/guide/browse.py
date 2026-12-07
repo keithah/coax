@@ -155,11 +155,24 @@ class _Covered(dict):
     def __init__(self, stamps, now):
         super().__init__()
         self._stamps, self._now = stamps, now
+        self._unknown = set()
 
     def __missing__(self, source):
-        found = _read(source, index.Reader.covered, self._now) if self._stamps.get(source) else None
+        found = _read(source, _covered, self._now) if self._stamps.get(source) else None
+        if found is None and source in self._stamps:
+            self._unknown.add(source)
         self[source] = found or frozenset()
         return self[source]
+
+    def maybe(self, source, channel):
+        """Whether the channel has programs, or may have: its source should have an index, but none is usable."""
+        return channel in self[source] or source in self._unknown
+
+
+def _covered(reader):
+    """A Reader's covered(), None when it is empty although the file has programs: damaged, or all have ended."""
+    found = reader.covered()
+    return found if found or not reader.meta["programs"] else None
 
 
 def _read(source, what, now=None):
@@ -290,12 +303,13 @@ def _coax_programs(config, ch, copies, event, found, dvr, covered):
     xmltv_id, source = (g.get("xmltv_id") or "").strip(), "xmltv-" + xmltv._channel_provider(ch)
     # Also an id kept only as a hint for Auto-match: it is the provider's own for the stream.
     from_xmltv = (source, xmltv_id, "own") if xmltv_id in covered[source] else None
-    for key, _data, lineup in copies:
-        # Without a guide of its own in a lineup, what Channels DVR has there is coax's event entry coming back, with
-        # its early start (events.lineup_events).
-        sent = events.guide_source(lineup.get("guide") or "per-channel", g)
-        has_guide = sent == "gracenote" or (sent == "xmltv" and from_xmltv)
-        if key in covered["dvr"] and (has_guide or not from_events):
+    for key, data, lineup in copies:
+        # Anything else Channels DVR has can be coax's event entry coming back, with its early start or of a game the
+        # stream no longer has (events.lineup_events). coax writes one only into XMLTV, for a channel without a guide.
+        lineup_guide = lineup.get("guide") or "per-channel"
+        sent = events.guide_source(lineup_guide, g)
+        if key in covered["dvr"] and (data.get("station") or lineup_guide == "gracenote" or sent == "gracenote"
+                                      or (sent == "xmltv" and covered.maybe(source, xmltv_id))):
             return "dvr", key, "own"
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None

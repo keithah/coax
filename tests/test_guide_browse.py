@@ -73,6 +73,10 @@ class RowsTest(unittest.TestCase):
         self.index("dvr", covered, {k: {**d, "device": k.split("/")[0], "id": k.split("/")[1]}
                                     for k, d in channels.items()})
 
+    def damage(self, source):
+        with open(index.path(source), "w", encoding="utf-8") as f:
+            f.write("not a database " * 10)
+
     def rows(self, **filters):
         return self.browser.rows(Filters(**filters))
 
@@ -138,7 +142,7 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(self.row("s:p1/1", source="provider:p1").state, "added")
 
     def test_hidden_in_one_lineup_only_stays(self):
-        self.config["channels"] = [channel(7, "Raccoon News")]
+        self.config["channels"] = [channel(7, "Raccoon News", guide={"mode": "gracenote", "station_id": "111"})]
         self.dvr({MAIN + "/coax-7": dvr("1", "Raccoon News", enabled=False, favorite=True, collections=["A"]),
                   OTHER + "/coax-7": dvr("2", "Raccoon News")}, [MAIN + "/coax-7", OTHER + "/coax-7"])
         row = self.row("c:7")
@@ -242,6 +246,45 @@ class RowsTest(unittest.TestCase):
             with self.subTest(guide=fields):
                 self.config = {**self.config, "channels": [channel(7, "Raccoons at Cats", "p1/1", guide=fields)]}
                 self.assertEqual(self.programs("c:7"), expected)
+
+    def test_event_coming_back_from_dvr_never_shows_without_an_events_entry(self):
+        self.catalog("p1", stream("1", "Raccoons at Cats"))
+        self.config["channels"] = [channel(7, "Raccoons at Cats", "p1/1")]
+        self.dvr({MAIN + "/coax-7": dvr("1", "Raccoons at Cats")}, [MAIN + "/coax-7"])
+        with self.subTest("missing"):
+            self.assertEqual(self.programs("c:7"), ("", "", ""))
+        self.index("events", ["p1/2"])
+        with self.subTest("without the stream"):
+            self.assertEqual(self.programs("c:7"), ("", "", ""))
+        self.damage("events")
+        with self.subTest("damaged"), self.assertLogs("coax.guide.index", "WARNING"):
+            self.assertEqual(self.programs("c:7"), ("", "", ""))
+
+    def test_dvr_copy_that_cannot_be_an_event_entry_is_used(self):
+        """Whatever the events index has: a lineup that sends no XMLTV, or a station set in Channels DVR."""
+        self.catalog("p1", stream("1", "Raccoons at Cats"))
+        self.config["channels"] = [channel(7, "Raccoons at Cats", "p1/1")]
+        for lineup_guide, station in (("gracenote", ""), ("gracenote", "111"), ("per-channel", "111")):
+            self.config = {**self.config, "lineups": [{"id": "main", "guide": lineup_guide, "channels": [7]}]}
+            self.dvr({MAIN + "/coax-7": dvr("1", "Raccoons at Cats", station)}, [MAIN + "/coax-7"])
+            for in_events in ("p1/1", "p1/2"):
+                with self.subTest(lineup=lineup_guide, station=station, events=in_events):
+                    self.index("events", [in_events])
+                    self.assertEqual(self.programs("c:7"), ("dvr", MAIN + "/coax-7", "own"))
+
+    def test_xmltv_channel_without_a_usable_provider_index_keeps_its_dvr_programs(self):
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={"mode": "xmltv", "xmltv_id": "rn"})]
+        self.dvr({MAIN + "/coax-7": dvr("1", "Raccoon News")}, [MAIN + "/coax-7"])
+        own = ("dvr", MAIN + "/coax-7", "own")
+        with self.subTest("missing"):
+            self.assertEqual(self.programs("c:7"), own)
+        self.damage("xmltv-p1")
+        with self.subTest("damaged"), self.assertLogs("coax.guide.index", "WARNING"):
+            self.assertEqual(self.programs("c:7"), own)
+        self.index("xmltv-p1", ["other"])
+        with self.subTest("good, without the id"):      # so coax wrote what Channels DVR has
+            self.assertEqual(self.programs("c:7"), ("", "", ""))
 
     def test_own_guide_before_a_matched_station(self):
         """Channels DVR lists the channel without programs: the guide the user set comes before a match by name."""
@@ -434,8 +477,7 @@ class RowsTest(unittest.TestCase):
         self.catalog("p2", stream("1", "Raccoon News", tvg_id="rn"))
         self.index("xmltv-p2", ["rn"])
         for source in ("dvr", "events", "xmltv-p1"):
-            with open(index.path(source), "w", encoding="utf-8") as f:
-                f.write("not a database " * 10)
+            self.damage(source)
         with self.assertLogs("coax.guide.index", "WARNING"):
             self.assertEqual([(r.key, r.how) for r in self.rows()], [("s:p1/1", ""), ("s:p2/1", "own")])
 
