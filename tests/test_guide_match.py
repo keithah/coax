@@ -158,6 +158,15 @@ class CountryTest(unittest.TestCase):
             self.assertEqual(stations.find("ESPN", group), ("200", "name"), group)
             self.assertIsNotNone(match.channel_key("ESPN", group, US), group)
 
+    def test_ordinary_word_first_in_a_group_is_no_country(self):
+        stations = match.Stations([channel("200", "ESPN", "ESPN")])
+        for group in ("In the News", "My Channels", "It Takes Two", "Do It Yourself", "No Ads", "Me TV", "in | news"):
+            self.assertEqual(stations.find("ESPN", group), ("200", "name"), group)
+            self.assertIsNone(match.country("ESPN", group), group)
+        for group, want in (("IN | News", "IND"), ("IN", "IND"), ("India", "IND"), ("NO: Sports", "NOR"),
+                            ("IT", "ITA"), ("MY | Astro", "MYS"), ("VIP IN | News", "IND")):
+            self.assertEqual(match.country("ESPN", group), want, group)
+
     def test_prefix_is_read_like_a_group(self):
         for name, want in [
             ("UK VIP| Comedy Central", "GBR"), ("[GERMANY HD] Comedy Central", "DEU"), ("US VIP| ESPN", "USA"),

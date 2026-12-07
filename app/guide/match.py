@@ -465,8 +465,8 @@ def _group_marks(group):
     text = _FLAG.sub(lambda m: " (%s) " % _flag_mark(m).strip(" |"), _fold(group))
     words = _words(text)
     start = next((i for i, w in enumerate(words) if w not in _PLAN_WORDS), len(words))
-    first = _country_at(words, start)[0]
-    if first:
+    first, n = _country_at(words, start)
+    if first and not (n == 1 and words[start] in _ORDINARY and not re.search(r"\b%s\b" % words[start], text)):
         return (first,)
     found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
     parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
