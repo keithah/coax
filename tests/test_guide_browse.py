@@ -1203,6 +1203,20 @@ class AiringsTest(GuideCase):
                 self.assertEqual((totals, totals[-1]), (sorted(totals), len(whole)))
                 self.assertLess(totals[0], len(whole))
 
+    def test_reading_less_with_several_regions_changes_no_page(self):
+        """"Cats" can be the UK channel, which has the title half an hour later, so it does not join the US one."""
+        self.config["gracenote"] = {"regions": [{"country": "USA"}, {"country": "GBR"}]}
+        self.catalog("p1", stream("1", "US| Cats", tvg_id="a"), stream("2", "Cats", tvg_id="b"),
+                     stream("3", "UK| Cats", tvg_id="c"), stream("4", "Owl", tvg_id="d"))
+        at = (NOW // 900 + 2) * 900
+        self.write("xmltv-p1", {
+            "a": [(at, at + HOUR, "Cat Court")], "b": [(at, at + HOUR, "Cat Court")], "c": [(at + 1790, at + HOUR, "Cat Court")],
+            "d": [(at + s, at + s + 60, "Cat Show %d" % s) for s in (60, 120, 1300, 1400, 1500)]})
+        whole = self.entries("cat")
+        for first in range(1, 9):
+            with self.subTest(first=first), mock.patch.object(browse, "FIRST_HITS", first):
+                self.assertEqual([e for n in range(0, len(whole), 2) for e in self.entries("cat", offset=n, limit=2)], whole)
+
     def test_a_page_can_start_at_a_time(self):
         self.catalog("p1", *[stream(str(i), "Cat Channel %dx" % i, tvg_id="c%d" % i) for i in range(4)])
         self.write("xmltv-p1", {"c%d" % i: [(NOW + n * HOUR, NOW + n * HOUR + 60, "Cats") for n in range(10)] for i in range(4)})

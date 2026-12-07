@@ -165,11 +165,13 @@ class Browser:
         sources = _by_source(self.rows(filters)) if words else {}
         steps = [FIRST_HITS * 3 ** i for i in range(20)]       # the same for every page, so the total never gets smaller
         steps = [n for n in steps if offset + limit <= n < MAX_HITS] + [MAX_HITS]
+        # How far from a program another one can decide what it joins. With several regions that is more (_one_country).
+        margin = (10 if len(match.regions(self._get_config())) > 1 else 4) * match.START_SLACK
         for most in steps:
             hits, cut = _first_hits(sources, words, now, most)
             # No entry after the cut starts earlier than this, so what is before it is in the same place in a longer list.
             # One more than the page: it must not look like the last. No more entries than programs: those are counted first.
-            sure, last = cut - 4 * match.START_SLACK, cut == _EVER or most == MAX_HITS
+            sure, last = cut - margin, cut == _EVER or most == MAX_HITS
             if last or sum(since <= p.start < sure for _source, p in hits) > offset + limit:
                 airings = _Airings(sources)
                 entries = airings.found(hits, words, now)

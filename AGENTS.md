@@ -477,7 +477,7 @@ an index, except Gracenote's own titles: "No event scheduled", or a title that i
 name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
 **Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
-until the page is full of entries that start at least four `START_SLACK` before the first program left out: those are the
+until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
 same, in the same place, however much is read. So "total" grows while one scrolls, and "more" says it is not all. After an
 action the list can have changed anywhere, so the page asks for the next airings from `START_SLACK` before the start of its last one (`since`).
 
