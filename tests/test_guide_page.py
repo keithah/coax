@@ -562,9 +562,23 @@ return [await answer("off"), await answer("added"), asked.length];""")
         self.assertEqual(got, [[[["guideGrid", 0], ["guideAirings", 0]], None, None],
                                [[["guideGrid", 0], ["guideAirings", 0]], "added", "added"], 0])
 
+    def test_airings_that_ended_do_not_hide_the_next_ones(self):
+        # 50 of 101. Then two end, and the server leaves them out: what was next is two places earlier. The browser's
+        # clock is ten minutes behind the server's.
+        got = self.run_js(self.QUIET + """
+const all = Array.from({ length: 101 }, (_, i) => ({ row: "c:" + i, start: %d, stop: %d + i * 600, title: "Cats", subtitle: "" }));
+let now = %d; const offsets = [];
+const answer = async () => { const a = asked.pop(); if (!a) return; const left = all.filter((x) => x.stop > now); offsets.push(a.p.offset);
+  a.resolve({ items: left.slice(a.p.offset, a.p.offset + 50), total: left.length, more: false, now }); await settle(); };
+kept.q = "cat"; load(); await answer(); asked.length = 0;
+const later = (seconds) => { now += seconds; Date.now = () => (now - 600) * 1000; };
+later(1300); loadMore("airings"); await answer(); loadMore("airings"); await answer(); loadMore("airings");
+return [offsets, S.airings.items.map((x) => x.row), asked.length];""" % (THREE - HOUR, THREE + 1200, THREE + 600), now=THREE)
+        self.assertEqual(got, [[0, 48, 98], ["c:%d" % i for i in range(101)], 0])
+
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
-const places = (state) => ({ places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
+let n = 0; const places = (state) => ({ row: "c:" + n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
 kept.q = "cat"; load(); asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle(); asked.length = 0;
 root = fake(); loadMore("airings"); updateRow("s:p1/1", { state: "added" });
 asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle();

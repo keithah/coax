@@ -153,7 +153,7 @@ class Browser:
     def airings(self, filters, text, offset, limit):
         """The airings a search finds that have not ended, soonest first, each with the first MAX_PLACES places under
         each heading among the rows the filters keep. limit is 1 to MAX_LIMIT. "more" says the list ends early: a source
-        had over MAX_HITS programs."""
+        had over MAX_HITS programs. "now" says when: what has ended since is not in the next page's list."""
         offset, limit = _page(offset, limit)
         words, now = _words(text), int(self._now())
         sources = _by_source(self.rows(filters)) if words else {}
@@ -171,7 +171,7 @@ class Browser:
         page = entries[offset:offset + limit]
         airings.fill(page, entries, now)
         views = _Views(self._get_config())
-        return {"total": len(entries), "more": cut < _EVER, "offset": offset, "limit": limit,
+        return {"total": len(entries), "more": cut < _EVER, "now": now, "offset": offset, "limit": limit,
                 "items": [views.airing(e, sources, MAX_PLACES) for e in page]}
 
     def airing(self, filters, row_key, start, text=""):

@@ -821,7 +821,7 @@ class GridTest(GuideCase):
             with self.subTest(text=text):
                 self.assertEqual(self.found(text), ["s:p1/1"])
                 self.assertEqual(self.browser.airings(Filters(), text, 0, 50),
-                                 {"total": 0, "more": False, "offset": 0, "limit": 50, "items": []})
+                                 {"total": 0, "more": False, "now": NOW, "offset": 0, "limit": 50, "items": []})
 
     def test_odd_search_text_is_no_index_error(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
@@ -1037,6 +1037,15 @@ class AiringsTest(GuideCase):
         self.assertEqual([e[3:] for e in self.entries("ravens", all_groups=True)],
                          [(["c:7"], ["d:HDHR/5.1"], ["s:p1/3", "s:p1/1"])])
         self.assertEqual(self.airings("ravens", collection="None such")["total"], 0)
+
+    def test_airings_leave_out_what_ended_and_say_when(self):
+        """An event's stream has no row with programs when it is over, so no time asked for could bring it back."""
+        self.catalog("p1", *[stream(str(i), "Cats %d" % i) for i in range(3)])
+        self.write("events", {"p1/%d" % i: [(NOW - HOUR, NOW + 60 + i * HOUR, "Cats", "Game %d" % i)] for i in range(3)})
+        first = self.browser.airings(Filters(), "cats", 0, 2)
+        self.clock += 120
+        second = self.browser.airings(Filters(), "cats", 0, 50)
+        self.assertEqual([(a["now"], a["total"]) for a in (first, second)], [(NOW, 3), (NOW + 120, 2)])
 
     def test_two_program_ids_never_one_entry(self):
         """Not even through a program without an id on the same station."""

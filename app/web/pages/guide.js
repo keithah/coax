@@ -27,7 +27,8 @@ function freshState() {
     when: {},             // the time asked for: {} for now, {day, time} or {start}
     grid: null,           // {rows, total, start, stop, values, when, next, end}; values and when: what it was asked with,
                           // next: where the server's next page starts, end: it has no more
-    airings: null,        // the same with items, and more: the list ends early
+    airings: null,        // the same with items, more: the list ends early, now: the server's time at its last answer,
+                          // and ahead: how far that was ahead of the browser's
     details: null,        // the airing in the open details
     dialogs: new Set(),   // the open dialogs: unmount closes them
     asked: "",            // the filters last asked for
@@ -237,11 +238,9 @@ async function ask(kind, values, offset, limit) {
   if (page) {
     const list = S[kind];
     if (error === undefined) {
-      placeNext(list, got[key], offset, got.total);
-      if (kind === "grid") {            // after an action the page starts earlier, with rows that are there
-        const have = new Set(list.rows.map((r) => r.key));
-        got.rows = got.rows.filter((r) => !have.has(r.key));
-      }
+      placeNext(list, got, got[key].length, offset);
+      const have = new Set(list[key].map(idOf));        // the page can start earlier, with what is there
+      got[key] = got[key].filter((x) => !have.has(idOf(x)));
       list[key].push(...got[key]);
     }
     list.pageFailed = error !== undefined;
@@ -254,23 +253,29 @@ async function ask(kind, values, offset, limit) {
   } else {
     const toTop = S[kind]?.asked !== asked;       // another time alone keeps the place in the list
     S[kind] = { ...got, asked, when, values: kind === "grid" ? { ...values, day: "", time: "", start: got.start } : values };
-    placeNext(S[kind], got[key], 0, got.total);
+    placeNext(S[kind], got, got[key].length, 0);
     render(kind, toTop);
   }
   showState();
 }
 // The end is where the server has no more, not a page with nothing new.
-function placeNext(list, got, offset, total) {
-  list.next = offset + got.length;
-  list.end = !got.length || list.next >= total;
+function placeNext(list, { total, now }, count, offset) {
+  list.next = offset + count;
+  list.end = !count || list.next >= total;
+  list.now = now;
+  list.ahead = now - nowSec();
 }
+const idOf = (x) => x.key || JSON.stringify([x.row, x.start, x.title, x.subtitle]);
+// The airings that ended since the last answer: the server leaves them out, so what follows them is that much earlier.
+// A minute more for the way there. Too many only give some again.
+const ended = ({ items = [], now, ahead }) => items.filter((a) => a.stop > now && a.stop <= nowSec() + ahead + 60).length;
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
 const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end;
 const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.length || 0;
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
-  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, S[kind].next, PAGE);
+  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, Math.max(0, S[kind].next - ended(S[kind])), PAGE);
 }
 
 // ---------- Frame ----------
