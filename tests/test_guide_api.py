@@ -151,7 +151,9 @@ class BrowseTest(GuideApiCase):
             return [r["key"] for r in self.get("/api/guide/grid", **query)["rows"]]
         self.assertEqual(keys(q="raccoon hour"), ["s:p1/1"])
         self.assertEqual(keys(source="dvr:HDHR"), ["d:HDHR/7"])
-        self.assertEqual(keys(hd=1), ["s:p1/1"])
+        self.assertEqual(keys(quality="hd"), ["s:p1/1"])
+        status, data = self.request("GET", "/api/guide/grid", quality="8k")
+        self.assertEqual(status, 400, data)
         self.assertEqual(keys(favorites="true"), [])
         self.assertEqual(keys(collection="None such"), [])
         self.assertIn("s:p1/4", keys(all_groups=1))

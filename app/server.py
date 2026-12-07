@@ -2587,9 +2587,13 @@ class Handler(BaseHTTPRequestHandler):
                 groups = None
             if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
                 raise bad_request("groups must be a JSON list of group keys")
-        return lazy("app.guide.browse").Filters(
+        browse = lazy("app.guide.browse")
+        quality = q.get("quality") or ""
+        if quality and quality not in browse.QUALITIES:
+            raise bad_request("quality must be one of %s" % ", ".join(browse.QUALITIES))
+        return browse.Filters(
             source=q.get("source") or "", collection=q.get("collection") or "", groups=frozenset(groups),
-            **{key: q.get(key) in ("1", "true") for key in ("favorites", "hd", "all_groups")})
+            quality=quality, **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
 
     def _guide_page(self):
         return (parse_int(self.query.get("offset"), "offset", 0, 0),

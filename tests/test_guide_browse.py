@@ -564,13 +564,17 @@ class RowsTest(GuideCase):
             {"key": "p:p1:News", "name": "News", "provider": "p1", "picked": True},
             {"key": "p:p1:Sports", "name": "Sports", "provider": "p1", "picked": True}])
 
-    def test_hd_by_name(self):
+    def test_quality(self):
         self.catalog("p1", stream("1", "A FHD"), stream("2", "B HD"), stream("3", "C 4K"), stream("4", "D"),
                      stream("5", "E SD"))
         self.config["channels"] = [channel(7, "By name HD"), channel(8, "By flag")]
         self.dvr({"A/1": dvr("1", "Flag", hd=True), "A/2": dvr("2", "Flag says no HD", hd=False),
                   "A/3": dvr("3", "No flag HD"), "A/4": dvr("4", "No flag"), MAIN + "/coax-8": dvr("5", "x", hd=True)})
-        self.assertEqual(self.keys(hd=True), ["d:A/1", "d:A/3", "c:8", "c:7", "s:p1/1", "s:p1/2", "s:p1/3"])
+        self.assertEqual(self.keys(quality="hd"), ["d:A/1", "d:A/3", "c:8", "c:7", "s:p1/1", "s:p1/2", "s:p1/3"])
+        self.assertEqual(self.keys(quality="4k"), ["s:p1/3"])
+        self.assertEqual(self.keys(quality="fhd"), ["s:p1/1", "s:p1/3"])
+        self.assertEqual(self.keys(quality="sd"), ["d:A/2", "s:p1/5"])
+        self.assertEqual(self.browser.info()["has"]["qualities"], ["4k", "fhd", "hd", "sd"])
 
     def test_order(self):
         self.config["providers"] = [{"id": "p2", "groups": ["B"]},
@@ -982,7 +986,7 @@ class GridTest(GuideCase):
             "zone": "America/New_York", "dvr": {"configured": False}, "dvr_sources": [],
             "providers": [{"id": "p1", "name": "One"}, {"id": "p2", "name": "No guide"}, {"id": "p4", "name": "p4"}],
             "groups": [{"key": "p:p1:News", "name": "News", "provider": "p1", "picked": True}],
-            "collections": [], "has": {"favorites": False, "hd": False},
+            "collections": [], "has": {"favorites": False, "qualities": []},
             "ages": [{"id": "xmltv-p1", "name": "One", "read_at": None, "error": ""}]})
 
     def test_names_of_sources_hold_no_login(self):
@@ -1023,7 +1027,7 @@ class GridTest(GuideCase):
         self.assertEqual(got["dvr_sources"], [{"id": "B", "name": "B"}, {"id": MAIN, "name": "coax"},
                                               {"id": "HDHR", "name": "Tuner"}])
         self.assertEqual(got["collections"], ["a list", "Pets"])
-        self.assertEqual(got["has"], {"favorites": False, "hd": True})
+        self.assertEqual(got["has"], {"favorites": False, "qualities": ["hd"]})
         [age] = got["ages"]
         self.assertEqual((age["id"], age["name"], age["read_at"]), ("dvr", "Channels DVR", NOW))
         self.assertIn("could not reach", age["error"])
@@ -1162,7 +1166,7 @@ class AiringsTest(GuideCase):
         places = [(a["subtitle"], [r["name"] for k in ("dvr", "providers") for r in a["places"][k]]) for a in items]
         self.assertCountEqual(places, [("Alabama at Auburn", ["ESPN", "US| ESPN HD"]), ("", ["ESPN (ALT) 2"]),
                                        ("", ["ESPN Live"])])
-        self.assertEqual((self.programs("s:p1/1"), self.row("s:p1/1").hd), (("", "", ""), True))
+        self.assertEqual((self.programs("s:p1/1"), self.row("s:p1/1").quality), (("", "", ""), "hd"))
 
     def test_one_start_is_in_row_order(self):
         self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "Cats")], "A/2": [(NOW, NOW + HOUR, "Cats", "Pilot")]},
@@ -1916,7 +1920,7 @@ class AiringsTest(GuideCase):
         self.assertEqual(self.places(self.browser.airing(Filters(source="dvr:HDHR"), "d:HDHR/5.1", NOW)),
                          ([], ["d:HDHR/5.1"], []))
         for filters, key, start in ((Filters(), "s:p1/1", NOW), (Filters(), "s:p1/9", NOW),
-                                    (Filters(), "s:p1/3", NOW + 120), (Filters(hd=True), "d:HDHR/5.1", NOW),
+                                    (Filters(), "s:p1/3", NOW + 120), (Filters(quality="hd"), "d:HDHR/5.1", NOW),
                                     (Filters(), "s:p1/1", 2 ** 70)):
             with self.subTest(key=key, start=start):
                 self.assertIsNone(self.browser.airing(filters, key, start))

@@ -45,7 +45,7 @@ class Row:
     group: str = ""
     group_key: str = ""             # "c:<group>" or "p:<provider>:<group>" with no login in it; "" without a group
     source_name: str = ""           # "coax", the Channels DVR source or the provider
-    hd: bool = False
+    quality: str = ""               # "4k", "fhd", "hd", "sd" or "" when neither the name nor Channels DVR says
     favorite: bool = False
     collections: tuple = ()
     dvr_sources: tuple = ()         # ids of the Channels DVR devices that have it enabled
@@ -66,7 +66,7 @@ class Filters(NamedTuple):
     source: str = ""                # "" for all, "dvr:<device id>" or "provider:<id>"
     collection: str = ""
     favorites: bool = False
-    hd: bool = False
+    quality: str = ""               # "4k", "fhd" and "hd" keep that or better, "sd" only SD
     all_groups: bool = False
     groups: frozenset = frozenset()  # group keys: when not empty, only rows in one of these groups
 
@@ -112,7 +112,7 @@ class Browser:
             elif kind and (kind != "dvr" or wanted not in row.dvr_sources):
                 continue
             if ((filters.collection and filters.collection not in row.collections)
-                    or (filters.favorites and not row.favorite) or (filters.hd and not row.hd)
+                    or (filters.favorites and not row.favorite) or (filters.quality and row.quality not in _AT_LEAST[filters.quality])
                     or (filters.groups and row.group_key not in filters.groups)):
                 continue
             out.append(row)
@@ -241,8 +241,9 @@ class Browser:
             "providers": names,
             "groups": _groups(rows),
             "collections": sorted({c for row in rows for c in row.collections}, key=lambda c: (output._name_key(c), c)),
-            # HD also goes by name, so it works without Channels DVR.
-            "has": {"favorites": favorites, "hd": any(row.hd for row in rows)},
+            # Quality also goes by name, so it works without Channels DVR.
+            "has": {"favorites": favorites, "qualities": [q for q in QUALITIES if any(
+                row.quality in _AT_LEAST[q] for row in rows)]},
             "ages": [{"id": source, "name": name, "read_at": status.get(source, {}).get("read_at"),
                       "error": status.get(source, {}).get("error", "")} for source, name in guides]}
 
@@ -1043,10 +1044,19 @@ def _groups(rows):
         for key, row in streams.items()]
 
 
-def _is_hd(name, flags=()):
-    """Channels DVR's flag when it gives one, else what the name says."""
+QUALITIES = ("4k", "fhd", "hd", "sd")
+_AT_LEAST = {"4k": ("4k",), "fhd": ("fhd", "4k"), "hd": ("hd", "fhd", "4k"), "sd": ("sd",)}
+_BY_NAME = {2: "4k", 0: "fhd", 1: "hd", 5: "sd"}      # backups.describe's q
+
+
+def _quality(name, flags=()):
+    """Channels DVR's flag when it gives one, else what the name says. A flagged HD channel keeps the name's 4K or
+    FHD."""
+    by_name = _BY_NAME.get(backups.describe(name)["q"], "")
     flags = [f for f in flags if f is not None]
-    return any(flags) if flags else backups.describe(name)["q"] in (0, 1, 2)
+    if not flags:
+        return by_name
+    return (by_name if by_name in ("4k", "fhd") else "hd") if any(flags) else "sd"
 
 
 def _build(config, entries, covered):
@@ -1072,7 +1082,8 @@ def _dvr_rows(dvr, covered, allowed, logins):
         source, channel, how = programs or ("", "", "")
         rows.append(Row(
             key="d:" + key, kind="dvr", name=name, number=str(data.get("number") or ""), logo=data.get("logo") or "",
-            source_name=logins.text(data.get("source")) or data.get("device") or "", hd=_is_hd(name, [data.get("hd")]),
+            source_name=logins.text(data.get("source")) or data.get("device") or "",
+            quality=_quality(name, [data.get("hd")]),
             favorite=bool(data.get("favorite")),
             collections=tuple(data.get("collections") or ()), dvr_sources=(data.get("device"),),
             source=source, channel=channel, how=how, station=found[0] if found else "",
@@ -1107,7 +1118,7 @@ def _coax_rows(config, dvr, covered, allowed, logins):
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
             logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
             group_key="c:" + logins.text(group) if group else "",
-            source_name="coax", hd=_is_hd(name, [d.get("hd") for d in data]),
+            source_name="coax", quality=_quality(name, [d.get("hd") for d in data]),
             favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
@@ -1210,7 +1221,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
         groups[group].append(Row(
             key="s:" + key, kind="stream", name=name or "Stream " + sid, logo=stream.get("logo") or "", group=group,
             group_key="p:%s:%s" % (pid, logins.text(group)) if group else "",
-            source_name=provider_name, hd=_is_hd(name),
+            source_name=provider_name, quality=_quality(name),
             provider=pid, stream_id=sid, channel_id=channel_id, state=state, picked=group in selected,
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
             channel_key=match.channel_key(name, group, allowed), countries=match.countries(name, group, allowed)))
