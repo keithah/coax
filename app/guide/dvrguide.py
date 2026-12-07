@@ -2,8 +2,8 @@
 
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
 never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a read that failed or gave no program, and
-rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh. After a new index it has the
-rows of an opened Guide page built (Browser.prepare)."""
+rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh, also during a read. After a
+new index it has the rows of an opened Guide page built (Browser.prepare)."""
 
 import functools
 import hashlib
@@ -27,9 +27,9 @@ RETRY_SECONDS = 15 * 60
 EVENTS_SECONDS = 3600
 
 
-def read(config, call=channels_dvr._call, now=None):
+def read(config, call=channels_dvr._call, now=None, between=None):
     """Read the Channels DVR guide into the "dvr" index. Returns the program count. Any failure raises and leaves the
-    old index in place."""
+    old index in place. between() is called after each day: all of them can take minutes."""
     now = int(time.time() if now is None else now)
     devices = [d for d in _list(call(config, "GET", "/devices", timeout=TIMEOUT), "/devices") if d.get("DeviceID")]
     members = _collections(config, call)
@@ -42,7 +42,7 @@ def read(config, call=channels_dvr._call, now=None):
             enabled = {cid: data for cid, data in channels.items() if data["enabled"]}
             if enabled:
                 empty = False
-                _programs(config, call, now, str(device["DeviceID"]), enabled, writer)
+                _programs(config, call, now, str(device["DeviceID"]), enabled, writer, between)
             for data in channels.values():      # after the programs: the call signs come with them
                 writer.channel(_key(data), data)
         return writer.commit(empty)
@@ -115,7 +115,7 @@ def _channels(device, members, favorites):
     return out
 
 
-def _programs(config, call, now, device_id, channels, writer):
+def _programs(config, call, now, device_id, channels, writer, between=None):
     """Write the programs of one device's enabled channels and fill in their call signs."""
     newest = {}         # channel id: start of the last program written
     end = now + index.KEEP_AHEAD
@@ -123,6 +123,8 @@ def _programs(config, call, now, device_id, channels, writer):
         path = "/devices/%s/guide?time=%d&duration=%d" % (
             urllib.parse.quote(device_id, safe=""), begin, min(DAY, end - begin))
         _day(_list(call(config, "GET", path, timeout=TIMEOUT), path), device_id, channels, newest, writer)
+        if between is not None:
+            between()
 
 
 def _day(rows, device_id, channels, newest, writer):
@@ -238,10 +240,14 @@ class Timer:
                           ("Guide page rows", self._prepare)):
             if self._stop.is_set():
                 return
-            try:
-                job()
-            except Exception as e:  # noqa: BLE001 - the thread never dies
-                log.warning("%s: %s", what, _error(e))
+            self._try(what, job)
+
+    @staticmethod
+    def _try(what, job):
+        try:
+            job()
+        except Exception as e:  # noqa: BLE001 - the thread never dies
+            log.warning("%s: %s", what, _error(e))
 
     def _events(self):
         now, schedules = self._clock(), eventindex.schedules()
@@ -263,7 +269,7 @@ class Timer:
             return
         error = ""
         try:
-            count = self._read(config, now=now)
+            count = self._read(config, now=now, between=lambda: self._try("event index", self._events))
         except Exception as e:  # noqa: BLE001 - the old copy stays
             error = _error(e)
         if _url(self.store.get()) != url:

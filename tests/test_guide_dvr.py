@@ -392,9 +392,9 @@ class TimerTest(GuideCase):
         self.store.listeners = [timer.on_config]
         return timer
 
-    def fake_read(self, config, now=None):
+    def fake_read(self, config, now=None, between=None):
         self.reads.append(config["channels_dvr"]["url"])
-        return dvrguide.read(config, call=self.dvr, now=now)
+        return dvrguide.read(config, call=self.dvr, now=now, between=between)
 
     def at(self, seconds, timer=None):
         self.now = NOW + seconds
@@ -464,7 +464,7 @@ class TimerTest(GuideCase):
         self.assertEqual(index.status()["dvr"], {"read_at": NOW + 900, "programs": 9, "error": ""})
 
     def test_fifteen_minutes_from_the_failure_not_the_start(self):
-        def slow(config, now=None):
+        def slow(config, now=None, between=None):
             self.reads.append(now)
             self.now += 20 * 60
             raise DvrError("no answer")
@@ -649,6 +649,33 @@ class TimerTest(GuideCase):
             self.at(second, timer)
         self.assertEqual(len(self.rebuilds), 2)
 
+    def test_events_do_not_wait_for_a_long_read(self):
+        """Provider streams change during the first day read: the events are rebuilt before the next one is asked for."""
+        days, seen = [], []
+
+        def call(config, method, path, **more):
+            if "/guide?" in path:
+                days.append(path)
+                seen.append(len(self.rebuilds))
+                if len(days) == 1:
+                    timer.wake_events()
+            return self.dvr(config, method, path, **more)
+
+        def rebuild(config):
+            self.rebuilds.append(config)
+            if len(self.rebuilds) == 2:
+                raise RuntimeError("password=hunter2")      # and a failed rebuild does not stop the read
+        timer = self.make(read=lambda config, **more: dvrguide.read(config, call=call, **more), rebuild=rebuild)
+        self.assertNotIn("hunter2", self.quiet(timer))
+        self.assertEqual(seen[:3], [1, 2, 2])
+        self.assertEqual(len(self.rebuilds), 2)
+        self.assertEqual(index.status()["dvr"], {"read_at": NOW, "programs": 9, "error": ""})
+
+    def quiet(self, timer):
+        with self.assertLogs("coax.guide.dvrguide", "WARNING") as logs:
+            self.at(0, timer)
+        return "".join(logs.output)
+
     def test_tick_never_raises(self):
         def broken(*args, **kwargs):
             raise RuntimeError("password=hunter2")
@@ -669,7 +696,7 @@ class TimerTest(GuideCase):
     def test_rows_are_prepared_after_the_indexes(self):
         order = []
 
-        def read(config, now=None):
+        def read(config, now=None, between=None):
             order.append("read")
             return self.fake_read(config, now=now)
         timer = self.make(read=read, rebuild=lambda config: order.append("events"), prepare=lambda: order.append("rows"))
@@ -691,7 +718,7 @@ class TimerTest(GuideCase):
         reading, release, again = threading.Event(), threading.Event(), threading.Event()
         self.addCleanup(release.set)
 
-        def slow(config, now=None):
+        def slow(config, now=None, between=None):
             reading.set()
             release.wait(10)
 

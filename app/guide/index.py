@@ -661,8 +661,8 @@ def _give_up(sinks, error):
 
 def provider_sink(provider_id, url, provider=None, others=()):
     """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
-    under FRESH_SECONDS old and was built from this same URL, or is being built from it, or when no sink can be made. provider has the logins to
-    keep out of the index, others as in Sink."""
+    under FRESH_SECONDS old and was built from this same URL, or is being built from it, or when no sink can be made.
+    provider has the logins to keep out of the index, others as in Sink."""
     source = f"xmltv-{provider_id}"
     with _lock:
         _skipped_fresh.discard(source)
