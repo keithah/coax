@@ -375,6 +375,19 @@ class AddTest(GuideApiCase):
         self.assertEqual((channel["name"], channel["group"]), ("Cat Court", "Elsewhere"))
         self.assertEqual(self.store.get()["providers"][0]["groups"], ["News", "Games"])
 
+    def test_event_group_changed_during_the_add_is_400(self):
+        """The other channels of the group have been switched by then: this one would keep the wrong guide."""
+        real = servermod.Handler._guide_new_channel
+        for sid, sent, tags in (("1", XMLTV, {"News": {"kind": "slots", "zone": "America/New_York"}}), ("3", XMLTV, {})):
+            def prepared(handler, cfg, row):
+                found = real(handler, cfg, row)
+                self.change(lambda c: c["providers"][0].update(event_groups=tags))
+                return found
+            with self.subTest(sid), mock.patch.object(servermod.Handler, "_guide_new_channel", prepared):
+                self.change(lambda c: c["providers"][0].update(event_groups={"Games": {"kind": "slots", "zone": "America/New_York"}}))
+                status, answer = self.add(sid, sent)
+                self.assertEqual((status, self.store.get()["channels"]), (400, []), answer)
+
     def test_add_unknown_guide_is_400(self):
         for guide_ in (STATION, {**XMLTV, "xmltv_id": "cc.us"}, {**XMLTV, "station_id": "111"}, {}, None, "xmltv"):
             with self.subTest(guide=guide_):

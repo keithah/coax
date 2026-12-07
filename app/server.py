@@ -2650,7 +2650,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("name and lineup must be text")
         row = self._guide_stream(body)
         # Before the update: the rows are built from the config, so never while its lock is held.
-        entry, fields, _event, choices = self._guide_new_channel(self.app.store.get(), row)
+        entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
         browse = lazy("app.guide.browse")
 
         def mutate(cfg):
@@ -2662,6 +2662,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, "this stream is already on a channel", {
                     "channel_id": channel_id, "state": state,
                     "channel_name": browse.channel_name(find_channel(cfg, channel_id), lazy("app.guide").Logins(cfg))})
+            if in_event_group(find_provider(cfg, row.provider), entry["by_id"][row.stream_id]) != event:
+                raise bad_request("the event groups changed, and with them the guide of this stream")
             if body.get("guide") not in [c["guide"] for c in choices]:
                 raise bad_request("this guide is not one of the stream's choices (any more)")
             if lineup and lineup not in [l["id"] for l in self._guide_lineups(cfg)]:
