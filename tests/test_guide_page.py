@@ -581,7 +581,8 @@ return [await answer("off"), await answer("added"), asked.length];""")
 const all = Array.from({ length: 101 }, (_, i) => ({ row: "c:" + i, start: %d, stop: %d + i * 600, title: "Cats", subtitle: "" }));
 let now = %d; const offsets = [];
 const answer = async () => { const a = asked.pop(); if (!a) return; const left = all.filter((x) => x.stop > now); offsets.push(a.p.offset);
-  a.resolve({ items: left.slice(a.p.offset, a.p.offset + 50), total: left.length, more: false, now }); await settle(); };
+  const at = a.p.offset + left.filter((x) => x.start < (a.p.since || 0)).length;
+  a.resolve({ items: left.slice(at, at + 50), offset: at, total: left.length, more: false, now }); await settle(); };
 kept.q = "cat"; load(); await answer(); asked.length = 0;
 const later = (seconds) => { now += seconds; Date.now = () => (now - 600) * 1000; };
 later(1300); loadMore("airings"); await answer(); await answer(); loadMore("airings"); await answer(); loadMore("airings");
@@ -603,13 +604,31 @@ for (const endsAt of [99, 3]) {
   const all = Array.from({ length: 300 }, (_, i) => ({ row: "c:" + i, start: %d, stop: i < 120 ? %d : %d, title: "Cats", subtitle: "" }));
   let now = %d, pages = 0;
   const answer = async () => { const a = asked.pop(), left = all.filter((x) => x.stop > now);
-    a.resolve({ items: left.slice(a.p.offset, a.p.offset + a.p.limit), total: left.length, more: false, now }); await settle(); };
+    const at = a.p.offset + left.filter((x) => x.start < (a.p.since || 0)).length;
+    a.resolve({ items: left.slice(at, at + a.p.limit), offset: at, total: left.length, more: false, now }); await settle(); };
   kept.q = "cat"; load(); await answer(); asked.length = 0;
   for (loadMore("airings"); asked.length && pages < 20; loadMore("airings")) { if (++pages === endsAt) now += 60; await answer(); }
   out.push([pages, S.airings.items.map((x) => x.row).join() === all.map((x) => x.row).join()]);
 }
 return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
         self.assertEqual(got, [[5, True], [6, True]])
+
+    def test_an_add_hides_none_of_the_next_airings(self):
+        # 100 airings, two at each start, 50 loaded. The stream of ten of those is added with another guide: the ten leave the
+        # server's list, the one at the last start is now on its channel, and three others came in earlier.
+        got = self.run_js(self.QUIET + """
+root = fake(); enterCell = () => {};
+const airing = (i, key) => ({ row: key, start: %d + Math.floor(i / 2) * 60, stop: %d, title: "Cats", subtitle: "", places: { yours: [], dvr: [], providers: [{ key }] } });
+let all = Array.from({ length: 100 }, (_, i) => airing(i, i %% 5 === 4 ? "s:p1/1" : "s:p2/" + i)); const offsets = [];
+const answer = async () => { const a = asked.pop(), at = a.p.offset + all.filter((x) => x.start < (a.p.since || 0)).length; offsets.push(at);
+  a.resolve({ items: all.slice(at, at + a.p.limit).map((x) => structuredClone(x)), offset: at, total: all.length, more: false, now: %d }); await settle(); };
+kept.q = "cat"; load(); await answer(); asked.length = 0;
+const first = S.airings.items.map((x) => x.row), later = all.slice(50).map((x) => x.row).map((k) => (k === "s:p1/1" ? "c:7" : k));
+updateRow("s:p1/1", { state: "added", channel_id: 7 });
+all = [...[0, 0, 0].map((i, n) => airing(i, "c:9" + n)), ...all.flatMap((x, i) => (x.row !== "s:p1/1" ? [x] : i < 49 ? [] : [{ ...x, row: "c:7", places: { yours: [{ key: "c:7" }], dvr: [], providers: [] } }]))];
+for (loadMore("airings"); asked.length && offsets.length < 9; loadMore("airings")) await answer();
+return [offsets, S.airings.items.map((x) => x.row).join() === [...first, ...later].join()];""" % (THREE, SIX, THREE))
+        self.assertEqual(got, [[0, 42, 92], True])
 
     def test_the_count_grows_with_the_pages(self):
         # The server reads a broad search only as far as a page needs.
@@ -624,13 +643,13 @@ return [...out, airingsLabel(), hasMore("airings"), drawn > 0];""" % (THREE, SIX
 
     def test_an_action_while_a_page_of_airings_is_out(self):
         got = self.run_js(self.QUIET + """
-let n = 0; const places = (state) => ({ row: "c:" + n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
+let n = 0; const places = (state) => ({ row: "c:" + n, start: n++, places: { yours: [], dvr: [], providers: [{ key: "s:p1/1", state }] } });
 kept.q = "cat"; load(); asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle(); asked.length = 0;
 root = fake(); loadMore("airings"); updateRow("s:p1/1", { state: "added" });
 asked.pop().resolve({ items: [places("")], total: 2, more: false }); await settle();
-const again = asked.map((a) => [a.name, a.p.offset]); asked.pop()?.resolve({ items: [places("added")], total: 2, more: false }); await settle();
+const again = asked.map((a) => [a.name, a.p.offset, a.p.since]); asked.pop()?.resolve({ items: [places("added")], offset: 1, total: 2, more: false }); await settle();
 return [again, S.airings.items.map((a) => a.places.providers[0].state), asked.length];""")
-        self.assertEqual(got, [[["guideAirings", 1]], ["added", "added"], 0])
+        self.assertEqual(got, [[["guideAirings", 0, 0]], ["added", "added"], 0])
 
     def test_details_of_one_of_two_programs_at_one_start(self):
         got = self.run_js(r"""

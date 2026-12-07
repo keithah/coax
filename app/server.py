@@ -2599,7 +2599,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.browser.grid(self._guide_filters(), q.get("q"), start, hours, offset, limit)
 
     def h_guide_airings(self):
-        return self.app.browser.airings(self._guide_filters(), self.query.get("q"), *self._guide_page())
+        return self.app.browser.airings(self._guide_filters(), self.query.get("q"), *self._guide_page(),
+                                        parse_int(self.query.get("since"), "since", 0, 0))
 
     def h_guide_airing(self):
         start = parse_int(self.query.get("start"), "start", low=0)

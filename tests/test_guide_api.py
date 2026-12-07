@@ -162,6 +162,10 @@ class BrowseTest(GuideApiCase):
         self.assertEqual(found["items"][0]["counts"], {"yours": 0, "dvr": 1, "providers": 1})
         self.assertEqual(self.get("/api/guide/airings", q="comedy night", source="provider:p1")["items"][0]["counts"],
                          {"yours": 0, "dvr": 0, "providers": 1})
+        self.assertEqual(self.get("/api/guide/airings", q="comedy night", since=self.now - 600)["offset"], 0)
+        later = self.get("/api/guide/airings", q="comedy night", since=self.now)
+        self.assertEqual((later["offset"], later["items"], later["total"]), (1, [], 1))
+        self.assertEqual(self.request("GET", "/api/guide/airings", q="comedy night", since="x")[0], 400)
         one = self.get("/api/guide/airing", row="s:p1/2", start=self.now - 600)
         self.assertEqual((one["title"], one["counts"]["dvr"]), ("Cat Comedy Night", 1))
         for gone in ({"row": "s:p1/2", "start": self.now}, {"row": "s:p1/9", "start": self.now - 600},

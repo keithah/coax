@@ -1203,6 +1203,18 @@ class AiringsTest(GuideCase):
                 self.assertEqual((totals, totals[-1]), (sorted(totals), len(whole)))
                 self.assertLess(totals[0], len(whole))
 
+    def test_a_page_can_start_at_a_time(self):
+        self.catalog("p1", *[stream(str(i), "Cat Channel %dx" % i, tvg_id="c%d" % i) for i in range(4)])
+        self.write("xmltv-p1", {"c%d" % i: [(NOW + n * HOUR, NOW + n * HOUR + 60, "Cats") for n in range(10)] for i in range(4)})
+        whole = self.airings("cats")["items"]
+        for first in (browse.FIRST_HITS, 3):
+            with mock.patch.object(browse, "FIRST_HITS", first):
+                for since, at in ((0, 0), (NOW, 0), (NOW + 1, 4), (NOW + 5 * HOUR, 20), (NOW + 9 * HOUR + 1, 40)):
+                    for offset in (0, 2):
+                        with self.subTest(first=first, since=since, offset=offset):
+                            got = self.browser.airings(Filters(), "cats", offset, 6, since)
+                            self.assertEqual((got["offset"], got["items"]), (at + offset, whole[at + offset:at + offset + 6]))
+
     def test_entry_whose_places_may_be_cut_off_is_left_out(self):
         """p2's airing at 121 minutes starts before the cut at 123, but p1's place for it is behind the cut."""
         self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})

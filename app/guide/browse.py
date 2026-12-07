@@ -153,12 +153,13 @@ class Browser:
                 {**views.program(p), "hit": True} if p in hits.get(row.key, ()) else views.program(p)
                 for p in programs.get(row.source, {}).get(row.channel, ())]} for row in page]}
 
-    def airings(self, filters, text, offset, limit):
+    def airings(self, filters, text, offset, limit, since=0):
         """The airings a search finds that have not ended, soonest first, each with the first MAX_PLACES places under
         each heading among the rows the filters keep. limit is 1 to MAX_LIMIT. Merging all that a broad search finds takes
         seconds, so only the first programs are read, enough for this page. "more" says there are others after the
         "total". A page that reaches the total is the last: a source had over MAX_HITS programs, or that is all. "now"
-        says when: what has ended since is not in the next page's list."""
+        says when: what has ended since is not in the next page's list. With `since` the offset counts from the first
+        airing that starts then or later; the "offset" in the answer is always the one in the whole list."""
         offset, limit = _page(offset, limit)
         words, now = _words(text), int(self._now())
         sources = _by_source(self.rows(filters)) if words else {}
@@ -169,14 +170,15 @@ class Browser:
             # No entry after the cut starts earlier than this, so what is before it is in the same place in a longer list.
             # One more than the page: it must not look like the last. No more entries than programs: those are counted first.
             sure, last = cut - 4 * match.START_SLACK, cut == _EVER or most == MAX_HITS
-            if last or sum(p.start < sure for _source, p in hits) > offset + limit:
+            if last or sum(since <= p.start < sure for _source, p in hits) > offset + limit:
                 airings = _Airings(sources)
                 entries = airings.found(hits, words, now)
-                if last or sum(e.best.start < sure for e in entries) > offset + limit:
+                if last or sum(since <= e.best.start < sure for e in entries) > offset + limit:
                     break
         if cut < _EVER:     # an entry has all its places only when every start that could join it is before the cut
             entries = [e for e in entries if e.last + match.START_SLACK < cut]
         entries.sort(key=lambda e: e.best.start)
+        offset += sum(e.best.start < since for e in entries)
         page = entries[offset:offset + limit]
         airings.fill(page, entries, now)
         views = _Views(self._get_config())

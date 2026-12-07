@@ -26,7 +26,7 @@ function freshState() {
     info: null,           // api.guide()
     when: {},             // the time asked for: {} for now, {day, time} or {start}
     grid: null,           // {rows, total, start, stop, values, when, next, end}; values and when: what it was asked with,
-                          // next: where the server's next page starts, end: it has no more
+                          // next: where the server's next page starts, null when its list may have changed, end: it has no more
     airings: null,        // the same with items, more: the list ends early, and now: the server's time at its last answer
     details: null,        // the airing in the open details
     dialogs: new Set(),   // the open dialogs: unmount closes them
@@ -239,15 +239,15 @@ async function ask(kind, values, offset, limit) {
     const list = S[kind];
     if (error === undefined) {
       // The server leaves out what ended since its last answer: what follows is that much earlier, so this page started too late.
-      const gone = (list.items || []).filter((a) => a.stop > list.now && a.stop <= got.now).length;
+      const gone = list.next === null ? 0 : (list.items || []).filter((a) => a.stop > list.now && a.stop <= got.now).length;
       if (gone) {
         list.now = got.now;
         list.next = Math.max(0, list.next - gone);
         return loadMore(kind);
       }
-      placeNext(list, got, got[key].length, offset);
-      const have = new Set(list[key].map(idOf));        // the page can start earlier, with what is there
-      got[key] = got[key].filter((x) => !have.has(idOf(x)));
+      placeNext(list, got, got[key].length, got.offset ?? offset);
+      const have = new Set(list[key].flatMap(idsOf));        // the page can start earlier, with what is there
+      got[key] = got[key].filter((x) => !idsOf(x).some((id) => have.has(id)));
       list[key].push(...got[key]);
     }
     list.pageFailed = error !== undefined;
@@ -273,14 +273,19 @@ function placeNext(list, { total, more, now }, count, offset) {
   list.end = !count || list.next >= total;
   list.now = now;
 }
-const idOf = (x) => x.key || JSON.stringify([x.row, x.start, x.title, x.subtitle]);
+// What tells that a row or an airing is there: an airing by any of its places, as a stream that was added also by its channel.
+const idsOf = (x) => (x.key ? [x.key] : [x.row, ...Object.values(x.places || {}).flat().flatMap((r) => [r.key, r.channel_id && `c:${r.channel_id}`])]
+  .filter(Boolean).map((key) => JSON.stringify([key, x.start, x.title, x.subtitle])));
 // After a failure the list on screen is not the one the controls ask for: it stays, marked, and gets no more pages.
 const isStale = (kind) => !!S[kind] && S.failed[kind] !== undefined;
 const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end;
 const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.length || 0;
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
-  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, S[kind].next, PAGE);
+  if (S.waiting[kind] || !hasMore(kind)) return;
+  const { values, next, items } = S[kind];
+  if (next !== null) ask(kind, values, next, PAGE);
+  else ask(kind, { ...values, since: items.at(-1)?.start || 0 }, 0, PAGE);      // from the last one's start, wherever it is now
 }
 
 // ---------- Frame ----------
@@ -660,6 +665,7 @@ function updateRow(key, changes) {
   for (const row of rows) Object.assign(row, changes);
   S.acted++;
   if (S.grid) S.grid.next = Math.max(0, S.grid.next - 1);      // the server's list can be a row shorter now
+  if (S.airings) S.airings.next = null;       // and this one by any number: the channel can have another guide
   for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {
     if (el.dataset.key !== key) continue;
     const button = el.contains(document.activeElement) && document.activeElement;
