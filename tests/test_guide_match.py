@@ -150,7 +150,8 @@ class CountryTest(unittest.TestCase):
         stations = match.Stations([channel("200", "ESPN", "ESPN")])
         for group, more in [("[US/UK] Sports", "GBR"), ("[US/CA Sports]", "CAN"), ("(USA, Canada) Sports", "CAN"),
                             ("VIP [US | CA] Sports", "CAN"), ("[US & UK]", "GBR"), ("{US HD/UK HD} Sports", "GBR"),
-                            ("[US/Latin America]", match.REGIONAL), ("[US/UK", "GBR")]:
+                            ("[US/Latin America]", match.REGIONAL), ("[US/UK", "GBR"),
+                            ("[HD] [US/UK] Sports", "GBR"), ("(VIP) (4K) {US, CA} Sports", "CAN")]:
             self.assertEqual(match.marks("ESPN", group), {"USA", more}, group)
             self.assertEqual(match.country("ESPN", group), "USA", group)
             self.assertIsNone(stations.find("ESPN", group), group)
@@ -158,7 +159,7 @@ class CountryTest(unittest.TestCase):
             self.assertEqual(stations.find("ESPN", group, allowed={"USA", more}), ("200", "name"), group)
             self.assertEqual(stations.find("US| ESPN", group), ("200", "name"), group)
         for group in ("[US] Sports", "[US] Sports [UK]", "[US CA] Locals", "[US/HD] Sports", "[US/Sports]", "US [UK]",
-                      "(US & more)", "[U.S.] Sports"):
+                      "(US & more)", "[U.S.] Sports", "[HD] US [UK]", "[HD/UHD] [US] Sports"):
             self.assertEqual(match.marks("ESPN", group), {"USA"}, group)
         for group, want in [("[Trinidad & Tobago]", "TTO"), ("[UK/UK] Sports", "GBR"), ("[Bosnia & Herzegovina]", "BIH")]:
             self.assertEqual(match.marks("ESPN", group), {want}, group)

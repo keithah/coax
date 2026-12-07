@@ -467,9 +467,9 @@ def _group_marks(group):
     start = next((i for i, w in enumerate(words) if w not in _PLAN_WORDS), len(words))
     first, n = _country_at(words, start)
     if first and not (n == 1 and words[start] in _ORDINARY and not re.search(r"\b%s\b" % words[start], text)):
-        lead = _BRACKETS.search(text)
-        inside = lead and len(_words(text[:lead.start()])) <= start < len(_words(text[:lead.end()]))
-        sides = re.split("[/,|&+]", lead.group(1)) if inside else []
+        lead = next((m for m in _BRACKETS.finditer(text)
+                     if len(_words(text[:m.start()])) <= start < len(_words(text[:m.end()]))), None)
+        sides = re.split("[/,|&+]", lead.group(1)) if lead else []
         return tuple(dict.fromkeys([first] + [m for side in sides[1:] for m in _group_marks(side)]))
     found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
     parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
