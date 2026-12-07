@@ -430,10 +430,10 @@ def _refresh(config):
             if pid not in failed:
                 sink.commit()
     finally:
+        for _, sink in sinks:       # first: these never raise, and their files are the large ones
+            sink.discard()
         for writer in writers.values():
             writer.discard()
-        for _, sink in sinks:
-            sink.discard()
     summary["finished_at"] = _now()
     return summary
 

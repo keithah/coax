@@ -543,6 +543,13 @@ class ProviderIndexTest(XmltvTestBase):
         self.refresh()          # not taken for a fresh index
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
 
+    def test_lineup_writer_that_cannot_close_leaves_no_index_behind(self):
+        with mock.patch("app.guide.schedule.refresh", side_effect=RuntimeError("stopped")), \
+                mock.patch.object(xmltv._LineupWriter, "discard", side_effect=OSError("no space")):
+            with self.assertRaises(OSError):
+                self.refresh()
+        self.assertEqual([n for n in self.leftovers() if n.startswith(".tmp-guide-")], [])
+
     def test_source_that_fails_after_its_parse_keeps_its_error(self):
         real = xmltv._write_json_atomic
 

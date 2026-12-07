@@ -285,12 +285,13 @@ class Browser:
     def prepare(self):
         """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
         nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
-        even a failed build again: a config change and programs that ended wait for the next request."""
+        even a failed build again: a config change and programs that ended wait for the next request. The
+        index of a source that was just switched on counts as new."""
         built = self._built
         if built is None:
             return
         stamps = _index_stamps(self._get_config())
-        if stamps != self._prepared and not stamps.items() <= built.stamps.items():
+        if stamps != self._prepared and any(built.stamps.get(source) != stamp for source, stamp in stamps.items()):
             self._prepared = stamps
             self._all_rows()
 

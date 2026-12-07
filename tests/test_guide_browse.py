@@ -560,6 +560,22 @@ class RowsTest(GuideCase):
         self.assertEqual(builds, [])
         self.assertEqual(self.keys(), ["c:7"])
 
+    def test_prepare_waits_for_the_index_of_a_new_source(self):
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.keys()
+        builds = self.builds()
+        self.config = {**self.config, "providers": self.config["providers"] + [{"id": "p2", "groups": []}],
+                       "xmltv_sources": [{"id": "x1"}]}
+        self.browser.prepare()
+        self.assertEqual(builds, [])
+        self.index("xmltv-x1")
+        self.browser.prepare()
+        self.browser.prepare()
+        self.assertEqual(len(builds), 1)
+        os.unlink(index.path("xmltv-x1"))       # an index that is gone counts
+        self.browser.prepare()
+        self.assertEqual(len(builds), 2)
+
     def test_prepare_tries_a_failed_build_once(self):
         self.catalog("p1", stream("1", "Raccoon News"))
         self.keys()
