@@ -5,6 +5,7 @@ import { $, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
 
 const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
+  { id: "guide", label: "Guide", icon: "guide", load: () => import("./pages/guide.js") },
   { id: "ondemand", label: "On demand", icon: "film", load: () => import("./pages/ondemand.js") },
   { id: "providers", label: "Providers", icon: "providers", load: () => import("./pages/providers.js") },
   { id: "lineups", label: "Lineups", icon: "lineups", load: () => import("./pages/lineups.js") },
@@ -26,8 +27,7 @@ export function setBadge(id, text) {
 
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
-  let id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
-  if (id === "guide") id = "channels"; // the guide lives on the channel screen now
+  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
   const page = PAGES.find((p) => p.id === id) || PAGES[0];
   renderNav(page.id);
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
