@@ -623,6 +623,8 @@ _SCHOOL_WORDS = {
     "northwest", "northwestern", "southeast", "southeastern", "southwest", "southwestern", "central", "middle", "mid",
     "upper", "coastal", "old", "new", "state", "tech", "a", "m", "saint", "st", "mount", "fort", "george", "mary",
     "william", "christian", "wesleyan", "baptist", "methodist", "international", "women", "womens"}
+# Before a team's name these are its city or region, not another school.
+_CITIES = re.compile(r"\b(?:new (?:york|england|orleans|jersey)|(?:st|saint) louis|golden state)\b")
 _CLUB_WORDS = {"the", "fc", "sc", "cf", "afc"}
 
 
@@ -632,7 +634,7 @@ def _same_team(a, b):
     short, long = sorted((a, b), key=len)
     if not short or long[-len(short):] != short:
         return False
-    before = long[:-len(short)]
+    before = _CITIES.sub("city", " ".join(long[:-len(short)])).split()
     return not before or not (_SCHOOL_WORDS.intersection(before) or _SCHOOL_WORDS.issuperset(short))
 
 

@@ -370,6 +370,18 @@ class SameAiringTest(unittest.TestCase):
         self.matchup(True, "Arsenal vs Chelsea", "Arsenal FC vs Chelsea FC", "Soccer")
         self.matchup(True, "Iowa State at Southern", "Southern vs Ames Iowa State", "College Football")
 
+    def test_cities_with_a_school_word(self):
+        self.matchup(True, "Yankees at Red Sox", "New York Yankees at Boston Red Sox", "MLB Baseball")
+        for city, team in (("New York", "Jets"), ("New England", "Patriots"), ("New Orleans", "Saints"),
+                           ("New Jersey", "Devils"), ("St. Louis", "Blues"), ("Saint Louis", "Blues"),
+                           ("Golden State", "Warriors")):
+            self.matchup(True, team + " at Bills", "Buffalo Bills vs. %s %s" % (city, team))
+        for a, b in (("Mexico at UTEP", "New Mexico at UTEP"), ("Mexico at UTEP", "New Mexico State at UTEP"),
+                     ("Kansas at Iowa", "Kansas State at Iowa"), ("Louis at Iowa", "St. Louis at Iowa"),
+                     ("Aggies at UTEP", "New Mexico State Aggies at UTEP"), ("York at Duke", "New York at Duke"),
+                     ("Tech at Duke", "New York Tech at Duke"), ("Bulldogs at Duke", "State Golden Bulldogs at Duke")):
+            self.matchup(False, a, b, "College Basketball")
+
     def test_game_key_without_two_teams(self):
         for subtitle in (None, "", "Pilot", "FC at Cats"):
             self.assertIsNone(match.game_key(subtitle))
