@@ -413,6 +413,41 @@ class SameAiringTest(unittest.TestCase):
                 with self.subTest(a=a, b=b, x=x):
                     self.check(False, {**a, **x}, {**b, **y})
 
+    def test_episodes_on_one_station(self):
+        ways = ((False, "Episode one", "Episode two"), (False, "Finale, Part 1", "Finale, Part 2"),
+                (False, "Finale", "Finale, Part 1"), (False, "Finale (1)", "Finale (2)"),
+                (False, "A Day at the Zoo, Part 1", "A Day at the Zoo, Part 2"),
+                (False, "Part 1: Cats at Dogs", "Part 2: Cats at Dogs"),
+                (False, "A Day at the Zoo", "A Day at the Zoo, Part 1"),
+                (False, "A Day at the Zoo (1)", "A Day at the Zoo (2)"),
+                (False, "S05E03", "S05E04"), (False, "S05E03 Pilot", "S05E04 Pilot"), (False, "S05E03 Pilot", "S05E04"),
+                (False, "S04E03", "S05E03"), (False, "S05E03 Cats at Dogs", "S05E04 Cats at Dogs"),
+                (False, "Ep. 3", "Episode 4"), (False, "Pilot", "The Pilot"), (False, "Something New", "Something"),
+                (False, "Saturday Night Live", "Saturday Night"), (False, "S05E03 Pilot", "S05E03 Finale"),
+                (True, "Pilot", "S05E03 Pilot (New)"), (True, "Pilot", "S5 E3 - PILOT!"),
+                (True, "Pilot", "Pilot (S05E03)"),
+                (True, "Ep. 3: Pilot", "Pilot HD"), (True, "S05E03 Pilot", "Season 5, Episode 3: Pilot"),
+                (True, "Ep. 3", "S05E03"), (True, "Le caf\u00e9", "LE CAFE [Live]"), (True, "Pilot", "Pilot - New"),
+                (True, "S05E03", "Pilot"), (True, "(New)", "Pilot"), (True, "Live", "Pilot"), (True, "HD", "Week 14"),
+                (True, "", "S05E03 Pilot"), (True, "Finale, Part 1", "S05E03 Finale, Part 1 (New, HD)"),
+                (True, "A Day at the Zoo", "S05E03 A Day at the Zoo (New)"))
+        for want, a, b in ways:
+            a, b = dict(title="Show", subtitle=a), dict(title="Show", subtitle=b)
+            for same in (dict(station="1"), dict(name="ESPN")):
+                with self.subTest(a=a, b=b):
+                    self.check(want, {**a, **same}, {**b, **same})
+            self.check(True, dict(a, program_id="EP1"), dict(b, program_id="EP1"))
+
+    def test_episodes_on_two_stations(self):
+        """Only the same words, or the same mark, and not a note that any program can have."""
+        for want, a, b in ((True, "S05E03", "s05e03"), (True, "Pilot (New)", "Pilot (new)"),
+                           (False, "Pilot", "Pilot (New)"),
+                           (False, "Pilot", "S05E03 Pilot"), (False, "Live", "Live"), (False, "(New)", "New"),
+                           (False, "Week 14", "Week 14"), (False, "S05E03 Cats at Dogs", "S05E04 Cats at Dogs")):
+            with self.subTest(a=a, b=b):
+                self.check(want, dict(title="Show", subtitle=a, station="1"),
+                           dict(title="Show", subtitle=b, station="2"))
+
     def test_no_subtitle_on_bare_networks(self):
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="FOX"))
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="CBS"))

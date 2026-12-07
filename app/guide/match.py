@@ -638,7 +638,7 @@ def _same_team(a, b):
 
 # After a team's name these make another team of it ("Boston College", "Kansas City"), as the school words do.
 _OTHER_AFTER = _SCHOOL_WORDS | {"college", "university", "city", "valley"}
-_NOTE = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\]|,.*|\s[-\u2013\u2014]\s.*|\sweek\s+\d+|\slive)\s*$", re.I)
+_NOTE = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\]|,.*|\s[-\u2013\u2014]\s.*|\sweek\s+\d+|\slive|\shd)\s*$", re.I)
 
 
 def _same_team_longer(a, b):
@@ -652,14 +652,12 @@ def _same_team_longer(a, b):
 
 
 def _without_notes(sides):
-    """Two teams without what follows them: "(Live)", ", Week 14"."""
-    if not sides:
-        return sides
+    """(two teams without what follows them, such as "(Live)" or ", Week 14", the numbers in that)"""
     last = sides[1]
     while True:
         shorter = _NOTE.sub("", last)
         if shorter == last or not _plain(shorter):
-            return [sides[0], last]
+            return (sides[0], last), re.findall(r"\d+", sides[1][len(last):])
         last = shorter
 
 
@@ -685,32 +683,94 @@ def game_key(subtitle):
     return frozenset(ends) or None
 
 
-@functools.lru_cache(maxsize=8192)
-def same_game(a, b):
-    """Two subtitles that each name a game (game_key) can be the same one, written two ways. Enough only for programs
-    on one station: elsewhere _same_matchup has to say so."""
-    if _plain(a) == _plain(b) or _same_matchup(a, b):
+# "S05E03", "S5 E3", "Season 5, Episode 3", "Ep. 3"
+_EPISODE = re.compile(r"\b(?:s(?:eason)?\s*(\d{1,4})\s*[,.:/-]?\s*e(?:p(?:isode)?)?|ep(?:isode)?)\.?\s*#?(\d{1,4})\b",
+                      re.I)
+_PART = re.compile(r"\b(?:part|pt)\b\.?\s*(\d+|[ivx]+|one|two|three|four|five|six)\b", re.I)
+_PARTS = {word: str(n) for words in ("one two three four five six", "i ii iii iv v vi")
+          for n, word in enumerate(words.split(), 1)}
+# What can follow an episode's name. Fewer than after two teams: ", Part 1" and "(1)" are part of the name.
+_WORD = r"(?:live|new|u?hd|fhd|4k|repeat|rerun|week\s+\d+)"
+_EPISODE_NOTE = re.compile("(?:%s)\\s*$" % "|".join((
+    r"\s*[(\[]\s*(?:%s(?:[\s,/]+%s)*)?\s*[)\]]" % (_WORD, _WORD),         # "(New, HD)", and the "()" around a mark
+    r"(?:^|,|\s[-\u2013\u2014|])\s*" + _WORD,                             # ", New", " - Live", or nothing else
+    r"\s(?:u?hd|fhd|4k|week\s+\d+)", r"\s*[-\u2013\u2014|,:]")), re.I)
+
+_Said = collections.namedtuple("_Said", "season episode part name text")
+
+
+@functools.lru_cache(maxsize=65536)
+def _said(subtitle):
+    """What a subtitle says: season, episode and part number, and the episode's name or the teams, as written and as
+    _plain. No name is left of a subtitle that is only a mark or a note ("S05E03", "Live", "Week 14")."""
+    name = _fold(subtitle or "")
+    mark, part = _EPISODE.search(name), _PART.search(name)
+    season, episode = (int(n) if n else None for n in mark.groups()) if mark else (None, None)
+    part = part and _PARTS.get(part[1].lower(), part[1].lower().lstrip("0"))
+    name, before = _EPISODE.sub(" ", name).strip(" -\u2013\u2014|:,."), None
+    while name != before:
+        before, name = name, _EPISODE_NOTE.sub("", name)
+    return _Said(season, episode, part, name, _plain(name))
+
+
+def names(subtitle):
+    """The subtitle names an episode or a game."""
+    return bool(_said(subtitle).text)
+
+
+def says(subtitle):
+    """The subtitle tells the program from others: by name, or by the number of the episode."""
+    said = _said(subtitle)
+    return bool(said.text) or said.episode is not None
+
+
+def _other_number(a, b):
+    """Two _said have different episode, season or part numbers."""
+    return any(x is not None and y is not None and x != y for x, y in zip(a[:3], b[:3]))
+
+
+@functools.lru_cache(maxsize=65536)
+def different(a, b):
+    """Two subtitles that cannot be one program, also on one station: they have different numbers, or name different
+    episodes or games. One name can have a mark or a note more, and a team's name more words."""
+    a, b = _said(a), _said(b)
+    if _other_number(a, b):
         return True
-    a, b = _without_notes(events._sides(a)), _without_notes(events._sides(b))
-    return bool(a and b) and any(
-        _same_team_longer(a[0], x) and _same_team_longer(a[1], y) for x, y in (b, b[::-1]))
+    if not a.text or not b.text or a.text == b.text:
+        return False
+    if _same_matchup(a.name, b.name):
+        return False
+    x, y = events._sides(a.name), events._sides(b.name)
+    if a.part != b.part or not x or not y:
+        return True
+    (x, numbers), (y, others) = _without_notes(x), _without_notes(y)
+    return bool(numbers and others and numbers != others) or not any(
+        _same_team_longer(x[0], first) and _same_team_longer(x[1], second) for first, second in (y, y[::-1]))
+
+
+def agree(a, b):
+    """Two sets of subtitles, each of one program, can be of one program."""
+    for number in ("season", "episode", "part"):
+        mine, theirs = ({getattr(_said(s), number) for s in each} - {None} for each in (a, b))
+        if mine and theirs and mine.isdisjoint(theirs):
+            return False
+    mine, theirs = ([s for s in each if names(s)] for each in (a, b))
+    return not mine or not theirs or any(not different(x, y) for x in mine for y in theirs)
 
 
 def same_airing(a, b):
     """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one. Different
-    games never are, also on one station: one of the two guides is another station's."""
+    episodes or games never are, also on one station: one of the two guides is another station's."""
     if abs(a.start - b.start) > START_SLACK:
         return False
     if a.program_id and a.program_id == b.program_id:
         return True
     title = _plain(a.title or "")
-    if not title or title != _plain(b.title or ""):
+    if not title or title != _plain(b.title or "") or different(a.subtitle, b.subtitle):
         return False
-    subtitle, other = _plain(a.subtitle or ""), _plain(b.subtitle or "")
-    if subtitle and other and (subtitle == other or _same_matchup(a.subtitle, b.subtitle)):
+    if says(a.subtitle) and says(b.subtitle) and (
+            _plain(a.subtitle) == _plain(b.subtitle) or _same_matchup(a.subtitle, b.subtitle)):
         return True
-    if game_key(a.subtitle) and game_key(b.subtitle) and not same_game(a.subtitle, b.subtitle):
-        return False
     if a.station and b.station:
         return a.station == b.station
     return a.channel_key is not None and a.channel_key == b.channel_key

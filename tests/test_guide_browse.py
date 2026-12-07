@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import random
+import re
 import sqlite3
 import tempfile
 import threading
@@ -901,7 +902,10 @@ class AiringsTest(GuideCase):
         self.assertEqual([a["start"] - NOW for a in got["items"]], [0, HOUR])
         self.assertTrue(got["more"])
 
-    TEAMS = {"": "", "Week 14": "", "week 14": "", "Pilot": "", "Ravens at Bills": "RB",
+    # The games or episodes a subtitle can name. "Pilot" is either one with a mark.
+    TEAMS = {"": "", "Week 14": "", "week 14": "", "S05E03": "", "Ep. 4": "", "Pilot": "P3 P4", "Pilot (New)": "P3 P4",
+             "S05E03 Pilot": "P3", "S05E04 Pilot": "P4", "Finale, Part 1": "F1", "Finale, Part 2": "F2",
+             "Ravens at Bills": "RB",
              "Bills vs. Baltimore Ravens": "RB", "Arsenal FC vs The Cats": "AC", "Cats at Arsenal": "AC",
              "Kansas at Iowa": "KI", "Kansas State at Iowa State": "KSIS", "Ravens at Bills (Live)": "RB",
              "Kansas Jayhawks at Iowa Hawkeyes, Week 14": "KI", "Kansas State Wildcats at Iowa State Cyclones": "KSIS"}
@@ -924,7 +928,7 @@ class AiringsTest(GuideCase):
                  for hit, carriers in e.hits.items()} for e in browse._Airings(sources).merge(hits)]
 
     # What says the same on any station.
-    SAYS = {"": "", "week 14": "Week 14", "Bills vs. Baltimore Ravens": "Ravens at Bills",
+    SAYS = {"": "", "week 14": "", "Week 14": "", "Bills vs. Baltimore Ravens": "Ravens at Bills",
             "Arsenal FC vs The Cats": "Cats at Arsenal"}
 
     def check_places(self, entries, by_key, same_place):
@@ -967,9 +971,16 @@ class AiringsTest(GuideCase):
         for entry, games in zip(entries, named):
             groups = collections.defaultdict(set)       # one program id is one game, whatever the subtitles
             for h in games:
-                groups[h[1].program_id or h[1].subtitle].add(self.TEAMS[h[1].subtitle])
+                groups[h[1].program_id or h[1].subtitle].update(self.TEAMS[h[1].subtitle].split())
             self.assertTrue(all(a & b for a, b in itertools.combinations(groups.values(), 2)), entry)
+            marks = collections.defaultdict(set)
+            for h in entry:
+                marks[h[1].program_id or h[1].subtitle].update(re.findall(r"E03|E04|Ep. 4", h[1].subtitle))
+            marks = [{m[-1] for m in found} for found in marks.values() if found]
+            self.assertTrue(all(a & b for a, b in itertools.combinations(marks, 2)), entry)
             for hit in entry.keys() - games.keys():
+                if hit[1].subtitle in ("S05E03", "Ep. 4"):
+                    continue        # it can also be another episode than the one its station has
                 for key in entry[hit] if games or all_ else ():
                     self.assertEqual(through(hit, key, games or every), bool(games), (hit, key))
 
@@ -1156,6 +1167,49 @@ class AiringsTest(GuideCase):
                     pages = [self.airings(search, offset=i, limit=1) for i in range(3)]
                     self.assertEqual([p["total"] for p in pages], [3, 3, 3])
                     self.assertEqual(sorted(self.places(p["items"][0])[1:] for p in pages), wants)
+
+    def both_orders(self, texts, shared=False, title="Live"):
+        """The texts in each entry of a search for the title, when Channels DVR has the first text on WJZ and the provider
+        the others on the same station, or on a guide of WJZ and WCBS. Then the same with the texts turned around.
+        airing() of every row has to give one of the entries."""
+        out = []
+        for first, *others in (texts, texts[::-1]):
+            names = [(name, i) for name in ("CBS (WJZ)", "CBS (WCBS)")[:1 + shared] for i in range(len(others))]
+            self.catalog("p1", *[stream(str(n), name, tvg_id="g%d" % i) for n, (name, i) in enumerate(names)])
+            self.write("dvr", {"A/1": [(NOW, NOW + HOUR, title, first)]},
+                       {"A/1": dvr("1", "WJZ", "111", call_sign="WJZ")})
+            self.write("xmltv-p1", {"g%d" % i: [(NOW + 60 * i - 60, NOW + HOUR, title, text)]
+                                    for i, text in enumerate(others)})
+            text_of = {"d:A/1": first, **{"s:p1/%d" % n: others[i] + " (WCBS)" * (name == "CBS (WCBS)")
+                                          for n, (name, i) in enumerate(names)}}
+            listed = [sorted(e[4] + e[5]) for e in self.entries(title)]
+            for key in text_of:
+                start = NOW if key == "d:A/1" else NOW + 60 * names[int(key[5:])][1] - 60
+                self.assertIn(sorted(sum(self.places(self.browser.airing(Filters(), key, start)), [])), listed)
+            self.assertEqual(sorted(sum(listed, [])), sorted(text_of))
+            out.append(sorted(sorted(text_of[key] for key in keys) for keys in listed))
+        return out
+
+    def test_different_episodes_never_share_an_entry(self):
+        one, two = "Episode one", "Episode two"
+        self.assertEqual(self.both_orders([one, two]), [[[one], [two]]] * 2)
+        self.assertEqual(self.both_orders([one, two], shared=True),
+                         [[[one], [two, two + " (WCBS)"]], [[one, one + " (WCBS)"], [two]]])
+        for texts in (["Finale, Part 1", "Finale, Part 2"], ["S05E03", "S05E04"]):
+            self.assertEqual(self.both_orders(texts), [[[text] for text in texts]] * 2)
+
+    def test_program_that_names_nothing_never_bridges(self):
+        one, two = "Episode one", "Episode two"
+        for nothing in ("", "Live", "(New)", "S05E03"):
+            for order in itertools.permutations((one, nothing, two)):
+                for got in self.both_orders(list(order)):
+                    self.assertEqual(got, sorted([sorted([one, nothing]), [two]]))
+
+    def test_same_episode_written_two_ways_on_one_station(self):
+        for texts in (["Pilot", "S05E03 Pilot (New)"], ["Pilot", "PILOT HD", "S5 E3 - Pilot"], ["", ""],
+                      ["S05E03 Pilot", "Pilot", ""]):
+            self.assertEqual(self.both_orders(texts), [[sorted(texts)]] * 2)
+        self.assertEqual(self.both_orders(["", ""], title="Casablanca"), [[["", ""]]] * 2)
 
     def test_program_that_joins_no_other_keeps_all_rows(self):
         names = ("CBS (WJZ)", "US| CBS (WJZ) HD", "CBS (WCBS)", "CBS", "CBS HD")

@@ -306,33 +306,35 @@ def _carrier(position, row):
 
 
 class _Entry:
-    """Programs that are one airing. Those that name a game start within START_SLACK of each other, or all of them in an
-    entry without one. Every other one in an entry with a game starts within START_SLACK of one that names it."""
+    """Programs that are one airing. Those that name an episode or a game start within START_SLACK of each other, or all
+    of them in an entry where none does. Every other one starts within START_SLACK of one that does."""
 
     def __init__(self, order=0):
         self.order = order
         self.start, self.last = _EVER, -_EVER       # the first and last start of the programs above
         self.hits = {}          # {(source, program): the carriers of the rows that are its places}
-        self.games = {}         # {program id, or the subtitle without one: the subtitles with it that name a game}
+        self.named = False      # one names an episode or a game
+        self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
         self.best = None        # the program it shows
         self.first = ()         # start and row position of the first program that may be shown
 
+    def agrees(self, other):
+        """No episode or game of two entries is another one. With one program id, two subtitles are one program."""
+        return all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
+                   for key, mine in self.said.items() for their_key, theirs in other.said.items())
+
     def takes(self, other):
-        """Two entries can be one: no start is too far from another, and no game is another one. With one program id,
-        two subtitles are one game."""
-        if max(self.last, other.last) - min(self.start, other.start) > match.START_SLACK:
-            return False
-        return all(any(match.same_game(a, b) for a in names | other.games.get(key, set())
-                       for b in theirs | self.games.get(their_key, set()))
-                   for key, names in self.games.items() for their_key, theirs in other.games.items())
+        """Two entries can be one: they agree, and no start is too far from another."""
+        return max(self.last, other.last) - min(self.start, other.start) <= match.START_SLACK and self.agrees(other)
 
     def add(self, hit, carriers):
         program = hit[1]
         self.hits.setdefault(hit, {}).update(dict.fromkeys(carriers))
-        game = match.game_key(program.subtitle)
-        if game:
-            self.games.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
-        if game or not self.games:
+        if match.says(program.subtitle):
+            self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
+        named = match.names(program.subtitle)
+        self.named = self.named or named
+        if named or not self.named:
             self.start, self.last = min(self.start, program.start), max(self.last, program.start)
 
     def join(self, other):
@@ -360,8 +362,9 @@ class _Under:
             if only is not None and hit not in only:
                 continue
             at, slot, keys = (hit[0], hit[1].channel), hit[1].start // match.START_SLACK, self._keys(hit)
-            for shared, found in [(0, keys.text)] * text + [(len(keys.places), keys.places[c]) for c in carriers] * place:
-                for key, member in found.items():
+            places = [(len(keys.places), keys.places[c]) for c in carriers] if place else []
+            for shared, own in [(0, keys.text)] * text + places:
+                for key, member in own.items():
                     channels = self._at[key, slot].setdefault((entry, member, shared), [])
                     if len(channels) < 2 and at not in channels:
                         channels.append(at)
@@ -396,7 +399,7 @@ class _Keys:
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
         if program.program_id:
             self.text["id", program.program_id] = member("", None)
-        if title and subtitle:
+        if title and match.says(program.subtitle):
             self.text["subtitle", title, subtitle] = member("", None)
             game = match.game_key(program.subtitle)
             if game:
@@ -479,33 +482,34 @@ class _Airings:
         """The entries of [(source, program)]. Every row of a program is in one entry."""
         hits = dict.fromkeys(sorted(dict.fromkeys(hits), key=self._order))
         linked = self._linked(hits)
-        named = {hit: self._carriers(hit) for hit in hits if match.game_key(hit[1].subtitle)}
+        named = {hit: self._carriers(hit) for hit in hits if match.names(hit[1].subtitle)}
         groups = self._alike(named)
 
-        # The other programs with the program id of a game.
+        # The programs without a name that have the program id of one with it.
         by_id, rest = _Under(self._keys), {}
         for group in groups:
             by_id.add(group, group, place=False)
         for hit in hits:
             if hit not in named:
                 one = _one(hit, self._carriers(hit))
-                group = by_id.find(one, place=False) if hit[1].program_id else None
+                group = by_id.find(one, one.agrees, place=False) if hit[1].program_id else None
                 if group:
                     group.join(one)
                 else:
                     rest[hit] = []
 
-        # One game written two ways is found by its station.
-        entries, games = [], _Under(self._keys)
+        # One episode or game written two ways is found by its station.
+        entries, named_at = [], _Under(self._keys)
         for group in groups:
             for one in self._apart(group, linked):
-                self._put(one, entries, games.find(one, one.takes, text=False), games, text=False, only=named)
+                self._put(one, entries, named_at.find(one, one.takes, text=False), named_at,
+                          text=False, only=named)
 
-        # Every row of the rest on its own: is its station one with a game?
+        # Every row of the rest on its own: does its station have one with a name? What names nothing never links two.
         for hit, left in rest.items():
             for carrier in self._carriers(hit):
                 one = _one(hit, [carrier]) if carrier in linked[hit] else None
-                entry = one and games.find(one, text=False)
+                entry = one and named_at.find(one, one.agrees, text=False)
                 if entry:
                     entry.join(one)
                 else:
@@ -595,7 +599,7 @@ class _Airings:
         def elsewhere(hit):     # others with its title need not have the words, and it can join by station
             title = match._plain(hit[1].title).split()
             return (not all(any(t.startswith(w) for t in title) for w in words)
-                    and (not match.game_key(hit[1].subtitle) or len(self._carriers(hit)) > 1))
+                    and (not match.names(hit[1].subtitle) or len(self._carriers(hit)) > 1))
         asking = [hit for hit in hits if elsewhere(hit)]
         more = self._pool(asking, after)
         entries, hits = self.merge([*hits, *more]), set(hits)
@@ -625,26 +629,28 @@ class _Airings:
             taken.update((hit, c) for hit, carriers in entry.hits.items() for c in carriers)
 
     def _extend(self, entry, more):
-        """Add what can be in the entry of {hit: carriers}: a row may have belonged to it through one that is elsewhere."""
+        """Add what can be in the entry of {hit: carriers}. A row of them can have fit only through one that is in
+        another entry."""
         own = {hit: dict(carriers) for hit, carriers in entry.hits.items()}
-        if not more or bool(entry.games) != any(match.game_key(p.subtitle) for _s, p in [*own, *more]):
+        if not more or entry.named != any(match.names(p.subtitle) for _source, p in [*own, *more]):
             return
         while more:
             trial = _Entry()
             for hit, carriers in own.items():
                 trial.add(hit, carriers)
             kept = {}
-            for hit, carriers in more.items():          # the games come first
-                if not match.game_key(hit[1].subtitle) and trial.games or trial.takes(_one(hit, carriers)):
+            for hit, carriers in more.items():          # those with a name come first
+                one = _one(hit, carriers)
+                if trial.takes(one) if one.named or not trial.named else trial.agrees(one):
                     trial.add(hit, carriers)
                     kept[hit] = carriers
-            named = {hit for hit in trial.hits if match.game_key(hit[1].subtitle)}
-            any_, games = _Under(self._keys), _Under(self._keys)
+            named = {hit for hit in trial.hits if match.names(hit[1].subtitle)}
+            any_, with_name = _Under(self._keys), _Under(self._keys)
             any_.add(trial, trial)
-            games.add(trial, trial, only=named or None)
+            with_name.add(trial, trial, only=named or None)
             fits = {}
             for hit, carriers in trial.hits.items():
-                under = any_ if hit in named else games
+                under = any_ if hit in named else with_name
                 fits[hit] = [c for c in carriers if under.find(_one(hit, [c]))]
             if any(len(fits[hit]) < len(carriers) for hit, carriers in own.items()):
                 return          # a row of its own would be beside another station's program
