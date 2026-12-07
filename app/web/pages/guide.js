@@ -540,8 +540,14 @@ function refocus(button, place) {
   const { row, start } = button.dataset;
   if (place && !place.isConnected) place = $$("[data-key]", root).find((x) => x.dataset.key === place.dataset.key);
   const same = row && $$("[data-program]", root).find((x) => x.dataset.row === row && x.dataset.start === start);
-  const to = same || (place?.matches(".gd-channel") ? $("button", place.parentElement) : place);
+  const to = same || (place?.matches(".gd-channel") ? nearestButton(place.parentElement) : place);
   focusOn(to || $("#gdBox", root));
+}
+// The first button of a grid row. Without one, of the next row that has one, else of the one before.
+function nearestButton(row) {
+  const rows = $$(".gd-row", root), at = rows.indexOf(row);
+  for (const r of [...rows.slice(at), ...rows.slice(0, at).reverse()]) if ($("button", r)) return $("button", r);
+  return null;
 }
 // busy(), for a button that has the focus: it loses it while it is disabled.
 async function run(button, fn) {

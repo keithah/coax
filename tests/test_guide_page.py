@@ -571,6 +571,16 @@ const again = asked.map((a) => a.name); asked.pop()?.resolve(details("added")); 
 return [again, S.details.places.providers[0].state, asked.length];""" % (THREE, SIX, THREE, SIX))
         self.assertEqual(got, [["guideAiring"], "added", 0])
 
+    def test_focus_after_the_last_button_of_a_row_is_gone(self):
+        # Rows without a guide: the one that was added has nothing left to focus.
+        got = self.run_js("""
+let focused; const line = (name, has) => { const button = has && fake({ focus() { focused = name; } }); return fake({ querySelector: () => button || null }); };
+const at = (...has) => { const rows = has.map((h, i) => line(i, h)), box = fake({ focus() { focused = "box"; } });
+  root = fake({ querySelectorAll: (s) => (s === ".gd-row" ? rows : []), querySelector: () => box });
+  refocus(fake(), fake({ parentElement: rows[1], matches: (s) => s === ".gd-channel" })); return focused; };
+return [at(true, true, true), at(true, false, false, true), at(true, false, false), at(false, false)];""")
+        self.assertEqual(got, [1, 3, 0, "box"])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):
