@@ -229,6 +229,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
   is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
   titles there).
+- **The guide index is SQLite** (Dec 6): one file per guide source in `/data/cache` (`guide-<source>.db`), for the Guide page's
+  search over every provider's whole guide. It can always be rebuilt and is in no backup. On demand stays JSON and memory.
 - **Channel collections are channel lists, not category rules** (Dec 3). coax writes `coax-<id>` entries into the
   collection; a `categories` rule would pull in other sources' channels. In any collection, the maintainer's (the
   default answer when a name already exists) or coax's own, coax only ever removes entries it added; coax channels
