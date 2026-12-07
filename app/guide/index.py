@@ -536,7 +536,8 @@ class Sink:
         if not xid or start is None or not title:
             return
         from app.guide import match
-        if match.is_filler_keys(title, self._name_keys(xid)):
+        subtitle = (elem.findtext("sub-title") or "").strip()
+        if match.is_filler_keys(title, self._name_keys(xid), subtitle):
             return
         icon = elem.find("icon")
         progid = ""
@@ -545,8 +546,7 @@ class Sink:
                 progid = (num.text or "").strip()
                 break
         self._writer.program(
-            xid, start, parse_time(elem.get("stop")), title,
-            (elem.findtext("sub-title") or "").strip(), (elem.findtext("desc") or "").strip(),
+            xid, start, parse_time(elem.get("stop")), title, subtitle, (elem.findtext("desc") or "").strip(),
             icon.get("src", "") if icon is not None else "", progid)
 
     def commit(self):

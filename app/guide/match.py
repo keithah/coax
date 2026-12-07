@@ -9,7 +9,7 @@ import functools
 import re
 import unicodedata
 
-from app import backups
+from app import backups, guide
 from app.guide import events, gracenote
 
 _AMPM = r"[ap]\.?m\.?"
@@ -34,7 +34,15 @@ def name_keys(names):
     return frozenset(k for k in (_compact_region(n) for n in names if n) if k[0])
 
 
-def is_filler_keys(title, keys):
+def _only_time(text):
+    """"11:00 PM", "11PM - 12AM" """
+    text, before = " " + text, None
+    while text != before:
+        before, text = text, _TIME_TAIL.sub("", text)
+    return not text.strip()
+
+
+def is_filler_keys(title, keys, subtitle=""):
     """is_filler with the channel's names already reduced by name_keys."""
     text = (title or "").strip()
     low = text.lower()
@@ -44,11 +52,16 @@ def is_filler_keys(title, keys):
         return True
     if not keys:
         return False
-    return _compact_region(_TIME_TAIL.sub("", text).strip()) in keys
+    if _compact_region(_TIME_TAIL.sub("", text).strip()) not in keys:
+        return False
+    subtitle = guide.no_url(subtitle or "").strip()
+    return not says(subtitle) or _only_time(subtitle) or is_filler_keys(subtitle, keys)
 
 
-def is_filler(title, names):
-    return is_filler_keys(title, name_keys(names))
+def is_filler(title, names, subtitle=""):
+    """The title stands in for a program: a placeholder, or the channel's own name without an episode name. A channel
+    with a single show has its name as the title of every episode."""
+    return is_filler_keys(title, name_keys(names), subtitle)
 
 
 # Countries

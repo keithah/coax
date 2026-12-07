@@ -464,8 +464,9 @@ provider, group and name.
 
 **Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
 sign or name (`how` `name`, labeled "matched by name" everywhere). Never a similar name, a shared guide id, a bare network
-name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. Filler (a title that
-is the channel's own name, "No event scheduled") never enters an index, except Gracenote's own titles.
+name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. Filler never enters
+an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
+name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
 **Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
 and have the same Gracenote program id (`EP`, `MV` only), or the same title and the same episode or matchup, or the same

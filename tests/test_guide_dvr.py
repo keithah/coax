@@ -238,6 +238,15 @@ class ReadTest(GuideCase):
         self.read()
         self.assertEqual(self.titles(MAIN + "/coax-2"), ["Judge Whiskers"])
 
+    def test_channel_with_one_show_keeps_its_guide(self):
+        name = self.dvr.channel(MAIN, "101")["GuideName"]
+        for i, more in enumerate(({"EpisodeTitle": "Rescue Bay"}, {"EventTitle": "Cats at Dogs", "EpisodeTitle": name},
+                                  {"EpisodeTitle": name}, {"EpisodeTitle": "11 PM"}, {})):
+            self.dvr.add(MAIN, "101", NOW + 10 * DAY + i * HOUR, name, "xmltv:x", **more)
+        self.read()
+        self.assertEqual([p.subtitle for p in self.programs(MAIN + "/coax-1") if p.title == name],
+                         ["Rescue Bay", "Cats at Dogs"])
+
     def test_gracenote_title_equal_to_channel_is_kept(self):
         self.dvr.add(MAIN, "101", NOW + 8 * HOUR, "Raccoon Network HD", source="xmltv:other")
         self.read()

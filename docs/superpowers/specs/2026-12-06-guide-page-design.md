@@ -93,7 +93,8 @@ Clicking a program opens its details (title, episode, time, description, picture
   turned off", with **Turn on** in place of Add channel, so no duplicate is made.
 - **Filler** (proposed): some guides carry no real programs, only the channel's name and an hour ("US: FOX Sports 1 FHD
   @ 11PM", seen in Keith's screenshot). A program whose title, without a time and quality words, is the channel's own
-  name counts as no program: not searchable, and the row may use a matched station instead.
+  name counts as no program: not searchable, and the row may use a matched station instead. With an episode name it is a
+  program, as on a channel with a single show, unless that is also the channel's name or only a time.
 - **Matched station** (proposed): looked up only for rows without programs of their own. The same Gracenote station id,
   else exactly one station with the same call sign or the same name by the rules of `app/backups.py` (East and West kept
   apart). Stricter than backup suggestions, which ignore country prefixes:

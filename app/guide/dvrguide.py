@@ -128,13 +128,14 @@ def _day(rows, device_id, channels, newest, writer):
             if start <= newest.get(data["id"], 0):
                 continue        # it began in the day before and is in both answers
             gracenote = source == "tms"
-            if not title or source == "placeholder" or (not gracenote and match.is_filler_keys(title, names)):
+            subtitle = _text(a.get("EventTitle")) or _text(a.get("EpisodeTitle"))
+            if not title or source == "placeholder" or (
+                    not gracenote and match.is_filler_keys(title, names, subtitle)):
                 continue
             newest[data["id"]] = start
             length = a.get("Duration")
             writer.program(
-                _key(data), start, start + length if isinstance(length, int) else None, title,
-                _text(a.get("EventTitle")) or _text(a.get("EpisodeTitle")),
+                _key(data), start, start + length if isinstance(length, int) else None, title, subtitle,
                 _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
                 _text(a.get("ProgramID")) if gracenote else "")     # the writer keeps the ids of one program
 

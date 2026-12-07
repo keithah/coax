@@ -16,6 +16,16 @@ class FillerTest(unittest.TestCase):
         ]:
             self.assertTrue(match.is_filler(title, names), title)
 
+    def test_episode_name_makes_it_a_program(self):
+        names = ["US| Baywatch HD"]
+        for subtitle in ("Rescue Bay", "S05E03", "Part 1", "24"):
+            self.assertFalse(match.is_filler("Baywatch", names, subtitle), subtitle)
+        for subtitle in ("", None, "Baywatch", "Baywatch FHD @ 11PM", "11PM", "11:00 PM", "@ 11 PM", "23:00",
+                         "11:00 PM - 12:00 AM", "11PM-12AM", "Live", "HD", "No event scheduled",
+                         "http://host.example/live/someuser/somepass/5.ts"):
+            self.assertTrue(match.is_filler("Baywatch", names, subtitle), subtitle)
+        self.assertTrue(match.is_filler("No event scheduled", names, "Check back later"))
+
     def test_alternate_feed_filler(self):
         self.assertTrue(match.is_filler("ESPN Alt @ 11PM", ["US| ESPN ALT HD"]))
         self.assertTrue(match.is_filler("MTV Live", ["MTV Live HD"]))

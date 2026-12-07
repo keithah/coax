@@ -476,6 +476,17 @@ class ProviderIndexTest(XmltvTestBase):
         self.refresh()
         self.assertEqual(self.titles("xmltv-p1", "cnn.us"), ["CNN Newsroom"])
 
+    def test_channel_with_one_show_keeps_its_guide(self):
+        at = int(time.time()) // 3600 * 3600
+        self.mapping["http://p1.test/xmltv"] = ("<tv><channel id='b'><display-name>Baywatch</display-name></channel>" + "".join(
+            "<programme channel='b' start='%s' stop='%s'><title>Baywatch</title>%s</programme>" % (
+                stamp(at + i * 3600), stamp(at + i * 3600 + 3600), more) for i, more in enumerate((
+                    "<sub-title>Rescue Bay</sub-title>", "<sub-title>Baywatch</sub-title>", "<desc>Lifeguards.</desc>",
+                    "<sub-title> 11:00 PM </sub-title>", "<sub-title>Shark Derby</sub-title>"))) + "</tv>").encode()
+        self.refresh()
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual([p.subtitle for p in r.programs(["b"], 0, at + 86400)["b"]], ["Rescue Bay", "Shark Derby"])
+
     def test_lineup_output_unchanged(self):
         self.refresh()
         with_sink = self.lineups()
