@@ -254,13 +254,14 @@ def _serialize(elem, coax_id, attribute):
     return "  " + ET.tostring(elem, encoding="unicode")
 
 
-def parse_source(stream, wanted, route):
+def parse_source(stream, wanted, route, sink=None):
     """Stream one XMLTV document.
 
     wanted: {xmltv_id: [coax channel id, ...]}
     route:  {coax channel id: [_LineupWriter, ...]}
     Returns (available, found) where available is the picker list
     [{"id", "names", "icon"}] and found is the set of wanted xmltv ids seen.
+    sink: an optional app.guide.index.Sink; it sees every top-level element before _serialize renames it.
     """
     available, seen_ids, found = [], {}, set()
     depth = 0
@@ -274,6 +275,8 @@ def parse_source(stream, wanted, route):
         depth -= 1
         if depth != 1:
             continue   # only top-level <channel> and <programme> matter
+        if sink is not None and elem.tag in ("channel", "programme"):
+            sink.element(elem)
         if elem.tag == "channel":
             xid = elem.get("id") or ""
             if xid:
@@ -392,6 +395,8 @@ def _refresh(config):
             except Exception as e:   # one provider never stops the others
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, e)
                 result["error"] = str(e)
+                from app.guide import index
+                index.note(f"xmltv-{pid}", str(e))
                 failed.add(pid)
 
         # A provider a lineup needs but that is not configured counts as failed too.
@@ -540,14 +545,25 @@ def _fetch_and_parse(url, provider, wanted, route, folder):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the provider is marked failed, so those lineups are discarded.
+    harmless: the provider is marked failed, so those lineups are discarded. The provider's search index is
+    fed from the same parse and committed only when it finishes; a failure there never reaches the guide.
     """
+    from app.guide import index
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT, provider)
-        with open_source(tmp) as stream:
-            return parse_source(stream, wanted, route)
+        sink = index.provider_sink(str(provider.get("id")), url)
+        try:
+            with open_source(tmp) as stream:
+                result = parse_source(stream, wanted, route, sink)
+        except BaseException:
+            if sink is not None:
+                sink.discard()
+            raise
+        if sink is not None:
+            sink.commit()
+        return result
     finally:
         _unlink(tmp)
 

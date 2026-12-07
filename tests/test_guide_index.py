@@ -1,10 +1,13 @@
 import glob
 import os
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from app import guide
-from app.guide import index
+from app.guide import index, xmltv
+from tests.test_guide_xmltv import FakeDownloads, XmltvTestBase, make_config
 
 
 class IndexTest(unittest.TestCase):
@@ -248,3 +251,159 @@ class IndexTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def stamp(seconds):
+    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(seconds))
+
+
+def feed(extra=""):
+    now = time.time()
+    a, b, c = stamp(now), stamp(now + 3600), stamp(now + 7200)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n'
+        '<programme start="%s" stop="%s" channel="early.us"><title>Early Bird</title></programme>\n'
+        '<channel id="cnn.us"><display-name>CNN</display-name><icon src="http://i/c.png"/></channel>\n'
+        '<channel id="espn.us"><display-name>ESPN</display-name></channel>\n'
+        '<programme start="%s" stop="%s" channel="cnn.us"><title>CNN Newsroom</title>'
+        '<episode-num system="dd_progid">EP01.0002</episode-num></programme>\n'
+        '<programme start="%s" stop="%s" channel="cnn.us"><title>CNN @ 11PM</title></programme>\n'
+        '<programme start="%s" stop="%s" channel="espn.us"><title>SportsCenter</title></programme>\n'
+        '<programme start="%s" stop="%s" channel="orphan.us"><title>Lonely Show</title></programme>\n'
+        '%s</tv>\n' % (a, b, a, b, b, c, a, b, a, b, extra)).encode()
+
+
+class ProviderIndexTest(XmltvTestBase):
+    def setUp(self):
+        super().setUp()
+        index._notes.clear()
+        index._last_url.clear()
+        self.mapping = {"http://p1.test/xmltv": feed(), "http://p2.test/xmltv.gz": feed()}
+
+    def refresh(self):
+        return self.run_refresh(self.mapping)
+
+    def titles(self, source, channel):
+        with index.open_reader(source) as r:
+            got = r.programs([channel], 0, time.time() + 86400)
+        return [p.title for p in got.get(channel, [])]
+
+    def lineups(self):
+        out = {}
+        for name in ("xmltv-main.xml", "xmltv-uk.xml"):
+            with open(os.path.join(self.tmp.name, name), "rb") as f:
+                out[name] = f.read()
+        return out
+
+    def test_all_ids_indexed(self):
+        self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual(self.titles("xmltv-p1", "early.us"), ["Early Bird"])
+        self.assertEqual(self.titles("xmltv-p1", "espn.us"), ["SportsCenter"])
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual(r.channels()["cnn.us"], {"names": ["CNN"], "icon": "http://i/c.png"})
+            self.assertEqual(r.programs(["cnn.us"], 0, time.time() + 86400)["cnn.us"][0].program_id, "EP010002")
+        self.assertTrue(os.path.exists(index.path("xmltv-p2")))
+
+    def test_filler_dropped(self):
+        self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "cnn.us"), ["CNN Newsroom"])
+
+    def test_lineup_output_unchanged(self):
+        self.refresh()
+        with_sink = self.lineups()
+        with mock.patch.object(index, "provider_sink", lambda *a, **k: None):
+            self.refresh()
+        self.assertEqual(self.lineups(), with_sink)
+
+    def test_index_error_keeps_the_guide(self):
+        with mock.patch.object(index.Writer, "program", side_effect=RuntimeError("disk on fire")):
+            summary, _ = self.refresh()
+        self.assertTrue(summary["providers"]["p1"]["ok"], summary)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "xmltv-main.xml")))
+        self.assertIn("disk on fire", index.status()["xmltv-p1"]["error"])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_writer_failure_keeps_the_guide(self):
+        with mock.patch.object(index, "Writer", side_effect=OSError("no space")):
+            summary, _ = self.refresh()
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+
+    def test_cut_short_keeps_old_index(self):
+        self.refresh()
+        index._last_url.clear()
+        data = self.mapping["http://p1.test/xmltv"]
+        self.mapping["http://p1.test/xmltv"] = data[:len(data) // 2]
+        summary, _ = self.refresh()
+        self.assertFalse(summary["providers"]["p1"]["ok"])
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertTrue(index.status()["xmltv-p1"]["error"])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_empty_document_keeps_old_index(self):
+        self.refresh()
+        index._last_url.clear()
+        self.mapping["http://p1.test/xmltv"] = b"<tv></tv>"
+        summary, _ = self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertIn("no programs", index.status()["xmltv-p1"]["error"])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_success_clears_note(self):
+        index.note("xmltv-p1", "old trouble")
+        self.refresh()
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def test_failed_download_notes_the_source(self):
+        self.mapping["http://p1.test/xmltv"] = OSError("connection refused")
+        self.refresh()
+        self.assertIn("connection refused", index.status()["xmltv-p1"]["error"])
+
+    def test_one_download_per_source(self):
+        _, fake = self.refresh()
+        urls = [u for u, _ in fake.calls]
+        self.assertEqual(sorted(urls), sorted(set(urls)))
+        self.assertEqual(len(urls), 2)
+
+    def test_fresh_index_skipped(self):
+        self.refresh()
+        first = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        self.refresh()
+        self.assertEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, first)
+        # lineup files still rebuilt
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "xmltv-main.xml")))
+        # stale by age
+        real = index.Reader
+
+        class Old(real):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self.meta["read_at"] -= 5 * 3600
+
+        with mock.patch.object(index, "Reader", Old):
+            self.refresh()
+        self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, first)
+        second = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        # another URL
+        config = make_config()
+        config["providers"][0]["xmltv_url"] = "http://p1.test/other"
+        self.mapping["http://p1.test/other"] = feed()
+        self.run_refresh(self.mapping, config)
+        self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
+
+    def test_standalone_source_indexed(self):
+        config = make_config()
+        config["xmltv_sources"] = [{"id": "x1", "name": "X", "url": "http://x.test/g"}]
+        self.mapping["http://x.test/g"] = feed()
+        self.run_refresh(self.mapping, config)
+        self.assertEqual(self.titles("xmltv-x1", "orphan.us"), ["Lonely Show"])
+
+    def test_catalog_names_feed_the_filler_check(self):
+        extra = ('<programme start="%s" stop="%s" channel="orphan.us"><title>Lonely Net @ 9PM</title></programme>'
+                 % (stamp(time.time()), stamp(time.time() + 3600)))
+        self.mapping["http://p1.test/xmltv"] = feed(extra)
+        catalog = {"streams": [{"stream_id": "9", "name": "US: Lonely Net HD", "tvg_id": "orphan.us"}]}
+        with mock.patch("app.providers.catalog.load", lambda pid: catalog if pid == "p1" else None):
+            self.refresh()
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])

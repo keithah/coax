@@ -60,6 +60,7 @@ _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 _lock = threading.Lock()
 _notes = {}
 _logged = set()
+_last_url = {}   # source -> the XMLTV URL last indexed in this process; memory only, it holds a login
 
 
 def _redact(text):
@@ -394,3 +395,148 @@ def status():
             info["error"] = info["error"] or f"damaged: {_redact(e)}"
         out[src] = info
     return out
+
+
+# ----------------------------------------------------------------------
+# Provider XMLTV: fed from the refresh's single download
+# ----------------------------------------------------------------------
+
+def _catalog_names(provider_id):
+    """{lowercased tvg-id: [stream names]} from the provider's cached catalog. Empty when there is none."""
+    out = {}
+    try:
+        from app.providers import catalog
+        data = catalog.load(provider_id)
+        for stream in (data or {}).get("streams") or []:
+            tvg = str(stream.get("tvg_id") or "").strip().casefold()
+            name = str(stream.get("name") or "").strip()
+            if tvg and name:
+                out.setdefault(tvg, []).append(name)
+    except Exception as e:  # noqa: BLE001 - the filler check is better with names, but never needed
+        log.warning("guide index: catalog names for %s unavailable: %s", provider_id, _redact(e))
+    return out
+
+
+class Sink:
+    """Takes the <channel> and <programme> elements of one XMLTV download and builds a source's index.
+    element(), commit() and discard() never raise: the first error is logged and noted, and the sink goes quiet.
+    """
+
+    def __init__(self, source, url, writer, catalog_names):
+        self.source = source
+        self.url = url
+        self._writer = writer
+        self._catalog = catalog_names
+        self._channels = {}     # xmltv id -> {"names": [...], "icon": str}
+        self._keys = {}         # xmltv id -> name keys for the filler check
+        self._failed = False
+        self._closed = False
+
+    def _fail(self, error):
+        if not self._failed:
+            self._failed = True
+            text = _redact(error)
+            log.warning("guide index %s failed: %s", self.source, text)
+            note(self.source, text)
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            writer.discard()
+
+    def element(self, elem):
+        if self._failed or self._closed:
+            return
+        try:
+            if elem.tag == "channel":
+                self._channel(elem)
+            elif elem.tag == "programme":
+                self._programme(elem)
+        except Exception as e:  # noqa: BLE001
+            self._fail(e)
+
+    def _channel(self, elem):
+        xid = elem.get("id") or ""
+        if not xid:
+            return
+        names = [n for n in ((d.text or "").strip() for d in elem.findall("display-name")) if n]
+        have = self._channels.get(xid)
+        if have is None:
+            icon = elem.find("icon")
+            self._channels[xid] = {"names": names, "icon": icon.get("src", "") if icon is not None else ""}
+        else:
+            have["names"].extend(n for n in names if n not in have["names"])
+        self._keys.pop(xid, None)
+
+    def _name_keys(self, xid):
+        keys = self._keys.get(xid)
+        if keys is None:
+            from app.guide import match
+            names = list((self._channels.get(xid) or {}).get("names") or [])
+            names += self._catalog.get(xid.strip().casefold(), [])
+            keys = self._keys[xid] = match.name_keys(names)
+        return keys
+
+    def _programme(self, elem):
+        xid = elem.get("channel") or ""
+        start = parse_time(elem.get("start"))
+        title = (elem.findtext("title") or "").strip()
+        if not xid or start is None or not title:
+            return
+        from app.guide import match
+        if match.is_filler_keys(title, self._name_keys(xid)):
+            return
+        icon = elem.find("icon")
+        progid = ""
+        for num in elem.findall("episode-num"):
+            if (num.get("system") or "").lower() == "dd_progid":
+                progid = (num.text or "").strip()
+                break
+        self._writer.program(
+            xid, start, parse_time(elem.get("stop")), title,
+            (elem.findtext("sub-title") or "").strip(), (elem.findtext("desc") or "").strip(),
+            icon.get("src", "") if icon is not None else "", progid)
+
+    def commit(self):
+        if self._closed:
+            return
+        self._closed = True
+        writer = self._writer
+        try:
+            if self._failed or writer is None:
+                return
+            for xid, data in self._channels.items():
+                writer.channel(xid, data)
+            writer.commit()
+            _last_url[self.source] = self.url
+            note(self.source, "")
+        except Exception as e:  # noqa: BLE001
+            self._fail(e)
+        finally:
+            if writer is not None:
+                writer.discard()
+
+    def discard(self):
+        self._closed = True
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            try:
+                writer.discard()
+            except Exception as e:  # noqa: BLE001
+                log.warning("guide index %s discard failed: %s", self.source, _redact(e))
+
+
+def provider_sink(provider_id, url):
+    """A Sink for the provider's (or standalone XMLTV source's) next download, or None when its index is
+    under FRESH_SECONDS old and was built from this same URL, or when no sink can be made."""
+    source = f"xmltv-{provider_id}"
+    try:
+        with _lock:
+            same = _last_url.get(source) == url
+        if same:
+            with open_reader(source) as reader:
+                if reader is not None and time.time() - reader.meta["read_at"] < FRESH_SECONDS:
+                    return None
+        return Sink(source, url, Writer(source), _catalog_names(provider_id))
+    except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
+        log.warning("guide index %s not started: %s", source, _redact(e))
+        note(source, _redact(e))
+        return None

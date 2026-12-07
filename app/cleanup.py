@@ -7,7 +7,7 @@ and then every CLEANUP_INTERVAL, remove:
 - /tmp: engine state files (hlsloop-*, tsloop-*) not touched for a day. A running engine rewrites its
   own file every second, so live channels are never affected.
 - <data>/cache: half-written temp files older than a day, engine recording-job files older than a day,
-  caches for providers, XMLTV sources and lineups that no longer exist, health history for deleted
+  caches and guide indexes for providers, XMLTV sources and lineups that no longer exist, health history for deleted
   channels, and Gracenote region indexes not used for STALE_DAYS.
 
 Config backups are handled by app.snapshots and are not touched here. Never raises.
@@ -78,6 +78,7 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
         m_cat = re.match(r"^catalog-(.+)\.json$", name)
         m_ids = re.match(r"^xmltv-ids-(.+)\.json$", name)
         m_guide = re.match(r"^xmltv-(.+)\.xml$", name)
+        m_index = re.match(r"^guide-xmltv-(.+)\.db$", name)
         if name.startswith(".tmp") or name.endswith(".tmp"):
             stale = age > DAY
         elif re.match(r"^(hlsloop|tsloop)-jobs-", name):
@@ -88,6 +89,8 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             stale = m_ids.group(1) not in providers and age > DAY
         elif m_guide:
             stale = m_guide.group(1) not in lineups and age > DAY
+        elif m_index:
+            stale = m_index.group(1) not in providers and age > DAY
         elif name.startswith("gracenote-index-"):
             stale = age > STALE_DAYS * DAY
         else:
