@@ -63,7 +63,9 @@ class Logins:
         lines = [line for p in providers for line in p.get("lines") or [] if isinstance(line, dict)]
         pairs = [(str(line.get("username") or ""), str(line.get("password") or "")) for line in lines]
         pairs += [pair for p in providers for key in ("m3u_url", "xmltv_url") for pair in _url_logins(p.get(key) or "")]
-        self._paths = ["/%s/%s/" % pair for pair in dict.fromkeys(pairs) if all(pair)]
+        self._paths = ["%s/%s" % pair for pair in dict.fromkeys(pairs) if all(pair)]
+        # Whole parts of a path, also at its end: "/<user>/<password>/1.ts", "/<user>/<password>".
+        self._path = re.compile(r"(?:^|/)(?:%s)(?![\w-])" % "|".join(map(re.escape, self._paths)))
         self._secrets = sorted({s for pair in pairs for s in pair} - {""})
         # A short one can be in any word: it counts only as a whole part of the URL.
         self._parts = re.compile("|".join(
@@ -72,7 +74,8 @@ class Logins:
     def text(self, text):
         """The text without URLs, and "" when a login is left in it, also an encoded one or an encoded URL."""
         text = no_url(text or "")
-        return "" if any("://" in form or any(p in form for p in self._paths) or ("=" in form and _LOGIN.search(form))
+        return "" if any("://" in form or (any(p in form for p in self._paths) and self._path.search(form))
+                         or ("=" in form and _LOGIN.search(form))
                          for form in _forms(text)) else text
 
     def link(self, url):

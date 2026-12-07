@@ -354,6 +354,14 @@ class LoginsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.logins.text(text), want)
 
+    def test_a_path_that_ends_with_the_password(self):
+        for text in ("host.example/live/someuser/somepass", "host.example/someuser/somepass?x=1", "x/someuser/somepass#a",
+                     "(host.example/someuser/somepass)", "x%2Fsomeuser%2Fsomepass", "host.example/someuser/somepass.ts", "someuser/somepass"):
+            self.assertEqual(self.logins.text(text), "", text)
+        for text in ("x/someuser/somepassage", "x/someuser/somepass-2", "asomeuser/somepass", "x/someuser"):
+            self.assertEqual(self.logins.text(text), text)
+        self.assertEqual(guide.Logins({}).text("a/b"), "a/b")
+
     def test_link(self):
         for url, ok in (("http://img.example/ok.png", True), ("http://host.example/someuser/somepass/1.png", False),
                         ("http://img.example/x?u=%73omeuser", False), ("http://img.example/ab/x.png", False),
