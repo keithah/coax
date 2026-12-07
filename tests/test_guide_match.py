@@ -346,6 +346,9 @@ class SameAiringTest(unittest.TestCase):
 
     def matchup(self, want, a, b, title="NFL Football"):
         self.check(want, dict(title=title, subtitle=a), dict(title=title, subtitle=b))
+        if want:
+            self.assertIsNotNone(match.game_key(a))
+            self.assertEqual(match.game_key(a), match.game_key(b))
 
     def test_matchups(self):
         self.matchup(False, "Ravens at Bills", "Jets at Dolphins")
@@ -365,6 +368,11 @@ class SameAiringTest(unittest.TestCase):
         self.matchup(True, "Kansas State at Iowa State", "Iowa State vs Kansas State", "College Football")
         self.matchup(True, "Miami (OH) at Duke", "Miami OH vs. Duke", "College Football")
         self.matchup(True, "Arsenal vs Chelsea", "Arsenal FC vs Chelsea FC", "Soccer")
+        self.matchup(True, "Iowa State at Southern", "Southern vs Ames Iowa State", "College Football")
+
+    def test_game_key_without_two_teams(self):
+        for subtitle in (None, "", "Pilot", "FC at Cats"):
+            self.assertIsNone(match.game_key(subtitle))
 
     def test_no_subtitle_on_bare_networks(self):
         self.check(False, dict(title="NFL Football", name="CBS"), dict(title="NFL Football", name="FOX"))

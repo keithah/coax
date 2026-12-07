@@ -1,17 +1,23 @@
+import collections
+import datetime
 import json
 import os
+import random
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import browse, index
+from app.guide import browse, index, match
 from app.guide.browse import Browser, Filters
 from app.providers import catalog
 from app.server import CatalogCache
 
 NOW = 1796587200
+HOUR = 3600
 MAIN, OTHER = "M3U-coaxmain", "M3U-coaxother"     # channels_dvr.device_id of the lineups "main" and "other"
 
 
@@ -33,7 +39,7 @@ def dvr(number="", name="", station="", enabled=True, **more):
             "hd": None, "favorite": None, "enabled": enabled, "collections": [], **more}
 
 
-class RowsTest(unittest.TestCase):
+class GuideCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -73,6 +79,17 @@ class RowsTest(unittest.TestCase):
         self.index("dvr", covered, {k: {**d, "device": k.split("/")[0], "id": k.split("/")[1]}
                                     for k, d in channels.items()})
 
+    def write(self, source, programs, channels=None):
+        """Write an index from {channel: [(start, stop, title, subtitle, desc, image, program_id)]}, the last four
+        optional, and for "dvr" its channels as in dvr()."""
+        w = index.Writer(source, now=NOW)
+        for key, data in (channels or {}).items():
+            w.channel(key, {**data, "device": key.split("/")[0], "id": key.split("/")[1]})
+        for key, airings in programs.items():
+            for airing in airings:
+                w.program(key, *airing)
+        w.commit()
+
     def damage(self, source):
         with open(index.path(source), "w", encoding="utf-8") as f:
             f.write("not a database " * 10)
@@ -90,6 +107,8 @@ class RowsTest(unittest.TestCase):
         r = self.row(key, **filters)
         return r.source, r.channel, r.how
 
+
+class RowsTest(GuideCase):
     # Which rows there are
 
     def test_stream_on_enabled_channel_not_doubled(self):
@@ -520,6 +539,415 @@ class RowsTest(unittest.TestCase):
         self.assertIn("Cat Court", text)
         for secret in ("someuser", "somepass", "host.example"):
             self.assertNotIn(secret, text)
+
+
+class GridTest(GuideCase):
+    def grid(self, text="", start=NOW, hours=3, offset=0, limit=50, **filters):
+        return self.browser.grid(Filters(**filters), text, start, hours, offset, limit)
+
+    def found(self, text, **more):
+        return [r["key"] for r in self.grid(text, **more)["rows"]]
+
+    def test_grid_page_and_programs(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Dog Den", tvg_id="dd"),
+                     stream("3", "Raccoon News", logo="http://img.example/rn.png"))
+        self.write("xmltv-p1", {
+            "cc": [(NOW - HOUR, NOW, "Over"), (NOW - 600, NOW + 600, "On now", "Part 1", "Text"),
+                   (NOW + 600, NOW + 4 * HOUR, "Next"), (NOW + 3 * HOUR, NOW + 5 * HOUR, "After the window")],
+            "dd": [(NOW, NOW + HOUR, "Dogs")]})
+        got = self.grid(limit=2)
+        self.assertEqual({k: got[k] for k in ("total", "offset", "limit", "start", "stop")},
+                         {"total": 3, "offset": 0, "limit": 2, "start": NOW, "stop": NOW + 3 * HOUR})
+        self.assertEqual([r["key"] for r in got["rows"]], ["s:p1/1", "s:p1/2"])
+        self.assertEqual(got["rows"][0]["programs"], [
+            {"start": NOW - 600, "stop": NOW + 600, "title": "On now", "subtitle": "Part 1"},
+            {"start": NOW + 600, "stop": NOW + 4 * HOUR, "title": "Next", "subtitle": ""}])
+        rest = self.grid(offset=2, limit=2)
+        self.assertEqual((rest["total"], rest["offset"]), (3, 2))
+        self.assertEqual(rest["rows"], [{
+            "key": "s:p1/3", "kind": "stream", "name": "Raccoon News", "number": "",
+            "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "provider": "p1",
+            "stream_id": "3", "channel_id": None, "state": "",
+            "how": "", "programs": []}])
+        self.assertEqual(self.grid(offset=9)["rows"], [])
+
+    def test_source_names_and_how(self):
+        self.catalog("p1", stream("1", "Comedy Central"))
+        self.config["channels"] = [channel(7, "Raccoon News")]
+        self.dvr({"HDHR/1": dvr("1", "Comedy Central", "111")}, ["HDHR/1"])
+        self.assertEqual([(r["source_name"], r["how"]) for r in self.grid()["rows"]],
+                         [("Tuner", "own"), ("coax", ""), ("One", "name")])
+
+    def test_grid_search_by_name_number_and_program(self):
+        self.catalog("p1", stream("1", "Café Raccoon"), stream("2", "Cat Court", tvg_id="cc"),
+                     stream("3", "Also Cat Court", tvg_id="cc"), stream("4", "Dog Den", tvg_id="dd"))
+        self.dvr({"HDHR/5.1": dvr("5.1", "WJZ")})
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Crème de la Raccoon")], "dd": [(NOW, NOW + HOUR, "Dogs")]})
+        for text, keys in (
+                ("RACCOON", ["s:p1/3", "s:p1/1", "s:p1/2"]), ("cafe raccoon", ["s:p1/1"]), ("CAFÉ", ["s:p1/1"]),
+                ("creme", ["s:p1/3", "s:p1/2"]), ("CRÈME raccoon", ["s:p1/3", "s:p1/2"]),
+                ("5.1", ["d:HDHR/5.1"]), ("wjz 5.1", ["d:HDHR/5.1"]), ("wjz dogs", []), ("cafe dogs", [])):
+            with self.subTest(text=text):
+                got = self.grid(text)
+                self.assertEqual([r["key"] for r in got["rows"]], keys)
+                self.assertEqual(got["total"], len(keys))
+
+    def test_grid_search_ignores_programs_outside_the_window(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW - HOUR, NOW, "Before"), (NOW + 3 * HOUR, NOW + 4 * HOUR, "Later")]})
+        self.assertEqual((self.found("before"), self.found("later")), ([], []))
+        self.assertEqual(self.found("later", start=NOW + HOUR), ["s:p1/1"])
+
+    def test_search_without_a_word(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        for text in ("", "  ", "- ?!", None):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), ["s:p1/1"])
+                self.assertEqual(self.browser.airings(Filters(), text, 0, 50),
+                                 {"total": 0, "more": False, "offset": 0, "limit": 50, "items": []})
+
+    def test_odd_search_text_is_no_index_error(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        for text in ('cats"', "cats\0", "cats \ud800", "cats OR (", "cats " * 1000):
+            with self.subTest(text=text[:10]):
+                self.found(text)
+                self.browser.airings(Filters(), text, 0, 50)
+        self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+        self.assertEqual(self.found("cats\0"), ["s:p1/1"])
+
+    def test_bounds(self):
+        self.catalog("p1", *[stream(str(i), "Cam %d" % i) for i in range(browse.MAX_LIMIT + 5)])
+        for asked, given in (((99, -5, 10 ** 6), (browse.MAX_HOURS, 0, browse.MAX_LIMIT)), ((0, 3, 0), (1, 3, 1))):
+            got = self.grid(hours=asked[0], offset=asked[1], limit=asked[2])
+            self.assertEqual(((got["stop"] - got["start"]) // HOUR, got["offset"], got["limit"]), given)
+            self.assertEqual(len(got["rows"]), given[2])
+            got = self.browser.airings(Filters(), "x", asked[1], asked[2])
+            self.assertEqual((got["offset"], got["limit"]), given[1:])
+
+    def test_damaged_index_leaves_the_other_programs(self):
+        self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})
+        for pid in ("p1", "p2"):
+            self.catalog(pid, stream("1", "Cat Court", tvg_id="cc"))
+            self.write("xmltv-" + pid, {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        self.rows()
+        self.damage("xmltv-p1")
+        # As when a file is replaced between building the rows and reading their programs.
+        with mock.patch.object(self.browser, "_all_rows", lambda built=self.browser._built.rows: built), \
+                self.assertLogs("coax.guide.index", "WARNING"):
+            self.assertEqual([len(r["programs"]) for r in self.grid()["rows"]], [0, 1])
+            self.assertEqual(self.found("cats"), ["s:p2/1"])
+            got = self.browser.airings(Filters(), "cats", 0, 50)
+            self.assertEqual([r["key"] for r in got["items"][0]["places"]["providers"]], ["s:p2/1"])
+            self.assertIsNone(self.browser.airing(Filters(), "s:p1/1", NOW))
+
+    # Days and times
+
+    def test_start_of_follows_coax_zone(self):
+        before = os.environ.get("TZ")
+
+        def restore():
+            os.environ.pop("TZ") if before is None else os.environ.update(TZ=before)
+            time.tzset()
+        self.addCleanup(restore)
+        os.environ["TZ"] = "Asia/Tokyo"
+        time.tzset()
+        self.config["timezone"] = "America/New_York"
+        at = lambda *utc: int(datetime.datetime(*utc, tzinfo=datetime.timezone.utc).timestamp())
+        self.clock = at(2026, 12, 7, 2, 47) + 12.5          # 9:47 PM the day before in New York
+        for day, clock, expected in (
+                ("2026-12-06", "15:00", at(2026, 12, 6, 20)), ("2026-12-06", "15:29", at(2026, 12, 6, 20)),
+                ("2026-12-06", "15:59", at(2026, 12, 6, 20, 30)), ("", "", at(2026, 12, 7, 2, 30)),
+                ("2026-12-06", "", at(2026, 12, 7, 2, 30)), ("2026-12-08", "", at(2026, 12, 9, 2, 30)),
+                ("", "00:00", at(2026, 12, 6, 5))):
+            with self.subTest(day=day, clock=clock):
+                self.assertEqual(self.browser.start_of(day, clock), expected)
+        self.config["timezone"] = "Asia/Kathmandu"          # 5:45 ahead: half hours of the clock on the wall
+        self.assertEqual(self.browser.start_of("", ""), at(2026, 12, 7, 2, 45))
+
+    def test_clock_change_days(self):
+        self.config["timezone"] = "America/New_York"
+        start_of = self.browser.start_of
+        for day, following, hours in (("2026-11-01", "2026-11-02", 25), ("2026-03-08", "2026-03-09", 23)):
+            self.assertEqual(start_of(following, "00:00") - start_of(day, "00:00"), hours * HOUR)
+        midnight = start_of("2026-03-08", "00:00")
+        self.assertEqual([(start_of("2026-03-08", c) - midnight) / HOUR for c in
+                          ("01:30", "02:00", "02:30", "02:59", "03:00", "03:30")], [1.5, 2, 2, 2, 2, 2.5])
+        midnight = start_of("2026-11-01", "00:00")
+        self.assertEqual([(start_of("2026-11-01", c) - midnight) / HOUR for c in ("01:00", "01:30", "02:00")],
+                         [1, 1.5, 3])
+        self.clock = midnight + 2.75 * HOUR                 # 1:45 for the second time
+        self.assertEqual((start_of("", "") - midnight) / HOUR, 2.5)
+
+    def test_invalid_day_or_clock(self):
+        for day, clock in (("2026-13-40", ""), ("2026-02-29", "10:00"), ("today", ""), ("2026-12-06", "25:00"),
+                           ("2026-12-06", "3 PM"), ("", "x"), ("9999-12-31", "23:30"), ("0001-01-01", "00:00")):
+            with self.subTest(day=day, clock=clock), self.assertRaises(ValueError):
+                self.config["timezone"] = "Asia/Tokyo" if day.startswith("0") else "America/New_York"
+                self.browser.start_of(day, clock)
+
+    # The filter bar
+
+    def test_info_without_dvr(self):
+        self.config["timezone"] = "America/New_York"
+        self.config["providers"][0]["xmltv_url"] = "http://host.example/xmltv.php?username=someuser&password=somepass"
+        self.config["providers"] += [{"id": "p2", "name": "No guide", "type": "m3u"},
+                                     {"id": "p3", "name": "Off", "enabled": False, "xmltv_url": "http://x.example/g"},
+                                     {"id": "p4", "name": "", "type": "xtream", "lines": [{"enabled": False}]}]
+        self.catalog("p1", stream("1", "Cat Court"))
+        self.assertEqual(self.browser.info(), {
+            "zone": "America/New_York", "dvr": {"configured": False}, "dvr_sources": [],
+            "providers": [{"id": "p1", "name": "One"}, {"id": "p2", "name": "No guide"}, {"id": "p4", "name": "p4"}],
+            "collections": [], "has": {"favorites": False, "hd": False},
+            "ages": [{"id": "xmltv-p1", "name": "One", "read_at": None, "error": ""}]})
+
+    def test_info_with_dvr(self):
+        self.config.update(channels_dvr={"url": "http://dvr.example:8089"}, channels=[channel(7, "Cat Court")])
+        self.dvr({"HDHR/1": dvr("1", "WJZ", hd=True, collections=["Pets", "a list"]),
+                  "B/1": dvr("2", "Dogs", source="B"),
+                  "Off/1": dvr("3", "x", enabled=False, collections=["Hidden"], favorite=True, source="Off"),
+                  MAIN + "/coax-7": dvr("4", "Cat Court", source="coax", collections=["Pets"])})
+        index.note("dvr", "could not reach http://dvr.example/live/someuser/somepass/1.ts")
+        got = self.browser.info()
+        self.assertEqual(got["dvr"], {"configured": True})
+        self.assertEqual(got["dvr_sources"], [{"id": "B", "name": "B"}, {"id": MAIN, "name": "coax"},
+                                              {"id": "HDHR", "name": "Tuner"}])
+        self.assertEqual(got["collections"], ["a list", "Pets"])
+        self.assertEqual(got["has"], {"favorites": False, "hd": True})
+        [age] = got["ages"]
+        self.assertEqual((age["id"], age["name"], age["read_at"]), ("dvr", "Channels DVR", NOW))
+        self.assertIn("could not reach", age["error"])
+        self.assertNotIn("somepass", age["error"])
+        self.dvr({"HDHR/1": dvr("1", "WJZ", favorite=False)})
+        self.assertEqual(self.browser.info()["has"]["favorites"], True)
+
+    def test_views_hold_no_url(self):
+        login = "http://host.example/live/someuser/somepass/9.ts"
+        self.config["timezone"] = "America/New_York"
+        self.config["providers"][0].update(
+            xmltv_url="http://host.example/xmltv.php?username=someuser&password=somepass",
+            lines=[{"username": "someuser", "password": "somepass"}, {"username": "ab", "password": "p w/1"}])
+        logos = ("http://img.example/ok.png", "http://host.example/someuser/somepass/1.png",
+                 "http://img.example/x?u=%73omeuser", "http://img.example/ab/x.png", "http://img.example/cab/x.png",
+                 "http://img.example/x?p=p+w%2F1", "http://me:secret@img.example/x.png",
+                 "http://img.example/x?username=other&password=other")
+        self.catalog("p1", *[stream(str(i), "Cat %d" % i, tvg_id="cc", logo=logo) for i, logo in enumerate(logos)],
+                     stream("8", login, tvg_id="cc"), stream("9", login.replace("9.ts", "10.ts")))
+        self.config["channels"] = [channel(7, login, "p1/9")]
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", login, "More at " + login, login)],
+                                "dd": [(NOW, NOW + HOUR, login)]})
+        grid, airings = self.grid(), self.browser.airings(Filters(), "cats", 0, 50)
+        self.assertEqual([r["logo"] for r in grid["rows"] if r["name"].startswith("Cat")],
+                         [logos[0], "", "", "", logos[4], "", "", ""])
+        self.assertEqual([r["name"] for r in grid["rows"] if not r["name"].startswith("Cat")],
+                         ["Channel 7", "Stream 8"])
+        self.assertEqual({r.channel_key for r in self.rows() if r.key in ("c:7", "s:p1/8")}, {None})
+        self.assertEqual((airings["items"][0]["desc"], airings["items"][0]["image"]), ("More at", ""))
+
+        def check(value, key=""):
+            for k, v in value.items() if isinstance(value, dict) else [(key, v) for v in value]:
+                if isinstance(v, (dict, list)):
+                    check(v, k)
+                elif isinstance(v, str) and k not in ("logo", "image"):
+                    self.assertNotIn("http", v)
+        for answer in (grid, airings, self.browser.airing(Filters(), "s:p1/0", NOW), self.browser.info()):
+            check(answer)
+            text = json.dumps(answer)
+            for secret in ("someuser", "somepass", "secret", "p w/1", "host.example"):
+                self.assertNotIn(secret, text)
+
+
+class AiringsTest(GuideCase):
+    def airings(self, text, offset=0, limit=50, **filters):
+        return self.browser.airings(Filters(**filters), text, offset, limit)
+
+    def entries(self, text, **more):
+        """[(title, subtitle, start, the keys under each heading)]"""
+        return [(a["title"], a["subtitle"], a["start"], *self.places(a)) for a in self.airings(text, **more)["items"]]
+
+    def places(self, airing):
+        self.assertEqual(list(airing["places"]), ["yours", "dvr", "providers"])
+        return tuple([r["key"] for r in rows] for rows in airing["places"].values())
+
+    def test_airings_next_week_found(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        week = NOW + 7 * 86400
+        self.write("xmltv-p1", {"cc": [(NOW - 2 * HOUR, NOW, "Cats ended"), (week, week + HOUR, "Cats later"),
+                                       (NOW - HOUR, NOW + 60, "Cats now"), (NOW + HOUR, NOW + 2 * HOUR, "Dogs")]})
+        self.assertEqual([(e[0], e[2]) for e in self.entries("cats")], [("Cats now", NOW - HOUR), ("Cats later", week)])
+        self.assertEqual(self.airings("cats")["total"], 2)
+        second = self.airings("cats", offset=1, limit=1)
+        self.assertEqual((second["total"], [a["title"] for a in second["items"]]), (2, ["Cats later"]))
+
+    def three_places(self):
+        self.catalog("p1", stream("1", "US| CBS (WJZ) HD", tvg_id="cbs"), stream("2", "Added", tvg_id="cbs"),
+                     stream("3", "Other group", "Elsewhere", tvg_id="cbs"))
+        self.config["channels"] = [channel(7, "CBS Baltimore", "p1/2", number="206", guide={
+            "mode": "gracenote", "station_id": "111"})]
+        game = (NOW, NOW + 3 * HOUR, "NFL Football", "Baltimore Ravens at Buffalo Bills")
+        self.write("dvr", {"HDHR/5.1": [(*game, "Gracenote text", "http://img.example/g.png")]},
+                   {"HDHR/5.1": dvr("5.1", "WJZ", "111")})
+        self.write("xmltv-p1", {"cbs": [(NOW + 120, NOW + 3 * HOUR, "NFL Football", "Ravens @ Bills", "Longer " * 20)]})
+
+    def test_airings_merge_three_places(self):
+        self.three_places()
+        got = self.airings("football ravens")
+        self.assertEqual((got["total"], got["more"]), (1, False))
+        [airing] = got["items"]
+        self.assertEqual({k: v for k, v in airing.items() if k != "places"}, {
+            "title": "NFL Football", "subtitle": "Baltimore Ravens at Buffalo Bills", "desc": "Gracenote text",
+            "image": "http://img.example/g.png", "start": NOW, "stop": NOW + 3 * HOUR})
+        self.assertEqual(self.places(airing), (["c:7"], ["d:HDHR/5.1"], ["s:p1/1"]))
+        self.assertEqual(airing["places"]["yours"][0]["how"], "id")
+        self.assertNotIn("programs", airing["places"]["yours"][0])
+
+    def test_filters_apply_to_places(self):
+        self.three_places()
+        self.assertEqual([e[3:] for e in self.entries("ravens", source="dvr:HDHR")], [([], ["d:HDHR/5.1"], [])])
+        self.assertEqual([e[3:] for e in self.entries("ravens", source="provider:p1")],
+                         [([], [], ["s:p1/2", "s:p1/1"])])
+        self.assertEqual([e[3:] for e in self.entries("ravens", all_groups=True)],
+                         [(["c:7"], ["d:HDHR/5.1"], ["s:p1/3", "s:p1/1"])])
+        self.assertEqual(self.airings("ravens", collection="None such")["total"], 0)
+
+    def test_regional_games_stay_apart(self):
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills")],
+                           "A/2": [(NOW, NOW + HOUR, "NFL Football", "Jets at Patriots")],
+                           "A/3": [(NOW, NOW + HOUR, "NFL Football")]},
+                   {"A/1": dvr("1", "WJZ", "111"), "A/2": dvr("2", "WCBS", "222"), "A/3": dvr("3", "WXYZ", "333")})
+        self.assertEqual([(e[1], e[4]) for e in self.entries("football")],
+                         [("Ravens at Bills", ["d:A/1"]), ("Jets at Patriots", ["d:A/2"]), ("", ["d:A/3"])])
+
+    def test_west_feed_is_its_own_entry(self):
+        show = ("Raccoon Hour", "Pilot", "", "", "EP012345670012")
+        self.write("dvr", {"A/1": [(NOW, NOW + HOUR, *show)], "A/2": [(NOW + 3 * HOUR, NOW + 4 * HOUR, *show)],
+                           "A/3": [(NOW + 300, NOW + HOUR, *show)], "A/4": [(NOW + 301, NOW + HOUR, *show)]},
+                   {"A/1": dvr("1", "Cat East"), "A/2": dvr("2", "Cat West"), "A/3": dvr("3", "Third"),
+                    "A/4": dvr("4", "Fourth")})
+        # A/4 is within 5 minutes of A/3, not of the entry's first start.
+        self.assertEqual([(e[2], e[4]) for e in self.entries("raccoon")],
+                         [(NOW, ["d:A/1", "d:A/3"]), (NOW + 301, ["d:A/4"]), (NOW + 3 * HOUR, ["d:A/2"])])
+
+    def test_event_merges_by_listed_start(self):
+        """The "events" index has the kickoff. What coax wrote into Channels DVR starts 15 minutes earlier."""
+        self.catalog("p1", stream("1", "Game 1"), stream("2", "Game 2"))
+        self.config["channels"] = [channel(7, "Game 2", "p1/2")]
+        game = (NOW + HOUR, NOW + 4 * HOUR, "NFL Football", "Ravens at Bills")
+        self.write("events", {"p1/1": [game], "p1/2": [game]})
+        self.write("dvr", {"A/1": [game], MAIN + "/coax-7": [(NOW + HOUR - 900, *game[1:])]},
+                   {"A/1": dvr("1", "WJZ", "111"), MAIN + "/coax-7": dvr("2", "Game 2")})
+        self.assertEqual([e[2:] for e in self.entries("ravens")], [(NOW + HOUR, ["c:7"], ["d:A/1"], ["s:p1/1"])])
+
+    def test_best_member(self):
+        def best(*members):
+            """members: (station of the channel, desc, program id)"""
+            self.write("dvr", {"A/%d" % i: [(NOW, NOW + HOUR, "Cats", "Pilot", desc, "", pid)]
+                               for i, (_station, desc, pid) in enumerate(members)},
+                       {"A/%d" % i: dvr(str(i), "Cat %d" % i, station) for i, (station, _d, _p) in enumerate(members)})
+            return self.entries("cats") and self.airings("cats")["items"][0]["desc"]
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "Pilot", "The longest text of them all")]})
+        self.assertEqual(best(("", "short", ""), ("", "a longer one", "")), "The longest text of them all")
+        self.assertEqual(best(("", "a longer one", ""), ("111", "short", "")), "short")
+        self.assertEqual(best(("", "a longer one", ""), ("", "short", "EP1")), "short")
+        self.assertEqual(best(("111", "short", ""), ("", "longer", "EP1")), "longer")
+        self.assertEqual(best(("111", "first", ""), ("222", "other", "")), "first")
+
+    def test_rows_sharing_an_index_channel(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Cat Court HD", tvg_id="cc"),
+                     stream("3", "Something else", tvg_id="cc"), stream("4", "Cat Court", tvg_id="c2"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")], "c2": [(NOW + 60, NOW + HOUR, "Cats")]})
+        self.assertEqual([e[5] for e in self.entries("cats")], [["s:p1/1", "s:p1/4", "s:p1/2", "s:p1/3"]])
+
+    def test_cut_off_is_complete_up_to_the_cut(self):
+        self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})
+        for pid, minutes in (("p1", (60, 120, 180, 240, 300)), ("p2", (62, 182, 242))):
+            self.catalog(pid, stream("1", "Cat Court", tvg_id="cc"))
+            self.write("xmltv-" + pid, {"cc": [(NOW + m * 60, NOW + m * 60 + 600, "Cats") for m in minutes]})
+        both, one = ["s:p1/1", "s:p2/1"], ["s:p1/1"]
+        with mock.patch.object(browse, "MAX_HITS", 3):
+            got = self.airings("cats")
+            self.assertEqual((got["total"], got["more"]), (3, True))
+            self.assertEqual([self.places(a)[2] for a in got["items"]], [both, one, both])
+        with mock.patch.object(browse, "MAX_HITS", 5):
+            self.assertEqual((self.airings("cats")["total"], self.airings("cats")["more"]), (5, False))
+
+    def test_entry_whose_places_may_be_cut_off_is_left_out(self):
+        """p2's airing at 121 minutes starts before the cut at 123, but p1's place for it is behind the cut."""
+        self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"]})
+        for pid, minutes in (("p1", (0, 60, 123)), ("p2", (121,))):
+            self.catalog(pid, stream("1", "Cat Court", tvg_id="cc"))
+            self.write("xmltv-" + pid, {"cc": [(NOW + m * 60, NOW + m * 60 + 600, "Cats") for m in minutes]})
+        with mock.patch.object(browse, "MAX_HITS", 2):
+            got = self.airings("cats")
+        self.assertEqual([a["start"] - NOW for a in got["items"]], [0, HOUR])
+        self.assertTrue(got["more"])
+
+    def test_merge_is_what_same_airing_says(self):
+        """The lookup by keys gives what comparing every pair gives."""
+        pick = random.Random(1).choice
+        Plain = collections.namedtuple("Plain", "start title subtitle program_id station channel_key")
+        subtitles = ("", "", "", "Ravens at Bills", "Bills vs. Baltimore Ravens", "Pilot", "pilot",
+                     "Arsenal FC vs The Cats", "Cats at Arsenal", "Kansas at Iowa",
+                     "Kansas State at Iowa State", "FC at Cats")
+        for _ in range(1000):
+            rows = [browse.Row(key=str(i), kind="stream", name="", source="s", channel=str(pick(range(8))),
+                               station=pick(("", "", "1", "2")), channel_key=pick((None, ("name", "A"), ("name", "B"))))
+                    for i in range(14)]
+            channels = browse._by_source(rows)
+            hits = [("s", index.Program(c, pick(range(0, 900, 100)), 5000, pick(("Cats", "CATS!", "Dogs", "")),
+                                        pick(subtitles),
+                                        "", "", pick(("", "", "EP1", "EP2")))) for c in channels["s"] for _ in range(2)]
+            expected = []       # [[hit, ...]], compared pair by pair
+            for hit in sorted(hits, key=lambda h: (h[1].start, channels["s"][h[1].channel][0][0])):
+                def members(h):
+                    return [Plain(h[1].start, h[1].title, h[1].subtitle, h[1].program_id, r.station, r.channel_key)
+                            for r in rows if r.channel == h[1].channel]
+                for entry in expected:
+                    if hit[1].start - entry[0][1].start <= 300 and any(
+                            match.same_airing(a, b) for h in entry for a in members(h) for b in members(hit)):
+                        entry.append(hit)
+                        break
+                else:
+                    expected.append([hit])
+            self.assertEqual([e.hits for e in browse._merge(list(hits), channels)], expected)
+
+    def test_airing_of_a_grid_program(self):
+        self.three_places()
+        got = self.browser.airing(Filters(), "s:p1/1", NOW + 120)
+        self.assertEqual((got["subtitle"], got["start"]), ("Baltimore Ravens at Buffalo Bills", NOW))
+        self.assertEqual(self.places(got), (["c:7"], ["d:HDHR/5.1"], ["s:p1/1"]))
+        self.assertEqual(got, self.airings("ravens")["items"][0])
+        self.assertEqual(self.places(self.browser.airing(Filters(source="dvr:HDHR"), "d:HDHR/5.1", NOW)),
+                         ([], ["d:HDHR/5.1"], []))
+        for filters, key, start in ((Filters(), "s:p1/1", NOW), (Filters(), "s:p1/9", NOW),
+                                    (Filters(), "s:p1/3", NOW + 120), (Filters(hd=True), "d:HDHR/5.1", NOW),
+                                    (Filters(), "s:p1/1", 2 ** 70)):
+            with self.subTest(key=key, start=start):
+                self.assertIsNone(self.browser.airing(filters, key, start))
+
+    def test_airing_already_over(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW - HOUR, NOW - 60, "Cats"), (NOW, NOW + HOUR, "Dogs")]})
+        self.assertEqual(self.browser.airing(Filters(), "s:p1/1", NOW - HOUR)["title"], "Cats")
+
+    def test_readers_are_closed(self):
+        self.three_places()
+        opened, real = [], index.Reader.__init__
+
+        def init(reader, *args, **kwargs):
+            opened.append(reader)
+            real(reader, *args, **kwargs)
+        with mock.patch.object(index.Reader, "__init__", init):
+            self.browser.grid(Filters(), "ravens", NOW, 3, 0, 50)
+            self.airings("ravens")
+            self.browser.airing(Filters(), "s:p1/1", NOW + 120)
+            self.browser.info()
+        self.assertGreater(len(opened), 5)
+        for reader in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                reader._db.execute("SELECT 1")
 
 
 if __name__ == "__main__":

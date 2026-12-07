@@ -1,23 +1,35 @@
-"""The Guide page's rows: the coax channels, the enabled channels of Channels DVR and the provider streams, each with
-the index (app.guide.index) and channel its programs come from.
+"""What the Guide page shows. The rows: the coax channels, the enabled channels of Channels DVR and the provider
+streams, each with the index (app.guide.index) and channel its programs come from. From them the answers: a page of the
+grid, the airings a search finds with every place to watch them, one airing, and the filter bar.
 
 Reads the config, the cached catalogs and the index files only: no stream is opened and no request is made. Stream
-URLs never reach a Row."""
+URLs never reach a Row, and logins never an answer."""
 
 import collections
 import dataclasses
+import datetime
 import logging
+import re
 import threading
 import time
+import urllib.parse
 from typing import NamedTuple
 
 from app import backups, channels_dvr
-from app.guide import events, index, match, output, xmltv
+from app.guide import dvrguide, events, index, match, output, xmltv
 from app.providers import catalog
 
 log = logging.getLogger("coax.guide.browse")
 
 MAX_AGE = 60     # seconds before rows are checked again when no file changed: programs end
+MAX_HITS = 5000  # programs read from one source for a search at any time
+MAX_LIMIT = 200  # rows or airings in one answer
+MAX_HOURS = 6    # of the grid in one answer
+MAX_TEXT = 200   # characters of a search that count
+
+_EVER = 1 << 62  # later than any program
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://.*", re.I)      # to the end of the line: a URL in an M3U can have spaces
+_LOGIN = re.compile(r"://[^/?#]*@|[?&](?:username|password)=[^&]", re.I)
 
 
 @dataclasses.dataclass(slots=True, eq=False)
@@ -29,6 +41,7 @@ class Row:
     number: str = ""
     logo: str = ""
     group: str = ""
+    source_name: str = ""           # "coax", the Channels DVR source or the provider
     hd: bool = False
     favorite: bool = False
     collections: tuple = ()
@@ -96,6 +109,104 @@ class Browser:
             out.append(row)
         return out
 
+    def start_of(self, day, clock):
+        """Unix seconds of a day ("2026-12-06") and time ("15:00") in coax's zone, down to the half hour. An empty day
+        is today, an empty time the time it is now. A time the clocks skip gives the next one there is, a time they
+        repeat the first. Raises ValueError."""
+        zone = events._zone(self._get_config())
+        now = datetime.datetime.fromtimestamp(int(self._now()), zone)
+        today = now.strftime("%Y-%m-%d")
+        if not clock and (day or today) == today:
+            return int(now.timestamp()) - now.minute % 30 * 60 - now.second
+        wall = datetime.datetime.strptime("%s %s" % (day or today, clock or now.strftime("%H:%M")), "%Y-%m-%d %H:%M")
+        wall -= datetime.timedelta(minutes=wall.minute % 30)
+        try:
+            while True:
+                at = wall.replace(tzinfo=zone).timestamp()
+                if datetime.datetime.fromtimestamp(at, zone).replace(tzinfo=None) == wall:
+                    return int(at)
+                wall += datetime.timedelta(minutes=1)
+        except (OverflowError, OSError):
+            raise ValueError("day out of range") from None
+
+    def grid(self, filters, text, start, hours, offset, limit):
+        """A page of rows with their programs in the hours (1 to MAX_HOURS) from start. A search keeps the rows with
+        every word in the name or number, or in one program of those hours. limit is 1 to MAX_LIMIT."""
+        offset, limit = _page(offset, limit)
+        start = min(max(start, 0), _EVER)       # SQLite refuses larger numbers
+        stop = start + min(max(hours, 1), MAX_HOURS) * 3600
+        rows, words = self.rows(filters), _words(text)
+        if words:
+            rows = _matching(rows, words, start, stop)
+        page = rows[offset:offset + limit]
+        programs = {source: _read(source, lambda r: r.programs(channels, start, stop)) or {}
+                    for source, channels in _by_source(page).items()}
+        views = _Views(self._get_config())
+        return {"total": len(rows), "offset": offset, "limit": limit, "start": start, "stop": stop, "rows": [
+            {**views.row(row), "programs": [
+                views.program(p) for p in programs.get(row.source, {}).get(row.channel, ())]} for row in page]}
+
+    def airings(self, filters, text, offset, limit):
+        """The airings a search finds that have not ended, soonest first, each with its places among the rows the
+        filters keep. limit is 1 to MAX_LIMIT. "more" says the list ends early: a source had over MAX_HITS programs."""
+        offset, limit = _page(offset, limit)
+        words, now = _words(text), int(self._now())
+        sources = _by_source(self.rows(filters)) if words else {}
+        hits, cut = [], _EVER
+        for source, channels in sources.items():
+            found = _read(source, lambda r: r.search(" ".join(words), channels, now, _EVER, MAX_HITS + 1)) or []
+            if len(found) > MAX_HITS:
+                cut = min(cut, found[-1].start)     # the source's programs are complete before this start
+            hits += [(source, p) for p in found]
+        entries = _merge([h for h in hits if h[1].start < cut], sources)
+        if cut < _EVER:     # an entry has all its places only when every start that could join it is before the cut
+            entries = [e for e in entries if e.start + match.START_SLACK < cut]
+        entries.sort(key=lambda e: e.best.start)
+        views = _Views(self._get_config())
+        return {"total": len(entries), "more": cut < _EVER, "offset": offset, "limit": limit,
+                "items": [views.airing(e, sources) for e in entries[offset:offset + limit]]}
+
+    def airing(self, filters, row_key, start):
+        """The airing of the program that starts at `start` on a row, None when there is none (any more)."""
+        rows = self.rows(filters)
+        row = next((r for r in rows if r.key == row_key), None)
+        if row is None or not row.source or not 0 <= start < _EVER:
+            return None
+        sources = _by_source(rows)
+        hits = [(source, p) for source, channels in sources.items()
+                for p in _read(source, lambda r: r.near(start, match.START_SLACK, channels)) or ()]
+        wanted = (row.source, row.channel, start)
+        if not any((source, p.channel, p.start) == wanted for source, p in hits):
+            return None
+        entry = next(e for e in _merge(hits, sources) if any((s, p.channel, p.start) == wanted for s, p in e.hits))
+        return _Views(self._get_config()).airing(entry, sources)
+
+    def info(self):
+        """What the filter bar offers, and when each guide was read."""
+        config, rows = self._get_config(), self._all_rows()
+        with_rows = {device for row in rows for device in row.dvr_sources}
+        devices, favorites = {}, False
+        for data in (_read("dvr", index.Reader.channels) or {}).values():
+            if data.get("enabled", True) and data.get("device") in with_rows:
+                devices.setdefault(data["device"], data.get("source") or data["device"])
+                favorites = favorites or data.get("favorite") is not None
+        providers = [p for p in config.get("providers") or [] if p.get("enabled", True) is not False]
+        names = [{"id": str(p.get("id")), "name": p.get("name") or str(p.get("id"))} for p in providers]
+        status, configured = index.status(), bool(dvrguide._url(config))
+        guides = [("dvr", "Channels DVR")] if configured else []
+        guides += [("xmltv-" + n["id"], n["name"]) for p, n in zip(providers, names)
+                   if "xmltv-" + n["id"] in status or _has_xmltv(p)]
+        return {
+            "zone": str(events._zone(config)), "dvr": {"configured": configured},
+            "dvr_sources": [{"id": device, "name": name} for device, name in
+                            sorted(devices.items(), key=lambda d: (output._name_key(d[1]), d[0]))],
+            "providers": names,
+            "collections": sorted({c for row in rows for c in row.collections}, key=lambda c: (output._name_key(c), c)),
+            # HD also goes by name, so it works without Channels DVR.
+            "has": {"favorites": favorites, "hd": any(row.hd for row in rows)},
+            "ages": [{"id": source, "name": name, "read_at": status.get(source, {}).get("read_at"),
+                      "error": status.get(source, {}).get("error", "")} for source, name in guides]}
+
     def _all_rows(self):
         built = self._built
         config, stamps, _entries = self._inputs()
@@ -136,6 +247,173 @@ class Browser:
         except Exception as e:  # noqa: BLE001 - one provider never stops the rest
             log.warning("guide: catalog of %s unreadable (%s)", pid, type(e).__name__)
             return None
+
+
+# Answers
+# ----------------------------------------------------------------------
+
+def _page(offset, limit):
+    return max(offset, 0), min(max(limit, 1), MAX_LIMIT)
+
+
+def _words(text):
+    """The words of a search that count, as index.Reader.search takes them. Without NUL and lone surrogates, which
+    SQLite refuses: the index would be noted as damaged."""
+    text = (text or "")[:MAX_TEXT].encode("utf-8", "replace").decode().replace("\0", " ")
+    return [w for w in text.split() if any(c.isalnum() for c in w)]
+
+
+def _fold(text):
+    """Without case and accents, as the index's tokenizer does it."""
+    return text.lower() if text.isascii() else match._fold(text).casefold()
+
+
+def _by_source(rows):
+    """{source: {channel: [(position, row)]}} of the rows with programs."""
+    out = {}
+    for position, row in enumerate(rows):
+        if row.source:
+            out.setdefault(row.source, {}).setdefault(row.channel, []).append((position, row))
+    return out
+
+
+def _matching(rows, words, start, stop):
+    folded = [_fold(w) for w in words]
+    keep, others = set(), []
+    for row in rows:
+        text = _fold("%s %s" % (row.name, row.number))
+        if all(w in text for w in folded):
+            keep.add(row.key)
+        else:
+            others.append(row)
+    for source, channels in _by_source(others).items():
+        found = _read(source, lambda r: r.search(" ".join(words), channels, start, stop, -1)) or ()     # -1: all
+        for channel in {p.channel for p in found}:
+            keep.update(row.key for _position, row in channels[channel])
+    return [row for row in rows if row.key in keep]
+
+
+# What match.same_airing compares: a program as one row has it.
+_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key")
+
+
+class _Entry:
+    """Programs that are one airing. They start within START_SLACK of the first."""
+
+    def __init__(self, order, start):
+        self.order, self.start = order, start
+        self.hits = []          # [(source, program)]
+        self.best = None        # the program it shows
+        self.rank = ()
+
+
+def _members(program, carriers):
+    """[(key, member)] of a program on the rows with these (station, channel_key). Two members that are the same airing
+    have a key in common, so only members under one key are compared."""
+    def member(station, channel_key):
+        return _Member(program.start, program.title, program.subtitle, program.program_id, station, channel_key)
+
+    out, anyone = [], member(*carriers[0])
+    if program.program_id:
+        out.append((("id", program.program_id), anyone))
+    title, subtitle = match._plain(program.title), match._plain(program.subtitle)
+    if title and subtitle:
+        out.append((("subtitle", title, subtitle), anyone))
+        game = match.game_key(program.subtitle)
+        if game:
+            out.append((("game", title, game), anyone))
+    if title:
+        for station, channel_key in carriers:
+            if station:
+                out.append((("station", title, station), member(station, channel_key)))
+            if channel_key is not None:
+                out.append((("channel", title, channel_key), member(station, channel_key)))
+    return out
+
+
+def _merge(hits, sources):
+    """The entries of [(source, program)], by start and then row order. A program joins the first entry with a member
+    that is the same airing. sources is _by_source of the rows."""
+    hits.sort(key=lambda h: (h[1].start, sources[h[0]][h[1].channel][0][0]))
+    stations = {key for key, data in (_read("dvr", index.Reader.channels) or {}).items() if data.get("station")} \
+        if any(source == "dvr" for source, _program in hits) else ()
+    entries, carriers = [], {}
+    under = collections.defaultdict(list)       # key: [(entry, member)]
+    seen = set()        # a second member of an entry like one already under the key would change nothing
+    for source, program in hits:
+        rows = sources[source][program.channel]
+        if (source, program.channel) not in carriers:
+            carriers[source, program.channel] = list(dict.fromkeys((r.station, r.channel_key) for _position, r in rows))
+        members = _members(program, carriers[source, program.channel])
+        entry = None
+        for key, member in members:
+            for other, theirs in under.get(key, ()):
+                if (program.start - other.start <= match.START_SLACK and (entry is None or other.order < entry.order)
+                        and match.same_airing(theirs, member)):
+                    entry = other
+        if entry is None:
+            entry = _Entry(len(entries), program.start)
+            entries.append(entry)
+        for key, member in members:
+            like = entry.order, key, member.subtitle, bool(member.station)
+            if like not in seen:
+                seen.add(like)
+                under[key] = [m for m in under[key] if program.start - m[0].start <= match.START_SLACK]
+                under[key].append((entry, member))
+        entry.hits.append((source, program))
+        gracenote = source == "dvr" and bool(program.program_id or program.channel in stations)
+        rank = gracenote, len(program.title) + len(program.subtitle) + len(program.desc), -rows[0][0]
+        if entry.best is None or rank > entry.rank:
+            entry.best, entry.rank = program, rank
+    return entries
+
+
+def _no_url(text):
+    """The text without URLs. A stream without a name in its M3U is named by its URL, login included."""
+    return _URL.sub("", text).strip() if "://" in text else text
+
+
+class _Views:
+    """The JSON of rows and airings, without the logins of the providers in the config."""
+
+    _PLACES = {"coax": "yours", "dvr": "dvr", "stream": "providers"}
+
+    def __init__(self, config):
+        logins = {str((line or {}).get(k) or "") for p in config.get("providers") or [] for line in p.get("lines") or []
+                  for k in ("username", "password")} - {""}
+        # A short one can be in any word: it counts only as a whole part of the URL.
+        self._logins = re.compile("|".join(
+            [re.escape(s) if len(s) >= 6 else r"(?<![^/?&=:@\n])%s(?![^/?&=:@#\n])" % re.escape(s)
+             for s in sorted(logins)] or ["(?!)"]))
+
+    def _link(self, url):
+        plain = "\n".join((url, urllib.parse.unquote(url), urllib.parse.unquote_plus(url)))
+        return "" if _LOGIN.search(plain) or self._logins.search(plain) else url
+
+    def row(self, row):
+        return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number, "logo": self._link(row.logo),
+                "group": row.group, "source_name": row.source_name, "provider": row.provider,
+                "stream_id": row.stream_id, "channel_id": row.channel_id, "state": row.state, "how": row.how}
+
+    @staticmethod
+    def program(program):
+        return {"start": program.start, "stop": program.stop, "title": _no_url(program.title),
+                "subtitle": _no_url(program.subtitle)}
+
+    def airing(self, entry, sources):
+        places = {"yours": [], "dvr": [], "providers": []}
+        rows = dict(pair for source, p in entry.hits for pair in sources[source][p.channel])
+        for _position, row in sorted(rows.items(), key=lambda r: r[0]):
+            places[self._PLACES[row.kind]].append(self.row(row))
+        return {**self.program(entry.best), "desc": _no_url(entry.best.desc), "image": self._link(entry.best.image),
+                "places": places}
+
+
+def _has_xmltv(provider):
+    try:
+        return bool(xmltv.provider_xmltv_url(provider))
+    except Exception:  # noqa: BLE001 - no server or no line set: nothing can be downloaded
+        return False
 
 
 # Building
@@ -246,14 +524,15 @@ def _build(config, entries, covered):
 def _dvr_rows(dvr, covered, allowed):
     rows = []
     for key, data in dvr.others:
-        name = data.get("name") or ""
+        name = _no_url(data.get("name") or "")
         own = str(data.get("station") or "").strip()
         found = dvr.stations.find(name, "", own, data.get("call_sign") or "", allowed)
         programs = ("dvr", key, "own") if key in covered["dvr"] else dvr.programs(found)
         source, channel, how = programs or ("", "", "")
         rows.append(Row(
             key="d:" + key, kind="dvr", name=name, number=str(data.get("number") or ""), logo=data.get("logo") or "",
-            hd=_is_hd(name, [data.get("hd")]), favorite=bool(data.get("favorite")),
+            source_name=data.get("source") or data.get("device") or "", hd=_is_hd(name, [data.get("hd")]),
+            favorite=bool(data.get("favorite")),
             collections=tuple(data.get("collections") or ()), dvr_sources=(data.get("device"),),
             source=source, channel=channel, how=how, station=found[0] if found else "",
             channel_key=match.channel_key(name, "", allowed)))
@@ -267,7 +546,7 @@ def _coax_rows(config, dvr, covered, allowed):
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or (not copies and "coax-%s" % ch.get("id") in dvr.hidden):
             continue
-        name, group = ch.get("name") or "", ch.get("group") or ""
+        name, group = _no_url(ch.get("name") or ""), ch.get("group") or ""
         g = ch.get("guide") or {}
         ref = events.main_ref(config, ch)
         main = catalog.find_stream(ref.get("provider"), ref.get("stream_id")) if ref else None
@@ -281,10 +560,11 @@ def _coax_rows(config, dvr, covered, allowed):
         source, channel, how = _coax_programs(config, ch, copies, event, found, dvr, covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
         rows.append(Row(
-            key="c:%s" % ch.get("id"), kind="coax", name=name,
+            key="c:%s" % ch.get("id"), kind="coax", name=name or "Channel %s" % ch.get("id"),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
             logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
-            hd=_is_hd(name, [d.get("hd") for d in data]), favorite=any(d.get("favorite") for d in data),
+            source_name="coax", hd=_is_hd(name, [d.get("hd") for d in data]),
+            favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
@@ -334,6 +614,7 @@ def _streams_on_channels(config, entries):
 def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
     """One provider's streams by group and name. Sorted a group at a time: name keys are large."""
     pid = str(provider.get("id"))
+    provider_name = provider.get("name") or pid
     selected = set(provider.get("groups") or [])
     event_groups = selected.intersection(provider.get("event_groups") or {})
     xmltv_source = "xmltv-" + pid
@@ -342,7 +623,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
     for sid, stream in entry["by_id"].items():
         if stream.get("stream_id") in (None, ""):
             continue
-        name, group = stream.get("name") or "", stream.get("group") or ""
+        name, group = _no_url(stream.get("name") or ""), stream.get("group") or ""
         key = "%s/%s" % (pid, sid)
         tvg_id = stream.get("tvg_id") or ""
         station = str(stream.get("station_id") or "").strip()
@@ -355,7 +636,8 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
             source, channel, how = (group not in event_groups and dvr.programs(found)) or ("", "", "")
         state, channel_id = on_channel.get((pid, sid), ("", None))
         groups[group].append(Row(
-            key="s:" + key, kind="stream", name=name, logo=stream.get("logo") or "", group=group, hd=_is_hd(name),
+            key="s:" + key, kind="stream", name=name or "Stream " + sid, logo=stream.get("logo") or "", group=group,
+            source_name=provider_name, hd=_is_hd(name),
             provider=pid, stream_id=sid, channel_id=channel_id, state=state, picked=group in selected,
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
             channel_key=match.channel_key(name, group, allowed)))

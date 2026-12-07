@@ -644,6 +644,20 @@ def _same_matchup(a, b):
     return bool(a and b) and any(_same_team(a[0], x) and _same_team(a[1], y) for x, y in (b, b[::-1]))
 
 
+@functools.lru_cache(maxsize=8192)
+def game_key(subtitle):
+    """A key equal for any two subtitles _same_matchup accepts, so only those with one key need comparing. None for a
+    subtitle without two teams. Of each team it has the words from the last one that is no school word: the end that
+    the longer and the shorter name share."""
+    ends = set()
+    for side in events._sides(subtitle or ""):
+        words = [w for w in _plain(side).split() if w not in _CLUB_WORDS]
+        if not words:
+            return None
+        ends.add(tuple(words[max((i for i, w in enumerate(words) if w not in _SCHOOL_WORDS), default=0):]))
+    return frozenset(ends) or None
+
+
 def same_airing(a, b):
     """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one."""
     if abs(a.start - b.start) > START_SLACK:
