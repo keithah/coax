@@ -537,6 +537,30 @@ return { ...out, closed: m.closed, states: states()[0], toasts, dropped };""" % 
         self.assertEqual(got["toasts"], [["Added as the last backup of Café Owl.", "", "ok"]])
         self.assertIn("channels", got["dropped"])
 
+    def test_backup_is_sent_once_whatever_is_done_meanwhile(self):
+        # (what is done while the request is out, the channel that is chosen after it failed)
+        for name, meanwhile, after in (("another channel", 'list.on.change({ target: { value: "7" } });', 7),
+                                       ("a search that finds it", 'find.value = "cafe"; find.on.input();', 8),
+                                       ("a search that hides it", 'find.value = "raccoon"; find.on.input();', None)):
+            for answer in ("resolve({})", 'reject(new Error("no answer"))'):
+                with self.subTest(name, answer=answer):
+                    got = self.run_js(self.SHOWN + """
+backupDialog(S.grid.rows[0]); const m = modals[0]; asked.pop().resolve({ channels: %s }); await settle();
+const list = m.el.querySelector("#gdTargets"), find = m.el.querySelector("#gdFind"), button = m.el.querySelector(".btn-primary");
+const send = async () => { m.el.on.submit({ preventDefault() {} }); await settle(); };
+list.on.change({ target: { value: "8" } }); await send();
+%s const off = button.disabled; await send(); const sent = asked.map((a) => a.p);
+asked.splice(0)[0].%s; await settle(); const closed = !!m.closed, then = button.disabled;
+if (!closed) await send();
+return { off, sent, closed, then, again: asked.map((a) => a.p), toasts, state: states()[0][0], problem: m.el.querySelector(".gd-problem").innerHTML };""" % (
+                        json.dumps(self.TARGETS), meanwhile, answer))
+                    self.assertEqual((got["off"], got["sent"]), (True, [8]))
+                    if got["closed"]:
+                        self.assertEqual((got["state"], got["toasts"]), ("added Café Owl", [["Added as the last backup of Café Owl.", "", "ok"]]))
+                    else:
+                        self.assertEqual((got["then"], got["again"]), (after is None, [after] if after else []))
+                        self.assertNotIn("Cannot read", got["problem"])
+
     XMLTV = {"mode": "xmltv", "station_id": "", "xmltv_id": "cats.us", "xmltv_provider": "p1"}
     STATION = {"mode": "gracenote", "station_id": "111", "xmltv_id": "", "xmltv_provider": ""}
     OPTIONS = {"name": "Raccoon TV", "event": False, "choices": [{"label": "Provider guide", "guide": XMLTV}, {"label": "Gracenote: Cats", "guide": STATION}],
@@ -563,6 +587,14 @@ return { ...out, closed: m.closed, state: S.grid.rows[0], toasts, dropped };""")
         self.assertEqual([got["state"][k] for k in ("state", "channel_id", "channel_name")], ["added", 9, "My Raccoons"])
         self.assertEqual(got["toasts"][0][0], "Added My Raccoons.")
         self.assertIn("channels", got["dropped"])
+
+    def test_add_is_sent_once_whatever_is_done_meanwhile(self):
+        got = self.run_js(self.ADD + """
+const change = async () => { el("#gdName").value += "x"; el("#gdGuide").value = "1"; el("#gdLineup").value = "two"; m.el.on.change(); send(); await settle(); return [el(".btn-primary").disabled, asked.map((a) => a.name)]; };
+send(); await settle(); const out = [await change()];
+await fail(400, "unknown lineup, or it is switched off"); out.push(await change());         // while the choices are asked for again
+return out;""")
+        self.assertEqual(got, [[True, ["guideAdd"]], [True, ["guideAddOptions"]]])
 
     def test_add_when_the_guide_choices_changed(self):
         got = self.run_js(self.ADD + """
@@ -616,6 +648,16 @@ return [...out, states(), toasts, dropped];""")
         on = "added Owl TV"
         self.assertEqual(got, [True, [["updateChannel", 7, {"enabled": True}]], False, "off Owl TV", ["Could not turn on Owl TV", "no answer"],
                                [[on, ""], [on], ["", on], [on]], [["Turned on Owl TV.", "", "ok"]], ["channels"]])
+
+    def test_turn_on_is_sent_once_from_every_place(self):
+        # A row that is drawn anew has a new button, and the channel has one in every place and for each of its streams.
+        got = self.run_js(self.SHOWN + """
+for (const key of ["s:p1/1", "s:p1/2"]) updateRow(key, { state: "off", channel_id: 7, channel_name: "Owl TV" });
+const press = (at) => act(fake({ dataset: { action: "on" }, closest: (s) => (s === "[data-key]" ? inPage[at] : null) }));
+const all = async () => { for (const at of [0, 0, 1, 2, 3]) press(at); await settle(); return asked.map((a) => [a.name, a.p]); };
+const out = [await all()]; asked.splice(0)[0].reject(new Error("no answer")); await settle();
+out.push(await all()); return out;""")
+        self.assertEqual(got, [[["updateChannel", 7]]] * 2)
 
     def test_details(self):
         got = self.run_js("""

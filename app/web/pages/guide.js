@@ -604,7 +604,7 @@ function act(button) {
   focusOn(button);
   if (button.dataset.action === "add") addDialog(row);
   else if (button.dataset.action === "backup") backupDialog(row);
-  else run(button, () => turnOn(row));
+  else if (!turningOn.has(row.channel_id)) run(button, () => turnOn(row));
 }
 // After an action: the row changes wherever it shows, and nothing else does. A new list can have it elsewhere, or only
 // the channel it is on.
@@ -722,7 +722,9 @@ async function backupDialog(row) {
     <div class="search"><label class="sr-only" for="gdFind">Search your channels</label>${icon("search")}<input class="input" id="gdFind" placeholder="Search your channels" autocomplete="off" spellcheck="false" autofocus></div>
     <div class="result-list gd-targets" id="gdTargets" role="radiogroup" aria-label="Channel"></div><div class="gd-problem" role="alert"></div></form>`;
   const find = $("#gdFind", m.el), list = $("#gdTargets", m.el), button = $(".btn-primary", m.el);
-  let chosen = null;
+  let chosen = null, sending = false;
+  const ready = () => !!chosen && !sending;
+  const showReady = () => { button.disabled = !ready(); };
   // A channel that the search hides is not chosen any more.
   const draw = () => {
     const words = fold(find.value).split(/\s+/).filter(Boolean);
@@ -731,10 +733,9 @@ async function backupDialog(row) {
     list.innerHTML = found.map((c) => `<label class="result"><input type="radio" name="gdTarget" value="${esc(c.id)}" ${c === chosen ? "checked" : ""}>
       <span class="r-main">${c.number ? `<span class="num gd-num">${esc(c.number)}</span> ` : ""}<span class="r-title">${esc(c.name)}</span></span>${c.reason ? `<span class="badge badge-accent">${esc(c.reason)}</span>` : ""}</label>`).join("")
       || `<p class="muted small">No channel matches.</p>`;
-    button.disabled = !chosen;
+    showReady();
   };
-  async function add() {
-    const channel = chosen;
+  async function add(channel) {
     $(".gd-problem", m.el).innerHTML = "";
     try {
       await api.setChannelStreams(channel.id, [streamOf(row)], "append");
@@ -751,22 +752,33 @@ async function backupDialog(row) {
   find.addEventListener("input", draw);
   list.addEventListener("change", (e) => {
     chosen = got.channels.find((c) => String(c.id) === e.target.value);
-    button.disabled = false;
+    showReady();
   });
-  m.el.addEventListener("submit", (e) => {
+  m.el.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!button.disabled) run(button, add);
+    if (!ready()) return;
+    const channel = chosen;             // another one can be chosen while this one is sent
+    sending = true;
+    await run(button, () => add(channel));
+    sending = false;
+    showReady();                        // run() turned the button on, and a search can have hidden the channel
   });
   find.focus();
 }
 
+// The channels that are being turned on. Each has a button in every place, and a new one when its row is drawn anew.
+const turningOn = new Set();
 async function turnOn(row) {
+  const id = row.channel_id;
+  turningOn.add(id);
   try {
-    await api.updateChannel(row.channel_id, { enabled: true });
+    await api.updateChannel(id, { enabled: true });
     updateRow(row.key, { state: "added" });
     toast(`Turned on ${row.channel_name}.`, "", "ok");
   } catch (e) {
     toastError(`Could not turn on ${row.channel_name}`, e);
+  } finally {
+    turningOn.delete(id);
   }
 }
 
