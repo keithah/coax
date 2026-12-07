@@ -596,7 +596,11 @@ async function programDialog(row, program) {
     if (e.status === 404) return null;
     throw e;
   });
-  const airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, html));
+  let airing, acted;
+  do {            // again when an action was done meanwhile: it can be from before
+    acted = S.acted;
+    airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, html));
+  } while (airing && S.acted !== acted);
   if (airing === undefined) return;
   if (!airing) {
     m.body.innerHTML = `<p>This program is no longer in the guide.</p>`;

@@ -562,6 +562,15 @@ const again = asked.map((a) => [a.name, a.p.offset]); asked.pop()?.resolve({ ite
 return [again, S.airings.items.map((a) => a.places.providers[0].state), asked.length];""")
         self.assertEqual(got, [[["guideAirings", 1]], ["added", "added"], 0])
 
+    def test_an_action_while_the_details_are_out(self):
+        got = self.run_js(self.SHOWN + """
+kept.view = "grid"; programDialog("s:p1/1", { start: %d, stop: %d, title: "Cats" });
+const details = (state) => ({ start: %d, stop: %d, title: "Cats", ...places({ ...stream(), state }), counts: { yours: 0, dvr: 0, providers: 1 } });
+updateRow("s:p1/1", { state: "added" }); asked.pop().resolve(details("off")); await settle();
+const again = asked.map((a) => a.name); asked.pop()?.resolve(details("added")); await settle();
+return [again, S.details.places.providers[0].state, asked.length];""" % (THREE, SIX, THREE, SIX))
+        self.assertEqual(got, [["guideAiring"], "added", 0])
+
     TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
 
     def test_backup_posts_append(self):
