@@ -372,6 +372,26 @@ class TimerTest(GuideCase):
         self.assertEqual(self.at(4 * HOUR - 60), 1)
         self.assertEqual(self.at(4 * HOUR), 2)
 
+    def test_empty_copy_is_read_again_after_fifteen_minutes(self):
+        guide_, self.dvr.guide = self.dvr.guide, {}         # Channels DVR has no guide data yet
+        self.assertEqual(self.at(0), 1)
+        self.assertEqual(index.status()["dvr"], {"read_at": NOW, "programs": 0, "error": ""})
+        self.assertEqual(self.at(15 * 60 - 1), 1)
+        self.assertEqual(self.at(15 * 60), 2)
+        self.dvr.guide = guide_
+        self.timer = self.make()                            # also after a restart
+        self.assertEqual(self.at(30 * 60 - 1), 2)
+        self.assertEqual(self.at(30 * 60), 3)
+        self.assertEqual(index.status()["dvr"]["programs"], 9)
+        self.assertEqual(self.at(30 * 60 + 4 * HOUR - 1), 3)
+
+    def test_no_channel_enabled_costs_only_small_requests(self):
+        for device in self.dvr.devices:
+            for ch in device["Channels"]:
+                ch["Hidden"] = True
+        self.assertEqual((self.at(0), self.at(15 * 60)), (1, 2))
+        self.assertEqual(self.dvr.calls, [("GET", "/devices"), ("GET", "/dvr/collections/channels")] * 2)
+
     def test_restart_goes_by_the_age_of_the_copy(self):
         self.at(0)
         self.assertEqual(self.at(4 * HOUR - 60, self.make()), 1)

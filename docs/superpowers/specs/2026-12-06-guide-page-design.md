@@ -132,7 +132,8 @@ Both use what exists today, and the normal sync sends the change to Channels DVR
   changes a lineup's guide.
 - **Channels DVR:** read in the background every 4 hours on its own timer, never per search, page view, added channel or guide
   refresh. One device and one day at a time, which keeps memory low. The rule in AGENTS.md against
-  `/devices/ANY/guide` (12 to 45 MB) stands. A read that fails, or gives no program at all, keeps the last copy.
+  `/devices/ANY/guide` (12 to 45 MB) stands. A read that fails, or gives no program at all, keeps the last copy
+  and is tried again after 15 minutes.
 - **Age:** the page shows when each source was last read, and which one failed. Without a Channels DVR URL or with the
   DVR down, it works with what it has and says so.
 

@@ -1,9 +1,9 @@
 """The "dvr" guide source: every channel of Channels DVR and the programs of the enabled ones, read in the background.
 
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
-never /devices/ANY/guide. Timer runs it every 4 hours, and rebuilds the "events" index (app.guide.eventindex) every
-hour and after a provider refresh. After a new index it has the rows of an opened Guide page built
-(Browser.prepare)."""
+never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a read that failed or gave no program, and
+rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh. After a new index it has the
+rows of an opened Guide page built (Browser.prepare)."""
 
 import logging
 import threading
@@ -243,4 +243,6 @@ class Timer:
         if reader is None:              # no copy, or a damaged one
             return True
         with reader:
-            return not 0 <= now - reader.meta["read_at"] < index.FRESH_SECONDS
+            # Without a program Channels DVR may still be loading its own guide.
+            fresh = index.FRESH_SECONDS if reader.meta["programs"] else RETRY_SECONDS
+            return not 0 <= now - reader.meta["read_at"] < fresh
