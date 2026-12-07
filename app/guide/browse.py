@@ -404,14 +404,19 @@ class _Entry:
         self.hits = {}          # {(source, program): the carriers of the rows that are its places}
         self.named = False      # one names an episode or a game
         self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
+        self.ids = {}           # {program id: the subtitles with it that say something}
         self.best = None        # the program it shows
         self.shown = None       # (source, program) of it, one of hits
         self.first = ()         # start and row position of the first program that may be shown
 
     def agrees(self, other):
-        """No episode or game of two entries is another one. With one program id, two subtitles are one program."""
+        """No episode or game of two entries is another one. With one program id, two subtitles are one program. Two
+        program ids are two programs, unless their subtitles say the same (match.same_airing)."""
         return all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
-                   for key, mine in self.said.items() for their_key, theirs in other.said.items())
+                   for key, mine in self.said.items() for their_key, theirs in other.said.items()) and all(
+            key == their_key or any(match.same_subtitle(a, b) for a in mine | other.ids.get(key, set())
+                                    for b in theirs | self.ids.get(their_key, set()))
+            for key, mine in self.ids.items() for their_key, theirs in other.ids.items())
 
     def takes(self, other):
         """Two entries can be one: they agree, and no start is too far from another."""
@@ -422,6 +427,8 @@ class _Entry:
         self.hits.setdefault(hit, {}).update(dict.fromkeys(carriers))
         if match.says(program.subtitle):
             self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
+        if program.program_id:
+            self.ids.setdefault(program.program_id, set()).update([program.subtitle] * match.says(program.subtitle))
         named = match.names(program.subtitle)
         self.named = self.named or named
         if named or not self.named:

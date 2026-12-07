@@ -618,6 +618,17 @@ class SameAiringTest(unittest.TestCase):
         self.check(True, dict(title="A", program_id="EP1"), dict(title="B", program_id="EP1"))
         self.check(False, dict(title="A"), dict(title="B"))
 
+    def test_two_program_ids(self):
+        """Two ids say two programs, also on one station. Only what the subtitles say can make them one."""
+        t = "Evening Mystery"
+        for same in (dict(station="1"), dict(name="ESPN")):
+            for want, a, b in ((False, "", ""), (False, "Pilot", ""), (False, "Pilot", "S05E03 Pilot (New)"),
+                               (True, "Pilot", "Pilot"), (True, "Ravens at Bills", "Baltimore Ravens at Buffalo Bills")):
+                with self.subTest(a=a, b=b, same=same):
+                    self.check(want, dict(title=t, subtitle=a, program_id="EP1001", **same),
+                               dict(title=t, subtitle=b, program_id="EP1002", **same))
+            self.check(True, dict(title=t, program_id="EP1001", **same), dict(title=t, **same))
+
     def test_title_and_channel(self):
         t = "SportsCenter"
         self.check(True, dict(title=t, name="US| ESPN HD"), dict(title=t, name="ESPN"))

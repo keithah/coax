@@ -1038,6 +1038,19 @@ class AiringsTest(GuideCase):
                          [(["c:7"], ["d:HDHR/5.1"], ["s:p1/3", "s:p1/1"])])
         self.assertEqual(self.airings("ravens", collection="None such")["total"], 0)
 
+    def test_two_program_ids_never_one_entry(self):
+        """Not even through a program without an id on the same station."""
+        self.catalog("p1", stream("1", "Mystery Channel", tvg_id="mc", station_id="111"))
+        for first, second, third in (("", "", ""), ("Pilot", "S05E03 Pilot (New)", "Pilot (New)")):
+            with self.subTest(subtitles=(first, second, third)):
+                show = (NOW, NOW + HOUR, "Evening Mystery")
+                self.write("dvr", {"A/1": [(*show, first, "", "", "EP1001")], "A/2": [(*show, second, "", "", "EP1002")]},
+                           {"A/1": dvr("1", "Mystery Channel", "111"), "A/2": dvr("2", "Mystery Channel 2", "111")})
+                self.write("xmltv-p1", {"mc": [(*show, third)]})
+                entries = [e[4] + e[5] for e in self.entries("mystery")]
+                self.assertCountEqual([k for e in entries for k in e if k.startswith("d:")], ["d:A/1", "d:A/2"])
+                self.assertTrue(all(len([k for k in e if k.startswith("d:")]) == 1 for e in entries), entries)
+
     def test_regional_games_stay_apart(self):
         self.write("dvr", {"A/1": [(NOW, NOW + HOUR, "NFL Football", "Ravens at Bills")],
                            "A/2": [(NOW, NOW + HOUR, "NFL Football", "Jets at Patriots")],
@@ -1190,11 +1203,16 @@ class AiringsTest(GuideCase):
         def through(hit, key, games):
             return any(h[:1] + h[1][:1] != hit[:1] + hit[1][:1] and abs(hit[1].start - h[1].start) <= 300 and (
                 h[1].program_id == hit[1].program_id != "" or (
-                    h[1].title.strip("!").lower() == hit[1].title.strip("!").lower()
+                    "" in (h[1].program_id, hit[1].program_id)      # two ids are two programs
+                    and h[1].title.strip("!").lower() == hit[1].title.strip("!").lower()
                     and any(same_place(by_key[key], by_key[k]) for k in keys))) for h, keys in games.items())
         self.check_places(entries, by_key, same_place)
         named = [{h: keys for h, keys in e.items() if self.TEAMS[h[1].subtitle]} for e in entries]
-        every = {h: keys for games in named for h, keys in games.items()}
+        ids = [{h[1].program_id for h in e} - {""} for e in entries]
+
+        def every(hit):     # the games of the entries it could be in: another program id is another program
+            return {h: keys for games, own in zip(named, ids) if own <= {hit[1].program_id} or not hit[1].program_id
+                    for h, keys in games.items()}
         for entry, games in zip(entries, named):
             groups = collections.defaultdict(set)       # one program id is one game, whatever the subtitles
             for h in games:
@@ -1209,7 +1227,7 @@ class AiringsTest(GuideCase):
                 if hit[1].subtitle in ("S05E03", "Ep. 4"):
                     continue        # it can also be another episode than the one its station has
                 for key in entry[hit] if games or all_ else ():
-                    self.assertEqual(through(hit, key, games or every), bool(games), (hit, key))
+                    self.assertEqual(through(hit, key, games or every(hit)), bool(games), (hit, key))
 
     def test_random_shared_guides(self):
         random_ = random.Random(1)

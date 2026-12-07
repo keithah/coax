@@ -842,6 +842,11 @@ def agree(a, b):
     return not mine or not theirs or any(not different(x, y) for x in mine for y in theirs)
 
 
+def same_subtitle(a, b):
+    """Two subtitles that say the same: the same words, or the same game."""
+    return says(a) and says(b) and (_plain(a) == _plain(b) or _same_matchup(a, b))
+
+
 def same_airing(a, b):
     """Two airings (start, title, subtitle, program_id, station, channel_key) from different sources are one. Different
     episodes or games never are, also on one station: one of the two guides is another station's."""
@@ -852,9 +857,10 @@ def same_airing(a, b):
     title = _plain(a.title or "")
     if not title or title != _plain(b.title or "") or different(a.subtitle, b.subtitle):
         return False
-    if says(a.subtitle) and says(b.subtitle) and (
-            _plain(a.subtitle) == _plain(b.subtitle) or _same_matchup(a.subtitle, b.subtitle)):
+    if same_subtitle(a.subtitle, b.subtitle):
         return True
+    if a.program_id and b.program_id:
+        return False        # two episodes or movies, whatever station
     if a.station and b.station:
         return a.station == b.station
     return a.channel_key is not None and a.channel_key == b.channel_key
