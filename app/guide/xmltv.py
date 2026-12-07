@@ -341,10 +341,13 @@ def refresh(config, wait=True):
             if sink not in good:
                 sink.discard()
     # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
-    if wait or not good:
-        index.commit_all(good)
-    else:
-        threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
+    if good and not wait:
+        try:
+            threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
+            return summary
+        except RuntimeError as e:
+            log.warning("no thread for the search index, the refresh waits for it: %s", e)
+    index.commit_all(good)
     return summary
 
 

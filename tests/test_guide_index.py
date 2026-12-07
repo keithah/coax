@@ -683,6 +683,13 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
         self.assertEqual((index._waiting, self.leftovers()), ({}, []))
 
+    def test_without_a_thread_the_refresh_builds_the_index(self):
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+                mock.patch.object(xmltv, "download", FakeDownloads(self.mapping)):
+            self.assertTrue(xmltv.refresh(make_config(), wait=False)["lineups"]["main"]["ok"])
+        self.assertEqual(self.titles("xmltv-p1", "orphan.us"), ["Lonely Show"])
+        self.assertEqual((index._waiting, self.leftovers()), ({}, []))
+
     def test_the_sync_does_not_wait_for_the_index(self):
         from app import channels_dvr
         with mock.patch.object(xmltv, "refresh") as refresh:
