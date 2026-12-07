@@ -41,16 +41,25 @@ class GuidePageTests(unittest.TestCase):
         """What `body` returns, with the page's functions in reach. The browser is in Tokyo, coax in New York."""
         script = """
 globalThis.document = { addEventListener() {} };
-const ui = (() => { %s; return { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, skeletonRows }; })();
-const { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, skeletonRows } = ui;
+const ui = (() => { %s; return { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
+const { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
 const asked = [];
 const api = {};
-for (const name of ["guide", "guideGrid", "guideAirings"])
-  api[name] = (p) => new Promise((resolve, reject) => asked.push({ name, p, resolve, reject }));
+for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel"])
+  api[name] = (p, ...more) => new Promise((resolve, reject) => asked.push({ name, p, more, resolve, reject }));
+const toasts = [], dropped = [], modals = [];
+const toast = (...what) => toasts.push(what), toastError = (what, e) => toasts.push([what, e.message]), invalidate = (...keys) => dropped.push(...keys);
+// An element that keeps what is set on it, and finds one such element for every selector.
+const fake = (more = {}) => { const els = {}; return Object.defineProperties({ innerHTML: "", textContent: "", value: "", disabled: false, isConnected: true, dataset: {}, on: {}, els,
+  classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, matches: () => false, closest: () => null, contains: () => false, focus() {}, setAttribute() {},
+  addEventListener(type, f) { this.on[type] = f; }, querySelector: (s) => els[s] ??= fake(), querySelectorAll: () => [] }, Object.getOwnPropertyDescriptors(more)); };
+const openModal = (options) => { const m = { options, el: fake(), body: fake({ innerHTML: options.body }), close() { if (m.closed) return; m.closed = true; options.onClose?.(); } }; modals.push(m); return m; };
+document.activeElement = document.body = fake();
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 %s
 Date.now = () => %d;
 S = freshState();
-S.narrow = { matches: false };
+S.narrow = { matches: false, removeEventListener() {} };
 S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [], providers: [], collections: [], has: {}, ages: [] };
 (async () => { %s })().then((v) => console.log(JSON.stringify(v)), (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("ui.js")), plain(read("pages", "guide.js")), now * 1000, body)
@@ -417,6 +426,221 @@ load(); asked[0].resolve({ ...grid([{}], 1), stop: %d }); await new Promise(setI
 S.narrow = { matches: false }; onWidth();
 return [asked.map((x) => x.p.hours), shownStop()];""" % (THREE + 6 * HOUR))
         self.assertEqual(got, [[6, 3], SIX])      # until the answer the grid draws three of the six
+
+    # ---- details and actions
+    STREAM = {**ROW, "key": "s:p1/1", "kind": "stream", "name": "US| Raccoon TV", "number": "", "source_name": "One", "provider": "p1",
+              "stream_id": "1", "channel_id": None, "channel_name": ""}
+
+    def test_actions_by_state(self):
+        def actions(html):
+            return re.findall(r'data-action="(\w+)"', html)
+        for state, expected in (("", ["add", "backup"]), ("added", []), ("off", ["on", "backup"])):
+            place = {**self.STREAM, "state": state, "channel_id": 7 if state else None, "channel_name": "Owl <TV>" if state else ""}
+            airing = self.airing(providers=1)
+            airing["places"]["providers"] = [place]
+            for function, args in (("rowHtml", ({**place, "programs": []}, THREE, SIX)), ("nowNextHtml", ({**place, "programs": []}, THREE)),
+                                   ("airingHtml", (airing,)), ("placesHtml", (airing,))):
+                with self.subTest(state=state, function=function):
+                    html = self.html(function, *args)
+                    self.assertEqual(actions(html), expected)
+                    self.assertIn('data-key="s:p1/1"', html)
+                    self.assertEqual("Owl &lt;TV&gt;" in html, bool(state))
+                    self.assertEqual("turned off" in html, state == "off")
+        for kind in ("coax", "dvr"):
+            self.assertEqual(actions(self.html("rowHtml", row(kind=kind), THREE, SIX)), [])
+
+    def test_lineup_note(self):
+        xmltv = {"mode": "xmltv", "station_id": "", "xmltv_id": "cats.us", "xmltv_provider": "p1"}
+        station = {"mode": "gracenote", "station_id": "111", "xmltv_id": "", "xmltv_provider": ""}
+        none, hint = {**station, "station_id": ""}, {**xmltv, "mode": "gracenote"}
+        bare = {**xmltv, "xmltv_id": ""}
+        no_xmltv = "This lineup does not use XMLTV guides, so the channel will have no guide there."
+        no_station = "This lineup does not use Gracenote stations, so the channel will have no guide there."
+        for lineup, guide, event, note in (
+                ("gracenote", xmltv, False, no_xmltv), ("xmltv", station, False, no_station),
+                ("gracenote", station, False, ""), ("xmltv", xmltv, False, ""),
+                ("both", xmltv, False, ""), ("both", station, False, ""), ("per-channel", xmltv, False, ""), ("per-channel", station, False, ""),
+                # No station yet: an XMLTV lineup sends the provider's id, if there is one.
+                ("xmltv", none, False, no_station), ("xmltv", hint, False, ""), ("gracenote", hint, False, ""),
+                # coax writes an event guide into every lineup that takes XMLTV, whatever the channel's guide says.
+                *[(lineup, guide, True, no_xmltv if lineup == "gracenote" else "")
+                  for lineup in ("gracenote", "xmltv", "both", "per-channel") for guide in (xmltv, bare, none, hint)]):
+            with self.subTest(lineup=lineup, guide=guide, event=event):
+                self.assertEqual(self.html("lineupNote", lineup, guide, event), note)
+
+    # The stream in the grid, in two airings and in the open details, each drawn in an element that counts its changes.
+    SHOWN = """
+const stream = () => (%s), other = () => ({ ...stream(), key: "s:p1/2" }), drawn = {};
+const holder = (key, name) => { let html = ""; return fake({ dataset: { key }, get innerHTML() { return html; }, set innerHTML(v) { html = v; (drawn[name] ??= []).push(v); } }); };
+const box = fake({ scrollTop: 777, set innerHTML(v) { throw new Error("the list was drawn anew"); } });
+const inPage = [holder("s:p1/1", "grid"), holder("s:p1/2", "other"), holder("s:p1/1", "first"), holder("s:p1/1", "second")];
+root = fake({ querySelector: (s) => (s === "#gdBox" ? box : null), querySelectorAll: (s) => (s === "[data-key]" ? inPage : []) });
+const places = (...providers) => ({ places: { yours: [], dvr: [], providers } });
+S.grid = { rows: [stream(), other()], total: 155, values: {} }; S.airings = { items: [places(stream()), places(other(), stream())] }; S.details = places(stream());
+S.dialogs.add({ el: fake({ querySelectorAll: (s) => (s === "[data-key]" ? [holder("s:p1/1", "details")] : []) }), close() {} });
+const states = () => [S.grid.rows, ...[...S.airings.items, S.details].map((a) => a.places.providers)].map((rows) => rows.map((r) => r.state + (r.channel_name && " " + r.channel_name)));
+""" % json.dumps(STREAM)
+
+    def test_update_row_keeps_scroll(self):
+        got = self.run_js(self.SHOWN + """
+updateRow("s:p1/1", { state: "added", channel_id: 7, channel_name: "Raccoon TV" });
+return { states: states(), drawn, top: box.scrollTop, asked: asked.length };""")
+        added = "added Raccoon TV"
+        self.assertEqual(got["states"], [[added, ""], [added], ["", added], [added]])
+        self.assertEqual(sorted(got["drawn"]), ["details", "first", "grid", "second"])      # not the other row
+        for html in got["drawn"].values():
+            self.assertEqual(len(html), 1)
+            self.assertIn("Raccoon TV", html[0])
+            self.assertNotIn("data-action", html[0])
+        self.assertEqual((got["top"], got["asked"]), (777, 0))
+
+    def test_update_row_without_a_page(self):
+        self.assertEqual(self.run_js('unmount(); updateRow("s:p1/1", { state: "added" }); return S;'), None)
+
+    def test_the_next_page_after_an_action(self):
+        # One stream became a backup, so a new list is a row shorter: the next page starts a row earlier.
+        got = self.run_js(self.QUIET + """
+const rows = (from, n) => Array.from({ length: n }, (_, i) => ({ key: "r" + (from + i) }));
+load(); asked.pop().resolve(grid(rows(0, 50), 120)); await settle();
+root = fake(); updateRow("r3", { state: "added" });
+loadMore("grid"); const { offset } = asked[0].p; asked.pop().resolve(grid(rows(49, 50), 120)); await settle();
+return [offset, S.grid.rows.length, new Set(S.grid.rows.map((r) => r.key)).size];""")
+        self.assertEqual(got, [49, 99, 99])
+
+    TARGETS = [{"id": 7, "number": "206", "name": "Raccoon Network", "reason": "same name"}, {"id": 8, "number": "5.1", "name": "Café Owl", "reason": ""}]
+
+    def test_backup_posts_append(self):
+        got = self.run_js(self.SHOWN + """
+backupDialog(S.grid.rows[0]); const m = modals[0], opened = asked.splice(0).map((a) => { a.resolve({ channels: %s }); return [a.name, a.p]; });
+await settle();
+const list = m.el.querySelector("#gdTargets"), find = m.el.querySelector("#gdFind"), button = m.el.querySelector(".btn-primary"), out = { opened, all: list.innerHTML, off: [button.disabled] };
+const type = (q) => { find.value = q; find.on.input(); return list.innerHTML; };
+out.found = ["cafe", "5 OWL", "206", "cafe 206"].map(type);
+type(""); list.on.change({ target: { value: "8" } }); out.off.push(button.disabled);
+type("raccoon"); out.off.push(button.disabled);                   // what is chosen is not hidden
+type(""); list.on.change({ target: { value: "8" } });
+const send = () => m.el.on.submit({ preventDefault() {} });
+send(); send(); await settle(); out.sent = asked.map((a) => [a.name, a.p, ...a.more]);
+asked.pop().reject(new Error("no <answer>")); await settle(); out.failed = [m.closed, m.el.querySelector(".gd-problem").innerHTML, button.disabled, states()[0][0]];
+send(); asked.pop().resolve({ id: 8, name: "http://host.example/someuser/somepass" }); await settle();
+return { ...out, closed: m.closed, states: states()[0], toasts, dropped };""" % json.dumps(self.TARGETS))
+        self.assertEqual(got["opened"], [["guideBackupTargets", {"provider": "p1", "stream_id": "1"}]])
+        self.assertRegex(got["all"], r"(?s)Raccoon Network.*same name.*Café Owl")
+        self.assertEqual([("Raccoon" in h, "Owl" in h) for h in got["found"]], [(False, True), (False, True), (True, False), (False, False)])
+        self.assertEqual(got["off"], [True, False, True])
+        self.assertEqual(got["sent"], [["setChannelStreams", 8, [{"provider": "p1", "stream_id": "1"}], "append"]])      # once
+        self.assertFalse(got["failed"][0])
+        self.assertIn("No &lt;answer&gt;", got["failed"][1])
+        self.assertEqual(got["failed"][2:], [False, ""])
+        self.assertTrue(got["closed"])
+        self.assertEqual(got["states"], ["added Café Owl", ""])       # the name of the list, not of the answer
+        self.assertEqual(got["toasts"], [["Added as the last backup of Café Owl.", "", "ok"]])
+        self.assertIn("channels", got["dropped"])
+
+    XMLTV = {"mode": "xmltv", "station_id": "", "xmltv_id": "cats.us", "xmltv_provider": "p1"}
+    STATION = {"mode": "gracenote", "station_id": "111", "xmltv_id": "", "xmltv_provider": ""}
+    OPTIONS = {"name": "Raccoon TV", "event": False, "choices": [{"label": "Provider guide", "guide": XMLTV}, {"label": "Gracenote: Cats", "guide": STATION}],
+               "lineups": [{"id": "main", "name": "Main", "guide": "gracenote", "default": True}, {"id": "two", "name": "Two", "guide": "xmltv", "default": False}]}
+    ADD = SHOWN + """
+addDialog(S.grid.rows[0]); const m = modals[0], options = %s, opened = asked.map((a) => [a.name, a.p]); asked.pop().resolve(options); await settle();
+const el = (s) => m.el.querySelector(s), send = () => m.el.on.submit({ preventDefault() {} }), note = () => el("#gdNote").textContent, problem = () => el(".gd-problem").innerHTML;
+const fail = async (status, message, body) => { asked.pop().reject(Object.assign(new Error(message), { status, body })); await settle(); };
+""" % json.dumps(OPTIONS)
+
+    def test_add_channel(self):
+        got = self.run_js(self.ADD + """
+const out = { opened, first: [el("#gdName").value, el("#gdLineup").value, el("#gdGuide").value], notes: [note()] };
+el("#gdGuide").value = "1"; m.el.on.change(); out.notes.push(note());
+el("#gdLineup").value = "two"; m.el.on.change(); out.notes.push(note());
+el("#gdName").value = "  My Raccoons "; send(); send(); await settle(); out.sent = asked.map((a) => [a.name, a.p]);
+asked.pop().resolve({ id: 9, name: "x" }); await settle();
+return { ...out, closed: m.closed, state: S.grid.rows[0], toasts, dropped };""")
+        self.assertEqual(got["opened"], [["guideAddOptions", {"provider": "p1", "stream_id": "1"}]])
+        self.assertEqual(got["first"], ["Raccoon TV", "main", "0"])
+        self.assertEqual(["XMLTV" in got["notes"][0], got["notes"][1], "Gracenote" in got["notes"][2]], [True, "", True])
+        self.assertEqual(got["sent"], [["guideAdd", {"provider": "p1", "stream_id": "1", "name": "My Raccoons", "lineup": "two", "guide": self.STATION}]])
+        self.assertTrue(got["closed"])
+        self.assertEqual([got["state"][k] for k in ("state", "channel_id", "channel_name")], ["added", 9, "My Raccoons"])
+        self.assertEqual(got["toasts"][0][0], "Added My Raccoons.")
+        self.assertIn("channels", got["dropped"])
+
+    def test_add_when_the_guide_choices_changed(self):
+        got = self.run_js(self.ADD + """
+el("#gdName").value = "My Raccoons"; el("#gdLineup").value = "two"; send(); await settle();
+await fail(400, "this guide is not one of the stream's choices (any more)");
+const again = asked.map((a) => a.name); asked.pop().resolve({ ...options, choices: options.choices.slice(1) }); await settle();
+const out = { again, closed: !!m.closed, typed: [el("#gdName").value, el("#gdLineup").value, el("#gdGuide").value], problem: problem(), note: note() };
+send(); await settle(); out.guide = asked.pop().p.guide; return out;""")
+        self.assertEqual((got["again"], got["closed"], got["typed"]), (["guideAddOptions"], False, ["My Raccoons", "two", "0"]))
+        self.assertIn("The guide choices changed.", got["problem"])
+        self.assertIn("Gracenote", got["note"])
+        self.assertEqual(got["guide"], self.STATION)
+
+    def test_add_when_something_else_is_refused(self):
+        got = self.run_js(self.ADD + """
+el("#gdName").value = "My Raccoons"; el("#gdGuide").value = "1"; el("#gdLineup").value = "two"; send(); await settle();
+await fail(400, "unknown lineup, or it is switched off");
+asked.pop().resolve({ ...options, lineups: options.lineups.slice(0, 1) }); await settle();
+const out = [problem(), el("#gdName").value, el("#gdLineup").value, el("#gdGuide").value];
+send(); await settle(); await fail(0, "Could not reach the coax server."); return [...out, problem(), !!m.closed, asked.length, toasts];""")
+        self.assertIn("Unknown lineup, or it is switched off", got[0])
+        self.assertEqual(got[1:4], ["My Raccoons", "main", "1"])
+        self.assertIn("Could not reach the coax server.", got[4])
+        self.assertEqual(got[5:], [False, 0, []])
+
+    def test_add_a_stream_that_is_on_a_channel(self):
+        for state, text in (("added", "It is on Owl TV."), ("off", "It is on Owl TV, which is turned off.")):
+            with self.subTest(state):
+                got = self.run_js(self.ADD + """
+send(); await settle(); await fail(409, "this stream is already on a channel", { channel_id: 5, channel_name: "Owl TV", state: %s });
+return { closed: m.closed, states: states()[0], toasts };""" % json.dumps(state))
+                self.assertEqual(got, {"closed": True, "states": [state + " Owl TV", ""], "toasts": [["This stream was added already", text]]})
+
+    def test_an_answer_after_the_dialog_is_closed(self):
+        got = self.run_js(self.ADD + """
+send(); await settle(); m.close(); await fail(400, "late"); const out = [asked.length, toasts.length];
+addDialog(S.grid.rows[0]); modals[1].close(); asked.pop().resolve(options); await settle(); out.push(modals[1].el.els["#gdName"] === undefined);
+addDialog(S.grid.rows[0]); asked.pop().resolve(options); await settle(); modals[2].el.on.submit({ preventDefault() {} }); await settle();
+modals[2].close(); asked.pop().resolve({ id: 9 }); await settle(); out.push(states()[0][0]);       // it was added all the same
+addDialog(S.grid.rows[1]); unmount(); out.push(modals[3].closed); asked.pop().resolve(options); await settle(); return out;""")
+        self.assertEqual(got, [0, 1, True, "added Raccoon TV", True])
+
+    def test_turn_on(self):
+        got = self.run_js(self.SHOWN + """
+updateRow("s:p1/1", { state: "off", channel_id: 7, channel_name: "Owl TV" }); dropped.length = 0;
+const button = fake({ dataset: { action: "on" }, closest: (s) => (s === "[data-key]" ? inPage[0] : null) }), out = [];
+act(button); out.push(button.disabled, asked.map((a) => [a.name, a.p, ...a.more]));
+asked.pop().reject(new Error("no answer")); await settle(); out.push(button.disabled, states()[0][0], toasts.pop());
+act(button); asked.pop().resolve({ name: "http://host.example/someuser/somepass" }); await settle();
+return [...out, states(), toasts, dropped];""")
+        on = "added Owl TV"
+        self.assertEqual(got, [True, [["updateChannel", 7, {"enabled": True}]], False, "off Owl TV", ["Could not turn on Owl TV", "no answer"],
+                               [[on, ""], [on], ["", on], [on]], [["Turned on Owl TV.", "", "ok"]], ["channels"]])
+
+    def test_details(self):
+        got = self.run_js("""
+kept.q = "typed, not asked yet"; S.grid = { values: { q: "cat", source: "provider:p1", hours: 3, start: 1 }, rows: [] };
+const bad = '<img onerror="x">', program = { start: %d, stop: %d, title: "Cat Courtroom", subtitle: "Pilot" };
+const a = { ...%s, title: bad, subtitle: bad, desc: bad, image: "https://pictures.example/a.png" }, out = {};
+programDialog("s:p1/1", program); const m = modals[0]; out.asked = asked[0].p; out.before = m.body.innerHTML;
+asked.pop().resolve(a); await settle(); out.html = m.body.innerHTML; out.title = m.el.querySelector("h2").textContent; out.kept = S.details === a;
+m.close(); out.gone = S.details;
+for (const image of ["", "javascript:alert(1)", "data:image/svg+xml,x"]) { programDialog("s:p1/1", program); asked.pop().resolve({ ...a, image }); await settle(); (out.images ??= []).push(/<img src/.test(modals.at(-1).body.innerHTML)); }
+for (const status of [404, 500]) { programDialog("s:p1/1", program); asked.pop().reject(Object.assign(new Error("why"), { status })); await settle(); (out.failed ??= []).push(modals.at(-1).body.innerHTML); }
+programDialog("s:p1/1", program); modals.at(-1).close(); asked.pop().resolve(a); await settle(); out.late = S.details;
+return out;""" % (THREE, SIX, json.dumps(self.airing(yours=1, providers=25))))
+        self.assertEqual({k: got["asked"][k] for k in ("row", "start", "q", "source")}, {"row": "s:p1/1", "start": THREE, "q": "cat", "source": "provider:p1"})
+        for html in (got["before"], got["html"]):
+            self.assertIn("3:00 PM to 6:00 PM", html)
+        self.assertIn("Pilot", got["before"])
+        self.assertEqual(got["title"], '<img onerror="x">')
+        self.assertNotIn("<img onerror", got["html"])
+        self.assertIn('<img src="https://pictures.example/a.png"', got["html"])
+        self.assertIn("Stream 24", got["html"])
+        self.assertEqual((got["kept"], got["gone"], got["late"], got["images"]), (True, None, None, [False] * 3))
+        self.assertIn("This program is no longer in the guide.", got["failed"][0])
+        self.assertNotIn("Try again", got["failed"][0])
+        self.assertRegex(got["failed"][1], r"(?s)Why.*Try again")
 
     # ---- safety
     def test_text_is_escaped(self):

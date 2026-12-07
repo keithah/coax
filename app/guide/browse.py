@@ -89,15 +89,17 @@ class Browser:
         self._lock = threading.Lock()     # held for a build
         self._built = None                # replaced whole, so a request never sees half of it
 
-    def rows(self, filters):
-        """The rows the filters keep, in page order. The list is the caller's, the rows are shared."""
+    def rows(self, filters, also=""):
+        """The rows the filters keep, in page order. The list is the caller's, the rows are shared. A stream on an
+        enabled channel is only in the list of its provider, or in any with its key in `also`."""
         kind, _, wanted = filters.source.partition(":")
         out = []
         for row in self._all_rows():
             if row.kind == "stream":
                 if not (row.picked or filters.all_groups):
                     continue
-                if row.provider != wanted if kind == "provider" else (kind or row.state == "added"):
+                if row.provider != wanted if kind == "provider" else (
+                        kind or (row.state == "added" and row.key != also)):
                     continue
             elif kind and (kind != "dvr" or wanted not in row.dvr_sources):
                 continue
@@ -174,7 +176,7 @@ class Browser:
         """The airing of the program that starts at `start` on a row, with every place among the rows the filters keep.
         None when there is none (any more). With the search that found it, it shows what airings() shows: the best of
         the programs found, not of all."""
-        rows = self.rows(filters)
+        rows = self.rows(filters, also=row_key)     # the page keeps the row of a stream added since its list was loaded
         row = next((r for r in rows if r.key == row_key), None)
         if row is None or not row.source or not 0 <= start < _EVER:
             return None
@@ -264,7 +266,7 @@ class Browser:
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
             if output.listed(ch, off) and (row.provider, row.stream_id) not in on:
-                name, g = logins.text(ch.get("name")) or "Channel %s" % ch["id"], ch.get("guide") or {}
+                name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
                                  "name": name, "_d": backups.describe(name),
                                  "_tvg": backups.tvg_key(g.get("xmltv_id")), "_station": g.get("station_id")})
@@ -780,11 +782,14 @@ class _Views:
 
     def __init__(self, config):
         self._logins = guide.Logins(config)
+        self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
 
     def row(self, row):
+        channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
         return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number,
                 "logo": self._logins.link(row.logo), "group": row.group, "source_name": row.source_name,
                 "provider": row.provider, "stream_id": row.stream_id, "channel_id": row.channel_id,
+                "channel_name": channel_name(channel, self._logins) if channel else "",
                 "state": row.state, "how": row.how}
 
     def program(self, program):
@@ -958,7 +963,7 @@ def _coax_rows(config, dvr, covered, allowed, logins):
         source, channel, how = _coax_programs(config, ch, copies, event, found, dvr, covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
         rows.append(Row(
-            key="c:%s" % ch.get("id"), kind="coax", name=name or "Channel %s" % ch.get("id"),
+            key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
             logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
             source_name="coax", hd=_is_hd(name, [d.get("hd") for d in data]),
@@ -992,6 +997,11 @@ def _coax_programs(config, ch, copies, event, found, dvr, covered):
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None
     return by_id or from_xmltv or from_events or (station if copies else None)
+
+
+def channel_name(ch, logins):
+    """The name of a coax channel as the page shows it."""
+    return logins.text(ch.get("name")) or "Channel %s" % ch.get("id")
 
 
 def streams_on_channels(config, entries):

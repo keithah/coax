@@ -569,9 +569,17 @@ class GridTest(GuideCase):
         self.assertEqual(rest["rows"], [{
             "key": "s:p1/3", "kind": "stream", "name": "Raccoon News", "number": "",
             "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "provider": "p1",
-            "stream_id": "3", "channel_id": None, "state": "",
+            "stream_id": "3", "channel_id": None, "channel_name": "", "state": "",
             "how": "", "programs": []}])
         self.assertEqual(self.grid(offset=9)["rows"], [])
+
+    def test_a_stream_names_the_channel_it_is_on(self):
+        self.catalog("p1", *[stream(str(i), "Cam %d" % i) for i in range(1, 5)])
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1"), channel(8, "Owl TV", "p1/2", enabled=False),
+                                   channel(9, "http://host.example/live/someuser/somepass/3.ts", "p1/3")]
+        rows = self.grid(source="provider:p1")["rows"]
+        self.assertEqual([(r["state"], r["channel_name"]) for r in rows],
+                         [("added", "Raccoon News"), ("off", "Owl TV"), ("added", "Channel 9"), ("", "")])
 
     def test_source_names_and_how(self):
         self.catalog("p1", stream("1", "Comedy Central"))
@@ -1047,7 +1055,7 @@ class AiringsTest(GuideCase):
             hits = list({h[:1] + (h[1].channel,): h for h in hits}.values())
             for source in ("xmltv-p1", "xmltv-p2"):
                 self.write(source, {p.channel: [p[1:]] for s, p in hits if s == source} or {"none": [(NOW, None, "x")]})
-            with mock.patch.object(self.browser, "rows", lambda filters: rows):
+            with mock.patch.object(self.browser, "rows", lambda filters, also="": rows):
                 listed = [sorted(e[5]) for e in self.entries("ball")]
                 self.assertEqual(sorted(k for keys in listed for k in keys), sorted(r.key for r in rows))
                 self.assertEqual(sorted(listed), sorted(sorted(keys) for keys in (
@@ -1513,6 +1521,16 @@ class AiringsTest(GuideCase):
         self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "", "long " * 9)], "c2": [(NOW + 60, NOW + HOUR, "Cats")]})
         for search in (True, False):
             self.check_opened("cats", "s:p1/3", "s:p1/1", search=search)
+
+    def test_airing_of_a_stream_added_since_the_list_was_loaded(self):
+        """Its row stays on the page, though a new list has only the channel."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Dog Den", tvg_id="cc"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats")]})
+        self.config = {**self.config, "channels": [
+            channel(7, "Cat Court", "p1/1", "p1/2", guide={"mode": "xmltv", "xmltv_id": "cc", "xmltv_provider": "p1"})]}
+        airing = self.browser.airing(Filters(), "s:p1/1", NOW)
+        self.assertEqual([[r["key"] for r in airing["places"][k]] for k in ("yours", "providers")], [["c:7"], ["s:p1/1"]])
+        self.assertIsNone(self.browser.airing(Filters(source="dvr:HDHR"), "s:p1/1", NOW))
 
     def test_airing_of_a_search_shows_what_the_search_found(self):
         self.three_places()

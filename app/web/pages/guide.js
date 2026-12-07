@@ -1,7 +1,9 @@
 // Guide: every guide coax has in one place. A channel by time grid (a now and next list on a narrow screen) and
 // Airings, where a search finds each airing at any time with every place to watch it. Times are in coax's time zone.
+// A provider's stream can be added as a channel or as a backup from everywhere it shows.
 import { api } from "../api.js";
-import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml } from "../ui.js";
+import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy } from "../ui.js";
+import { invalidate } from "../state.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
 const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
@@ -23,8 +25,11 @@ function freshState() {
   return {
     info: null,           // api.guide()
     when: {},             // the time asked for: {} for now, {day, time} or {start}
-    grid: null,           // {rows, total, start, stop, values, when, end}; values and when: what it was asked with, end: an empty page came
+    grid: null,           // {rows, total, start, stop, values, when, end, moved}; values and when: what it was asked with,
+                          // end: an empty page came, moved: how many rows an action may have moved in a new list
     airings: null,        // the same with items, and more: the list ends early
+    details: null,        // the airing in the open details
+    dialogs: new Set(),   // the open dialogs: unmount closes them
     asked: "",            // the filters last asked for
     waiting: {},          // {grid, airings}: "list" or "page" while a request is out
     failed: {},           // {info, grid, airings}: why the last one failed
@@ -57,7 +62,9 @@ export function unmount() {
     S.observer?.disconnect();
     S.narrow.removeEventListener("change", onWidth);
   }
+  const open = [...S?.dialogs || []];
   S = root = null;
+  for (const m of open) m.close();
 }
 
 // ---------- Time ----------
@@ -215,6 +222,10 @@ async function ask(kind, values, offset, limit) {
   if (offset) {
     const list = S[kind];
     if (error === undefined) {
+      if (list.moved) {                 // the page starts earlier, with rows that are there
+        const have = new Set(list.rows.map((r) => r.key));
+        got.rows = got.rows.filter((r) => !have.has(r.key));
+      }
       list[key].push(...got[key]);
       list.end = !got[key].length;
     }
@@ -238,7 +249,7 @@ const hasMore = (kind) => !!S[kind] && !isStale(kind) && !S[kind].end && countOf
 const countOf = (kind) => (kind === "grid" ? S.grid?.rows : S.airings?.items)?.length || 0;
 // The next page of the list on screen, with what that list was asked with: a search may be typed and not asked yet.
 function loadMore(kind) {
-  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, countOf(kind), PAGE);
+  if (!S.waiting[kind] && hasMore(kind)) ask(kind, S[kind].values, Math.max(1, countOf(kind) - (S[kind].moved || 0)), PAGE);
 }
 
 // ---------- Frame ----------
@@ -305,9 +316,10 @@ function onClick(e) {
   if (!el) return;
   const d = el.dataset;
   if ("program" in d) {
-    focusCell(el);
-    openProgram(d.row, Number(d.start));
-  } else if (d.view) {
+    focusOn(el);
+    programDialog(d.row, shownProgram(d.row, Number(d.start)));
+  } else if (d.action) act(el);
+  else if (d.view) {
     kept.view = d.view;
     renderControls();
     renderTime();
@@ -333,10 +345,6 @@ function onClick(e) {
     if (S.info) search();
   }
 }
-
-// The details of a program and its places to watch: `row` is the key of a channel that has it, `start` its start.
-// Every cell, airing title and "and N more" comes here. There is no dialog yet, so nothing happens.
-function openProgram(row, start) {}
 
 // ---------- Filters and time ----------
 function filtersHtml() {
@@ -412,12 +420,26 @@ function logoHtml(src) {
 }
 const channelText = (row) => [row.number, row.name].filter(Boolean).join(" ");
 const titleText = (p) => [p.title, p.subtitle].filter(Boolean).join(": ");
-// The channel of a grid row, of the now and next list and of a place to watch.
-function channelHtml(row) {
-  const state = { added: "Added", off: "Added, turned off" }[row.state];     // of a provider stream
-  return `${logoHtml(row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group].filter(Boolean).join(", "))}">
+// What can be done with a provider's stream, {action: [label, icon]}.
+const ACTIONS = { add: ["Add channel", "plus"], on: ["Turn on", "power"], backup: ["Add as backup", "layers"] };
+const actionsOf = (row) => (row.kind !== "stream" || row.state === "added" ? [] : [row.state === "off" ? "on" : "add", "backup"]);
+function actionsHtml(row, inGrid) {
+  const names = actionsOf(row);
+  return !names.length ? "" : `<div class="gd-acts">${names.map((name) => {
+    const [label, art] = ACTIONS[name], attrs = `data-action="${name}" aria-label="${esc(`${label}: ${row.state === "off" && name === "on" ? row.channel_name : row.name}`)}"`;
+    return inGrid ? `<button class="gd-act" tabindex="-1" title="${label}" ${attrs}>${icon(art)}</button>` : `<button class="btn btn-sm" ${attrs}>${label}</button>`;
+  }).join("")}</div>`;
+}
+// The channel of a grid row, of the now and next list and of a place to watch. updateRow draws it again in its
+// element, which has the row's key.
+const keyAttrs = (row) => `data-key="${esc(row.key)}" tabindex="-1"`;
+const placeHtml = (row) => `<div class="gd-place" ${keyAttrs(row)}>${channelHtml(row)}</div>`;
+function channelHtml(row, inGrid = false) {
+  const on = row.channel_name, state = {       // of a provider's stream. The name can be cut off, so it is last
+    added: on ? `Added to ${on}` : "Added", off: on ? `Added, turned off: ${on}` : "Added, turned off" }[row.state];
+  return `${logoHtml(row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
     <div class="gd-ch-name ellip">${row.number ? `<span class="num gd-num">${esc(row.number)}</span> ` : ""}${esc(row.name)}</div>
-    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state}">${state}</span>` : ""}</div></div>`;
+    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${actionsHtml(row, inGrid)}`;
 }
 // What the details need, on everything that opens them.
 const programAttrs = (key, start) => `data-program data-row="${esc(key)}" data-start="${esc(start)}"`;
@@ -451,7 +473,7 @@ function cellHtml(p, start, stop) {
 }
 function rowHtml(row, start, stop) {
   const cells = laidOut(row.programs, start, stop);
-  return `<div class="gd-row" role="row"><div class="gd-channel" role="rowheader">${channelHtml(row)}</div>
+  return `<div class="gd-row" role="row"><div class="gd-channel" role="rowheader" ${keyAttrs(row)}>${channelHtml(row, true)}</div>
     <div class="gd-track" role="presentation">${cells.map((p) => cellHtml({ ...p, row }, start, stop)).join("")
       || `<div class="gd-none" role="gridcell"><span>${emptyText(row)}</span></div>`}</div></div>`;
 }
@@ -464,7 +486,7 @@ function nowNextHtml(row, at) {
   const line = (label, p) => `<div class="gd-nn"><span class="gd-nn-when">${esc(label)}</span>${p
     ? `<button class="gd-nn-prog" ${programAttrs(row.key, p.start)} aria-label="${esc(`${titleText(p)}, ${spanText(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(spanText(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
-  return `<li class="gd-item"><div class="gd-place">${channelHtml(row)}</div>${on || next
+  return `<li class="gd-item">${placeHtml(row)}${on || next
     ? line(isNow ? "Now" : timeText(at, S.info.zone), on) + (next ? line("Next", next) : "") + (later ? line("Later", later) : "")
     : `<div class="gd-nn-none gd-nn-empty">${emptyText(row)}</div>`}</li>`;
 }
@@ -475,11 +497,277 @@ function airingHtml(a) {
   return `<li class="gd-airing"><div class="gd-when"><b>${esc(dayText(a.start))}</b><span>${esc(spanText(a))}</span>${a.start <= nowSec() ? `<span class="badge badge-accent">On now</span>` : ""}</div>
     <div class="gd-what"><h3><button class="gd-link" ${open} aria-label="${esc(`${titleText(a)}, ${when}`)}">${esc(a.title)}</button></h3>
       ${a.subtitle ? `<p class="gd-episode">${esc(a.subtitle)}</p>` : ""}${a.desc ? `<p class="gd-desc">${esc(a.desc)}</p>` : ""}
-      <div class="gd-places">${PLACES.filter(([key]) => a.places[key].length).map(([key, heading]) => {
-        const left = a.counts[key] - a.places[key].length;
-        return `<div><h4>${heading}</h4><ul>${a.places[key].map((row) => `<li class="gd-place">${channelHtml(row)}</li>`).join("")}</ul>${left > 0
-          ? `<button class="gd-link small" ${open} aria-label="${esc(`and ${fmtInt(left)} more, ${heading}: ${a.title}`)}">and ${fmtInt(left)} more</button>` : ""}</div>`;
-      }).join("")}</div></div></li>`;
+      ${placesHtml(a)}</div></li>`;
+}
+// The places to watch an airing. A list has the first ones, the details have them all.
+function placesHtml(a) {
+  return `<div class="gd-places">${PLACES.filter(([key]) => a.places[key].length).map(([key, heading]) => {
+    const left = a.counts[key] - a.places[key].length;
+    return `<div><h4>${heading}</h4><ul>${a.places[key].map((row) => `<li>${placeHtml(row)}</li>`).join("")}</ul>${left > 0
+      ? `<button class="gd-link small" ${programAttrs(a.row, a.start)} aria-label="${esc(`and ${fmtInt(left)} more, ${heading}: ${a.title}`)}">and ${fmtInt(left)} more</button>` : ""}</div>`;
+  }).join("")}</div>`;
+}
+
+// ---------- Dialogs ----------
+// A dialog of this page. openModal gives the focus back to what opened it, unless that was drawn anew meanwhile.
+function openDialog({ onClose, ...options }) {
+  const opener = document.activeElement, place = opener.closest("[data-key]");
+  const m = openModal({ ...options, onClose() {
+    S?.dialogs.delete(m);
+    onClose?.();
+    if (root && !opener.isConnected) refocus(opener, place);
+  } });
+  S.dialogs.add(m);
+  return m;
+}
+// To what is now in the place of a button that is gone. `place` is the element with the row's key that it was in.
+function refocus(button, place) {
+  const { row, start } = button.dataset;
+  if (place && !place.isConnected) place = $$("[data-key]", root).find((x) => x.dataset.key === place.dataset.key);
+  const same = row && $$("[data-program]", root).find((x) => x.dataset.row === row && x.dataset.start === start);
+  const to = same || (place?.matches(".gd-channel") ? $("button", place.parentElement) : place);
+  focusOn(to || $("#gdBox", root));
+}
+// busy(), for a button that has the focus: it loses it while it is disabled.
+async function run(button, fn) {
+  const had = document.activeElement, place = had.closest("[data-key]");
+  await busy(button, fn);
+  if (!root || document.activeElement !== document.body) return;
+  if (had.isConnected) had.focus({ preventScroll: true });
+  else refocus(had, place);
+}
+const waitHtml = `<div class="gd-wait" role="status"><span class="sr-only">Loading</span><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>`;
+function problemHtml(title, text, button = "") {
+  return `<div class="callout gd-error">${icon("alert")}<div><b>${esc(title)}</b> ${esc(text.charAt(0).toUpperCase() + text.slice(1))}</div>${button}</div>`;
+}
+// What a dialog needs from the server, with Try again when it fails. Undefined when the dialog was closed meanwhile.
+// `draw` puts what is shown until then in the dialog's own HTML.
+async function askFor(m, request, title, draw = (html) => html) {
+  for (;;) {
+    m.body.innerHTML = draw(waitHtml);
+    try {
+      const got = await request();
+      return m.closed ? undefined : got;
+    } catch (e) {
+      if (m.closed) return undefined;
+      m.body.innerHTML = draw(problemHtml(title, e.message, `<button class="btn btn-sm" data-again>Try again</button>`));
+      await new Promise((resolve) => { $("[data-again]", m.body).onclick = resolve; });
+      $("[data-close]", m.el).focus();        // the button goes away
+    }
+  }
+}
+
+// The program of a button in the list on screen.
+function shownProgram(key, start) {
+  const programs = kept.view === "grid" ? S.grid.rows.find((r) => r.key === key).programs : S.airings.items.filter((a) => a.row === key);
+  return programs.find((p) => p.start === start);
+}
+function detailsHtml(p, rest) {
+  const now = nowSec(), picture = /^(https?:\/\/|\/)/i.test(p.image || "")
+    ? `<span class="gd-picture"><img src="${esc(p.image)}" alt="" decoding="async" referrerpolicy="no-referrer" data-fb=""></span>` : "";
+  return `<div class="gd-about">${picture}<div><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span>${p.start <= now && p.stop > now ? ` <span class="badge badge-accent">On now</span>` : ""}</p>
+    ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>${rest}`;
+}
+// The details of a program and every place to watch it. `row` is the key of a channel that has it.
+async function programDialog(row, program) {
+  const values = S[kept.view].values;       // of the list on screen: a search may be typed and not asked yet
+  const m = openDialog({ title: program.title, wide: true, onClose() { if (S) S.details = null; } });
+  m.el.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-action]");
+    if (button) act(button);
+  });
+  $("[data-close]", m.el).setAttribute("autofocus", "");       // not an action, however soon they come
+  const request = () => api.guideAiring({ ...values, row, start: program.start }).catch((e) => {
+    if (e.status === 404) return null;
+    throw e;
+  });
+  const airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, html));
+  if (airing === undefined) return;
+  if (!airing) {
+    m.body.innerHTML = `<p>This program is no longer in the guide.</p>`;
+    return;
+  }
+  S.details = airing;
+  $("h2", m.el).textContent = airing.title;
+  m.el.setAttribute("aria-label", airing.title);
+  m.body.innerHTML = detailsHtml(airing, placesHtml(airing));
+}
+
+// ---------- Adding a stream ----------
+// Every row and place there is data of: one stream can be in the grid, in several airings and in the details.
+function shownRows() {
+  const airings = [...(S.airings?.items || []), ...(S.details ? [S.details] : [])];
+  return [...(S.grid?.rows || []), ...airings.flatMap((a) => Object.values(a.places).flat())];
+}
+function act(button) {
+  const { key } = button.closest("[data-key]").dataset, row = shownRows().find((r) => r.key === key);
+  focusOn(button);
+  if (button.dataset.action === "add") addDialog(row);
+  else if (button.dataset.action === "backup") backupDialog(row);
+  else run(button, () => turnOn(row));
+}
+// After an action: the row changes wherever it shows, and nothing else does. A new list can have it elsewhere, or only
+// the channel it is on.
+function updateRow(key, changes) {
+  invalidate("channels");
+  if (!S) return;
+  const rows = shownRows().filter((r) => r.key === key);
+  for (const row of rows) Object.assign(row, changes);
+  if (S.grid) S.grid.moved = (S.grid.moved || 0) + 1;
+  for (const el of [root, ...[...S.dialogs].map((m) => m.el)].flatMap((x) => $$("[data-key]", x))) {
+    if (el.dataset.key !== key) continue;
+    const button = el.contains(document.activeElement) && document.activeElement;
+    el.innerHTML = channelHtml(rows[0], el.matches(".gd-channel"));
+    if (button && !button.isConnected) refocus(button, el);
+  }
+  enterCell();
+}
+
+// What to say when a lineup does not use the guide a channel gets (events.guide_source). With `event` the guide is one
+// that coax writes itself, into every lineup that takes XMLTV.
+function lineupNote(lineupGuide, guide, event) {
+  const xmltv = event || guide.mode === "xmltv";
+  const unused = xmltv ? lineupGuide === "gracenote" : lineupGuide === "xmltv" && !guide.xmltv_id;
+  return unused ? `This lineup does not use ${xmltv ? "XMLTV guides" : "Gracenote stations"}, so the channel will have no guide there.` : "";
+}
+const streamOf = (row) => ({ provider: row.provider, stream_id: row.stream_id });
+const streamHtml = (row) => `<p class="muted small gd-from">${esc(row.name)}, from ${esc(row.source_name)}</p>`;
+
+async function addDialog(row) {
+  const m = openDialog({ title: "Add channel", foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" type="submit" form="gdAdd" disabled>Add channel</button>` });
+  const ask = () => api.guideAddOptions(streamOf(row));
+  let options = await askFor(m, ask, "Could not load the choices.");
+  if (!options) return;
+  m.body.innerHTML = `<form id="gdAdd" class="stack">${streamHtml(row)}
+    <div class="field"><label for="gdName">Name</label><input class="input" id="gdName" autocomplete="off" autofocus></div>
+    <div class="field" id="gdLineupField"><label for="gdLineup">Lineup</label><select class="input" id="gdLineup"></select></div>
+    <p class="muted small" id="gdNoLineup">No lineup is switched on. Check the Lineups page after you add the channel.</p>
+    <div class="field"><label for="gdGuide">Guide</label><select class="input" id="gdGuide"></select></div>
+    <p class="gd-note small" id="gdNote" role="status"></p><div class="gd-problem" role="alert"></div></form>`;
+  const el = (sel) => $(sel, m.el), name = el("#gdName"), lineup = el("#gdLineup"), guide = el("#gdGuide"), button = el(".btn-primary");
+  const chosen = () => ({ lineup: options.lineups.find((l) => l.id === lineup.value), guide: options.choices[guide.value].guide });
+  const note = () => {
+    const now = chosen();
+    el("#gdNote").textContent = now.lineup ? lineupNote(now.lineup.guide, now.guide, options.event) : "";
+  };
+  // Draw the choices, and choose these where they are among them. Says whether the guide is.
+  const fill = (lineupId, chosenGuide) => {
+    const { lineups, choices } = options, at = choices.findIndex((c) => JSON.stringify(c.guide) === JSON.stringify(chosenGuide));
+    lineup.innerHTML = lineups.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join("");
+    lineup.value = (lineups.find((l) => l.id === lineupId) || lineups.find((l) => l.default))?.id || "";
+    el("#gdLineupField").hidden = !lineups.length;
+    el("#gdNoLineup").hidden = lineups.length > 0;
+    guide.innerHTML = choices.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join("");
+    guide.value = String(Math.max(at, 0));
+    note();
+    return at >= 0;
+  };
+  const problem = (text) => { el(".gd-problem").innerHTML = text && problemHtml("Could not add the channel.", text); };
+
+  async function add() {
+    const sent = chosen(), title = name.value.trim() || options.name;
+    problem("");
+    try {
+      const made = await api.guideAdd({ ...streamOf(row), name: title, lineup: sent.lineup?.id || "", guide: sent.guide });
+      invalidate("lineups");
+      updateRow(row.key, { state: "added", channel_id: made.id, channel_name: title });
+      toast(`Added ${title}.`, sent.lineup ? `It is in ${sent.lineup.name}.` : "", "ok");
+      m.close();
+    } catch (e) {
+      if (e.status === 409 && e.body?.channel_id !== undefined) {
+        const { state, channel_id, channel_name } = e.body;
+        updateRow(row.key, { state, channel_id, channel_name });
+        toast("This stream was added already", `It is on ${channel_name}${state === "off" ? ", which is turned off" : ""}.`);
+        m.close();
+      } else if (m.closed) toastError("Could not add the channel", e);
+      else if (e.status === 400) await refused(e, sent.guide);
+      else problem(e.message);
+    }
+  }
+  // A guide or a lineup can be gone since the dialog was opened: the choices again, with what was typed and chosen.
+  async function refused(e, sentGuide) {
+    let same = true;
+    try {
+      const fresh = await ask();
+      if (m.closed) return;
+      options = fresh;
+      same = fill(lineup.value, sentGuide);
+    } catch {}                // what was refused is still worth saying
+    problem(same ? e.message : "The guide choices changed. Check the guide, then add the channel again.");
+  }
+
+  name.value = options.name;
+  fill();
+  button.disabled = false;
+  m.el.addEventListener("change", note);
+  m.el.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!button.disabled) run(button, add);
+  });
+  name.focus();
+}
+
+const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+async function backupDialog(row) {
+  const m = openDialog({ title: "Add as backup", foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" type="submit" form="gdBackup" disabled>Add as backup</button>` });
+  const got = await askFor(m, () => api.guideBackupTargets(streamOf(row)), "Could not load your channels.");
+  if (!got) return;
+  if (!got.channels.length) {
+    m.body.innerHTML = `${streamHtml(row)}<p>There is no channel to add it to. Channels that are turned off are not listed.</p>`;
+    return;
+  }
+  m.body.innerHTML = `<form id="gdBackup" class="stack">${streamHtml(row)}
+    <p class="small">It goes last in the channel's streams. What is playing does not change.</p>
+    <div class="search"><label class="sr-only" for="gdFind">Search your channels</label>${icon("search")}<input class="input" id="gdFind" placeholder="Search your channels" autocomplete="off" spellcheck="false" autofocus></div>
+    <div class="result-list gd-targets" id="gdTargets" role="radiogroup" aria-label="Channel"></div><div class="gd-problem" role="alert"></div></form>`;
+  const find = $("#gdFind", m.el), list = $("#gdTargets", m.el), button = $(".btn-primary", m.el);
+  let chosen = null;
+  // A channel that the search hides is not chosen any more.
+  const draw = () => {
+    const words = fold(find.value).split(/\s+/).filter(Boolean);
+    const found = got.channels.filter((c) => words.every((w) => fold(channelText(c)).includes(w)));
+    if (!found.includes(chosen)) chosen = null;
+    list.innerHTML = found.map((c) => `<label class="result"><input type="radio" name="gdTarget" value="${esc(c.id)}" ${c === chosen ? "checked" : ""}>
+      <span class="r-main">${c.number ? `<span class="num gd-num">${esc(c.number)}</span> ` : ""}<span class="r-title">${esc(c.name)}</span></span>${c.reason ? `<span class="badge badge-accent">${esc(c.reason)}</span>` : ""}</label>`).join("")
+      || `<p class="muted small">No channel matches.</p>`;
+    button.disabled = !chosen;
+  };
+  async function add() {
+    const channel = chosen;
+    $(".gd-problem", m.el).innerHTML = "";
+    try {
+      await api.setChannelStreams(channel.id, [streamOf(row)], "append");
+      // The answer's names can hold a login: the name is the one that was listed.
+      updateRow(row.key, { state: "added", channel_id: channel.id, channel_name: channel.name });
+      toast(`Added as the last backup of ${channel.name}.`, "", "ok");
+      m.close();
+    } catch (e) {
+      if (m.closed) toastError("Could not add the backup", e);
+      else $(".gd-problem", m.el).innerHTML = problemHtml("Could not add the backup.", e.message);
+    }
+  }
+  draw();
+  find.addEventListener("input", draw);
+  list.addEventListener("change", (e) => {
+    chosen = got.channels.find((c) => String(c.id) === e.target.value);
+    button.disabled = false;
+  });
+  m.el.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!button.disabled) run(button, add);
+  });
+  find.focus();
+}
+
+async function turnOn(row) {
+  try {
+    await api.updateChannel(row.channel_id, { enabled: true });
+    updateRow(row.key, { state: "added" });
+    toast(`Turned on ${row.channel_name}.`, "", "ok");
+  } catch (e) {
+    toastError(`Could not turn on ${row.channel_name}`, e);
+  }
 }
 
 // ---------- Results ----------
@@ -572,7 +860,7 @@ function showState() {
   box.setAttribute("aria-busy", String(S.waiting[kept.view] === "list"));     // dimmed, but not for a page while scrolling
   const stale = isStale(kept.view);
   box.classList.toggle("gd-stale", stale);
-  const html = failed.length ? `<div class="callout gd-error">${icon("alert")}<div><b>Could not load the guide.</b> ${esc([...new Set(failed)].join(" "))}${stale ? " Still showing the old list." : ""}</div><button class="btn btn-sm" data-retry>Try again</button></div>` : "";
+  const html = failed.length ? problemHtml("Could not load the guide.", [...new Set(failed)].join(" ") + (stale ? " Still showing the old list." : ""), `<button class="btn btn-sm" data-retry>Try again</button>`) : "";
   if (S.errorHtml !== html) error.innerHTML = S.errorHtml = html;
   if (waiting) return;                // the count changes once, when both answers are in
   const text = [S.grid && !isStale("grid") && `${fmtInt(S.grid.total)} ${S.grid.total === 1 ? "channel" : "channels"}`,
@@ -653,39 +941,42 @@ function tick() {
     fresh.innerHTML = nowNextHtml(S.grid.rows[i], at);
     const changed = fresh.firstElementChild, old = $$(".gd-nn", item).map((x) => x.outerHTML).join("");
     if ($$(".gd-nn", changed).map((x) => x.outerHTML).join("") === old) return;
-    const had = item.contains(document.activeElement);
+    const had = $$("button", item).indexOf(document.activeElement);
     item.replaceWith(changed);
-    if (had) $("button", changed)?.focus({ preventScroll: true });
+    if (had >= 0) ($$("button", changed)[had] || $("button", changed))?.focus({ preventScroll: true });
   });
 }
 
 // ---------- Keyboard in the grid ----------
-// One stop for Tab, arrows from there: the list has no end to tab through.
+// One stop for Tab, arrows from there to every program and action: the list has no end to tab through.
 function enterCell() {
-  if ($(".gd-table", root) && !$('.gd-prog[tabindex="0"]', root)) $(".gd-prog", root)?.setAttribute("tabindex", "0");
+  if (!$('.gd-table button[tabindex="0"]', root)) ($(".gd-table .gd-prog", root) || $(".gd-table button", root))?.setAttribute("tabindex", "0");
 }
-function focusCell(el) {
-  if (!el.classList.contains("gd-prog")) return;
-  $('.gd-prog[tabindex="0"]', root)?.setAttribute("tabindex", "-1");
-  el.setAttribute("tabindex", "0");
-  el.focus();
+// Focus something on the page. A button in the grid becomes the stop.
+function focusOn(el, scroll = false) {
+  if (el.matches(".gd-table button")) {
+    $('.gd-table button[tabindex="0"]', root)?.setAttribute("tabindex", "-1");
+    el.setAttribute("tabindex", "0");
+  }
+  el.focus({ preventScroll: !scroll });
 }
 function onGridKey(e) {
-  const el = e.target.closest(".gd-prog");
+  const el = e.target.closest(".gd-table button");
   const [across, down] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key] || [];
   if (!el || across === undefined || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
-  const step = (x, by) => (by > 0 ? x.nextElementSibling : x.previousElementSibling);
+  const step = (x) => (down > 0 ? x.nextElementSibling : x.previousElementSibling);
+  let row = el.closest(".gd-row");
   if (across) {
-    const cell = step(el.parentElement, across);
-    if (cell) focusCell($(".gd-prog", cell));
+    const all = $$("button", row), to = all[all.indexOf(el) + across];
+    if (to) focusOn(to, true);
     return;
   }
-  let row = step(el.closest(".gd-row"), down);
-  while (row && !$(".gd-prog", row)) row = step(row, down);
+  do row = step(row); while (row && !$("button", row));
   if (!row) return;
-  // The program that is on at the same time, or the nearest.
+  // The program that is on at the same time, or the nearest. From an action to an action, if the row has one.
+  const alike = $$(el.matches(".gd-act") ? ".gd-act" : ".gd-prog", row);
   const left = el.getBoundingClientRect().left + 1;
   const away = (b) => { const r = b.getBoundingClientRect(); return Math.max(r.left - left, left - r.right, 0); };
-  focusCell($$(".gd-prog", row).reduce((best, b) => (away(b) < away(best) ? b : best)));
+  focusOn((alike.length ? alike : $$("button", row)).reduce((best, b) => (away(b) < away(best) ? b : best)), true);
 }

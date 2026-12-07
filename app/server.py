@@ -2634,8 +2634,10 @@ class Handler(BaseHTTPRequestHandler):
         return [l for l in cfg["lineups"] if l.get("enabled", True) is not False]
 
     def h_guide_add_options(self):
-        cfg = self.app.store.get()
-        _entry, fields, event, choices = self._guide_new_channel(cfg, self._guide_stream(self.query))
+        cfg, row = self.app.store.get(), self._guide_stream(self.query)
+        _entry, fields, event, choices = self._guide_new_channel(cfg, row)
+        # coax also writes an event guide for a channel without one whose stream's name is an event.
+        event = event or (row.source == "events" and not fields["guide"]["station_id"])
         return {"name": fields["name"], "event": event, "choices": choices, "lineups": [
             {"id": l["id"], "name": l["name"], "guide": l["guide"], "default": i == 0}
             for i, l in enumerate(self._guide_lineups(cfg))]}
@@ -2648,14 +2650,17 @@ class Handler(BaseHTTPRequestHandler):
         row = self._guide_stream(body)
         # Before the update: the rows are built from the config, so never while its lock is held.
         entry, fields, _event, choices = self._guide_new_channel(self.app.store.get(), row)
-        on_channels = lazy("app.guide.browse").streams_on_channels
+        browse = lazy("app.guide.browse")
 
         def mutate(cfg):
             if find_provider(cfg, row.provider).get("enabled", True) is False:
                 raise not_found("the provider is switched off")
-            _state, channel_id = on_channels(cfg, {row.provider: entry}).get((row.provider, row.stream_id), ("", None))
+            state, channel_id = browse.streams_on_channels(cfg, {row.provider: entry}).get(
+                (row.provider, row.stream_id), ("", None))
             if channel_id is not None:
-                raise ApiError(409, "this stream is already on a channel", {"channel_id": channel_id})
+                raise ApiError(409, "this stream is already on a channel", {
+                    "channel_id": channel_id, "state": state,
+                    "channel_name": browse.channel_name(find_channel(cfg, channel_id), lazy("app.guide").Logins(cfg))})
             if body.get("guide") not in [c["guide"] for c in choices]:
                 raise bad_request("this guide is not one of the stream's choices (any more)")
             if lineup and lineup not in [l["id"] for l in self._guide_lineups(cfg)]:

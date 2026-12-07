@@ -225,7 +225,10 @@ class BrowseTest(GuideApiCase):
         self.assertEqual(options["name"], "Stream 5")
         status, view = self.add("5", options["choices"][0]["guide"])
         self.assertEqual((status, view["name"]), (200, "Stream 5"))
-        answers = [options, view, self.get("/api/guide"), self.get("/api/guide/grid", source="provider:p1"),
+        self.change(lambda cfg: cfg["channels"][-1].update(name="http://host.example/live/someuser/somepass/5.ts"))
+        status, taken = self.add("5", options["choices"][0]["guide"])
+        self.assertEqual((status, taken["channel_name"]), (409, "Channel %d" % view["id"]))
+        answers = [options, view, taken, self.get("/api/guide"), self.get("/api/guide/grid", source="provider:p1"),
                    self.get("/api/guide/airings", q="raccoon"),
                    self.get("/api/guide/backup-targets", provider="p1", stream_id="5")]
         for answer in answers:
@@ -259,7 +262,11 @@ class AddTest(GuideApiCase):
 
     def test_dated_event_outside_an_event_group(self):
         self.index("events", {"p1/4": "Cats at Raccoons"})
-        self.assertEqual([c["label"] for c in self.options("4")["choices"]], ["Event guide (from the stream's name)"])
+        options = self.options("4")
+        self.assertEqual([c["label"] for c in options["choices"]], ["Event guide (from the stream's name)"])
+        self.assertTrue(options["event"])
+        self.catalog("p1", stream("4", "Cat Court", "Elsewhere", station_id="999"))       # its guide is the station
+        self.assertFalse(self.options("4")["event"])
 
     def test_add_with_xmltv_choice(self):
         channel = self.added("1", self.options("1")["choices"][0]["guide"], name="  Raccoons  ", lineup="second")
@@ -299,7 +306,8 @@ class AddTest(GuideApiCase):
         for enabled in (True, False):       # one turned off counts: the page offers Turn on
             self.assertEqual(self.request("PUT", "/api/channels/%d" % channel["id"], {"enabled": enabled})[0], 200)
             status, data = self.add("1", XMLTV)
-            self.assertEqual((status, data["channel_id"]), (409, channel["id"]))
+            self.assertEqual((status, data["channel_id"], data["channel_name"], data["state"]),
+                             (409, channel["id"], "Raccoon News HD", "added" if enabled else "off"))
         self.assertEqual(len(self.store.get()["channels"]), 1)
 
     def test_a_backup_or_an_old_id_is_409(self):

@@ -226,9 +226,10 @@ export const api = {
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, ...filters, q}: one of guideAirings' items by its row and start, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),
-  // {provider, stream_id}: {name, event, choices: [{label, guide}], lineups: [{id, name, guide, default}]}
+  // {provider, stream_id}: {name, event, choices: [{label, guide}], lineups: [{id, name, guide, default}]}; event: the
+  // guide is one coax writes from the stream's name
   guideAddOptions: (p) => get(routes.guideAdd(p)),
-  // {provider, stream_id, name, lineup, guide}: the channel; 409 with err.body.channel_id when the stream is on one
+  // {provider, stream_id, name, lineup, guide}: the channel; 409 with err.body {channel_id, channel_name, state} when the stream is on one
   guideAdd: (body) => post(routes.guideAdd(), body),
   // {provider, stream_id}: {channels: [{id, number, name, reason}]}, likely ones first
   guideBackupTargets: (p) => get(routes.guideBackupTargets(p)),
