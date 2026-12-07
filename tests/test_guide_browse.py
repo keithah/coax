@@ -370,6 +370,14 @@ class RowsTest(unittest.TestCase):
                 self.assertEqual((row.how, row.station, row.channel_key), ("", "", None))
                 self.assertEqual(self.programs("c:8"), ("dvr", "A/1", "id"))
 
+    def test_station_set_on_a_channel_is_kept(self):
+        """Channels DVR does not have it: programs may come from a station matched by name, labeled as a guess."""
+        self.config["channels"] = [channel(i, "Comedy Central", guide={"mode": "gracenote", "station_id": "999"})
+                                   for i in (7, 8)] + [channel(9, "Comedy Central")]
+        self.dvr({"A/1": dvr("1", "Comedy Central", "111"), MAIN + "/coax-7": dvr("2", "Comedy Central")}, ["A/1"])
+        self.assertEqual(self.programs("c:7"), ("dvr", "A/1", "name"))
+        self.assertEqual([self.row("c:%d" % i).station for i in (7, 8, 9)], ["999", "999", "111"])
+
     def test_no_guide_row_stays(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
         self.config["channels"] = [channel(7, "Cat Court")]

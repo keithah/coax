@@ -287,7 +287,7 @@ def _coax_rows(config, dvr, covered, allowed):
             hd=_is_hd(name, [d.get("hd") for d in data]), favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
-            source=source, channel=channel, how=how, station=found[0] if found else station,
+            source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
             channel_key=match.channel_key(*matched, allowed)))
     return rows
 
