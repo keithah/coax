@@ -142,12 +142,12 @@ class ReadTest(GuideCase):
             self.assertEqual(r.meta, {"read_at": NOW, "programs": 9})
 
     def test_hd_flag_only_when_channels_dvr_gives_one(self):
-        """Without one the Guide page goes by the name (browse._is_hd)."""
+        """Without one the Guide page goes by the name (browse._quality)."""
         self.dvr.channel(TUNER, "7.2")["GuideName"] = "Badger Classics HD"
         self.dvr.channel(TUNER, "7.1")["HD"] = 0
         self.read()
         self.assertEqual([self.channels()[TUNER + "/" + c]["hd"] for c in ("7.1", "7.2")], [False, None])
-        self.assertTrue(browse._is_hd("Badger Classics HD", [None]))
+        self.assertEqual(browse._quality("Badger Classics HD", [None]), "hd")
 
     def test_stream_url_and_login_never_stored(self):
         """A coax channel made from a stream without a name has the stream's URL for a name in Channels DVR too."""
