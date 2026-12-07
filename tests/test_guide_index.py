@@ -851,6 +851,17 @@ class EventIndexTest(unittest.TestCase):
         self.assertEqual((len(reads), writes), (1, []))
         self.assertEqual(events._read_names(), names)
 
+    def test_name_saved_with_its_url_keeps_its_day(self):
+        """Saved before names were kept without their URL."""
+        url = " http://host.example/live/someuser/somepass/9.ts"
+        name, at = "NFL 02: 1pm Ravens at Bills", "2026-12-05T21:00:00-05:00"
+        events._write_names({"p1/1": {"name": name + url, "day": "2026-12-05", "at": at}})
+        for given in (name + url, name):
+            with self.subTest(given=given):
+                self.assertEqual(events.seen("p1", "1", given, "America/New_York"),
+                                 (datetime.date(2026, 12, 5), datetime.datetime.fromisoformat(at)))
+                self.assertEqual(events._read_names(), {"p1/1": {"name": name, "day": "2026-12-05", "at": at}})
+
     def build(self, streams, tags=None, groups=("G",), enabled=True, now=None):
         config = {"timezone": "America/New_York",
                   "providers": [{"id": "p1", "name": "One", "enabled": enabled, "groups": list(groups),
