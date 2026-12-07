@@ -471,8 +471,8 @@ provider, group and name.
 **Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
 sign or name (`how` `name`, labeled "matched by name" everywhere). Never a similar name, a shared guide id, a bare network
 name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. ALT, ALTERNATE and
-LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start, else at
-its end and in brackets (`_group_marks`). Filler never enters
+LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start (all
+in a bracket there, "[US/UK] Sports"), else at its end and in brackets (`_group_marks`). Filler never enters
 an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
 name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 

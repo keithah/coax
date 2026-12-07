@@ -460,14 +460,17 @@ def _end_marks(text, start=False):
 
 @functools.lru_cache(maxsize=4096)
 def _group_marks(group):
-    """The countries a group says. A group is free text: only its first words count, after quality and plan words, and
-    without a country there its last words and what is in brackets."""
+    """The countries a group says. A group is free text: only its first words count, after quality and plan words, with
+    the others in the same brackets ("[US/UK] Sports"). Without a country there its last words and what is in brackets."""
     text = _FLAG.sub(lambda m: " (%s) " % _flag_mark(m).strip(" |"), _fold(group))
     words = _words(text)
     start = next((i for i, w in enumerate(words) if w not in _PLAN_WORDS), len(words))
     first, n = _country_at(words, start)
     if first and not (n == 1 and words[start] in _ORDINARY and not re.search(r"\b%s\b" % words[start], text)):
-        return (first,)
+        lead = _BRACKETS.search(text)
+        inside = lead and len(_words(text[:lead.start()])) <= start < len(_words(text[:lead.end()]))
+        sides = re.split("[/,|&+]", lead.group(1)) if inside else []
+        return tuple(dict.fromkeys([first] + [m for side in sides[1:] for m in _group_marks(side)]))
     found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
     parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
     return tuple(dict.fromkeys(found + (_end_marks(parts[-1]) if parts else [])))
