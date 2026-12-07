@@ -345,7 +345,8 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
         name, group = stream.get("name") or "", stream.get("group") or ""
         key = "%s/%s" % (pid, sid)
         tvg_id = stream.get("tvg_id") or ""
-        found = dvr.stations.find(name, group, stream.get("station_id") or "", "", allowed)
+        station = str(stream.get("station_id") or "").strip()
+        found = dvr.stations.find(name, group, station, "", allowed)
         if tvg_id in in_xmltv and group not in event_groups:
             source, channel, how = xmltv_source, tvg_id, "own"
         elif key in in_events:
@@ -356,7 +357,7 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed):
         groups[group].append(Row(
             key="s:" + key, kind="stream", name=name, logo=stream.get("logo") or "", group=group, hd=_is_hd(name),
             provider=pid, stream_id=sid, channel_id=channel_id, state=state, picked=group in selected,
-            source=source, channel=channel, how=how, station=found[0] if found else "",
+            source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
             channel_key=match.channel_key(name, group, allowed)))
     rows = []
     for group in sorted(groups, key=lambda g: (output._name_key(g), g)):

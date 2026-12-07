@@ -378,6 +378,14 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(self.programs("c:7"), ("dvr", "A/1", "name"))
         self.assertEqual([self.row("c:%d" % i).station for i in (7, 8, 9)], ["999", "999", "111"])
 
+    def test_station_of_a_stream_is_kept(self):
+        """The same for a stream whose provider gives its station."""
+        self.catalog("p1", stream("1", "Comedy Central", station_id="999"), stream("2", "Comedy Central"))
+        self.dvr({"A/1": dvr("1", "Comedy Central", "111")}, ["A/1"])
+        for sid, station in (("1", "999"), ("2", "111")):
+            self.assertEqual(self.programs("s:p1/" + sid), ("dvr", "A/1", "name"))
+            self.assertEqual(self.row("s:p1/" + sid).station, station)
+
     def test_no_guide_row_stays(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
         self.config["channels"] = [channel(7, "Cat Court")]
