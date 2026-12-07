@@ -60,6 +60,14 @@ export const routes = {
   embySync: () => "/api/emby/sync",
   embyCheck: () => "/api/emby/check",
   embyRemove: () => "/api/emby/remove",
+  guide: () => "/api/guide",
+  // Both take the filters {q, source, collection, favorites, hd, all_groups} and {offset, limit}; on/off ones are 1 or "".
+  // The grid also {start} or {day, time}, and {hours}.
+  guideGrid: (p) => `/api/guide/grid${qs(p)}`,
+  guideAirings: (p) => `/api/guide/airings${qs(p)}`,
+  guideAiring: (p) => `/api/guide/airing${qs(p)}`,
+  guideAdd: (p) => `/api/guide/add${qs(p)}`,
+  guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
   gracenoteBulkSuggest: () => "/api/gracenote/bulk-suggest",
@@ -212,6 +220,18 @@ export const api = {
   embyRemove: () => post(routes.embyRemove(), {}, { timeout: 600000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
+
+  guide: () => get(routes.guide()),
+  guideGrid: (p) => get(routes.guideGrid(p)),
+  guideAirings: (p) => get(routes.guideAirings(p)),
+  // {row, start, ...filters}; 404 when the program is gone
+  guideAiring: (p) => get(routes.guideAiring(p)),
+  // {provider, stream_id}: {name, event, choices: [{label, guide}], lineups: [{id, name, guide, default}]}
+  guideAddOptions: (p) => get(routes.guideAdd(p)),
+  // {provider, stream_id, name, lineup, guide}: the channel; 409 with err.body.channel_id when the stream is on one
+  guideAdd: (body) => post(routes.guideAdd(), body),
+  // {provider, stream_id}: {channels: [{id, number, name, reason}]}, likely ones first
+  guideBackupTargets: (p) => get(routes.guideBackupTargets(p)),
 
   gracenoteSearch: async (q, local = false, deep = false) => list(await get(routes.gracenoteSearch(q, local, deep), { timeout: local ? 15000 : deep ? 90000 : 30000 }), "results"),
   gracenoteSuggest: (p) => get(routes.gracenoteSuggest(p), { timeout: 60000 }),

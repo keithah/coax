@@ -1,6 +1,7 @@
 """What the Guide page shows. The rows: the coax channels, the enabled channels of Channels DVR and the provider
 streams, each with the index (app.guide.index) and channel its programs come from. From them the answers: a page of the
-grid, the airings a search finds with every place to watch them, one airing, and the filter bar.
+grid, the airings a search finds with every place to watch them, one airing, and the filter bar. For a stream that is
+added from the page: the guides it can get and the channels it can be a backup of.
 
 Reads the config, the cached catalogs and the index files only: no stream is opened and no request is made. Stream
 URLs never reach a Row, and logins never an answer."""
@@ -208,6 +209,68 @@ class Browser:
             "has": {"favorites": favorites, "hd": any(row.hd for row in rows)},
             "ages": [{"id": source, "name": name, "read_at": status.get(source, {}).get("read_at"),
                       "error": status.get(source, {}).get("error", "")} for source, name in guides]}
+
+    def stream(self, provider, stream_id):
+        """The row of one provider stream, whatever its group and whether it is added. None for an unknown one, or
+        when its provider is switched off."""
+        key = "s:%s/%s" % (provider, stream_id)
+        return next((row for row in self._all_rows() if row.key == key), None)
+
+    def guides(self, row, default, event):
+        """The guides a channel made from a stream row can get, [{"label", "guide"}]: the one its programs on the page
+        come from, then `default`, the one a new channel gets. With `event`, a stream of an event group: only that."""
+        if event:
+            return [{"label": "Event guide", "guide": default}]
+        channels, logins = _read("dvr", index.Reader.channels) or {}, guide.Logins(self._get_config())
+        found, supplier = [], channels.get(row.channel) if row.source == "dvr" else None
+        names = {}
+        for data in ([supplier] if supplier else []) + [d for d in channels.values() if d.get("enabled", True)]:
+            names.setdefault(str(data.get("station") or "").strip(), logins.text(data.get("name")))
+
+        def station(sid, note):
+            return "Gracenote: %s%s" % (names.get(sid) or "station " + sid, note)
+        if row.source == "xmltv-" + row.provider:
+            found.append(("Provider guide (XMLTV)", {
+                "mode": "xmltv", "station_id": "", "xmltv_id": row.channel, "xmltv_provider": row.provider}))
+        elif supplier:
+            sid = str(supplier.get("station") or "").strip()
+            found.append((station(sid, " (matched by name)" if row.how == "name" else ""), {
+                "mode": "gracenote", "station_id": sid, "xmltv_id": "", "xmltv_provider": ""}))
+        if default["station_id"]:
+            label = station(default["station_id"], "" if default["station_id"] in names else " (from the provider)")
+        elif row.source == "events":        # coax writes it for a channel without a guide (events.lineup_events)
+            label = "Event guide (from the stream's name)"
+        else:
+            label = "Gracenote, no station yet (Auto-match can find one)"
+        if default not in [g for _label, g in found]:
+            found.append((label, default))
+        return [{"label": label, "guide": g} for label, g in found]
+
+    def backup_targets(self, row):
+        """The channels a stream row can be a backup of, [{"id", "number", "name", "reason"}]: those that look like the
+        same channel first, with the reason, then the rest by number. Without those that have it, are turned off or
+        have every stream on a provider switched off."""
+        config, entry = self._get_config(), self._catalog(row.provider)
+        logins, off = guide.Logins(config), output.off_providers(config)
+        numbers = {r.channel_id: r.number for r in self._all_rows() if r.kind == "coax"}    # as the page shows them
+        channels, likely = [], {}
+        for ch in config.get("channels") or []:
+            on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
+            if output.listed(ch, off) and (row.provider, row.stream_id) not in on:
+                name, g = logins.text(ch.get("name")) or "Channel %s" % ch["id"], ch.get("guide") or {}
+                channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
+                                 "name": name, "_d": backups.describe(name),
+                                 "_tvg": backups.tvg_key(g.get("xmltv_id")), "_station": g.get("station_id")})
+        channels.sort(key=lambda c: (output._num_key(c["number"]), output._name_key(c["name"]), c["id"]))
+        if row.station:
+            likely = {c["id"]: (c, backups.STATION_WHY) for c in channels if c["_station"] == row.station}
+        stream = (entry["by_id"].get(row.stream_id) if entry else None) or {}
+        for c, why, _sure, _best in backups.find_backups(
+                [row.name], {backups.tvg_key(stream.get("tvg_id"))}, set(likely), channels):
+            likely[c["id"]] = c, why
+        rest = [(c, "") for c in channels if c["id"] not in likely]
+        return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
+                for c, why in [*likely.values(), *rest]]
 
     def _all_rows(self):
         built = self._built
@@ -827,7 +890,7 @@ def _build(config, entries, covered):
     allowed, logins = match.regions(config), guide.Logins(config)
     rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
-    on_channel = _streams_on_channels(config, entries)
+    on_channel = streams_on_channels(config, entries)
     for provider in config.get("providers") or []:
         entry = entries.get(str(provider.get("id")))
         if entry:
@@ -910,7 +973,7 @@ def _coax_programs(config, ch, copies, event, found, dvr, covered):
     return by_id or from_xmltv or from_events or (station if copies else None)
 
 
-def _streams_on_channels(config, entries):
+def streams_on_channels(config, entries):
     """{(provider id, stream id): ("added" or "off", channel id)}: the first enabled channel a stream is on, else the
     first disabled one."""
     out = {}

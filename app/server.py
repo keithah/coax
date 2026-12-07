@@ -229,6 +229,8 @@ class App:
         self.emby = None            # app.emby.Emby, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
+        self._browser = None        # see browser
+        self._browser_lock = threading.Lock()
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
@@ -249,6 +251,14 @@ class App:
         job = self._read_json(self.automatch_path, "auto-match result")
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
+
+    @property
+    def browser(self):
+        """app.guide.browse.Browser, what the Guide page shows. Made on first use."""
+        with self._browser_lock:
+            if self._browser is None:
+                self._browser = lazy("app.guide.browse").Browser(self.store.get, self.catalogs)
+            return self._browser
 
     @staticmethod
     def _read_json(path, what):
@@ -730,6 +740,13 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
         ("GET", r"/api/egress", "h_egress_get"),
+        ("GET", r"/api/guide", "h_guide"),
+        ("GET", r"/api/guide/grid", "h_guide_grid"),
+        ("GET", r"/api/guide/airings", "h_guide_airings"),
+        ("GET", r"/api/guide/airing", "h_guide_airing"),
+        ("GET", r"/api/guide/add", "h_guide_add_options"),
+        ("POST", r"/api/guide/add", "h_guide_add"),
+        ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -2552,6 +2569,114 @@ class Handler(BaseHTTPRequestHandler):
         channel = self.app.store.update(mutate)
         cfg = self.app.store.get()
         return self._channel_view(channel, cfg, self._lineup_map(cfg))
+
+    # ------------------------------------------------------------ the Guide page
+    # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.
+    def h_guide(self):
+        return self.app.browser.info()
+
+    def _guide_filters(self):
+        q = self.query
+        return lazy("app.guide.browse").Filters(
+            source=q.get("source") or "", collection=q.get("collection") or "",
+            **{key: q.get(key) in ("1", "true") for key in ("favorites", "hd", "all_groups")})
+
+    def _guide_page(self):
+        return (parse_int(self.query.get("offset"), "offset", 0, 0),
+                parse_int(self.query.get("limit"), "limit", 50, 1, 200))
+
+    def h_guide_grid(self):
+        q = self.query
+        hours = parse_int(q.get("hours"), "hours", 3, 1, 6)
+        offset, limit = self._guide_page()
+        if q.get("start"):
+            start = parse_int(q["start"], "start", low=0)
+        else:
+            try:
+                start = self.app.browser.start_of(q.get("day") or "", q.get("time") or "")
+            except ValueError:
+                raise bad_request("day must look like 2026-12-06 and time like 15:00")
+        return self.app.browser.grid(self._guide_filters(), q.get("q"), start, hours, offset, limit)
+
+    def h_guide_airings(self):
+        return self.app.browser.airings(self._guide_filters(), self.query.get("q"), *self._guide_page())
+
+    def h_guide_airing(self):
+        start = parse_int(self.query.get("start"), "start", low=0)
+        if not self.query.get("row"):
+            raise bad_request("row is required")
+        airing = self.app.browser.airing(self._guide_filters(), self.query["row"], start)
+        if airing is None:
+            raise not_found("this program is no longer in the guide")
+        return airing
+
+    def _guide_stream(self, source):
+        """The row of the provider stream that the query or body names."""
+        row = self.app.browser.stream(source.get("provider"), source.get("stream_id"))
+        if row is None:
+            raise not_found("unknown stream, or its provider is switched off")
+        return row
+
+    def _guide_new_channel(self, cfg, row):
+        """(its catalog entry, the fields of a new channel, whether it is in an event group, the guide choices)"""
+        entry = self.app.catalogs.get(row.provider)
+        stream = entry["by_id"].get(row.stream_id) if entry else None
+        if stream is None:      # a refresh since the row was built
+            raise not_found("unknown stream")
+        event = in_event_group(find_provider(cfg, row.provider), stream)
+        # The row's name: a stream without a name in its M3U is named by its URL, login included.
+        fields = channel_fields_from_stream(row.provider, dict(stream, name=row.name), event=event)
+        return entry, fields, event, self.app.browser.guides(row, fields["guide"], event)
+
+    @staticmethod
+    def _guide_lineups(cfg):
+        """The lineups that take new channels. The first is where they go by default (default_lineup)."""
+        return [l for l in cfg["lineups"] if l.get("enabled", True) is not False]
+
+    def h_guide_add_options(self):
+        cfg = self.app.store.get()
+        _entry, fields, event, choices = self._guide_new_channel(cfg, self._guide_stream(self.query))
+        return {"name": fields["name"], "event": event, "choices": choices, "lineups": [
+            {"id": l["id"], "name": l["name"], "guide": l["guide"], "default": i == 0}
+            for i, l in enumerate(self._guide_lineups(cfg))]}
+
+    def h_guide_add(self):
+        body = self._body_object()
+        name, lineup = body.get("name") or "", body.get("lineup") or ""
+        if not isinstance(name, str) or not isinstance(lineup, str):
+            raise bad_request("name and lineup must be text")
+        row = self._guide_stream(body)
+        # Before the update: the rows are built from the config, so never while its lock is held.
+        entry, fields, _event, choices = self._guide_new_channel(self.app.store.get(), row)
+        on_channels = lazy("app.guide.browse").streams_on_channels
+
+        def mutate(cfg):
+            if find_provider(cfg, row.provider).get("enabled", True) is False:
+                raise not_found("the provider is switched off")
+            _state, channel_id = on_channels(cfg, {row.provider: entry}).get((row.provider, row.stream_id), ("", None))
+            if channel_id is not None:
+                raise ApiError(409, "this stream is already on a channel", {"channel_id": channel_id})
+            if body.get("guide") not in [c["guide"] for c in choices]:
+                raise bad_request("this guide is not one of the stream's choices (any more)")
+            if lineup and lineup not in [l["id"] for l in self._guide_lineups(cfg)]:
+                raise bad_request("unknown lineup, or it is switched off")
+            channel = configmod.new_channel(cfg, dict(fields, name=name.strip() or fields["name"], guide=body["guide"]))
+            channel["number"] = next_free_number(cfg)
+            cfg["channels"].append(channel)
+            self._apply_lineups(cfg, channel["id"], [lineup] if lineup else self._default_lineups(cfg, {}))
+            return channel
+        channel = self.app.store.update(mutate)
+        log.info("added channel %s from the Guide page", channel["id"])
+        cfg = self.app.store.get()
+        view = self._channel_view(channel, cfg, self._lineup_map(cfg))
+        logins = lazy("app.guide").Logins(cfg)
+        view["logo"] = logins.link(view["logo"])
+        for ref in view["streams"]:
+            ref["name"] = logins.text(ref["name"])
+        return view
+
+    def h_guide_backup_targets(self):
+        return {"channels": self.app.browser.backup_targets(self._guide_stream(self.query))}
 
     # ------------------------------------------------------------ guide
     def _cdvr_url(self):
