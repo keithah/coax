@@ -97,7 +97,8 @@ def _channels(device, members, favorites):
             out[cid] = {
                 "id": cid, "device": device_id, "source": _text(device.get("FriendlyName")) or device_id,
                 "number": number, "name": _text(ch.get("GuideName")), "call_sign": "",
-                "station": str(ch.get("Station") or ""), "logo": _text(ch.get("Logo")), "hd": bool(ch.get("HD")),
+                "station": str(ch.get("Station") or ""), "logo": _text(ch.get("Logo")),
+                "hd": None if ch.get("HD") is None else bool(ch["HD"]),        # None: the name says
                 "favorite": bool(ch.get("Favorite")) if favorites else None,
                 "enabled": not (device.get("Disabled") or ch.get("Hidden") or ch.get("Enabled", 1) == 0),
                 "collections": members.get(cid, [])}

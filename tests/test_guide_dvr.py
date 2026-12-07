@@ -118,7 +118,7 @@ class ReadTest(GuideCase):
             "favorite": True, "enabled": True, "collections": ["Critters", "Court Shows"]})
         self.assertEqual(channels[TUNER + "/7.2"], {
             "id": "7.2", "device": TUNER, "source": "Attic Tuner", "number": "7.2", "name": "Badger Classics",
-            "call_sign": "", "station": "990072", "logo": "", "hd": False, "favorite": False, "enabled": True,
+            "call_sign": "", "station": "990072", "logo": "", "hd": None, "favorite": False, "enabled": True,
             "collections": []})
         self.assertEqual(channels[TUNER + "/7.1"]["collections"], ["Critters"])
         programs = self.programs(MAIN + "/coax-1")
@@ -131,6 +131,15 @@ class ReadTest(GuideCase):
         self.assertEqual(count, 9)
         with index.Reader("dvr") as r:
             self.assertEqual(r.meta, {"read_at": NOW, "programs": 9})
+
+    def test_hd_flag_only_when_channels_dvr_gives_one(self):
+        """Without one the Guide page goes by the name (browse._is_hd)."""
+        self.dvr.channel(TUNER, "7.2")["GuideName"] = "Badger Classics HD"
+        self.dvr.channel(TUNER, "7.1")["HD"] = 0
+        self.read()
+        self.assertEqual([self.channels()[TUNER + "/" + c]["hd"] for c in ("7.1", "7.2")], [False, None])
+        from app.guide import browse
+        self.assertTrue(browse._is_hd("Badger Classics HD", [None]))
 
     def test_stream_url_and_login_never_stored(self):
         """A coax channel made from a stream without a name has the stream's URL for a name in Channels DVR too."""
