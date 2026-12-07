@@ -59,6 +59,7 @@ _GAME = "(%s)" % " OR ".join("subtitle LIKE '%% %s %%'" % w for w in (
     "at", "@", "vs", "vs.", "v", "v.", "versus", "x"))
 
 _TIME = re.compile(r"^(\d{8}|\d{10}|\d{12}|\d{14})\s*(Z|[+-]\d{4})?$")
+_ONE_PROGRAM = re.compile(r"(?:EP|MV)[0-9]+")
 _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
 _lock = threading.Lock()
@@ -97,8 +98,11 @@ def parse_time(text):
         return None
 
 
-def _clean_program_id(value):
-    return _NOT_ALNUM.sub("", str(value or "")).upper()
+def one_program_id(value):
+    """A Gracenote id of one episode, game or movie (EP, MV), else "". Other ids are shared by different programs, such
+    as the SH id of "Paid Programming" on two stations."""
+    value = _NOT_ALNUM.sub("", str(value or "")).upper()
+    return value if _ONE_PROGRAM.fullmatch(value) else ""
 
 
 def _unlink(p):
@@ -166,7 +170,7 @@ class Writer:
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
         self._rows.append((str(channel), start, stop, title, self._logins.text(subtitle),
-                           self._logins.text(desc)[:DESC_MAX], self._logins.link(image), _clean_program_id(program_id)))
+                           self._logins.text(desc)[:DESC_MAX], self._logins.link(image), one_program_id(program_id)))
         if len(self._rows) >= BATCH:
             self._flush()
 

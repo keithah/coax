@@ -129,14 +129,12 @@ def _day(rows, device_id, channels, newest, writer):
             if not title or source == "placeholder" or (not gracenote and match.is_filler_keys(title, names)):
                 continue
             newest[data["id"]] = start
-            length, program_id = a.get("Duration"), _text(a.get("ProgramID"))
-            # SH ids are shared by different programs, such as "Paid Programming" on two stations.
-            one_program = gracenote and program_id.startswith(("EP", "MV"))
+            length = a.get("Duration")
             writer.program(
                 _key(data), start, start + length if isinstance(length, int) else None, title,
                 _text(a.get("EventTitle")) or _text(a.get("EpisodeTitle")),
                 _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
-                program_id if one_program else "")
+                _text(a.get("ProgramID")) if gracenote else "")     # the writer keeps the ids of one program
 
 
 def _url(config):

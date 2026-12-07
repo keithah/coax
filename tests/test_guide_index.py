@@ -60,6 +60,14 @@ class IndexTest(unittest.TestCase):
                                  % index._GAME).fetchall()
         self.assertIn("program_game", str(plan))
 
+    def test_only_ids_of_one_program_are_kept(self):
+        """SH is a whole series, or "Paid Programming" everywhere. A provider's own id can mean anything."""
+        ids = {"EP01234567.0012": "EP012345670012", "MV00012345.0000": "MV000123450000", " ep01.02 ": "EP0102",
+               "SH00018825.0000": "", "SP00012345.0000": "", "EPG12": "", "EP": "", "MVP1": "", "12345": "", None: ""}
+        self.write("dvr", [(self.now + i, self.now + 60, "A", "", "", "", pid) for i, pid in enumerate(ids)])
+        with index.Reader("dvr") as r:
+            self.assertEqual([p.program_id for p in r.programs(["c1"], 0, self.now + 100)["c1"]], [*ids.values()])
+
     def test_program_id_digits(self):
         self.write("dvr", [(self.now, self.now + 60, "A", "", "", "", "EP01234567.0012")])
         with index.open_reader("dvr") as r:
@@ -384,6 +392,18 @@ class LoginsTest(unittest.TestCase):
 
 
 class ProviderIndexTest(XmltvTestBase):
+    def test_generic_program_id_of_a_provider_is_dropped(self):
+        sink = index.provider_sink("p1", "http://p1.test/xmltv")
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        for channel, pid in (("a", "SH00018825.0000"), ("b", "EP00018825.0012")):
+            sink.element(ET.fromstring(
+                '<programme channel="%s" start="%s"><title>Cats</title>'
+                '<episode-num system="dd_progid">%s</episode-num></programme>' % (channel, start, pid)))
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual({c: p.program_id for c, [p] in r.programs(["a", "b"], 0, 2 ** 40).items()},
+                             {"a": "", "b": "EP000188250012"})
+
     def test_provider_logins_never_stored(self):
         provider = {"id": "p1", "lines": [{"username": "someuser", "password": "somepass"}]}
         sink = index.provider_sink("p1", "http://p1.test/xmltv", provider)
