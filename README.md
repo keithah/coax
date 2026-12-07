@@ -1801,9 +1801,15 @@ hid in Channels DVR stays hidden here, and so do a provider that is switched off
 lineups switched off.
 
 **Grid** lists the channels with three hours of programs. The menus at the top go to another day or time, up to two
-weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. You can filter by
-source, and by what Channels DVR knows: its collections, favorites and HD. HD also keeps streams whose name says HD
-or better.
+weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. Drag the right
+edge of the channel column to make it wider; this browser remembers the width.
+
+You can filter by source, by what Channels DVR knows (its collections and favorites), by quality and by group.
+*Quality* (4K, FHD or better, HD or better, SD) goes by Channels DVR's HD flag where it has one, else by the name
+("FHD", "4K" and the like), so a provider's "4K" stream that is really 1080p still counts as 4K. *Groups* shows only
+the channels and streams in the groups you tick: your coax channel groups and the providers' groups. Channels DVR
+channels have no group, so they are left out while one is ticked. This browser remembers the groups you tick, also
+after a reload; a group that is gone is dropped.
 
 **Search** starts at two characters, ignores case and accents and looks for every word you type, in channel names and
 numbers and in the titles and episode names of programs. A program without an episode name is also searched by its
