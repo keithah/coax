@@ -185,7 +185,7 @@ function load() {
 // With the filters of the list on screen, for another time: as many rows as are there, so it stays where it is scrolled to.
 function askGrid() {
   const rows = S.grid?.asked === S.asked ? S.grid.rows.length : 0;
-  ask("grid", query(), 0, Math.min(MOST, Math.max(PAGE, rows)));
+  ask("grid", query(), 0, Math.max(PAGE, rows));
 }
 function search() {
   if (S.info && (JSON.stringify(filterValues()) !== S.asked || S.failed.grid !== undefined || S.failed.airings !== undefined)) load();
@@ -201,6 +201,17 @@ function goTo(when) {
   askGrid();
 }
 
+// What the server gives for a list. For more rows than it gives in one it is asked again, while they are `wanted`.
+async function fetchList(kind, values, offset, limit, wanted) {
+  if (kind === "airings") return api.guideAirings({ ...values, offset, limit });
+  const got = await api.guideGrid({ ...values, offset, limit: Math.min(MOST, limit) });
+  while (!offset && got.rows.length < Math.min(limit, got.total) && wanted()) {
+    const { rows } = await api.guideGrid({ ...values, day: "", time: "", start: got.start, offset: got.rows.length, limit: Math.min(MOST, limit - got.rows.length) });
+    if (!rows.length) break;
+    got.rows.push(...rows);
+  }
+  return got;
+}
 // Ask for a new list, or with an offset for the next page of the one on screen. What is there stays until the answer.
 async function ask(kind, values, offset, limit) {
   const turn = ++turns[kind], st = S, { asked, when, acted } = S, moved = S[kind]?.moved;
@@ -213,7 +224,7 @@ async function ask(kind, values, offset, limit) {
   showState();
   let got, error;
   try {
-    got = await (kind === "grid" ? api.guideGrid : api.guideAirings)({ ...values, offset, limit });
+    got = await fetchList(kind, values, offset, limit, () => S === st && turn === turns[kind]);
   } catch (e) {
     error = e.message;
   }

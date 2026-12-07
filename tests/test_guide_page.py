@@ -337,6 +337,23 @@ retry();
 return asked.map((x) => [x.p.day, x.p.limit]);""")
         self.assertEqual(got, [["2026-12-09", 150]])
 
+    def test_another_time_keeps_the_place_in_a_long_list(self):
+        # The server gives 200 rows in one. The time is the same for all of them, also of "now".
+        got = self.run_js(self.QUIET + """
+const rows = (from, n) => Array.from({ length: n }, (_, i) => ({ key: "r" + (from + i) })), out = [];
+renderTime = () => {};
+load(); asked.pop().resolve(grid(rows(0, 450), 570)); await settle();
+const answer = async (from, n) => { const { p, resolve } = asked.pop(); out.push([p.offset, p.limit, p.day || "", p.start ?? 0]); resolve(grid(rows(from, n), 570)); await settle(); };
+const shown = S.grid; goTo({ day: "2026-12-09", time: "15:00" });
+await answer(0, 200); await answer(200, 200); out.push(S.grid === shown); await answer(400, 50);
+out.push(S.grid.rows.map((r) => r.key).join() === rows(0, 450).map((r) => r.key).join(), asked.length);
+goTo({}); await answer(0, 200); goTo({ day: "2026-12-10", time: "15:00" }); asked.shift().resolve(grid(rows(200, 200), 570)); await settle();      // dropped
+return [...out, asked.length];""")
+        start = got[1][3]
+        self.assertTrue(start)
+        self.assertEqual(got, [[0, 200, "2026-12-09", 0], [200, 200, "", start], True, [400, 50, "", start], True, 0,
+                               [0, 200, "", 0], 1])
+
     def test_the_next_page_belongs_to_the_list_on_screen(self):
         got = self.run_js(self.QUIET + """
 const rows = (n) => Array.from({ length: n }, (_, i) => ({ key: "r" + i }));
