@@ -889,9 +889,9 @@ class _Covered(dict):
 
 
 def _covered(reader):
-    """A Reader's covered(), None when it is empty although the file has programs: damaged, or all have ended."""
+    """A Reader's covered(), None when the file is damaged. Empty when all programs have ended."""
     found = reader.covered()
-    return found if found or not reader.meta["programs"] else None
+    return None if reader.damaged else found
 
 
 def _read(source, what, now=None):

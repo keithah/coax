@@ -378,6 +378,23 @@ class RowsTest(GuideCase):
         with self.subTest("good, without the id"):      # so coax wrote what Channels DVR has
             self.assertEqual(self.programs("c:7"), ("", "", ""))
 
+    def test_provider_index_whose_programs_have_ended_is_known(self):
+        """It says the channel has none, so what Channels DVR still has can be coax's own event entry."""
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={"mode": "xmltv", "xmltv_id": "rn"})]
+        self.dvr({MAIN + "/coax-7": dvr("1", "Raccoon News")}, [MAIN + "/coax-7"])
+        own = ("dvr", MAIN + "/coax-7", "own")
+        self.write("xmltv-p1", {"rn": [(NOW - HOUR, NOW + 600, "Raccoon Hour")]})
+        self.assertEqual(self.programs("c:7"), own)
+        self.clock += 1200
+        self.assertEqual(self.programs("c:7"), ("", "", ""))
+        db = sqlite3.connect(index.path("xmltv-p1"))        # opens fine, and fails when it is read
+        db.execute("DROP TABLE ends")
+        db.commit()
+        db.close()
+        with self.assertLogs("coax.guide.index", "WARNING"):
+            self.assertEqual(self.programs("c:7"), own)
+
     def test_own_guide_before_a_matched_station(self):
         """Channels DVR lists the channel without programs: the guide the user set comes before a match by name."""
         self.catalog("p1", stream("1", "Comedy Central"), stream("2", "Comedy Central"))

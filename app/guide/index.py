@@ -319,6 +319,7 @@ class Reader:
     def __init__(self, source, now=None):
         self.source = source
         self.now = now
+        self.damaged = False        # an answer was empty because it could not be read
         p = path(source)
         if not os.path.exists(p):
             raise FileNotFoundError(p)
@@ -344,6 +345,7 @@ class Reader:
             log.warning("guide index close failed: %s", _redact(e))
 
     def _damaged(self, err):
+        self.damaged = True
         text = _redact(err)
         log.warning("guide index %s unreadable: %s", self.source, text)
         note(self.source, f"damaged: {text}")
