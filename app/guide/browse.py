@@ -198,13 +198,15 @@ class Browser:
         config, rows = self._get_config(), self._all_rows()
         with_rows = {device for row in rows for device in row.dvr_sources}
         devices, favorites = {}, False
-        for data in (_read("dvr", index.Reader.channels) or {}).values():
+        for data in _dvr_channels(config).values():
             if data.get("enabled", True) and data.get("device") in with_rows:
                 devices.setdefault(data["device"], data.get("source") or data["device"])
                 favorites = favorites or data.get("favorite") is not None
         providers = [p for p in config.get("providers") or [] if p.get("enabled", True) is not False]
         names = [{"id": str(p.get("id")), "name": p.get("name") or str(p.get("id"))} for p in providers]
         status, configured = index.status(), bool(dvrguide._url(config))
+        if "dvr" in status and not dvrguide.stamp(config):
+            status["dvr"]["read_at"] = None         # another server's
         guides = [("dvr", "Channels DVR")] if configured else []
         guides += [("xmltv-" + n["id"], n["name"]) for p, n in zip(providers, names)
                    if "xmltv-" + n["id"] in status or _has_xmltv(p)]
@@ -231,13 +233,14 @@ class Browser:
         """The guides a channel made from a stream row can get, [{"label", "guide"}]: the one its programs on the page
         come from, then `default`, the one a new channel gets. With `event`, a stream of an event group: only that.
         An id with a URL or login in it is never offered."""
-        logins = guide.Logins(self._get_config())
+        config = self._get_config()
+        logins = guide.Logins(config)
         default = {key: value if logins.text(value) == value else "" for key, value in default.items()}
         if not default["xmltv_id"]:
             default["xmltv_provider"] = ""
         if event:
             return [{"label": "Event guide", "guide": default}]
-        channels = _read("dvr", index.Reader.channels) or {}
+        channels = _dvr_channels(config)
         found, supplier = [], channels.get(row.channel) if row.source == "dvr" else None
         names = {}
         for data in ([supplier] if supplier else []) + [d for d in channels.values() if d.get("enabled", True)]:
@@ -860,7 +863,7 @@ def _providers_on(config):
 def _index_stamps(config):
     """{index source: the stamp of its file, None without one} of what the rows are read from."""
     ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []]
-    return {source: _stamp(source) for source in ["dvr", "events"] + ["xmltv-" + i for i in ids]}
+    return {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
 
 
 class _Covered(dict):
@@ -901,6 +904,10 @@ def _read(source, what, now=None):
     except Exception as e:  # noqa: BLE001 - one source never stops the rest
         log.warning("guide index %s unreadable: %s", source, index._redact(e))
         return None
+
+
+def _dvr_channels(config):
+    return (_read("dvr", index.Reader.channels) if dvrguide.stamp(config) else None) or {}
 
 
 class _Dvr:
@@ -946,7 +953,7 @@ def _is_hd(name, flags=()):
 
 
 def _build(config, entries, covered):
-    dvr = _Dvr(config, _read("dvr", index.Reader.channels) or {}, covered["dvr"])
+    dvr = _Dvr(config, _dvr_channels(config), covered["dvr"])
     allowed, logins = match.regions(config), guide.Logins(config)
     rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))

@@ -5,6 +5,8 @@ never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a rea
 rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh. After a new index it has the
 rows of an opened Guide page built (Browser.prepare)."""
 
+import functools
+import hashlib
 import logging
 import threading
 import time
@@ -34,7 +36,7 @@ def read(config, call=channels_dvr._call, now=None):
     # Without the field anywhere, nothing says which channels are favorites.
     favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])
     empty = True        # no channel is enabled
-    with index.Writer(SOURCE, now=now, logins=guide.Logins(config)) as writer:
+    with index.Writer(SOURCE, now=now, logins=guide.Logins(config), origin=_origin(config)) as writer:
         for device in devices:
             channels = _channels(device, members, favorites)
             enabled = {cid: data for cid, data in channels.items() if data["enabled"]}
@@ -147,6 +149,27 @@ def _url(config):
     return ((config.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
 
 
+def _origin(config):
+    """Which Channels DVR a copy is of, without its address."""
+    return hashlib.sha256(_url(config).encode()).hexdigest()[:16]
+
+
+@functools.lru_cache(maxsize=4)
+def _origin_of(path, stamp):
+    with index.Reader(SOURCE) as reader:
+        return reader.origin
+
+
+def stamp(config):
+    """index.stamp of the copy, None when it is another server's: the address changed while coax was off, or during a
+    read. A copy from before the origin was kept counts until it is read again (_due)."""
+    found = index.stamp(SOURCE)
+    try:
+        return found if found and _origin_of(index.path(SOURCE), found) in ("", _origin(config)) else None
+    except Exception:  # noqa: BLE001 - damaged: whoever reads it says so
+        return found
+
+
 def _drop():
     index._unlink(index.path(SOURCE))
     index.note(SOURCE, "")
@@ -226,6 +249,8 @@ class Timer:
         if not url:
             _drop()                     # the address may have been cleared while coax was off
             return
+        if index.stamp(SOURCE) and not stamp(config):
+            _drop()
         if not self._due(url, now):
             return
         error = ""
@@ -251,6 +276,8 @@ class Timer:
         if reader is None:              # no copy, or a damaged one
             return True
         with reader:
+            if not reader.origin:
+                return True
             # Without a program Channels DVR may still be loading its own guide.
             fresh = index.FRESH_SECONDS if reader.meta["programs"] else RETRY_SECONDS
             return not 0 <= now - reader.meta["read_at"] < fresh

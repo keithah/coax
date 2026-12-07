@@ -131,10 +131,11 @@ def _unlink(p):
 
 class Writer:
     """Builds a new index in a temporary file; commit() renames it over the old one. logins (guide.Logins) has the
-    logins to keep out of it."""
+    logins to keep out of it, origin says which server it is of (Reader.origin)."""
 
-    def __init__(self, source, now=None, logins=None):
+    def __init__(self, source, now=None, logins=None, origin=""):
         self.source = source
+        self._origin = origin
         self._logins = logins or guide.Logins({})
         self.final = path(source)
         self.now = time.time() if now is None else now
@@ -243,6 +244,7 @@ class Writer:
                    " CASE WHEN subtitle = '' THEN desc ELSE '' END FROM program")
         db.execute("INSERT INTO meta (k, v) VALUES ('read_at', ?)", (str(int(self.now)),))
         db.execute("INSERT INTO meta (k, v) VALUES ('programs', ?)", (str(count),))
+        db.execute("INSERT INTO meta (k, v) VALUES ('origin', ?)", (self._origin,))
         db.commit()
         db.close()
         self._db = None
@@ -307,6 +309,7 @@ class Reader:
         try:
             rows = dict(self._db.execute("SELECT k, v FROM meta").fetchall())
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
+            self.origin = rows.get("origin", "")
         except BaseException:
             self._db.close()
             raise

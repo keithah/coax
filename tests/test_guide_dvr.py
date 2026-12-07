@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -14,7 +15,7 @@ import urllib3
 from app import channels_dvr, guide, main, server
 from app.channels_dvr import DvrError
 from app.config import ConfigStore
-from app.guide import dvrguide, index
+from app.guide import browse, dvrguide, index
 
 NOW = 1796587200        # the fixtures' "now"
 HOUR, DAY = 3600, 86400
@@ -138,7 +139,6 @@ class ReadTest(GuideCase):
         self.dvr.channel(TUNER, "7.1")["HD"] = 0
         self.read()
         self.assertEqual([self.channels()[TUNER + "/" + c]["hd"] for c in ("7.1", "7.2")], [False, None])
-        from app.guide import browse
         self.assertTrue(browse._is_hd("Badger Classics HD", [None]))
 
     def test_stream_url_and_login_never_stored(self):
@@ -487,6 +487,48 @@ class TimerTest(GuideCase):
         self.store.config = {"channels_dvr": {"url": ""}}
         self.at(60, self.make())
         self.assertIsNone(index.stamp("dvr"))
+
+    def test_url_changed_while_coax_was_off_drops_the_copy(self):
+        """A server that is down then must not leave the other one's guide in place."""
+        self.at(0)
+        with open(index.path("dvr"), "rb") as f:
+            self.assertNotIn(b"dvr.example", f.read())
+        self.assertEqual(self.at(60, self.make()), 1)           # the same server
+        self.store.config = {"channels_dvr": {"url": "http://other.example:8089"}}
+        self.fail()
+        timer = self.make()
+        with self.assertLogs("coax.guide.dvrguide", "WARNING"):
+            self.assertEqual(self.at(120, timer), 2)
+        self.assertIsNone(index.stamp("dvr"))
+
+    def test_copy_without_an_address_is_kept_until_a_read(self):
+        """One written before the address was kept."""
+        self.at(0)
+        db = sqlite3.connect(index.path("dvr"))
+        db.execute("DELETE FROM meta WHERE k NOT IN ('read_at', 'programs')")
+        db.commit()
+        db.close()
+        self.fail()
+        timer = self.make()
+        with self.assertLogs("coax.guide.dvrguide", "WARNING"):
+            self.assertEqual(self.at(60, timer), 2)
+        self.assertEqual(len(self.titles(MAIN + "/coax-1")), 6)
+        self.assertIsNotNone(dvrguide.stamp(self.store.config))
+
+    def test_copy_of_another_server_is_never_shown(self):
+        """Before the timer has looked, and when a read of the old address ends after the change."""
+        catalogs = mock.Mock(get=lambda pid: None)
+        browser = browse.Browser(lambda: self.store.config, catalogs, now=lambda: self.now)
+        self.at(0)
+
+        def shown():
+            info = browser.info()
+            return len(browser.rows(browse.Filters())), len(info["dvr_sources"]), info["ages"][0]["read_at"]
+        self.assertEqual(shown(), (4, 2, NOW))
+        self.store.config = {"channels_dvr": {"url": "http://other.example:8089"}}
+        self.assertEqual(shown(), (0, 0, None))
+        self.store.config = {"channels_dvr": {"url": "http://dvr.example:8089/"}}
+        self.assertEqual(shown(), (4, 2, NOW))
 
     def test_url_change_drops_old_copy_and_reads(self):
         self.at(0)

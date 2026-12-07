@@ -437,7 +437,7 @@ for `events` when no stream failed and for `dvr` when no channel is enabled. The
 | Source | Filled | When |
 | --- | --- | --- |
 | `xmltv-<id>` | `index.Sink`, from the parse of `xmltv._fetch_and_parse`: the same download, every id in it | each `xmltv.refresh`, unless the file is under 4 h old (`FRESH_SECONDS`) and this process indexed the same guide last (`_guide_of`: the address, without the query of one made from the lines, which has the idle line's login; a restart indexes again) |
-| `dvr` | `dvrguide.read`: `/devices`, `/dvr/collections/channels`, then `/devices/<id>/guide`, one device and one day at a time | `Timer`, every 4 h; 15 min after a failure or while the copy has no program; at once for another DVR address |
+| `dvr` | `dvrguide.read`: `/devices`, `/dvr/collections/channels`, then `/devices/<id>/guide`, one device and one day at a time | `Timer`, every 4 h; 15 min after a failure or while the copy has no program; at once for another DVR address (the file has a hash of it, `Reader.origin`; a copy of another server is never shown, `dvrguide.stamp`) |
 | `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, and `events.channel_airing` for each team channel (`c:<channel id>`: its own name says the team, as in the lineup XMLTV), cached files only | `Timer`, at startup, every hour, after a provider refresh (`wake_events`), after a config change it reads (`eventindex.inputs`) and when a guide refresh cached a new schedule (`eventindex.schedules`) |
 
 A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
