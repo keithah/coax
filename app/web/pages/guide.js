@@ -119,8 +119,9 @@ const spanText = (p) => `${timeText(p.start, S.info.zone)} to ${timeText(p.stop,
 // The time the now and next list is about: the time it is, or the one chosen.
 function listTime() {
   const now = nowSec(), { start, stop, when } = S.grid;
-  return !when.start && !when.day && now >= start && now < stop ? now : start;
+  return unpinned(when) && now >= start && now < stop ? now : start;
 }
+const unpinned = (when) => !when.start && !when.day;
 
 // ---------- Requests ----------
 // The search that is asked. One letter or digit is as none: it finds nearly everything, slowly.
@@ -974,7 +975,8 @@ function drawNow() {
   line.hidden = at < 0 || at >= 1;
   line.style.setProperty("--at", at);
 }
-// Every minute, from what is loaded: the line, the ages, the days and what is on now in the list. Asks for nothing.
+// Every minute, from what is loaded: the line, the ages, the days and what is on now in the list. Asks only for the
+// next hours, when those of "now" have run out.
 function tick() {
   if (!S.info) return;
   renderAges();
@@ -983,6 +985,10 @@ function tick() {
     renderTime();
     const corner = $(".gd-corner", root);
     if (corner) corner.textContent = dayText(S.grid.start);
+  }
+  if (S.grid && unpinned(S.when) && unpinned(S.grid.when) && nowSec() >= S.grid.stop) {
+    if (S.waiting.grid !== "list") askGrid();
+    return;               // what is in the list stays until the answer
   }
   const items = $$(".gd-list > .gd-item", root);
   if (!items.length) return;

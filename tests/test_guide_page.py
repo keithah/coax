@@ -417,6 +417,18 @@ return { out, menus: menus(), asked: asked.length };""" % (midnight - HOUR, midn
         self.assertEqual(got, {"out": [before, before, ["Sun, Dec 6", "Today", "Tomorrow"]],      # not while a menu has the focus
                                "menus": ["2026-12-06", "23:00"], "asked": 0})
 
+    def test_hours_that_ran_out_are_asked_for_again(self):
+        # Not those of a time that was chosen.
+        got = self.run_js(self.MENUS + """
+const out = [], at = (sec) => { Date.now = () => sec * 1000; tick(); out.push(asked.map((x) => [x.p.day ?? "", x.p.start ?? "", x.p.limit])); };
+const six = %d; document.activeElement = { closest: () => null };
+at(six - 1); at(six); at(six + 60); asked[0]?.reject(new Error("x")); await settle(); asked.length = 0;
+at(six + 120); if (asked.length) await answer(six); asked.length = 0; at(six + 180); out.push(menus());
+goTo({ start: six }); await answer(six); asked.length = 0; at(six + 4 * 3600);
+return out;""" % SIX)
+        now = [["", "", 50]]
+        self.assertEqual(got, [[], now, now, now, [], ["2026-12-06", "18:00"], []])
+
     def test_day_and_time_are_off_in_airings(self):
         got = self.run_js(self.MENUS + """
 const off = () => ["#gdDay", "#gdTime", ".gd-prev", ".gd-next"].map((s) => els[s].disabled), out = [off()];
