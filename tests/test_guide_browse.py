@@ -1806,6 +1806,18 @@ class AiringsTest(GuideCase):
         self.check_opened("cats", "s:p1/1")
         self.check_opened("dogs", "s:p1/1")
 
+    def test_named_copy_with_the_program_id_is_a_place_in_the_list(self):
+        """The search finds the copy without a subtitle. Another guide names the episode, under another title."""
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Dog Den", tvg_id="dd"),
+                     stream("3", "Owl TV", tvg_id="oo"))
+        self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Evening Mystery", "", "", "", "EP1")],
+                                "dd": [(NOW + 60, NOW + HOUR, "The Mystery Hour", "Pilot", "", "", "EP1")],
+                                "oo": [(NOW + 60, NOW + HOUR, "The Mystery Hour", "Finale", "", "", "EP2")]})
+        [item] = self.airings("evening")["items"]
+        self.assertEqual((item["title"], item["subtitle"], item["start"]), ("Evening Mystery", "", NOW))
+        self.assertEqual(self.places(item)[2], ["s:p1/1", "s:p1/2"])
+        self.check_opened("evening", "s:p1/1")
+
     def test_two_programs_at_one_start_open_by_what_they_say(self):
         self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"))
         self.write("xmltv-p1", {"cc": [(NOW, NOW + HOUR, "Cats", "Pilot"), (NOW, NOW + HOUR, "Cats", "Finale"),

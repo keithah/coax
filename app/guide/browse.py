@@ -745,8 +745,6 @@ class _Airings:
         """Add what can be in the entry of {hit: carriers}. A row of them can have fit only through one that is in
         another entry."""
         own = {hit: dict(carriers) for hit, carriers in entry.hits.items()}
-        if not more or entry.named != any(match.names(p.subtitle) for _source, p in [*own, *more]):
-            return
         while more:
             trial = _Entry()
             for hit, carriers in own.items():
