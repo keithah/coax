@@ -239,11 +239,11 @@ async function ask(kind, values, offset, limit) {
   if (page) {
     const list = S[kind];
     if (error === undefined) {
-      // The server leaves out what ended since its last answer: what follows is that much earlier, so this page started too late.
-      const gone = list.next === null ? 0 : (list.items || []).filter((a) => a.stop > list.now && a.stop <= got.now).length;
-      if (gone) {
-        list.now = got.now;
-        list.next = Math.max(0, list.next - gone);
+      // The server leaves out what ended since its last answer, so this page can have started too late. How much is not known:
+      // of an airing with several copies one can end, and it is elsewhere or one with another. Guides go by the minute.
+      const minute = (t) => Math.floor(t / 60);
+      if (list.items && list.next !== null && (minute(list.now) !== minute(got.now) || list.items.some((a) => a.stop > list.now && a.stop <= got.now))) {
+        list.next = null;
         return loadMore(kind);
       }
       placeNext(list, got, got[key].length, got.offset ?? offset);

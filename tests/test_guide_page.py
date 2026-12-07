@@ -575,8 +575,8 @@ return [await answer("off"), await answer("added"), asked.length];""")
                                [[["guideGrid", 0], ["guideAirings", 0]], "added", "added"], 0])
 
     def test_airings_that_ended_do_not_hide_the_next_ones(self):
-        # 50 of 101. Then two end, and the server leaves them out: what was next is two places earlier. The browser's
-        # clock is ten minutes behind the server's, whose time counts.
+        # 50 of 101. Then two end, and the server leaves them out: what was next is two places earlier.
+        # The page asks again from the last one's start. The browser's clock is ten minutes behind the server's, whose time counts.
         got = self.run_js(self.QUIET + """
 const all = Array.from({ length: 101 }, (_, i) => ({ row: "c:" + i, start: %d, stop: %d + i * 600, title: "Cats", subtitle: "" }));
 let now = %d; const offsets = [];
@@ -587,7 +587,27 @@ kept.q = "cat"; load(); await answer(); asked.length = 0;
 const later = (seconds) => { now += seconds; Date.now = () => (now - 600) * 1000; };
 later(1300); loadMore("airings"); await answer(); await answer(); loadMore("airings"); await answer(); loadMore("airings");
 return [offsets, S.airings.items.map((x) => x.row), asked.length];""" % (THREE - HOUR, THREE + 1200, THREE + 600), now=THREE)
-        self.assertEqual(got, [[0, 50, 48, 98], ["c:%d" % i for i in range(101)], 0])
+        self.assertEqual(got, [[0, 50, 0, 50], ["c:%d" % i for i in range(101)], 0])
+
+    def test_a_copy_that_ends_changes_the_order_of_the_airings(self):
+        # 51 airings, 50 loaded. The last has a copy at 10:01 that is shown, and one at 9:59. The first ends, so it is now before
+        # the 50th, at 10:00. Or: the second of three listings ends, and the first and third become one.
+        got = self.run_js(self.QUIET + """
+const airing = (i, start, more = {}) => ({ row: "c:" + i, start, stop: %d, title: "Cats", subtitle: "", places: { yours: [{ key: "c:" + i, start, said: "x" + i }], dvr: [], providers: [] }, ...more });
+const T = %d, first = Array.from({ length: 50 }, (_, i) => airing(i, T - 4900 + i * 100)), out = [];
+const last = first[49], merged = { ...first[0], places: { ...first[0].places, dvr: first[2].places.yours } };
+for (const [before, after] of [
+  [[...first, airing(50, T + 60)], [...first.slice(0, 49), airing(50, T - 60), last]],
+  [[...first.slice(0, 1), { ...first[1], stop: T + 5 }, ...first.slice(2), airing(50, T + 60)], [merged, ...first.slice(3), airing(50, T + 60)]]]) {
+  let all = before, now = T, pages = 0;
+  const answer = async () => { const a = asked.pop(), at = a.p.offset + all.filter((x) => x.start < (a.p.since || 0)).length;
+    a.resolve({ items: structuredClone(all.slice(at, at + a.p.limit)), offset: at, total: all.length, more: false, now }); await settle(); };
+  kept.q = "cat"; load(); await answer(); asked.length = 0; all = after; now += 60;
+  for (loadMore("airings"); asked.length && pages < 9; loadMore("airings")) { pages++; await answer(); }
+  out.push([S.airings.items.map((x) => x.row).join() === before.map((x) => x.row).join(), S.airings.items.length, pages]);
+}
+return out;""" % (SIX, THREE), now=THREE)
+        self.assertEqual(got, [[True, 51, 2]] * 2)
 
     def test_a_program_with_a_carriage_return_opens(self):
         # The browser makes every line end in an attribute "\\n".
@@ -611,7 +631,7 @@ for (const endsAt of [99, 3]) {
   out.push([pages, S.airings.items.map((x) => x.row).join() === all.map((x) => x.row).join()]);
 }
 return out;""" % (THREE - HOUR, THREE + 30, THREE + HOUR, THREE), now=THREE)
-        self.assertEqual(got, [[5, True], [6, True]])
+        self.assertEqual(got, [[5, True], [7, True]])
 
     def test_an_add_hides_none_of_the_next_airings(self):
         # 100 airings, two at each start, 50 loaded. The stream of ten of those is added with another guide: the ten leave the
