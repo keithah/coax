@@ -5,12 +5,12 @@ production already runs the egress build (`egress-88f7d08`) and FC's routing dep
 
 ## Intent
 
-FastChannels (FC, kineticman/FastChannels v6.2.5, running at `http://192.168.42.10:5523`) aggregates TVE and
+FastChannels (FC, kineticman/FastChannels v6.2.5, running at `http://192.168.1.60:5523`) aggregates TVE and
 FAST sources (A+E, AMC, Discovery, FOX, ESPN, DirecTV, Local Now, C-SPAN...). Its streams have **no slot
-limit**; the IPTV providers in coax have few slots. When a channel exists in both, Keith wants one channel in
+limit**; the IPTV providers in coax have few slots. When a channel exists in both, the maintainer wants one channel in
 Channels DVR, playing FC first, with the IPTV stream only as the backup, so IPTV slots stay free.
 
-Keith also wants **all channel management in coax**: FC becomes a headless backend (its UI is only for source
+The maintainer also wants **all channel management in coax**: FC becomes a headless backend (its UI is only for source
 logins and scrape settings), and FC's own Channels DVR source goes away. "Less stuff to maintain in multiple
 places."
 
@@ -37,7 +37,7 @@ places."
 
 ## Anti-goals (failure even if it "works")
 
-- coax turning off an FC channel Keith turned on himself.
+- coax turning off an FC channel the maintainer turned on by hand.
 - IPTV quietly becoming the main stream of FC channels after an FC hiccup, eating slots for days.
 - FC streams routed through the VPN (TVE tokens are tied to FC's sign-in and IP).
 - An Auto-match suggestion applied without review (CLAUDE.md: suggestions are a holding pattern).
@@ -73,7 +73,7 @@ places."
   channels are visible and you pick channels twice (FC, then coax). Rejected: two places to manage.
 - **B. Read-only `fastchannels` type** (whole catalog from the API, Gracenote for Auto-match). FC channels
   without a Gracenote ID have no guide, because FC builds XMLTV only for enabled channels.
-- **C. B plus sync (chosen by Keith).** coax turns FC channels on/off as coax channels use them, and reads FC's
+- **C. B plus sync (chosen by the maintainer).** coax turns FC channels on/off as coax channels use them, and reads FC's
   XMLTV. FC becomes headless. Cost: coax writes to another app through an undocumented API that FC updates
   could change.
 
@@ -126,7 +126,7 @@ places."
 - Reconcile after every config save that touches channels or streams, and after each catalog refresh:
   - desired and off in FC → `PATCH is_enabled:true`, add to `owned`;
   - in `owned`, not desired → `PATCH is_enabled:false`, remove from `owned`;
-  - desired and already on in FC (turned on by Keith) → leave, **not** added to `owned`;
+  - desired and already on in FC (turned on by the maintainer) → leave, **not** added to `owned`;
   - in `owned`, desired, but turned off in FC since (FC auto-disabled it, or by hand) → turn back on once per
     reconcile and log/bell it with FC's `disable_reason`. *(My call: FC is headless now.)*
 - Failures never block a save; they are retried on the next reconcile and shown on the provider card.
@@ -144,7 +144,7 @@ places."
   stream's station), then coax's existing name rules (`backups.find_backups`).
 - When a suggestion would put an FC stream on a channel that has IPTV streams, the suggested order puts the FC
   stream **first**. A new channel created from an FC stream has it as main. Suggestions stay in To review.
-- Keith's hand order always wins: dragging IPTV above FC is respected.
+- the maintainer's hand order always wins: dragging IPTV above FC is respected.
 
 ### Smart Standby: FC stays first
 
@@ -166,7 +166,7 @@ places."
 ## Testing
 
 - Offline unit tests with recorded FC fixtures (`/api/channels` page, `/preview`, `/epg.xml` excerpt): catalog
-  filtering and grouping, stream URL from `play_url`, reconcile cases above (including "turned on by Keith" and
+  filtering and grouping, stream URL from `play_url`, reconcile cases above (including "turned on by the maintainer" and
   "auto-disabled by FC"), feedhealth "FC stays first", Auto-match order.
 - Live check against the FC at :5523 on an idle line: one TVE channel (A&E), one Local Now channel, failover
   to an IPTV backup on a 503, and the guide appearing after FC's scrape.

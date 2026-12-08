@@ -6,7 +6,7 @@ AGENTS.md (Syncer, Channel collections) describes the code as it is.
 ## Why
 
 Channels DVR's Channel Collections (Customize > Channel Collections) are what clients show as channel tabs. Today
-the maintainer builds them by hand, and the coax channels in them go stale as providers add and drop channels.
+The maintainer builds them by hand, and the coax channels in them go stale as providers add and drop channels.
 Providers already ship a grouping ("Sports ⚽", "Locals", "News"), and coax already sends each channel's group to
 the DVR as the M3U `group-title` (the DVR shows it as the channel's category). The maintainer wants to switch on
 specific groups and have each one appear and stay current as a Channel Collection, without hand editing.
