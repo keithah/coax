@@ -7,6 +7,7 @@ import os as _os
 _os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -459,6 +460,22 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(self.wait_for(lambda: session.closed, 5.0), "the watch did not end after the client left")
         self.assertFalse(self.hub.holding(session))
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/gone-wid-001")[1]["state"] == "ended"))
+
+    def test_client_gone_while_starting_ends_the_watch(self):
+        class SlowStart(FakePipe):
+            def start(self):
+                until = time.monotonic() + 8
+                while not self.closed and time.monotonic() < until:
+                    time.sleep(0.05)       # an engine that has not sent its first byte yet
+                super().start()
+        self.app.watches.make_pipe = SlowStart
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        sock.sendall(b"GET /api/watch?row=s:p1:9&wid=early-gone-1&seq=1 HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertTrue(self.wait_for(lambda: self.hub.sessions, 5.0))
+        session = self.hub.sessions[0]
+        sock.close()
+        self.assertTrue(self.wait_for(lambda: session.closed, 3.0), "the line stayed held after the tab closed")
+        self.assertFalse(self.hub.holding(session))
 
     def test_errors_before_first_byte(self):
         status, out, _ = self.request("GET", "/api/watch?row=nope&wid=err-wid-0001")

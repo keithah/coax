@@ -2732,8 +2732,25 @@ class Handler(BaseHTTPRequestHandler):
         ctype = "video/mp4" if fmt == "mp4" else "video/mp2t"
         if self.command == "HEAD":
             return self._send_bytes(200, b"", ctype, {"Cache-Control": "no-store"}, head_only=True)
+        wid = wid or watchmod.Watches.new_id()
+        # A tab closed while the source and ffmpeg start (seconds, before any byte) stops its watch then too.
+        starting = threading.Event()
+        threading.Thread(target=self._watch_starting, args=(wid, seq, starting), daemon=True).start()
         try:
-            watch = self.app.watches.play(wid or watchmod.Watches.new_id(), target, name, fmt,
+            self._watch_stream(wid, target, name, fmt, ctype, seq, starting)
+        finally:
+            starting.set()
+
+    def _watch_starting(self, wid, seq, starting):
+        while not starting.wait(0.5):
+            if self._client_gone():
+                self.app.watches.stop(wid, seq=seq)
+                return
+
+    def _watch_stream(self, wid, target, name, fmt, ctype, seq, starting):
+        watchmod = lazy("app.watch")
+        try:
+            watch = self.app.watches.play(wid, target, name, fmt,
                                           self.client_address[0], self.headers.get("User-Agent", ""), seq=seq)
         except watchmod.Refused as exc:
             raise ApiError(exc.status, exc.message, {"reason": exc.reason})
@@ -2742,6 +2759,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             chunks = watch.pipe.chunks()
             first = next(chunks, None)
+            starting.set()
             if first is None:
                 watch.end()
                 raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
