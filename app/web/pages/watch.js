@@ -53,6 +53,16 @@ export function codecOf(bytes) {
   return walk(0, b.length, "");
 }
 
+const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC in this many bytes plays as VIDEO_CODEC
+// One Uint8Array of the chunks, in order.
+export function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
 // The SourceBuffer type for a stream whose first chunk is `first`.
 export function mimeFor(first) {
   return mimeOf(codecOf(first) || VIDEO_CODEC);
@@ -343,18 +353,31 @@ export function createPlayer() {
       finish(w, "This browser could not play this video.");
     };
     let feedIn = null;
+    // The SourceBuffer's type comes from the init segment's avcC box: chunks are held until it is all there.
+    let head = [];
+    const open = () => {
+      const first = joined(head);
+      head = null;
+      w.mime = mimeFor(first);
+      try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return false; }
+      feedIn.push(first);
+      return true;
+    };
     try {
       const reader = res.body.getReader();
       for (;;) {
         const { value, done } = await reader.read();
         if (done || signal.aborted) break;
         if (!value || !value.length) continue;
-        if (!feedIn) {
-          w.mime = mimeFor(value);
-          try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return; }
-        }
-        feedIn.push(value);
         count(w, value.length);
+        if (!feedIn) {
+          head.push(value);
+          const size = head.reduce((n, c) => n + c.length, 0);
+          if (size < HEAD_MAX && !codecOf(joined(head))) continue;
+          if (!open()) return;
+        } else {
+          feedIn.push(value);
+        }
         if (cur === w && state.state === "loading") {
           startVideo();
           setState("playing");
@@ -366,6 +389,7 @@ export function createPlayer() {
       if (signal.aborted) return;
     }
     if (signal.aborted || cur !== w) return;
+    if (!feedIn && head?.length && !open()) return;
     feedIn?.end();
     // coax ended it (or the connection dropped): ask why, for a while, and make sure coax lets go of the line.
     const info = await describe(w, STOP_MS);

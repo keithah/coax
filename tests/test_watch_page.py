@@ -143,6 +143,27 @@ const whole = new Uint8Array(INIT.length + 64); whole.set(INIT); whole.set([0, 0
 return [codecOf(INIT), mimeFor(INIT), mimeFor(whole), mimeFor(INIT.slice(0, 600)), mimeFor(chunk(1, 4000)), mimeFor(new Uint8Array(0))];""")
         self.assertEqual(got, ["avc1.64000d", MIME, MIME, DEFAULT, DEFAULT, DEFAULT])
 
+    def test_codec_waits_for_an_init_segment_split_across_reads(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+const early = sources[0].buffers.length;
+w.body.enqueue(INIT.slice(600)); w.body.enqueue(chunk(9)); await settle(20);
+return [early, sources[0].buffers[0].mime, p.state];""")
+        self.assertEqual(got, [0, MIME, "playing"])
+
+    def test_a_stream_that_ends_inside_its_init_segment_still_plays_what_came(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+w.body.close(); await settle(20);
+return [sources[0].buffers[0].mime, sources[0].buffers[0].appended.length, sources[0].ended];""")
+        self.assertEqual(got, [DEFAULT, 1, True])
+
     def test_a_status_that_never_answers_does_not_hold_the_end(self):
         got = self.run_js("""
 answer = (call) => /^\\/api\\/watch\\/[^/?]+$/.test(call.url)
