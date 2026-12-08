@@ -564,6 +564,13 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertNotIn("No programs left", src(ended=False))
         self.assertNotIn("No programs left", src(ended=True, error="HTTP 500"))
 
+    def test_guide_sources_says_a_changed_address_updates_at_the_next_refresh(self):
+        def src(changed):
+            s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], changed=changed)])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("update at the next guide refresh", src(True))
+        self.assertNotIn("next guide refresh", src(False))
+
     def test_guide_sources_shows_read_age_and_error(self):
         s = dict(self.GUIDE)
         s["own"] = [dict(s["own"][0], error="HTTP 500")]

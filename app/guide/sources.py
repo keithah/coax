@@ -66,18 +66,21 @@ def _carrier(usable, now):
 
 
 def _sources(config):
-    """{provider or standalone source id: (display name, kind, switched off, XMLTV URL)}."""
+    """{provider or standalone source id: (display name, kind, switched off, XMLTV URL, the provider as the refresh reads
+    it)}."""
     logins = guide.Logins(config)
     out = {}
     for p in config.get("providers") or []:
         pid = str(p.get("id"))
         kind = "fastchannels" if p.get("type") == "fastchannels" else "provider"
         off = p.get("enabled", True) is False
-        out[pid] = (logins.text(p.get("name")) or pid, kind, off, "" if off else xmltv.provider_xmltv_url(p))
+        out[pid] = (logins.text(p.get("name")) or pid, kind, off, "" if off else xmltv.provider_xmltv_url(p), p)
     for x in config.get("xmltv_sources") or []:
         pid = str(x.get("id"))
         off = x.get("enabled", True) is False
-        out[pid] = (logins.text(x.get("name")) or pid, "standalone", off, "" if off else (x.get("url") or "").strip())
+        # As the refresh makes it of a standalone source (xmltv.refresh), so built_from reads its URL the same way.
+        spec = {"id": x.get("id"), "name": x.get("name"), "type": "m3u", "xmltv_url": x.get("url") or "", "lines": []}
+        out[pid] = (logins.text(x.get("name")) or pid, "standalone", off, "" if off else (x.get("url") or "").strip(), spec)
     return out
 
 
@@ -96,8 +99,8 @@ def summary(config, now=None):
             if output.sends_station(lineup, ch):
                 sent.add(key)
     known = _sources(config)
-    usable = {pid for pid, (_name, _kind, off, url) in known.items() if not off and url}
-    fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url in known.values())
+    usable = {pid for pid, (_name, _kind, off, url, _spec) in known.items() if not off and url}
+    fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url, _spec in known.values())
     carries = _carrier(usable, now)
     counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
     used = {}       # source -> the XMLTV ids its listed channels use, for its days ahead
@@ -122,7 +125,7 @@ def summary(config, now=None):
     rows = []
     for pid in list(counts["own"]) + [p for p in counts["station"] if p not in counts["own"]]:
         n = counts["own"].get(pid, 0)
-        name, kind, off, url = known.get(pid, (pid, "provider", False, ""))
+        name, kind, off, url, spec = known.get(pid, (pid, "provider", False, "", None))
         if kind == "fastchannels" and not fc_on:
             continue
         info = status.get("xmltv-" + pid) or {}
@@ -136,6 +139,8 @@ def summary(config, now=None):
             "read_at": info.get("read_at"), "days_ahead": ahead, "error": error,
             # Read, but nothing left for the channels that use it: their programs have all ended.
             "ended": bool(pid in usable and info.get("read_at") and not error and ahead is None),
+            # Its URL changed since its index was built: the counts are the old feed's until the next refresh.
+            "changed": pid in usable and index.built_from("xmltv-" + pid, url, spec) is False,
             "native": None if kind != "fastchannels" else not _plain_guide(pid)})
     rows.sort(key=lambda r: (output._name_key(r["name"]), r["id"]))
     return {

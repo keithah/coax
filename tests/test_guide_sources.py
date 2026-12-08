@@ -3,6 +3,8 @@
 import json
 import os
 import tempfile
+import time
+import xml.etree.ElementTree as ET
 import unittest
 from unittest import mock
 
@@ -57,6 +59,8 @@ class SourcesTest(unittest.TestCase):
             self.addCleanup(patch.stop)
         index._notes.clear()
         index._logged.clear()
+        index._last_url.clear()
+        self.addCleanup(index._last_url.clear)
         self.catalog("fc", [{"stream_id": "f1", "name": "Src", "group": "X", "station_id": "10001", "tvg_id": "Src.42"}])
         self.catalog("ev", [{"stream_id": "g1", "name": "NFL Game Pass 01", "group": "Games"}])
 
@@ -243,6 +247,31 @@ class SourcesTest(unittest.TestCase):
         cfg["lineups"][0]["channels"].append(5)
         row = self.row(sources.summary(cfg, now=NOW), "x1")
         self.assertEqual((row["kind"], row["name"], row["channels"]), ("standalone", "Free guide", 1))
+
+    def build(self, pid, url, provider):
+        """Index pid's feed the way the refresh does, which remembers the URL it was built from."""
+        sink = index.provider_sink(pid, url, provider)
+        sink.element(ET.fromstring('<channel id="a"><display-name>A</display-name></channel>'))
+        sink.element(ET.fromstring('<programme channel="a" start="%s +0000" stop="%s +0000"><title>Show</title>'
+                                   '</programme>' % (time.strftime("%Y%m%d%H%M%S", time.gmtime(NOW)),
+                                                     time.strftime("%Y%m%d%H%M%S", time.gmtime(NOW + DAY)))))
+        sink.commit()
+
+    def test_source_whose_url_changed_updates_at_the_next_refresh(self):
+        x1 = {"id": "x1", "name": "Free guide", "url": "http://x1.test/g.xml?token=abc"}
+        cfg = config(xmltv_sources=[x1])
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="a", xmltv_provider="x1", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        self.assertFalse(self.row(sources.summary(cfg, now=NOW), "x1")["changed"])    # not built in this process
+        # As xmltv.refresh hands a standalone source to the index: its whole URL, the query included, is the guide.
+        self.build("x1", x1["url"], {"id": "x1", "name": "Free guide", "type": "m3u", "xmltv_url": x1["url"], "lines": []})
+        self.assertFalse(self.row(sources.summary(cfg, now=NOW), "x1")["changed"])
+        x1["url"] = "http://x1.test/other.xml"
+        out = sources.summary(cfg, now=NOW)
+        self.assertTrue(self.row(out, "x1")["changed"])
+        self.assertNotIn("x1.test", json.dumps(out))       # only whether it changed, never the address
+        self.build("p1", "http://p1.test/xmltv", config()["providers"][0])
+        self.assertFalse(self.row(sources.summary(cfg, now=NOW), "p1")["changed"])
 
     def test_names_never_carry_logins(self):
         cfg = config()

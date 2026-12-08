@@ -773,6 +773,15 @@ def provider_sink(provider_id, url, provider=None, others=()):
         return None
 
 
+def built_from(source, url, provider):
+    """Whether the index in place was built from url (the provider's or standalone source's, as the refresh hands it to
+    provider_sink), None when not known: what was indexed is remembered in this process only, never on disk (a URL can
+    hold a login)."""
+    with _lock:
+        last = _last_url.get(source)
+    return None if last is None else _guide_of(url, provider) == last
+
+
 def _guide_of(url, provider):
     """Which guide an address is. One made from the provider's lines (Xtream's xmltv.php) carries the login of whichever
     line is idle, so without its query; an address set by hand is all of it."""

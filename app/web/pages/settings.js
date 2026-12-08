@@ -187,13 +187,14 @@ function guideSourcesHtml(s) {
     const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : null;
     const note = o.kind === "fastchannels" && o.native === false
       ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
+    const changed = o.changed ? `<p class="faint small">Its address changed: these figures update at the next guide refresh.</p>` : "";
     const ended = o.ended && !o.error
       ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>No programs left in this feed for its channels</span></p>` : "";
     const missing = o.missing > 0 && !o.error && !ended
       ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${o.missing === 1 ? "1 channel's XMLTV id has" : `${o.missing} channels' XMLTV ids have`} no real programs left in this feed</span></p>` : "";
     const err = o.error ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
-      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${ended}${missing}${note}</div>`;
+      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${changed}${err}${ended}${missing}${note}</div>`;
   }).join("");
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
