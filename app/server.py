@@ -1047,6 +1047,17 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def _stream_socket(self):
+        """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
+        try:
+            self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, opt):
+                    self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+        except OSError:
+            pass
+
     def h_stream(self, uuid):
         hub = self.app.hub
         if hub is None:
@@ -1056,15 +1067,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         self.close_connection = True
         sent = 0
-        try:
-            # A DVR that vanishes without closing the socket must not hold the line forever.
-            self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
-            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
-                if hasattr(socket, opt):
-                    self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
-        except OSError:
-            pass
+        # A DVR that vanishes without closing the socket must not hold the line forever.
+        self._stream_socket()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")
@@ -2699,14 +2703,7 @@ class Handler(BaseHTTPRequestHandler):
             if first is None:
                 watch.end()
                 raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
-            try:
-                self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
-                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
-                    if hasattr(socket, opt):
-                        self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
-            except OSError:
-                pass
+            self._stream_socket()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
