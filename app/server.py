@@ -753,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
+        ("GET", r"/api/guide/watch", "h_guide_watch"),
         ("GET", r"/api/guide/add", "h_guide_add_options"),
         ("POST", r"/api/guide/add", "h_guide_add"),
         ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
@@ -2638,6 +2639,15 @@ class Handler(BaseHTTPRequestHandler):
         if airing is None:
             raise not_found("this program is no longer in the guide")
         return airing
+
+    def h_guide_watch(self):
+        """The Watch dialog's header and what the row can play."""
+        if not self.query.get("row"):
+            raise bad_request("row is required")
+        info = self.app.browser.watch_info(self.query["row"])
+        if info is None:
+            raise not_found("this row is no longer in the guide")
+        return info
 
     # -- browser watches (the Guide page's player, and VLC through the .m3u)
     def _watch_target(self):

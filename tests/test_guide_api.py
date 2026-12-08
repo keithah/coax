@@ -501,5 +501,26 @@ class BackupTest(GuideApiCase):
         self.assertEqual(next((r["state"], r["channel_id"]) for r in rows if r["key"] == "s:p1/2"), ("added", cid))
 
 
+class WatchFeedsApiTest(GuideApiCase):
+    def test_watch_header_and_feeds(self):
+        cid = self.channel("Raccoon News", "p1/1", "p1/2")
+        data = self.get("/api/guide/watch", row="c:%d" % cid)
+        self.assertEqual((data["name"], data["line"]), ("Raccoon News", "coax"))
+        self.assertEqual([(f["index"], f["kind"], f["provider"], f["stream_id"], f["label"]) for f in data["feeds"]],
+                         [(0, "stream", "p1", "1", "One"), (1, "stream", "p1", "2", "One")])
+        self.assertEqual(self.get("/api/guide/watch", row="d:HDHR/7")["feeds"][0]["detail"], "Ch 7")
+        stream = self.get("/api/guide/watch", row="s:p1/5")
+        self.assertEqual((stream["name"], stream["line"]), ("Stream 5", "One \u00b7 News"))
+        for secret in ("host.example", "someuser", "somepass"):
+            self.assertNotIn(secret, json.dumps(stream))
+
+    def test_watch_unknown_row_is_404(self):
+        status, data = self.request("GET", "/api/guide/watch", row="c:999")
+        self.assertEqual(status, 404)
+        self.assertIn("error", data)
+        status, data = self.request("GET", "/api/guide/watch")
+        self.assertEqual(status, 400)
+
+
 if __name__ == "__main__":
     unittest.main()

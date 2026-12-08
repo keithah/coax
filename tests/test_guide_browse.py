@@ -2056,5 +2056,117 @@ class AiringsTest(GuideCase):
                 reader._db.execute("SELECT 1")
 
 
+class WatchFeedsTest(GuideCase):
+    # What each row can play (Browser.feeds, Browser.watch_target)
+
+    BLANK = {"provider": "", "stream_id": "", "device": "", "number": "", "one_line": False}
+
+    def setUp(self):
+        super().setUp()
+        self.config["providers"].append({"id": "p2", "name": "Two", "groups": ["News"], "event_groups": {},
+                                         "lines": [{"username": "otheruser", "password": "otherpass"}]})
+        self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Raccoon News East"),
+                     stream("3", "Raccoon someuser/somepass"))
+        self.catalog("p2", stream("9", "Raccoon News West"))
+
+    def test_watch_dvr_row_has_one_feed(self):
+        self.dvr({"HDHR/5": dvr("5.1", "Cat Court", source="Antenna")})
+        self.assertEqual(self.browser.feeds("d:HDHR/5"), [{
+            **self.BLANK, "index": 0, "label": "Default", "detail": "Ch 5.1", "kind": "dvr", "device": "HDHR",
+            "number": "5.1"}])
+        self.assertEqual(self.browser.watch_target("d:HDHR/5", 0)["name"], "Cat Court")
+        self.assertIsNone(self.browser.watch_target("d:HDHR/5", 1))
+
+    def test_watch_coax_row_default_then_its_streams(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p2/9", "p1/2", guide={
+            "mode": "gracenote", "station_id": "111"})]
+        self.config["lineups"][0]["guide"] = "gracenote"
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News"), OTHER + "/coax-7": dvr("40", "Raccoon News")})
+        self.assertEqual(self.browser.feeds("c:7"), [
+            {**self.BLANK, "index": 0, "label": "Default", "detail": "Ch 12 Gracenote", "kind": "dvr",
+             "device": MAIN, "number": "12"},
+            {**self.BLANK, "index": 1, "label": "One", "detail": "Raccoon News", "kind": "stream", "provider": "p1",
+             "stream_id": "1"},
+            {**self.BLANK, "index": 2, "label": "Two", "detail": "Raccoon News West", "kind": "stream",
+             "provider": "p2", "stream_id": "9"},
+            {**self.BLANK, "index": 3, "label": "One", "detail": "Raccoon News East", "kind": "stream",
+             "provider": "p1", "stream_id": "2"}])
+        target = self.browser.watch_target("c:7", 2)
+        self.assertEqual((target["kind"], target["provider"], target["stream_id"], target["name"]),
+                         ("stream", "p2", "9", "Raccoon News"))
+
+    def test_watch_coax_row_through_the_first_enabled_lineup(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={
+            "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"})]
+        self.config["lineups"][0].update(enabled=False, channels=[7])
+        self.config["lineups"][1].update(channels=[7])
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News"), OTHER + "/coax-7": dvr("40", "Raccoon News")})
+        first = self.browser.feeds("c:7")[0]
+        self.assertEqual((first["device"], first["number"], first["detail"]), (OTHER, "40", "Ch 40 XMLTV"))
+
+    def test_watch_coax_row_without_a_copy_plays_its_main_stream(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p1/2")]
+        feeds = self.browser.feeds("c:7")
+        self.assertEqual([(f["index"], f["kind"], f["stream_id"]) for f in feeds],
+                         [(0, "stream", "1"), (1, "stream", "2")])
+
+    def test_watch_no_feed_on_a_provider_switched_off_or_a_disabled_stream(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p2/9", "p1/2")]
+        self.config["channels"][0]["streams"][2]["disabled"] = True
+        self.config["providers"][0]["enabled"] = False
+        self.assertEqual([(f["provider"], f["stream_id"]) for f in self.browser.feeds("c:7")], [("p2", "9")])
+        self.config = dict(self.config, providers=[dict(p, enabled=True) for p in self.config["providers"]])
+        self.config["channels"][0]["streams"][1]["disabled"] = True
+        self.assertEqual([(f["provider"], f["stream_id"]) for f in self.browser.feeds("c:7")], [("p1", "1")])
+
+    def test_watch_every_feed_gone_is_an_empty_list(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1")]
+        self.config["channels"][0]["streams"][0]["disabled"] = True
+        self.assertEqual(self.browser.feeds("c:7"), [])
+        self.assertIsNone(self.browser.watch_target("c:7", 0))
+
+    def test_watch_one_line(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1"), channel(8, "Raccoon News 2", "p2/9")]
+        self.config["providers"][0]["lines"][0]["max_streams"] = 1
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News"), MAIN + "/coax-8": dvr("13", "Raccoon News 2")})
+        self.assertEqual([f["one_line"] for f in self.browser.feeds("c:7")], [True, False])
+        self.assertEqual([f["one_line"] for f in self.browser.feeds("c:8")], [False, False])     # no limit
+        self.config = dict(self.config, providers=[dict(self.config["providers"][0], lines=[
+            {"username": "someuser", "password": "somepass", "max_streams": 1},
+            {"username": "seconduser", "password": "secondpass", "max_streams": 1}])] + self.config["providers"][1:])
+        self.assertFalse(self.browser.feeds("c:7")[0]["one_line"])
+        self.config["providers"][0]["max_streams"] = 1        # one in total, whatever the lines
+        self.config = dict(self.config)
+        self.assertTrue(self.browser.feeds("c:7")[0]["one_line"])
+
+    def test_watch_stream_row_has_one_feed(self):
+        self.assertEqual(self.browser.feeds("s:p2/9"), [{
+            **self.BLANK, "index": 0, "label": "Two", "detail": "Raccoon News West", "kind": "stream",
+            "provider": "p2", "stream_id": "9"}])
+        self.assertEqual(self.browser.watch_target("s:p2/9", 0)["name"], "Raccoon News West")
+
+    def test_watch_unknown_row_is_none(self):
+        for key in ("c:99", "d:HDHR/1", "s:p1/99", "x", ""):
+            self.assertIsNone(self.browser.feeds(key))
+            self.assertIsNone(self.browser.watch_target(key, 0))
+
+    def test_watch_no_login_in_a_label_or_detail(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/3")]
+        self.config["providers"][0]["name"] = "One /someuser/somepass/x"
+        answers = [self.browser.feeds("c:7"), self.browser.feeds("s:p1/3"), self.browser.watch_info("c:7")]
+        self.assertEqual([f["detail"] for f in answers[0]], ["Stream 3"])
+        for secret in ("host.example", "someuser", "somepass"):
+            self.assertNotIn(secret, json.dumps(answers))
+
+    def test_watch_info_header(self):
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", group="Mine", logo="http://logo.example/7.png")]
+        info = self.browser.watch_info("c:7")
+        self.assertEqual((info["name"], info["logo"], info["line"]),
+                         ("Raccoon News", "http://logo.example/7.png", "coax \u00b7 Mine"))
+        self.assertEqual(len(info["feeds"]), 1)
+        self.assertEqual(self.browser.watch_info("s:p2/9")["line"], "Two \u00b7 News")
+        self.assertIsNone(self.browser.watch_info("c:99"))
+
+
 if __name__ == "__main__":
     unittest.main()

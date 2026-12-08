@@ -49,6 +49,7 @@ class Row:
     favorite: bool = False
     collections: tuple = ()
     dvr_sources: tuple = ()         # ids of the Channels DVR devices that have it enabled
+    dvr_copies: tuple = ()          # coax channels: (device, number, lineup id) of each enabled copy, in lineup order
     provider: str = ""              # streams only, like stream_id
     stream_id: str = ""
     channel_id: int | None = None   # the coax channel, or the one a stream is on
@@ -251,6 +252,43 @@ class Browser:
         """The row of one provider stream, whatever its group and whether it is added. None for an unknown one, or
         when its provider is switched off."""
         key = "s:%s/%s" % (provider, stream_id)
+        return next((row for row in self._all_rows() if row.key == key), None)
+
+    def watch_info(self, row_key):
+        """The Watch dialog's header and feeds of a row: {"name", "logo", "line", "feeds"}, None for an unknown row.
+        "line" is where it is from: the source and the group, with no login."""
+        row = self._row(row_key)
+        if row is None:
+            return None
+        config = self._get_config()
+        logins = guide.Logins(config)
+        line = " \u00b7 ".join(part for part in (row.source_name, logins.text(row.group)) if part)
+        return {"name": row.name, "logo": logins.link(row.logo), "line": line, "feeds": _feeds(config, row, logins)}
+
+    def feeds(self, row_key):
+        """What a row can play, [{"index", "label", "detail", "kind", "provider", "stream_id", "device", "number",
+        "one_line"}], None for an unknown row. A Channels DVR channel plays through Channels DVR, a provider stream
+        through coax. A coax channel plays first as Channels DVR has it, through its first copy in a lineup switched on
+        ("dvr", "one_line" when its main stream's provider has one line in all), then on each of its enabled streams on
+        a provider switched on; without a copy its main stream comes first. Empty when nothing is left to play."""
+        row = self._row(row_key)
+        if row is None:
+            return None
+        config = self._get_config()
+        return _feeds(config, row, guide.Logins(config))
+
+    def watch_target(self, row_key, index):
+        """A feed of a row with the row's "name", None for an unknown row or feed."""
+        row = self._row(row_key)
+        if row is None or isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            return None
+        config = self._get_config()
+        feeds = _feeds(config, row, guide.Logins(config))
+        return {**feeds[index], "name": row.name} if index < len(feeds) else None
+
+    def _row(self, key):
+        if not isinstance(key, str) or not key:
+            return None
         return next((row for row in self._all_rows() if row.key == key), None)
 
     def guides(self, row, default, event):
@@ -923,6 +961,60 @@ class _Views:
         return zlib.crc32(("%s\n%s" % (said["title"], said["subtitle"])).encode("utf-8", "replace"))
 
 
+def _feed(index, label, detail, kind, **more):
+    return {"index": index, "label": label, "detail": detail, "kind": kind, "provider": "", "stream_id": "",
+            "device": "", "number": "", "one_line": False, **more}
+
+
+def _feeds(config, row, logins):
+    """Browser.feeds of a row."""
+    if row.kind == "dvr":
+        device = row.dvr_sources[0] if row.dvr_sources else ""
+        return [_feed(0, "Default", "Ch %s" % row.number, "dvr", device=device or "", number=row.number)]
+    providers = {str(p.get("id")): p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+
+    def stream_feed(index, pid, sid):
+        found = catalog.find_stream(pid, sid) or {}
+        sid = str(found.get("stream_id") or sid)
+        label = logins.text(providers[pid].get("name")) or pid
+        return _feed(index, label, logins.text(found.get("name")) or "Stream " + sid, "stream",
+                     provider=pid, stream_id=sid)
+    if row.kind == "stream":
+        return [stream_feed(0, row.provider, row.stream_id)] if row.provider in providers else []
+    ch = next((c for c in config.get("channels") or [] if c.get("id") == row.channel_id), None)
+    if ch is None:
+        return []
+    refs = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
+            if not r.get("disabled") and str(r.get("provider")) in providers and r.get("stream_id") not in (None, "")]
+    out = []
+    lineups = {str(lu.get("id")): lu for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False}
+    copy = next((c for c in row.dvr_copies if c[2] in lineups and c[1]), None)
+    if copy:
+        device, number, lineup = copy
+        kind = events.guide_source(lineups[lineup].get("guide") or "per-channel", ch.get("guide") or {})
+        detail = " ".join(part for part in ("Ch " + number, {"gracenote": "Gracenote", "xmltv": "XMLTV"}.get(kind, ""))
+                          if part)
+        one = bool(refs) and _one_line(providers[refs[0][0]])
+        out.append(_feed(0, "Default", detail, "dvr", device=device, number=number, one_line=one))
+    return out + [stream_feed(len(out) + i, pid, sid) for i, (pid, sid) in enumerate(refs)]
+
+
+def _one_line(provider):
+    """Whether a provider can play one stream at a time in all: its lines switched on together, and its own limit."""
+    def count(value):
+        try:
+            return max(int(value), 0)
+        except (TypeError, ValueError):
+            return 0
+    lines = [count(line.get("max_streams")) for line in provider.get("lines") or []
+             if isinstance(line, dict) and line.get("enabled", True)]
+    total = None if not lines or 0 in lines else sum(lines)       # None: no limit
+    cap = count(provider.get("max_streams"))
+    if cap:
+        total = cap if total is None else min(total, cap)
+    return total == 1
+
+
 def _has_xmltv(provider):
     try:
         return bool(xmltv.provider_xmltv_url(provider))
@@ -1130,6 +1222,8 @@ def _coax_rows(config, dvr, covered, allowed, logins):
             favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
+            dvr_copies=tuple((d["device"], str(d.get("number") or ""), str(lineup.get("id")))
+                             for _key, d, lineup in copies),
             source=source, channel=channel, how=how, station=station or (found[0] if found else ""),
             channel_key=match.channel_key(*matched, allowed),
             countries=() if blocked else match.countries(name, group, allowed) or (
