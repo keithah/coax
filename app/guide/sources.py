@@ -84,6 +84,16 @@ def _sources(config):
     return out
 
 
+def _changed(pid, url, spec):
+    """The source's index was built from another guide than its URL now. An address built from a provider's lines comes
+    from whichever line was idle at the refresh, each with its own server: changed only when it is none of them."""
+    urls = [url]
+    if spec and not (spec.get("xmltv_url") or "").strip():
+        urls += [xmltv.provider_xmltv_url(dict(spec, lines=[line])) for line in spec.get("lines") or []
+                 if isinstance(line, dict) and line.get("enabled", True) is not False]
+    return all(index.built_from("xmltv-" + pid, u, spec) is False for u in urls)
+
+
 def summary(config, now=None):
     """The guide of each listed channel (a channel in several lineups counts once, by its best source), the sources
     that carry them and what the other players get. See the Guide tab."""
@@ -140,7 +150,7 @@ def summary(config, now=None):
             # Read, but nothing left for the channels that use it: their programs have all ended.
             "ended": bool(pid in usable and info.get("read_at") and not error and ahead is None),
             # Its URL changed since its index was built: the counts are the old feed's until the next refresh.
-            "changed": pid in usable and index.built_from("xmltv-" + pid, url, spec) is False,
+            "changed": pid in usable and _changed(pid, url, spec),
             "native": None if kind != "fastchannels" else not _plain_guide(pid)})
     rows.sort(key=lambda r: (output._name_key(r["name"]), r["id"]))
     return {

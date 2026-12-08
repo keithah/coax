@@ -9,8 +9,8 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import index, sources
-from app.providers import catalog, fastchannels
+from app.guide import index, sources, xmltv
+from app.providers import catalog, fastchannels, xtream
 
 NOW = 1796587200
 DAY = 86400
@@ -272,6 +272,19 @@ class SourcesTest(unittest.TestCase):
         self.assertNotIn("x1.test", json.dumps(out))       # only whether it changed, never the address
         self.build("p1", "http://p1.test/xmltv", config()["providers"][0])
         self.assertFalse(self.row(sources.summary(cfg, now=NOW), "p1")["changed"])
+
+    def test_xtream_lines_with_their_own_servers_are_one_guide(self):
+        """The refresh builds the address from whichever line is idle: another line's server is not a changed guide."""
+        cfg = config()
+        p1 = cfg["providers"][0] = {"id": "p1", "name": "One", "type": "xtream", "server": "http://panel.test", "lines": [
+            {"id": "l1", "server": "http://a.test", "username": "u1", "password": "pw1"},
+            {"id": "l2", "server": "http://b.test", "username": "u2", "password": "pw2"}]}
+        with mock.patch.object(xtream, "BUSY_LINES", [lambda pid: {"l1"}]):
+            self.build("p1", xmltv.provider_xmltv_url(p1), p1)       # built from the idle line, l2
+            self.assertFalse(self.row(sources.summary(cfg, now=NOW), "p1")["changed"])
+        self.assertFalse(self.row(sources.summary(cfg, now=NOW), "p1")["changed"])     # l1 now: the old code said changed
+        p1["lines"][0]["server"] = p1["lines"][1]["server"] = "http://c.test"
+        self.assertTrue(self.row(sources.summary(cfg, now=NOW), "p1")["changed"])
 
     def test_names_never_carry_logins(self):
         cfg = config()
