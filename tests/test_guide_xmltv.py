@@ -163,6 +163,16 @@ class RefreshTests(XmltvTestBase):
         self.assertIn("coax-1", channels)
         self.assertNotIn("coax-4", channels)
         self.assertEqual(xmltv.build_plan(config)[1]["main"], {"p1"})
+        # Its file breaks off halfway: the programs read so far must not be published, so the lineup keeps its file.
+        with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
+            before = f.read()
+        mapping["http://fc.test/native.xml"] = (
+            b'<tv><programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Half</title></programme><programme channel="fubo.7" start=')
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertFalse(summary["lineups"]["main"]["ok"], summary)
+        with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
+            self.assertEqual(f.read(), before)
 
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule

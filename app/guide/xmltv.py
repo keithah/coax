@@ -405,6 +405,7 @@ def _refresh(config, sinks):
         writers[lineup_id] = _LineupWriter(folder, lineup_id)
 
     failed = set()
+    torn = {}       # lineup id: providers whose parse failed after writing into it (its old file is kept)
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -437,7 +438,15 @@ def _refresh(config, sinks):
                         for coax_id in xid_coax:
                             if coax_id in lineup_members.get(lineup_id, ()):
                                 route.setdefault(coax_id, []).append(writer)
-                available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                parsing = []
+                try:
+                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks, parsing)
+                except Exception:
+                    if parsing:     # part of its programs may be in the lineups already, a bonus provider's too
+                        for lineup_id, writer in writers.items():
+                            if any(writer in routed for routed in route.values()):
+                                torn.setdefault(lineup_id, set()).add(pid)
+                    raise
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
@@ -465,7 +474,7 @@ def _refresh(config, sinks):
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
         for lineup_id, writer in writers.items():
-            bad = sorted(lineup_providers[lineup_id] & failed)
+            bad = sorted((lineup_providers[lineup_id] & failed) | torn.get(lineup_id, set()))
             if bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
                             lineup_id, ", ".join(bad))
@@ -598,11 +607,12 @@ def _coax_id(xid):
         return None
 
 
-def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
+def _fetch_and_parse(url, provider, wanted, route, folder, sinks, parsing=None):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the provider is marked failed, so those lineups are discarded. The provider's search index is
+    harmless: parsing (a list, when given) gets an entry once the download is done, so the caller discards the
+    lineups this provider wrote into, even those that do not depend on it. The provider's search index is
     fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
     failure there never reaches the guide.
     """
@@ -611,6 +621,8 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT, provider)
+        if parsing is not None:
+            parsing.append(True)        # from here on, a failure can leave part of its programs in the lineups
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
