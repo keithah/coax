@@ -113,7 +113,7 @@ Channel names, providers and logos below are made up for the demo.
   and null packets hold the connection open in between, so a recording keeps going. Streams that failed recently
   are tried last, and each channel's 10-minute health lines are kept in `data/cache/history/`.
 - **One-click Add to Channels DVR**: each lineup becomes a Channels DVR source with your choice of guide data,
-  stream limit, numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
+  numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
   downloads the guide when it changes, so you never press *Refresh* in Channels DVR.
 - **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
@@ -1419,10 +1419,13 @@ with the same commands; everything coax keeps is in `data`.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
    - **Guide data**: Gracenote, XMLTV, or Gracenote with XMLTV as the fallback.
-   - **Stream limit**: how many channels the DVR may tune at once (coax suggests your providers' total).
    - **Channel numbers**: use coax's numbers, or let Channels DVR number them from a start you choose.
    - **Channel logos**: coax's logos or the guide's.
    - **Source name**: how it appears in the DVR's Sources list.
+
+   Every coax source tells Channels DVR it has 6 tuners. coax holds each provider to its own line limits itself:
+   a channel tuned while every line its streams could use is taken, backups included, plays a 10-second screen
+   that says "We've reached our stream limit", then ends. Stop another stream and tune again.
 
    coax creates the custom source in Channels DVR for you (MPEG-TS, coax's M3U and XMLTV addresses), loads its
    channels and starts a guide download. You do not need to open Channels DVR's settings.
@@ -2785,8 +2788,8 @@ it.
 
 - **The DVR cannot play a channel.** Check that the Base URL uses the coax host's LAN IP and that the DVR can
   open `http://<coax-host>:7780/healthz` (it returns `ok`).
-- **"No free line" or HTTP 503 on tune.** Every line of every stream on that channel is busy. Add a line, raise
-  max streams if your plan allows it, or add backup streams from another provider. The Status page shows
+- **"We've reached our stream limit" on tune.** Every line of every stream on that channel is busy. Stop another
+  stream, add a line, raise max streams if your plan allows it, or add backup streams from another provider. The Status page shows
   which channel holds each line.
 - **Channels flagged as missing after a refresh.** The provider removed or renumbered that stream. Pick a new
   stream for the channel; coax never deletes channels on its own.

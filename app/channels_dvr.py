@@ -32,6 +32,9 @@ TIMEOUT = 10
 REFRESH_TIMEOUT = 30
 LOOKUP_TRIES = 5          # how often to look for the DVR lineup id of a fresh source
 LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
+# The tuner count every coax source gives Channels DVR. coax holds each provider to its own line limits itself and
+# plays a stream limit message when a tune finds every line taken (server.STREAM_LIMIT_CLIP).
+TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
 
 # DVR guide options and how they map to lineup["guide"] in the config.
@@ -89,39 +92,13 @@ def output_urls(cfg, lineup_id):
     return base + "/output/m3u/%s.m3u" % lineup_id, base + "/output/xmltv/%s.xml" % lineup_id
 
 
-def default_limit(cfg, lineup_id):
-    """Total usable streams across the providers of the lineup's channels, or '' when any is unlimited."""
-    lineup = _find_lineup(cfg, lineup_id)
-    members = set(lineup.get("channels") or [])
-    used = set()
-    for channel in cfg.get("channels") or []:
-        if channel.get("id") in members and channel.get("enabled", True):
-            used.update(ref.get("provider") for ref in channel.get("streams") or [])
-    total = 0
-    for provider in cfg.get("providers") or []:
-        if provider.get("id") not in used:
-            continue
-        lines = [int(line.get("max_streams") or 0) for line in provider.get("lines") or []]
-        line_total = 0 if (not lines or 0 in lines) else sum(lines)   # 0 means unlimited
-        cap = int(provider.get("max_streams") or 0)
-        if line_total and cap:
-            streams = min(line_total, cap)
-        else:
-            streams = line_total or cap
-        if not streams:
-            return ""
-        total += streams
-    return str(total) if total else ""
-
-
 def defaults(cfg, lineup_id):
     """Prefilled options for the Add to Channels DVR dialog (stored choices win)."""
     lineup = _find_lineup(cfg, lineup_id)
     stored = lineup.get("dvr") or {}
     return {
         "guide": LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"),
-        "limit": stored.get("limit", default_limit(cfg, lineup_id)),
-        "default_limit": default_limit(cfg, lineup_id),
+        "limit": TUNERS,
         "numbering": stored.get("numbering", ""),
         "start_number": stored.get("start_number", ""),
         "logos": stored.get("logos", "guide"),
@@ -133,14 +110,11 @@ def clean_opts(cfg, lineup_id, opts):
     """Validate dialog options and fill defaults. Raises DvrError(400)."""
     opts = dict(opts or {})
     out = defaults(cfg, lineup_id)
-    out.pop("default_limit")
     for key in out:
-        if opts.get(key) is not None:
+        if key != "limit" and opts.get(key) is not None:
             out[key] = str(opts[key]).strip()
     if out["guide"] not in GUIDE_OPTIONS:
         raise DvrError("guide must be one of " + ", ".join(GUIDE_OPTIONS), 400)
-    if out["limit"] and not (out["limit"].isdigit() and int(out["limit"]) > 0):
-        raise DvrError("stream limit must be a positive whole number or empty", 400)
     if out["numbering"] not in NUMBERING_VALUES:
         raise DvrError("numbering must be empty or 'ignore'", 400)
     if out["numbering"] == "ignore":
@@ -512,6 +486,8 @@ class Syncer:
                     return None
                 old = old or {}
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
+                # A source added before the tuner count was fixed at TUNERS is rewritten once.
+                old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 playlist_changed = force or old.get("m3u") != new["m3u"]
                 # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
                 # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
@@ -526,23 +502,28 @@ class Syncer:
                 shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
                 events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
                 guide_changed = full_guide or events_only
-                if not (settings_changed or playlist_changed or guide_changed):
+                if not (settings_changed or playlist_changed or guide_changed or old_limit):
                     return None
                 if tick and untagged_event and not (
-                        settings_changed or playlist_changed or bool(new["listed"] - old.get("listed", set()))
+                        settings_changed or old_limit or playlist_changed
+                        or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden
                         or any(_in_event_group(e) for e in changed_events)):
                     # Only an untagged channel's event entry moved with the clock (a dated name aging out): a full
                     # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
                     # the tick existed. The baseline stays, so that change still sees the difference.
                     return None
-                if settings_changed and lineup.get("dvr"):
-                    # Guide mode or URLs changed: rewrite the source with the stored options.
+                if (settings_changed or old_limit) and lineup.get("dvr"):
+                    # Guide mode, URLs or the tuner count changed: rewrite the source with the stored options.
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id),
                           source_payload(cfg, lineup_id, opts))
                     result["source_updated"] = True
+                    if old_limit:
+                        def fixed(c):
+                            _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
+                        self.store.update(fixed)
                 refresh_source(cfg, lineup_id)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))

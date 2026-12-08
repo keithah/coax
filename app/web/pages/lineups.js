@@ -335,8 +335,6 @@ function dvrModal(l) {
     title: d.in_dvr ? `Update ${l.name} in Channels DVR` : `Add ${l.name} to Channels DVR`,
     body: `<div class="stack">
       <div class="field"><span class="label">Guide data</span><div class="preset-grid" style="grid-template-columns:1fr">${DVR_GUIDES.map(([v, n, desc]) => radio("dg", v, guide === v, n, desc)).join("")}</div></div>
-      <div class="field"><label for="dLimit">Stream limit</label><input class="input" id="dLimit" inputmode="numeric" value="${esc(def.limit ?? "")}" placeholder="No limit">
-        <span class="hint">How many channels the DVR may tune at once. ${def.default_limit ? `Your providers allow ${esc(def.default_limit)}.` : "Your providers set no limit."}</span></div>
       <div class="field"><span class="label">Channel numbers</span><div class="preset-grid" style="grid-template-columns:repeat(2,1fr)">
         ${radio("dn", "", numbering !== "ignore", "Use coax numbers", "The numbers you set on the Channels page.")}
         ${radio("dn", "ignore", numbering === "ignore", "Ignore playlist numbers", "The DVR numbers channels from a start number.")}</div>
@@ -345,7 +343,8 @@ function dvrModal(l) {
         ${radio("dl", "guide", logos === "guide", "Use guide logos", "Logos from the guide data.")}
         ${radio("dl", "", logos !== "guide", "Use playlist logos", "The logos set in coax.")}</div></div>
       <div class="field"><label for="dName">Source name</label><input class="input" id="dName" value="${esc(def.name || "coax " + l.name)}"><span class="hint">Shown in the DVR's Sources list. The source key is ${esc(d.key || "")}.</span></div>
-      <p class="faint small">coax reloads this source in the DVR automatically whenever you change its channels.</p></div>`,
+      <p class="faint small">coax reloads this source in the DVR automatically whenever you change its channels.</p>
+      <p class="faint small">Channels DVR may tune ${esc(def.limit || "6")} channels at once from this source. coax holds each provider to its own line limits, and a channel tuned with every line taken plays a short "We've reached our stream limit" message.</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${icon("plug")}${d.in_dvr ? "Update source" : "Add to Channels DVR"}</button>`,
   });
   $$('input[name="dg"]', m.el).forEach((r) => (r.onchange = () => (guide = r.value)));
@@ -354,13 +353,11 @@ function dvrModal(l) {
     const num = $('input[name="dn"]:checked', m.el).value;
     const opts = {
       guide,
-      limit: $("#dLimit", m.el).value.trim(),
       numbering: num,
       start_number: num === "ignore" ? $("#dStart", m.el).value.trim() : "",
       logos: $('input[name="dl"]:checked', m.el).value,
       name: $("#dName", m.el).value.trim(),
     };
-    if (opts.limit && !/^[1-9]\d*$/.test(opts.limit)) { toast("Stream limit must be a whole number", "", "warn"); return; }
     if (num === "ignore" && !/^\d+$/.test(opts.start_number)) { toast("Start number must be a whole number", "", "warn"); return; }
     try {
       const r = await api.addLineupToDvr(l.id, opts);
