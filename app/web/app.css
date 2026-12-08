@@ -1168,8 +1168,9 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-dock-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 580; }
 .gd-dock .watch-player { border-radius: 0; }
 @media (max-width: 600px) {
-  .gd-docked { padding-bottom: calc(56.25vw + 43px + env(safe-area-inset-bottom)); }      /* the dock's height: its 16:9 player and its bar (43 px, measured in Chromium at 390 px) */
-  .gd-dock { left: 0; right: 0; bottom: 0; width: auto; border-width: 1px 0 0; border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  /* Beside the sidebar rail, not over it: its bell and theme buttons stay reachable. */
+  .gd-docked { padding-bottom: calc((100vw - var(--sidebar-w)) * 9 / 16 + 43px + env(safe-area-inset-bottom)); }      /* the dock's height: its 16:9 player and its bar (43 px, measured in Chromium at 390 px) */
+  .gd-dock { left: var(--sidebar-w); right: 0; bottom: 0; width: auto; border-width: 1px 0 0 1px; border-radius: var(--radius) 0 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .gd-w-buttons .btn { flex: 1 1 40%; }
 }
 
