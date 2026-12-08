@@ -147,7 +147,7 @@ def episode_number(nums):
     season = episode = None
     if found.get("xmltv_ns"):
         parts = [p.split("/")[0].strip() for p in found["xmltv_ns"].split(".")]
-        season, episode = (int(p) + 1 if p.isdigit() and len(p) <= 4 else None for p in (parts + ["", ""])[:2])
+        season, episode = (int(p) + 1 if p.isdecimal() and len(p) <= 4 else None for p in (parts + ["", ""])[:2])
     elif found.get("onscreen"):
         from app.guide import match
         said = match._said(found["onscreen"])

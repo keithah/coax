@@ -515,14 +515,15 @@ class ProviderIndexTest(XmltvTestBase):
                               ("b", '<episode-num system="xmltv_ns"> . 4 . </episode-num>'),
                               ("c", '<episode-num system="onscreen">S02E07</episode-num>'),
                               ("d", '<episode-num system="xmltv_ns">1..</episode-num>'),
-                              ("e", '<episode-num system="dd_progid">EP00018825.0012</episode-num>'), ("f", "")):
+                              ("e", '<episode-num system="dd_progid">EP00018825.0012</episode-num>'), ("f", ""),
+                              ("g", '<episode-num system="xmltv_ns">\u00b2.3.</episode-num>')):
             sink.element(ET.fromstring('<programme channel="%s" start="%s"><title>Cats</title>%s</programme>'
                                        % (channel, start, nums)))
         sink.commit()
         with index.open_reader("xmltv-p1") as r:
-            got = r.programs(list("abcdef"), 0, 2 ** 40)
+            got = r.programs(list("abcdefg"), 0, 2 ** 40)
         self.assertEqual({c: p.episode for c, [p] in got.items()},
-                         {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": ""})
+                         {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": "", "g": ".4"})
 
     def test_file_from_before_episode_numbers_is_read(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
