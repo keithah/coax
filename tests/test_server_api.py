@@ -1004,6 +1004,7 @@ class InternalAndStream(ApiTestCase):
             clip = f.read()
         self.assertEqual((status, headers.getheader("Content-Type"), body == clip), (200, "video/mp2t", True))
         self.assertGreater(took, 0.35)   # paced, not one burst
+        self.assertLess(took, 5)         # at the pace set here, not the default 10 s
         self.assertEqual(len(clip) % 188, 0)
 
     def test_stream_limit_is_decided_by_the_tune_attempt_itself(self):

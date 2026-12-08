@@ -1102,13 +1102,13 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
 
-    def _stream_limit(self, clip=STREAM_LIMIT_CLIP, seconds=STREAM_LIMIT_SECONDS):
+    def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""
-        with open(clip, "rb") as f:
+        with open(STREAM_LIMIT_CLIP, "rb") as f:     # read at call time, so a test can shorten the clip's pace
             data = f.read()
         self.close_connection = True
         self._stream_socket()
-        rate = len(data) / seconds
+        rate = len(data) / STREAM_LIMIT_SECONDS
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")
