@@ -2770,7 +2770,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guide_stream(self, source):
         """The row of the provider stream that the query or body names."""
-        row = self.app.browser.stream(source.get("provider"), source.get("stream_id"))
+        row = self.app.browser.row("s:%s/%s" % (source.get("provider"), source.get("stream_id")))
         if row is None:
             raise not_found("unknown stream, or its provider is switched off")
         return row

@@ -249,16 +249,10 @@ class Browser:
             "ages": [{"id": source, "name": name, "read_at": status.get(source, {}).get("read_at"),
                       "error": status.get(source, {}).get("error", "")} for source, name in guides]}
 
-    def stream(self, provider, stream_id):
-        """The row of one provider stream, whatever its group and whether it is added. None for an unknown one, or
-        when its provider is switched off."""
-        key = "s:%s/%s" % (provider, stream_id)
-        return next((row for row in self._all_rows() if row.key == key), None)
-
     def watch_info(self, row_key):
         """The Watch dialog's header and feeds of a row: {"name", "logo", "line", "feeds"}, None for an unknown row.
         "line" is where it is from: the source and the group, with no login."""
-        row = self._row(row_key)
+        row = self.row(row_key)
         if row is None:
             return None
         config = self._get_config()
@@ -268,14 +262,16 @@ class Browser:
 
     def watch_target(self, row_key, index):
         """A feed of a row with the row's "name", None for an unknown row or feed."""
-        row = self._row(row_key)
+        row = self.row(row_key)
         if row is None or isinstance(index, bool) or not isinstance(index, int) or index < 0:
             return None
         config = self._get_config()
         feeds = _feeds(config, row, guide.Logins(config))
         return {**feeds[index], "name": row.name} if index < len(feeds) else None
 
-    def _row(self, key):
+    def row(self, key):
+        """The row with this key, None for an unknown one. A provider stream ("s:<provider>/<stream id>") has a row
+        whatever its group and whether it is added, unless its provider is switched off."""
         if not isinstance(key, str) or not key:
             return None
         return next((row for row in self._all_rows() if row.key == key), None)

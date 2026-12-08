@@ -212,7 +212,7 @@ class RowsTest(GuideCase):
 
         def state():
             self.config = dict(self.config)         # replaced, as the store does it
-            return (self.keys(), [c["id"] for c in self.browser.backup_targets(self.browser.stream("p1", "2"))],
+            return (self.keys(), [c["id"] for c in self.browser.backup_targets(self.browser.row("s:p1/2"))],
                     self.browser.airings(Filters(), "late", 0, 10)["total"])
         shown, hidden = (["c:8", "c:7", "s:p1/2"], [8, 7], 1), (["c:8", "s:p1/2"], [8], 0)
         self.assertEqual(state(), shown)            # in no lineup at all: the Channels page shows it
