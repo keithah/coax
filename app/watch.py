@@ -640,6 +640,7 @@ class Watches:
                 # Its stop can come while it waits for a line above: that stop found only the old watch.
                 stopped = seq is not None and seq <= self._stopped.get(wid, -1)
             if stopped:
+                watch.settled.set()       # its Channels DVR request is never sent
                 watch.end("stopped")
                 raise Refused(409, "this watch was stopped", "stopped")
         try:

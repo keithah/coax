@@ -558,6 +558,22 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(sources[0].closed)
         self.assertEqual(errors, [(1, "stopped")])
 
+    def test_a_dvr_watch_stopped_while_it_waits_is_settled(self):
+        # Its stop lands while it waits on the old watch: no request was sent, so the next play must not wait for one.
+        watches = self.app.watches
+        target = dict(StubBrowser.FEEDS["c:1"][0])
+        real = watches._replace
+
+        def stopped_meanwhile(wid):
+            real(wid)
+            watches.stop(wid, seq=2)
+        watches._replace = stopped_meanwhile
+        with self.assertRaises(watchmod.Refused) as caught:
+            watches.play("settle-wid-1", target, "Raccoon", "ts", "127.0.0.1", "test", seq=2)
+        self.assertEqual(caught.exception.reason, "stopped")
+        self.assertEqual(self.dvr_calls, [])
+        self.assertTrue(watches._watches["settle-wid-1"].settled.is_set())     # the old code left it cleared
+
     def test_m3u_has_coax_address_only(self):
         self.store.update(lambda cfg: cfg["server"].__setitem__("base_url", "http://coax.local:7780/"))
         status, body, response = self.request("GET", "/api/watch.m3u?row=c:1&feed=1")
