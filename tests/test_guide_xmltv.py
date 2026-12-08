@@ -163,16 +163,32 @@ class RefreshTests(XmltvTestBase):
         self.assertIn("coax-1", channels)
         self.assertNotIn("coax-4", channels)
         self.assertEqual(xmltv.build_plan(config)[1]["main"], {"p1"})
-        # Its file breaks off halfway: the programs read so far must not be published, so the lineup keeps its file.
-        with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
-            before = f.read()
+        # Its file breaks off halfway: the programs read so far are not published, and the lineup is still rebuilt
+        # from the providers it depends on (a new program from p1 arrives).
         mapping["http://fc.test/native.xml"] = (
             b'<tv><programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
             b'<title>Half</title></programme><programme channel="fubo.7" start=')
+        with open(mapping["http://p1.test/xmltv"], "rb") as f:
+            mapping["http://p1.test/xmltv"] = f.read().replace(
+                b"</tv>", b'<programme channel="cnn.us" start="20991230000000 +0000" stop="20991230010000 +0000">'
+                          b'<title>NEW DAY</title></programme></tv>')
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertFalse(summary["providers"]["fc"]["ok"], summary)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
+            body = f.read()
+        self.assertIn(b"NEW DAY", body)
+        self.assertNotIn(b"Half", body)
+        self.assertEqual(self.leftovers(), [])
+        # A source the lineup depends on breaking off halfway still keeps the lineup's old file.
+        mapping["http://p1.test/xmltv"] = (
+            b'<tv><programme channel="cnn.us" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Half</title></programme><programme channel="cnn.us" start=')
         summary, _ = self.run_refresh(mapping, config)
         self.assertFalse(summary["lineups"]["main"]["ok"], summary)
         with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
-            self.assertEqual(f.read(), before)
+            self.assertEqual(f.read(), body)
+        self.assertEqual(self.leftovers(), [])
 
     def fc_catalog(self, streams):
         """Point the catalog at a temp folder holding FastChannels provider fc's streams; returns make_config plus fc."""
