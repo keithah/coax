@@ -14,6 +14,11 @@ const PAGES = [
   { id: "logs", label: "Logs", icon: "logs", load: () => import("./pages/logs.js") },
 ];
 
+// Pages that are not in the sidebar: the Watch page in its own tab (#/watch/<row>?feed=<n>), full window, no nav.
+const HIDDEN = [
+  { id: "watch", label: "Watch", load: () => import("./pages/watchpage.js") },
+];
+
 let current = null; // {id, mod}
 
 function renderNav(active) {
@@ -28,7 +33,8 @@ export function setBadge(id, text) {
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
   const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
-  const page = PAGES.find((p) => p.id === id) || PAGES[0];
+  const page = PAGES.find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || PAGES[0];
+  document.body.classList.toggle("watch-only", page.id === "watch");
   renderNav(page.id);
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
   // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.

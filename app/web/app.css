@@ -1162,3 +1162,9 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
   .gd-dock { left: 0; right: 0; bottom: 0; width: auto; border-width: 1px 0 0; border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .gd-w-buttons .btn { flex: 1 1 40%; }
 }
+
+/* ---------- Watch in its own tab: no sidebar, the player takes the window ---------- */
+body.watch-only .sidebar, body.watch-only .mobile-bar { display: none; }
+body.watch-only .shell { padding-left: 0; }
+.wp { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.wp .watch-player { width: 100%; max-height: calc(100vh - 110px); }

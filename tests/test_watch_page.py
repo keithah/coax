@@ -453,5 +453,93 @@ return seen;""")
         self.assertEqual(got, ["element", "video"])
 
 
+@unittest.skipUnless(NODE, "node is not installed")
+class WatchTabTests(unittest.TestCase):
+    """The own-tab page (app/web/pages/watchpage.js): #/watch/<row>?feed=<n>."""
+
+    def run_js(self, body):
+        script = FAKES % {"init": json.dumps(INIT)} + """
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const { routes, api } = (() => { %s; return { routes, api }; })();
+%s
+%s
+const makeRoot = () => { const slot = element("div"); const root = element("div"); root.innerHTML = ""; root.slot = slot;
+  root.querySelector = (q) => (q === ".wp-slot" ? slot : null); return root; };
+const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", feeds: [{ index: 0, kind: "stream", label: "Main Provider" }, { index: 1, kind: "stream", label: "Backup" }] };
+(async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
+""" % (plain(read("api.js")), plain(read("pages", "watch.js")), plain(read("pages", "watchpage.js")), body)
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_hash_parsing(self):
+        got = self.run_js("""
+return [parseHash("#/watch/" + encodeURIComponent("dvr:1/x:2") + "?feed=3"), parseHash("#/watch/abc"), parseHash("#/watch/abc?feed=zz"),
+  parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4")];""")
+        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3}, {"row": "abc", "feed": 0}, {"row": "abc", "feed": 0},
+                               {"row": "abc", "feed": 0}, {"row": "%E0%A4%A", "feed": 0}, {"row": "", "feed": 0},
+                               {"row": "a?b", "feed": 4}])
+
+    def test_plays_on_mount_and_stops_on_unmount(self):
+        got = self.run_js("""
+globalThis.location = { hash: "#/watch/" + encodeURIComponent("c:1/2") + "?feed=1" };
+answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(200, info) : undefined);
+const root = makeRoot();
+await mount(root);
+await settle();
+const w = watches()[0];
+const html = root.innerHTML;
+unmount();
+await settle();
+return { guide: calls[0].url, watch: w && w.url.replace(/wid=[^&]+/, "wid=W"), html, shown: root.slot.children.length, aborted: !!w.aborted, stops: stops().length };""")
+        self.assertEqual(got["guide"], "/api/guide/watch?row=c%3A1%2F2")
+        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&feed=1&wid=W&format=mp4")
+        self.assertIn("Raccoon &lt;b&gt;Network&lt;/b&gt;", got["html"])
+        self.assertIn("Cats", got["html"])
+        self.assertEqual(got["shown"], 1)
+        self.assertTrue(got["aborted"])
+        self.assertEqual(got["stops"], 1)
+
+    def test_unknown_row_shows_the_message(self):
+        got = self.run_js("""
+globalThis.location = { hash: "#/watch/nope" };
+answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(404, { error: "That row is not in the guide <i>" }) : undefined);
+const root = makeRoot();
+await mount(root);
+await settle();
+unmount();
+return { html: root.innerHTML, watches: watches().length };""")
+        self.assertIn("That row is not in the guide &lt;i&gt;", got["html"])
+        self.assertEqual(got["watches"], 0)
+
+    def test_unmount_before_the_row_answers_never_plays(self):
+        got = self.run_js("""
+globalThis.location = { hash: "#/watch/a" };
+let release;
+const inner = globalThis.fetch;
+globalThis.fetch = (url, o) => (url.startsWith("/api/guide/watch") ? new Promise((resolve) => { release = () => resolve(json(200, info)); }) : inner(url, o));
+const m = mount(makeRoot());
+await settle();
+unmount();
+release();
+await m; await settle();
+return { watches: watches().length };""")
+        self.assertEqual(got["watches"], 0)
+
+    def test_app_routes_the_page_without_the_nav(self):
+        app = read("app.js")
+        self.assertIn('id: "watch"', app)
+        self.assertIn("pages/watchpage.js", app)
+        self.assertIn("watch-only", app)
+        self.assertIn(".watch-only", read("app.css"))
+
+    def test_the_dialog_buttons(self):
+        guide = read("pages", "guide.js")
+        self.assertIn("stopPlayer();", guide)
+        self.assertIn("`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`", guide)
+        self.assertIn("routes.watchM3u({ row: W.key, feed: W.feed })", guide)
+
+
 if __name__ == "__main__":
     unittest.main()
