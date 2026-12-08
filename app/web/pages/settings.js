@@ -202,7 +202,7 @@ function otherPlayersHtml(s, base, baseSet = true) {
     return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}</div>`;
   }).join("");
   const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist addresses.`;
-  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No lineups yet.</p>`}</div>`;
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }

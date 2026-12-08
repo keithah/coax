@@ -205,6 +205,16 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual((out["events"], out["no_guide"], out["xmltv_none"], out["dvr"]["stations"]), (0, 0, 0, 0))
         self.assertIsNone(out["fastchannels"])
 
+    def test_switched_off_lineups_are_counted(self):
+        cfg = config()
+        cfg["lineups"].append({"id": "off", "name": "Off", "guide": "per-channel", "channels": [], "enabled": False})
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual(([lu["id"] for lu in out["lineups"]], out["lineups_off"]), (["main"], 1))
+        cfg["lineups"][0]["enabled"] = False
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual((out["lineups"], out["lineups_off"]), ([], 2))
+        self.assertEqual(sources.summary({}, now=NOW)["lineups_off"], 0)
+
     def test_standalone_source_row(self):
         cfg = config(xmltv_sources=[{"id": "x1", "name": "Free guide", "url": "http://x1.test/g.xml"}])
         cfg["channels"].append(channel(5, "xmltv", xmltv_id="a", xmltv_provider="x1", pid="p2"))

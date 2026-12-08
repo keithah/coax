@@ -587,6 +587,11 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)
 
+    def test_other_players_says_when_every_lineup_is_switched_off(self):
+        for off, text in ((2, "Every lineup is switched off."), (0, "No lineups yet.")):
+            s = dict(self.GUIDE, lineups=[], lineups_off=off)
+            self.assertIn(text, self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h')" % json.dumps(s)))
+
     def test_standalone_card_is_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'<section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources')

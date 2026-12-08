@@ -142,7 +142,8 @@ def summary(config, now=None):
         "xmltv_none": counts["none"],
         "lineups": [{"id": str(lu.get("id")), "name": str(lu.get("name") or lu.get("id")),
                      "guide": lu.get("guide") or "per-channel"}
-                    for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False]}
+                    for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False],
+        "lineups_off": sum(lu.get("enabled", True) is False for lu in config.get("lineups") or [])}
 
 
 def _plain_guide(pid):
