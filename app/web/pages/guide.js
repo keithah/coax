@@ -1109,6 +1109,7 @@ function placePlayer(to) {
   } else $("[data-slot]", to.m.body).append(S.player.el);        // first, then the dock goes: the element never leaves the page
   S.playerAt = to;
   dock.hidden = to !== "dock";
+  root.classList.toggle("gd-docked", to === "dock");          // on a phone the page leaves room under it for the dock
   if (to !== "dock") dock.innerHTML = "";
 }
 // The player goes to the corner of the page, playing this row, and the dialog closes.
@@ -1141,6 +1142,7 @@ function stopPlayer() {
     const dock = $("#gdDock", root);
     dock.hidden = true;
     dock.innerHTML = "";
+    root.classList.toggle("gd-docked", false);
     S.playerAt = null;
   }
   if (S.watch) drawFeeds(S.watch);

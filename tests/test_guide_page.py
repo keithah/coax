@@ -1416,6 +1416,20 @@ await settle();
 return [S.watch.key, plays.map((p) => p.row)];""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO), json.dumps(self.INFO)))
         self.assertEqual(got, ["c:3", ["c:1", "c:3"]])
 
+    def test_watch_the_page_makes_room_for_the_dock(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
+watchDialog("c:1", null, { play: true }); const m = modals.at(-1); answer("guideWatch", %s); await settle();
+const out = [rootClasses.has("gd-docked")];
+click(m, "[data-do]", { do: "dock" }); out.push(rootClasses.has("gd-docked"));
+onClick({ target: { closest: () => ({ dataset: { dock: "open" } }) } }); answer("guideWatch", %s); await settle(); out.push(rootClasses.has("gd-docked"));
+click(modals.at(-1), "[data-do]", { do: "dock" }); out.push(rootClasses.has("gd-docked"));
+onClick({ target: { closest: () => ({ dataset: { dock: "close" } }) } }); out.push(rootClasses.has("gd-docked"));
+return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO), json.dumps(self.INFO)))
+        self.assertEqual(got, [False, True, False, True, False])
+        css = read("app.css")
+        self.assertRegex(css, r"(?s)@media \(max-width: 600px\) \{[^@]*\.gd-docked \{ padding-bottom: [^}]+\}")
+
     def test_watch_stats(self):
         got = self.run_js(self.FAKE_PLAYER + """
 const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
