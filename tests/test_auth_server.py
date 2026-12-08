@@ -205,6 +205,11 @@ class ReviewFixTests(AuthServerTests):
         with remote():
             self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
 
+    def test_session_of_missing_account_refused(self):
+        token = self.app.sessions.create("Ghost")
+        with remote():
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": "coax_session=" + token})[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

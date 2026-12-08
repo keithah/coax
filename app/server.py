@@ -873,7 +873,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         else:
             self.via = "remote"
-        self.user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
+        user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
+        # A session whose account is gone (deleted while it signed in) is no session.
+        self.user = user if user and user in self.app.users.list() else None
 
     def _cookie(self, name):
         jar = http.cookies.SimpleCookie()
