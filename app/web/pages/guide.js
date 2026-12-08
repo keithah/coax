@@ -110,7 +110,7 @@ function mergeGroups(all, shown, ticked) {
   return [...all.filter((k) => !seen.has(k)), ...ticked];
 }
 function resetFilters() {
-  Object.assign(kept, { source: "", collection: "", favorites: false, quality: "", groups: [] });
+  Object.assign(kept, { source: "", collection: "", favorites: false, quality: "", allGroups: false, groups: [] });
   saveGroups();
 }
 
@@ -590,7 +590,8 @@ function groupsLabel() {
   const n = sentGroups().length;
   return n ? `Groups (${fmtInt(n)})` : "Groups";
 }
-const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.quality || (S.info && sentGroups().length));
+const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.quality || kept.allGroups
+  || (S.info && sentGroups().length));
 
 // What the controls show of the state, in place: the focus stays on them.
 function renderControls() {

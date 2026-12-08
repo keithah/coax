@@ -367,9 +367,13 @@ return [before, filtersHtml()];""")
         got = self.run_js(self.GROUPS + """
 kept.groups = ["p:p2:B"];
 saveGroups();
+kept.allGroups = true;
+const before = filtered();
 resetFilters();
-return [kept.groups, stored["coax.guide.groups"] ?? null, kept.source];""")
-        self.assertEqual(got, [[], None, ""])
+return [kept.groups, stored["coax.guide.groups"] ?? null, kept.source, before, kept.allGroups, filtered()];""")
+        # "Include groups I haven't picked" is a filter too: Clear is on for it alone, and turns it off.
+        self.assertEqual(got, [[], None, "", True, False, False])
+        self.assertTrue(self.run_js("kept.allGroups = true; return filtered();"))
 
     def test_storage_failure(self):
         store = "globalThis.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };\nconst stored = {};\n"
