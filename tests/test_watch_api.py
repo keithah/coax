@@ -23,8 +23,9 @@ TS = b"G" + b"\x00" * 187
 class StubWatchSession:
     """Like hub.WatchSession: holds its line from open_watch until stop(); stop kills, then releases."""
 
-    def __init__(self, hub, wid):
+    def __init__(self, hub, wid, provider_id="p1"):
         self.hub, self.watch_id, self.reason, self.closed = hub, wid, "", False
+        self.provider_id = provider_id
 
     def iter_bytes(self):
         why = "stopped"
@@ -47,6 +48,14 @@ class StubWatchSession:
                 return
             self.closed = True
             self.hub.calls.append(("kill", self.watch_id))
+            if self.hub.release_delay:
+                threading.Timer(self.hub.release_delay, self._release).start()
+                return
+            self.hub.holding.discard(self)
+            self.hub.calls.append(("release", self.watch_id))
+
+    def _release(self):
+        with self.hub.lock:
             self.hub.holding.discard(self)
             self.hub.calls.append(("release", self.watch_id))
 
@@ -61,13 +70,18 @@ class StubWatchHub:
         self.sent = 0
         self.end_after = 0
         self.sessions = []
+        self.one_line = False       # the provider has one line: no open while any session of it holds it
+        self.release_delay = 0.0    # a stopped session releases its line this much later (engine still dying)
 
     def open_watch(self, provider_id, stream_id, name, client_ip, user_agent):
         with self.lock:
             if self.refuse:
                 return None
+            if self.one_line and any(x.provider_id == provider_id for x in self.holding):
+                self.calls.append(("busy", provider_id))
+                return None
             self.count += 1
-            session = StubWatchSession(self, "w%d" % self.count)
+            session = StubWatchSession(self, "w%d" % self.count, provider_id)
             self.calls.append(("open", session.watch_id, provider_id, stream_id, name))
             self.holding.add(session)
             self.sessions.append(session)
@@ -259,6 +273,39 @@ class WatchApiTest(ApiTestCase):
             self.assertEqual(status, 400, body)
             self.assertNotIn("int()", json.dumps(out))
             self.assertNotIn("NoneType", json.dumps(out))
+
+    def test_a_new_tab_waits_for_a_stopping_watch_of_the_provider(self):
+        # Open in new tab on a one-line provider: the old player's watch (another wid) was just stopped and its
+        # engine is still dying. The new watch waits for the release and opens; it never opens while it is held.
+        self.hub.one_line = True
+        self.hub.release_delay = 0.5
+        conn1, first = self.open_stream("row=s:p1:9&wid=old-tab-0001")
+        self.assertEqual(first.status, 200)
+        first.read1(100)
+        self.assertEqual(self.request("POST", "/api/watch/old-tab-0001/stop")[0], 200)
+        conn2, second = self.open_stream("row=s:p1:9&wid=new-tab-0001")
+        self.assertEqual(second.status, 200)
+        second.read1(100)
+        names = [c[:2] for c in self.hub.calls if c[0] in ("open", "kill", "release")]
+        self.assertEqual(names, [("open", "w1"), ("kill", "w1"), ("release", "w1"), ("open", "w2")])
+        first.close()
+        second.close()
+        conn1.close()
+        conn2.close()
+
+    def test_a_busy_line_without_a_stopping_watch_answers_at_once(self):
+        self.hub.one_line = True
+        self.hub.release_delay = 0.5
+        conn1, first = self.open_stream("row=s:p1:9&wid=playing-0001")
+        self.assertEqual(first.status, 200)
+        first.read1(100)
+        begun = time.monotonic()
+        status, out, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=second-0001")
+        self.assertEqual((status, out["reason"]), (503, "no_line"), out)
+        self.assertLess(time.monotonic() - begun, 0.4)
+        self.assertEqual(sum(1 for c in self.hub.calls if c[0] == "busy"), 1)
+        first.close()
+        conn1.close()
 
     def test_same_wid_replaces_the_old_watch_first(self):
         conn1, first = self.open_stream("row=s:p1:9&wid=same-wid-0001")
