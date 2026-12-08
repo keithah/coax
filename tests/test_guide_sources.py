@@ -156,11 +156,33 @@ class SourcesTest(unittest.TestCase):
         cfg = config()
         cfg["channels"].append(channel(5, "xmltv", xmltv_id="two.1", xmltv_provider="p2", pid="p2"))
         cfg["lineups"][0]["channels"].append(5)
-        self.index("xmltv-p1", NOW + int(2.5 * DAY), now=NOW)
+        self.index("xmltv-p1", NOW + int(2.5 * DAY), now=NOW, cid="own.1")
         out = sources.summary(cfg, now=NOW)
         p1, p2 = self.row(out, "p1"), self.row(out, "p2")
         self.assertEqual((p1["days_ahead"], p1["programs"], p1["read_at"]), (2.5, 1, NOW))
         self.assertEqual((p2["days_ahead"], p2["read_at"], p2["programs"]), (None, None, 0))
+
+    def test_days_ahead_counts_only_the_ids_its_channels_use(self):
+        w = index.Writer("xmltv-p1", now=NOW)
+        w.channel("own.1", {"name": "Chan"})
+        w.program("own.1", NOW, NOW + DAY, "Show")
+        w.program("far.9", NOW, NOW + 30 * DAY, "Far off")     # a channel no listed channel uses
+        w.commit()
+        p1 = self.row(sources.summary(config(), now=NOW), "p1")
+        self.assertEqual((p1["days_ahead"], p1["ended"]), (1.0, False))
+
+    def test_used_feed_with_every_program_ended_warns(self):
+        w = index.Writer("xmltv-p1", now=NOW)
+        w.channel("own.1", {"name": "Chan"})
+        w.program("own.1", NOW, NOW + DAY, "Show")
+        w.program("far.9", NOW, NOW + 30 * DAY, "Far off")
+        w.commit()
+        p1 = self.row(sources.summary(config(), now=NOW + 2 * DAY), "p1")
+        self.assertEqual((p1["days_ahead"], p1["ended"], p1["missing"]), (None, True, 1))
+        cfg = config()
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="two.1", xmltv_provider="p2", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        self.assertFalse(self.row(sources.summary(cfg, now=NOW), "p2")["ended"])     # not read yet: no warning
 
     def test_channel_missing_from_its_feed_has_no_guide(self):
         self.index("xmltv-p1", NOW + DAY, cid="other.9")     # read, but without own.1

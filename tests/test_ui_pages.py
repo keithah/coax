@@ -554,6 +554,16 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertNotIn("no programs in this feed", src(0))
         self.assertNotIn("no programs in this feed", src(2, error="HTTP 500"))
 
+    def test_guide_sources_warns_when_its_programs_have_ended(self):
+        def src(**more):
+            s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], days_ahead=None, **more)])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        out = src(ended=True, missing=2)
+        self.assertIn("No programs left in this feed for its channels", out)
+        self.assertNotIn("XMLTV ids have", out)      # one warning, not two
+        self.assertNotIn("No programs left", src(ended=False))
+        self.assertNotIn("No programs left", src(ended=True, error="HTTP 500"))
+
     def test_guide_sources_shows_read_age_and_error(self):
         s = dict(self.GUIDE)
         s["own"] = [dict(s["own"][0], error="HTTP 500")]

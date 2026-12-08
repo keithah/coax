@@ -542,11 +542,15 @@ def status():
     return out
 
 
-def horizon(source):
-    """The latest end of any program in the file, None when the file is missing or damaged."""
+def horizon(source, channels=None):
+    """The latest end of any program in the file, or of the channels given, None when the file is missing or damaged
+    (or has none of those channels)."""
     try:
         with Reader(source) as r:
-            return r._db.execute("SELECT MAX(stop) FROM ends").fetchone()[0]
+            if channels is None:
+                return r._db.execute("SELECT MAX(stop) FROM ends").fetchone()[0]
+            r._want(channels)
+            return r._db.execute("SELECT MAX(e.stop) FROM ends e JOIN want w ON w.channel = e.channel").fetchone()[0]
     except FileNotFoundError:
         return None
     except (sqlite3.Error, ValueError, KeyError) as e:

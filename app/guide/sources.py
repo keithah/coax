@@ -100,9 +100,12 @@ def summary(config, now=None):
     fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url in known.values())
     carries = _carrier(usable, now)
     counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
+    used = {}       # source -> the XMLTV ids its listed channels use, for its days ahead
     for key, ch in best.items():
         try:
             kind, own, station = _kinds(config, wanted, ch, carries)
+            for pid, xid in wanted.get(int(ch["id"]), ()):
+                used.setdefault(pid, set()).add(xid)
         except (TypeError, ValueError):
             kind, own, station = "none", {}, set()       # a channel id that is no number is in no plan
         for pid, carried in own.items():    # a row for every source named, even one that cannot give the guide
@@ -123,14 +126,16 @@ def summary(config, now=None):
         if kind == "fastchannels" and not fc_on:
             continue
         info = status.get("xmltv-" + pid) or {}
-        horizon = index.horizon("xmltv-" + pid)
+        horizon = index.horizon("xmltv-" + pid, used.get(pid, ()))     # one far-off program elsewhere says nothing
         ahead = round((horizon - now) / 86400, 1) if horizon is not None and horizon > now else None
+        error = ("unknown source" if pid not in known else "switched off" if off else "no XMLTV URL" if not url
+                 else info.get("error", ""))
         rows.append({
             "id": pid, "name": name, "kind": kind, "channels": n, "missing": counts["missing"].get(pid, 0),
             "by_station": counts["station"].get(pid, 0), "programs": info.get("programs", 0),
-            "read_at": info.get("read_at"), "days_ahead": ahead,
-            "error": ("unknown source" if pid not in known else "switched off" if off else "no XMLTV URL" if not url
-                      else info.get("error", "")),
+            "read_at": info.get("read_at"), "days_ahead": ahead, "error": error,
+            # Read, but nothing left for the channels that use it: their programs have all ended.
+            "ended": bool(pid in usable and info.get("read_at") and not error and ahead is None),
             "native": None if kind != "fastchannels" else not _plain_guide(pid)})
     rows.sort(key=lambda r: (output._name_key(r["name"]), r["id"]))
     return {

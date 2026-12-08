@@ -1516,8 +1516,9 @@ the order coax tries them: Channels DVR's Gracenote stations, each channel's own
 event slots, and the channels that have no guide at all, each with a count. A channel counts as having a guide only when
 its feed has programs for it that have not ended; a feed not read yet counts as having them. *Guide sources* lists every
 XMLTV feed coax reads for a channel's own guide or for FastChannels by station (a provider's, a FastChannels native guide
-or a standalone source), with when it was last read, how many programs it holds and how many days ahead it goes, how many
-of its channels' XMLTV ids it has no programs for, and any error it reported. *Standalone XMLTV sources* is on the same
+or a standalone source), with when it was last read, how many programs it holds and how many days ahead it goes for the channels that use it
+(a warning when none of them has programs left), how many of its channels' XMLTV ids it has no programs for, and any
+error it reported. *Standalone XMLTV sources* is on the same
 section.
 
 **Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
