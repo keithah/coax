@@ -49,7 +49,8 @@ usually after a mistake.
   lines; an extra line can only be an optional bonus on top of something that already works with one.
 - **HLS first.** MPEG-TS is used only when HLS is not possible. Nothing may force TS where HLS can play.
 - **Gracenote station IDs in the M3U are a hard requirement. Channels DVR is the platform.** Do not suggest
-  another player.
+  another player. Channels DVR stays the default platform; Kodi, Jellyfin and others are supported through the guide
+  output on the Settings Guide tab (Dec 8, 2026).
 - **When porting, keep every feature and every piece of documented research**, but improve rather than copy
   blindly.
 

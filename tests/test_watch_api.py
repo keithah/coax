@@ -7,6 +7,7 @@ import os as _os
 _os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -14,6 +15,7 @@ import time
 import unittest
 import unittest.mock
 
+from app import hub as hubmod
 from app import watch as watchmod
 from tests.test_server_api import ApiTestCase
 
@@ -51,12 +53,12 @@ class StubWatchSession:
             if self.hub.release_delay:
                 threading.Timer(self.hub.release_delay, self._release).start()
                 return
-            self.hub.holding.discard(self)
+            self.hub.held.discard(self)
             self.hub.calls.append(("release", self.watch_id))
 
     def _release(self):
         with self.hub.lock:
-            self.hub.holding.discard(self)
+            self.hub.held.discard(self)
             self.hub.calls.append(("release", self.watch_id))
 
 
@@ -64,7 +66,7 @@ class StubWatchHub:
     def __init__(self):
         self.lock = threading.Lock()
         self.calls = []
-        self.holding = set()
+        self.held = set()
         self.refuse = False
         self.count = 0
         self.sent = 0
@@ -77,13 +79,13 @@ class StubWatchHub:
         with self.lock:
             if self.refuse:
                 return None
-            if self.one_line and any(x.provider_id == provider_id for x in self.holding):
+            if self.one_line and any(x.provider_id == provider_id for x in self.held):
                 self.calls.append(("busy", provider_id))
                 return None
             self.count += 1
             session = StubWatchSession(self, "w%d" % self.count, provider_id)
             self.calls.append(("open", session.watch_id, provider_id, stream_id, name))
-            self.holding.add(session)
+            self.held.add(session)
             self.sessions.append(session)
             return session
 
@@ -97,9 +99,11 @@ class StubWatchHub:
         s.stop()
         return "Watch: Cat Courtroom"
 
-    def _holding(self, session):
+    def holding(self, session):
         with self.lock:
-            return session in self.holding
+            return session in self.held
+
+    released_within = hubmod.Hub.released_within   # the real wait, over this stub's holding()
 
 
 class FakePipe:
@@ -169,11 +173,14 @@ class StubBrowser:
         "x:bad": [{"index": 0, "label": "?", "detail": "", "kind": "other", "name": "Nothing"}],
     }
 
-    def watch_target(self, row_key, index):
+    def watch_target(self, row_key, index=0, ident=None):
         feeds = self.FEEDS.get(row_key)
-        if feeds is None or not 0 <= index < len(feeds):
+        if feeds is None:
             return None
-        return dict(feeds[index])
+        if ident:
+            found = [f for f in feeds if all(str(f.get(k)) == v for k, v in ident.items())]
+            return dict(found[0]) if found else None
+        return dict(feeds[index]) if 0 <= index < len(feeds) else None
 
 
 class WatchApiTest(ApiTestCase):
@@ -347,6 +354,22 @@ class WatchApiTest(ApiTestCase):
         self.request("POST", "/api/watch/seq-overtake-1/stop", {"seq": 3})
         conn.close()
 
+    def test_a_stop_while_its_get_waits_for_a_line_ends_it(self):
+        # The stop of play 5 comes while its GET waits for a line: the line is opened, then given back at once.
+        real = self.hub.open_watch
+
+        def stopped_meanwhile(*args):
+            self.request("POST", "/api/watch/seq-wait-1/stop", {"seq": 5})
+            return real(*args)
+        self.hub.open_watch = stopped_meanwhile
+        conn, answer = self.open_stream("row=s:p1:9&wid=seq-wait-1&seq=5")    # the old code streamed on
+        status = answer.status
+        body = json.loads(answer.read()) if status != 200 else {}
+        conn.close()
+        self.assertEqual((status, body.get("reason")), (409, "stopped"))
+        self.assertTrue(all(s.closed for s in self.hub.sessions))
+        self.assertIsNotNone(self.app.watches._watches["seq-wait-1"].ended)
+
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
         self.assertEqual(response.status, 200)
@@ -361,11 +384,11 @@ class WatchApiTest(ApiTestCase):
         self.assertFalse(reader.is_alive(), "the watch did not end")
         conn.close()
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/status-stop-1")[1]["state"] == "ended"))
-        # A live channel's id still goes as a number, from a number or a numeric string.
+        # A live channel's id goes to the hub as text, from a number or a numeric string.
         for cid in (7, "7"):
             status, out, _ = self.request("POST", "/api/status/stop", {"type": "channel", "channel_id": cid, "instance": "1"})
             self.assertEqual((status, out["error"]), (400, "this channel is not playing"))
-            self.assertEqual(self.hub.calls[-1], ("hub_stop", 7, 1))
+            self.assertEqual(self.hub.calls[-1], ("hub_stop", "7", 1))
         # Bad input is a clean 400, not a Python message.
         for body in ({"type": "channel"}, {"type": "channel", "channel_id": None}, {"type": "channel", "channel_id": ""},
                      {"type": "channel", "channel_id": "w1", "instance": "x"}, {"type": "channel", "channel_id": [1]}):
@@ -435,8 +458,24 @@ class WatchApiTest(ApiTestCase):
         response.close()
         conn.close()
         self.assertTrue(self.wait_for(lambda: session.closed, 5.0), "the watch did not end after the client left")
-        self.assertFalse(self.hub._holding(session))
+        self.assertFalse(self.hub.holding(session))
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/gone-wid-001")[1]["state"] == "ended"))
+
+    def test_client_gone_while_starting_ends_the_watch(self):
+        class SlowStart(FakePipe):
+            def start(self):
+                until = time.monotonic() + 8
+                while not self.closed and time.monotonic() < until:
+                    time.sleep(0.05)       # an engine that has not sent its first byte yet
+                super().start()
+        self.app.watches.make_pipe = SlowStart
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        sock.sendall(b"GET /api/watch?row=s:p1:9&wid=early-gone-1&seq=1 HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertTrue(self.wait_for(lambda: self.hub.sessions, 5.0))
+        session = self.hub.sessions[0]
+        sock.close()
+        self.assertTrue(self.wait_for(lambda: session.closed, 3.0), "the line stayed held after the tab closed")
+        self.assertFalse(self.hub.holding(session))
 
     def test_errors_before_first_byte(self):
         status, out, _ = self.request("GET", "/api/watch?row=nope&wid=err-wid-0001")
@@ -481,6 +520,60 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(watch.source.closed)
         conn.close()
 
+    def test_a_replacement_sends_no_dvr_request_beside_a_pending_one(self):
+        watches = self.app.watches
+        target = dict(StubBrowser.FEEDS["c:1"][0])
+        first_in, release, events = threading.Event(), threading.Event(), []
+        sources = []
+
+        def dvr_source(cfg, device, number):
+            n = len(sources)
+            events.append("request %d" % n)
+            source = StubDvrSource()
+            sources.append(source)
+            if n == 0:
+                first_in.set()
+                release.wait(5)        # the first request waits for its headers
+            events.append("answer %d" % n)
+            return source
+        watches.dvr_source = dvr_source
+        errors = []
+
+        def play(seq):
+            try:
+                watches.play("pend-wid-01", target, "Raccoon", "ts", "127.0.0.1", "test", seq=seq)
+            except watchmod.Refused as exc:
+                errors.append((seq, exc.reason))
+        one = threading.Thread(target=play, args=(1,), daemon=True)
+        one.start()
+        self.assertTrue(first_in.wait(5))
+        two = threading.Thread(target=play, args=(2,), daemon=True)
+        two.start()
+        time.sleep(0.3)
+        self.assertEqual(events, ["request 0"])        # the replacement waits for the first request
+        release.set()
+        one.join(5)
+        two.join(5)
+        self.assertEqual(events, ["request 0", "answer 0", "request 1", "answer 1"])
+        self.assertTrue(sources[0].closed)
+        self.assertEqual(errors, [(1, "stopped")])
+
+    def test_a_dvr_watch_stopped_while_it_waits_is_settled(self):
+        # Its stop lands while it waits on the old watch: no request was sent, so the next play must not wait for one.
+        watches = self.app.watches
+        target = dict(StubBrowser.FEEDS["c:1"][0])
+        real = watches._replace
+
+        def stopped_meanwhile(wid):
+            real(wid)
+            watches.stop(wid, seq=2)
+        watches._replace = stopped_meanwhile
+        with self.assertRaises(watchmod.Refused) as caught:
+            watches.play("settle-wid-1", target, "Raccoon", "ts", "127.0.0.1", "test", seq=2)
+        self.assertEqual(caught.exception.reason, "stopped")
+        self.assertEqual(self.dvr_calls, [])
+        self.assertTrue(watches._watches["settle-wid-1"].settled.is_set())     # the old code left it cleared
+
     def test_m3u_has_coax_address_only(self):
         self.store.update(lambda cfg: cfg["server"].__setitem__("base_url", "http://coax.local:7780/"))
         status, body, response = self.request("GET", "/api/watch.m3u?row=c:1&feed=1")
@@ -488,11 +581,23 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(response.getheader("Content-Type").startswith("audio/x-mpegurl"))
         self.assertIn('filename="Raccoon Network HD.m3u"', response.getheader("Content-Disposition"))
         self.assertEqual(body.decode(), "#EXTM3U\n#EXTINF:-1,Raccoon Network HD\n"
-                                        "http://coax.local:7780/api/watch?row=c%3A1&feed=1&format=ts\n")
+                                        "http://coax.local:7780/api/watch?row=c%3A1&provider=p1&stream_id=7&format=ts\n")
         self.assertNotIn(b"secret", body)
         self.assertEqual(self.hub.calls, [])
         status, out, _ = self.request("GET", "/api/watch.m3u?row=nope")
         self.assertEqual(status, 404, out)
+
+    def test_watch_feed_by_what_it_is(self):
+        status, out, _ = self.request("GET", "/api/watch?row=c:1&provider=p1&stream_id=8&wid=gone-feed-1")
+        self.assertEqual((status, out.get("reason")), (404, "cannot_play"), out)
+        for query in ("provider=p1", "number=101", "provider=p1&stream_id=7&device=M3U-coax&number=101"):
+            status, out, _ = self.request("GET", "/api/watch?row=c:1&wid=half-feed-1&" + query)
+            self.assertEqual(status, 400, (query, out))
+        self.assertEqual(self.hub.calls, [])
+        self.store.update(lambda cfg: cfg["server"].__setitem__("base_url", "http://coax.local:7780"))
+        status, body, _ = self.request("GET", "/api/watch.m3u?row=c:1&device=M3U-coax&number=101")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/watch?row=c%3A1&device=M3U-coax&number=101&format=ts\n", body.decode())
 
     def test_bad_wid_refused(self):
         status, out, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=../x")
@@ -518,18 +623,36 @@ class WatchApiTest(ApiTestCase):
         watches._watches["old-wid-0001"].ended -= watchmod.ENDED_KEEP + 1
         self.assertIsNone(watches.status("old-wid-0001"))
 
+    def test_a_stop_ahead_of_its_get_survives_forgetting_the_old_watch(self):
+        watches = self.app.watches
+        self.hub.end_after = 3
+        status, _body, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=reuse-wid-1&format=ts&seq=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(self.wait_for(lambda: watches._watches["reuse-wid-1"].ended is not None))
+        watches._watches["reuse-wid-1"].ended -= watchmod.ENDED_KEEP + 1
+        opened = len(self.hub.calls)
+        # The player's next play is stopped before its GET arrives; the stop forgets the old ended watch.
+        self.request("POST", "/api/watch/reuse-wid-1/stop", {"seq": 2})
+        status, out, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=reuse-wid-1&format=ts&seq=2")
+        self.assertEqual((status, out.get("reason")), (409, "stopped"), out)
+        self.assertEqual(len(self.hub.calls), opened)
+
 
 class PipeHowTest(unittest.TestCase):
     def test_how_names_the_way(self):
         pipe = watchmod.Pipe(iter(()), "mp4", "vaapi")
         self.assertEqual(pipe.how(), "")
-        pipe.info = {"video": "h264", "height": 1080, "fps": 30.0, "audio": True}
+
+        def probed(info, hw):   # what start() sets once it has probed the stream
+            pipe.hw, pipe._attempts, pipe.info = hw, watchmod.attempts(info, hw), info
+
+        probed({"video": "h264", "height": 1080, "fps": 30.0, "audio": True}, "vaapi")
         self.assertEqual(pipe.how(), "copied")
-        pipe.info = {"video": "mpeg2video", "height": 1080, "fps": 29.97, "audio": True}
+        probed({"video": "mpeg2video", "height": 1080, "fps": 29.97, "audio": True}, "vaapi")
         self.assertEqual(pipe.how(), "converted (GPU)")
         pipe._way = 2   # the upload way, the GPU way, then the CPU
         self.assertEqual(pipe.how(), "converted (CPU)")
-        pipe.hw = "cpu"
+        probed(pipe.info, "cpu")
         pipe._way = 0
         self.assertEqual(pipe.how(), "converted (CPU)")
 

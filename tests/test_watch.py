@@ -319,15 +319,75 @@ class WatchTest(unittest.TestCase):
 
     def test_next_attempt_runs_when_the_first_fails(self):
         make_ts(self.path(), ["mpeg2video", "-b:v", "1M"], ["mp2"], seconds=2)
-        real = watch.command
+        real, real_attempts = watch.command, watch.attempts
 
-        def fake(info, hw, fmt, n=0):
-            return ["/bin/sh", "-c", "exit 3"] if n == 0 else real(info, hw, fmt, n)
+        def fake(info, hw, fmt, n=0, ways=None):
+            return ["/bin/sh", "-c", "exit 3"] if n == 0 else real(info, hw, fmt, n, ways)
 
-        with mock.patch.object(watch, "command", fake), mock.patch.object(watch, "attempt_count", lambda i, h: 2):
+        with mock.patch.object(watch, "command", fake), \
+                mock.patch.object(watch, "attempts", lambda i, h: real_attempts(i, h) * 2):
             pipe, data = run_pipe(self.path(), "mp4")
         s, _ = streams(data, self.tmp.name)
         self.assertEqual(s["video"]["codec_name"], "h264")
+
+    def test_next_attempt_waits_for_a_slow_source_read(self):
+        # The first way fails while the feeder waits seconds for the next chunk: the next way still runs.
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=160x120:r=25:d=1", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts",
+                        self.path()], check=True)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        self.assertLess(len(blob), 60000)     # fits a pipe: the failing way never blocks the feeder's write
+
+        def gen():
+            yield blob
+            until = time.monotonic() + 0.5
+            while time.monotonic() < until:
+                time.sleep(0.05)
+                yield b""
+            time.sleep(6.5)                    # longer than the old 5 s wait, within a source's stall limits
+            yield blob
+
+        real, real_attempts = watch.command, watch.attempts
+
+        def fake(info, hw, fmt, n=0, ways=None):
+            return ["/bin/sh", "-c", "sleep 1; exit 3"] if n == 0 else real(info, hw, fmt, n, ways)
+
+        with mock.patch.object(watch, "command", fake), mock.patch.object(watch, "PROBE_SECONDS", 0.2), \
+                mock.patch.object(watch, "attempts", lambda i, h: real_attempts(i, h) * 2):
+            pipe = watch.Pipe(gen(), "ts", "cpu")
+            pipe.start()
+            data = b"".join(pipe.chunks())
+            pipe.close()
+        self.assertEqual(pipe._way, 1)
+        self.assertGreater(len(data), 0)
+
+
+class PipeStartTest(unittest.TestCase):
+    def test_stop_during_the_first_read_closes_the_source(self):
+        # Stop arrives while start() is inside the source: close() cannot close a running generator, so start does.
+        inside, release, done = threading.Event(), threading.Event(), threading.Event()
+
+        def gen():
+            try:
+                inside.set()
+                release.wait(5)
+                yield b"\x47" * 188
+                yield b"\x47" * 188
+            finally:
+                done.set()
+
+        pipe = watch.Pipe(gen(), "mp4", "cpu")
+        starter = threading.Thread(target=pipe.start, daemon=True)
+        starter.start()
+        self.assertTrue(inside.wait(5))
+        pipe.close()
+        self.assertFalse(done.is_set())
+        release.set()
+        starter.join(5)
+        self.assertFalse(starter.is_alive())
+        self.assertIsNone(pipe.proc)
+        self.assertTrue(done.wait(1))
 
 
 if __name__ == "__main__":

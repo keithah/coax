@@ -363,6 +363,17 @@ class ReadTest(GuideCase):
             self.assertNotIn("hunter2", "".join(logs.output))
             self.assertEqual({tuple(c["collections"]) for c in self.channels().values()}, {()})
 
+    def test_collections_failure_keeps_those_of_the_copy(self):
+        """A failed read of the collections keeps the lists of the last copy. An empty answer is no collection."""
+        self.read()
+        self.dvr.fail["/dvr/collections"] = DvrError("timed out")
+        with self.assertLogs("coax.guide.dvrguide", "WARNING"):
+            self.read(now=NOW + HOUR)
+        self.assertEqual(self.channels()[TUNER + "/7.1"]["collections"], ["Critters"])
+        self.dvr.fail, self.dvr.collections = {}, []
+        self.read(now=NOW + 2 * HOUR)
+        self.assertEqual({tuple(c["collections"]) for c in self.channels().values()}, {()})
+
 
 class Store:
     def __init__(self, config):

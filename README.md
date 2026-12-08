@@ -113,7 +113,7 @@ Channel names, providers and logos below are made up for the demo.
   and null packets hold the connection open in between, so a recording keeps going. Streams that failed recently
   are tried last, and each channel's 10-minute health lines are kept in `data/cache/history/`.
 - **One-click Add to Channels DVR**: each lineup becomes a Channels DVR source with your choice of guide data,
-  stream limit, numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
+  numbering and logos. **Automatic sync** pushes every later change to the DVR within seconds and
   downloads the guide when it changes, so you never press *Refresh* in Channels DVR.
 - **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
@@ -1419,10 +1419,13 @@ with the same commands; everything coax keeps is in `data`.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
    - **Guide data**: Gracenote, XMLTV, or Gracenote with XMLTV as the fallback.
-   - **Stream limit**: how many channels the DVR may tune at once (coax suggests your providers' total).
    - **Channel numbers**: use coax's numbers, or let Channels DVR number them from a start you choose.
    - **Channel logos**: coax's logos or the guide's.
    - **Source name**: how it appears in the DVR's Sources list.
+
+   Every coax source tells Channels DVR it has 6 tuners. coax holds each provider to its own line limits itself:
+   a channel tuned while every line its streams could use is taken, backups included, plays a 10-second screen
+   that says "We've reached our stream limit", then ends. Stop another stream and tune again.
 
    coax creates the custom source in Channels DVR for you (MPEG-TS, coax's M3U and XMLTV addresses), loads its
    channels and starts a guide download. You do not need to open Channels DVR's settings.
@@ -1486,8 +1489,8 @@ and tends to stay that way. Disable it and coax will not use it again.
 
 ## Settings reference
 
-The *Settings* page, in four sections picked from the menu beside it (above it on narrower screens): **General**,
-**Transcode**, **VOD** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
+The *Settings* page, in five sections picked from the menu beside it (above it on narrower screens): **General**,
+**Guide**, **Transcode**, **VOD** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
 servers are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
 section. Everything is saved in `data/config.json`.
 
@@ -1498,7 +1501,7 @@ section. Everything is saved in `data/config.json`.
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
-| General | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
+| Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
@@ -1507,6 +1510,22 @@ section. Everything is saved in `data/config.json`.
 | VOD | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | VOD | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
+
+The **Guide** section shows where each channel's guide comes from. *Where your guide comes from* lists the sources in
+the order coax tries them: Channels DVR's Gracenote stations, each channel's own XMLTV guide, FastChannels by station,
+event slots, and the channels that have no guide at all, each with a count. A channel counts as having a guide only when
+its feed has programs for it that have not ended; a feed not read yet counts as having them. *Guide sources* lists every
+XMLTV feed coax reads for a channel's own guide or for FastChannels by station (a provider's, a FastChannels native
+guide or a standalone source), with when it was last read, how many programs it holds and how many days ahead it goes
+for the channels that use it (a warning when none of them has programs left), how many of its channels' XMLTV ids it has
+no real programs left for (a placeholder or only the channel's own name every hour counts as none, as for No guide), and
+any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
+and its row says so. *Standalone XMLTV sources* is on the same section.
+
+**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
+with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
+same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
+FastChannels has programs for its station.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
@@ -1696,7 +1715,9 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels from the catalog on the Channels page like any other provider's.
 
-**What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved, not a duplicate, HLS, and not needing a bridge. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing.
+**What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved, not a duplicate, HLS, and not DRM. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing. A DRM channel is marked *DRM, no bridge* when FastChannels has no bridge for it, or *DRM via bridge* when FastChannels plays it through its bridge. coax plays FastChannels' plain route, which never goes through a bridge, so neither plays in coax, and coax never turns either on in FastChannels.
+
+**Its guide.** coax reads FastChannels' native guide (Settings > Native Feed Output > *Enable native feeds* in FastChannels), which has programs for every channel FastChannels serves, those with a Gracenote station included. FastChannels' plain guide leaves those out, so coax only falls back to it while native output is off.
 
 **Channels turn on by themselves.** FastChannels only serves channels that are switched on. When a channel uses a FastChannels stream, coax turns that channel on in FastChannels. When nothing uses it any more, coax turns it off again, but only if coax was the one that turned it on. A channel you turned on yourself is never turned off by coax. Deleting the FastChannels provider in coax, or switching it off, turns off what coax turned on there. If FastChannels switches off a channel coax needs, coax turns it back on and writes the reason FastChannels gave to the Logs page. The provider card shows how many channels coax has turned on, or the last problem it had talking to FastChannels, which it retries by itself. A channel that was just turned on has no guide data until FastChannels' next scrape.
 
@@ -1831,6 +1852,19 @@ not, you see two entries rather than one that sends you to the wrong channel.
 | A provider's stream | the provider's XMLTV guide, else the event in its name (see [Event channels](#event-channels)), else the Channels DVR channel with the same Gracenote station |
 
 Channels and streams in a group you marked as an event group only use their event guide.
+
+**Guide from FastChannels.** With a [FastChannels](#fastchannels) provider added, a Gracenote station that no Channels
+DVR channel has programs for (one on a hidden channel, or not in your Channels DVR lineups at all) takes FastChannels'
+programs when FastChannels carries a channel with that station, whichever provider the channel or stream is on. The page
+says *guide from FastChannels*. Channels DVR's programs for the station always come first, and FastChannels' come ahead
+of a station matched by name. FastChannels carries about 150 such stations (A&E, AMC, Discovery, HGTV, Food Network,
+FS1 and others), not ESPN, CNN or local stations.
+
+The same programs go into each lineup's XMLTV file, for a channel whose guide is its Gracenote station, so an app that
+reads only the XMLTV (Kodi, or a lineup set to XMLTV) has a guide for it too. Where the lineup also sends the station,
+coax adds its source to Channels DVR with Gracenote as the preferred guide. If FastChannels is down when the guide is
+refreshed, those channels go without its programs until the next refresh; the rest of the lineup's guide is not held
+back.
 
 **Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
 the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels
@@ -2770,8 +2804,8 @@ it.
 
 - **The DVR cannot play a channel.** Check that the Base URL uses the coax host's LAN IP and that the DVR can
   open `http://<coax-host>:7780/healthz` (it returns `ok`).
-- **"No free line" or HTTP 503 on tune.** Every line of every stream on that channel is busy. Add a line, raise
-  max streams if your plan allows it, or add backup streams from another provider. The Status page shows
+- **"We've reached our stream limit" on tune.** Every line of every stream on that channel is busy. Stop another
+  stream, add a line, raise max streams if your plan allows it, or add backup streams from another provider. The Status page shows
   which channel holds each line.
 - **Channels flagged as missing after a refresh.** The provider removed or renumbered that stream. Pick a new
   stream for the channel; coax never deletes channels on its own.

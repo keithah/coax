@@ -1225,10 +1225,10 @@ class ProxyTests(unittest.TestCase):
 
     def test_a_movie_cannot_take_back_the_line_a_tune_is_freeing(self):
         _s, _b, conn, _ = get(self.port, "/vod/p1/m/7.mp4", "bytes=0-", read=1000)
-        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
+        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1", object()))
         self.assertIsNone(self.hub.vod_hold("p1", "VOD: retry", lambda: None))
-        session = self.hub._open({"id": 1, "uuid": "uuid-1", "name": "Channel 1", "streams": self.cfg["channels"][0]["streams"]},
-                                 [(self.cfg["channels"][0]["streams"][0], self.cfg["providers"][0])], "dvr", "ua")
+        session, _full = self.hub._open({"id": 1, "uuid": "uuid-1", "name": "Channel 1", "streams": self.cfg["channels"][0]["streams"]},
+                                        [(self.cfg["channels"][0]["streams"][0], self.cfg["providers"][0])], "dvr", "ua")
         self.assertIsNotNone(session)
         session.close()
         conn.close()
@@ -1269,8 +1269,8 @@ class ProxyTests(unittest.TestCase):
 
     def test_stop_button_ends_a_live_session(self):
         ch = self.cfg["channels"][0]
-        session = self.hub._open({"id": 1, "uuid": "uuid-1", "name": "Channel 1", "streams": ch["streams"]},
-                                 [(ch["streams"][0], self.cfg["providers"][0])], "dvr", "ua")
+        session, _full = self.hub._open({"id": 1, "uuid": "uuid-1", "name": "Channel 1", "streams": ch["streams"]},
+                                        [(ch["streams"][0], self.cfg["providers"][0])], "dvr", "ua")
         self.assertEqual(self.hub.line_status()[0]["used"], 1)
         self.assertEqual(self.hub.stop(1, 0), "Channel 1")
         self.assertTrue(session.closed)
@@ -1379,7 +1379,7 @@ class ProxyTests(unittest.TestCase):
             released.append(True)
             self.hub.vod_release(hold)
         threading.Thread(target=finish, daemon=True).start()
-        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
+        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1", object()))
         self.assertEqual(released, [True])
 
     def test_a_tune_stopping_a_play_that_has_no_hold_yet_leaves_the_line_free(self):
@@ -1402,7 +1402,7 @@ class ProxyTests(unittest.TestCase):
         serving.start()
         self.assertTrue(player.writing.wait(10))
         started = time.monotonic()
-        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1"))
+        self.assertTrue(self.hub._evict_vod({"p1"}, "Channel 1", object()))
         self.assertLess(time.monotonic() - started, vodproxy.STOP_WAIT)
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
         end = time.monotonic() + 3

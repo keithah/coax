@@ -27,6 +27,7 @@ class IndexTest(unittest.TestCase):
         guide.CACHE_DIR = self.dir.name
         self.addCleanup(setattr, guide, "CACHE_DIR", old)
         index._notes.clear()
+        index._bad.clear()
         index._logged.clear()
         self.now = 1796587200
 
@@ -65,6 +66,12 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             self.assertEqual(r.programs(["c1"], 0, self.now + 100)["c1"][0].program_id, "EP012345670012")
 
+    def test_horizon_is_latest_stop(self):
+        n = self.now
+        self.write("dvr", [(n, n + 3600, "A"), (n + 3600, n + 9000, "B")])
+        self.assertEqual(index.horizon("dvr"), n + 9000)
+        self.assertIsNone(index.horizon("nothing"))
+
     def test_window_kept(self):
         n = self.now
         h3, d14 = 3 * 3600, 14 * 86400
@@ -95,6 +102,16 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             got = r.programs(["c1"], 0, t + 10000)["c1"]
         self.assertEqual([p.stop for p in got], [t + 1800, t + 5400])
+        # The next program is too far away to be this one's end: an hour is guessed.
+        later = t + index.MAX_GUESSED_STOP_GAP + 60
+        w = index.Writer("dvr", now=t)
+        w.channel("c1", {})
+        w.program("c1", t, None, "A")
+        w.program("c1", later, later + 60, "B")
+        w.commit()
+        with index.open_reader("dvr") as r:
+            got = r.programs(["c1"], 0, later + 120)["c1"]
+        self.assertEqual([p.stop for p in got], [t + 3600, later + 60])
 
     def test_search_words(self):
         n = self.now
@@ -209,7 +226,7 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             self.assertEqual(r.meta["programs"], 1)
         self.write("events", [(n, n + 60, "A")])
-        self.assertEqual(index.Writer("events", now=n).commit(), 0)
+        self.assertEqual(index.Writer("events", now=n).commit(empty=True), 0)
         with index.open_reader("events") as r:
             self.assertEqual(r.meta["programs"], 0)
         # Nothing there yet: an empty first commit is allowed.
@@ -355,6 +372,15 @@ class LoginsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.logins.text(text), want)
 
+    def test_no_url_is_linear(self):
+        """A long run of letters without "://" right after it is scanned once (it backtracked per letter, seconds)."""
+        for text, want in (("1http://x", "1"), ("Cats 12://x http://y", "Cats 12://x"), ("a.b-http://x", "")):
+            self.assertEqual(guide.no_url(text), want, text)
+        text = "a" * 30000 + " ://"
+        started = time.monotonic()
+        self.assertEqual(guide.no_url(text), text)
+        self.assertLess(time.monotonic() - started, 0.5)
+
     def test_a_path_that_ends_with_the_password(self):
         for text in ("host.example/live/someuser/somepass", "host.example/someuser/somepass?x=1", "x/someuser/somepass#a",
                      "(host.example/someuser/somepass)", "x%2Fsomeuser%2Fsomepass", "host.example/someuser/somepass.ts", "someuser/somepass",
@@ -480,6 +506,41 @@ class ProviderIndexTest(XmltvTestBase):
             self.assertEqual({c: p.program_id for c, [p] in r.programs(["a", "b"], 0, 2 ** 40).items()},
                              {"a": "", "b": "EP000188250012"})
 
+    def test_episode_numbers_kept(self):
+        """xmltv_ns (zero-based) first, else onscreen, as a one-based "season.episode" with a part blank when unknown."""
+        sink = index.provider_sink("p1", "http://p1.test/xmltv")
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        for channel, nums in (("a", '<episode-num system="xmltv_ns">0.3.0/1</episode-num>'
+                                    '<episode-num system="onscreen">S09E09</episode-num>'),
+                              ("b", '<episode-num system="xmltv_ns"> . 4 . </episode-num>'),
+                              ("c", '<episode-num system="onscreen">S02E07</episode-num>'),
+                              ("d", '<episode-num system="xmltv_ns">1..</episode-num>'),
+                              ("e", '<episode-num system="dd_progid">EP00018825.0012</episode-num>'), ("f", ""),
+                              ("g", '<episode-num system="xmltv_ns">\u00b2.3.</episode-num>')):
+            sink.element(ET.fromstring('<programme channel="%s" start="%s"><title>Cats</title>%s</programme>'
+                                       % (channel, start, nums)))
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            got = r.programs(list("abcdefg"), 0, 2 ** 40)
+        self.assertEqual({c: p.episode for c, [p] in got.items()},
+                         {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": "", "g": ".4"})
+
+    def test_file_from_before_episode_numbers_is_read(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("xmltv-p1", now=1000)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, 2000, "Cats", "Pilot", episode="1.4")
+            w.commit()
+            db = sqlite3.connect(index.path("xmltv-p1"))
+            db.execute("ALTER TABLE program DROP COLUMN episode")
+            db.commit()
+            db.close()
+            with index.Reader("xmltv-p1") as r:
+                self.assertEqual(r.programs(["a"], 0, 9999),
+                                 {"a": [index.Program("a", 1000, 2000, "Cats", "Pilot", "", "", "", "")]})
+                self.assertEqual(len(r.search("cats", ["a"], 0, 9999, 10)), 1)
+                self.assertFalse(r.damaged)
+
     def test_provider_logins_never_stored(self):
         provider = {"id": "p1", "lines": [{"username": "someuser", "password": "somepass"}]}
         sink = index.provider_sink("p1", "http://p1.test/xmltv", provider)
@@ -496,6 +557,7 @@ class ProviderIndexTest(XmltvTestBase):
     def setUp(self):
         super().setUp()
         index._notes.clear()
+        index._bad.clear()
         index._last_url.clear()
         self.mapping = {"http://p1.test/xmltv": feed(), "http://p2.test/xmltv.gz": feed()}
 
@@ -987,6 +1049,20 @@ class ProviderIndexTest(XmltvTestBase):
         self.run_refresh(self.mapping, config)
         self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
 
+    def test_a_fresh_index_that_failed_a_query_is_written_again(self):
+        self.refresh()
+        first = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        with index.open_reader("xmltv-p1") as r, mock.patch.object(r, "_db") as db:
+            db.execute.side_effect = sqlite3.DatabaseError("database disk image is malformed")
+            with self.assertLogs("coax.guide.index", "WARNING"):
+                self.assertEqual(r.search("news", {"c1"}, 0, 2 ** 40, 5), [])
+        self.refresh()
+        second = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        self.assertNotEqual(second, first)
+        self.assertFalse(index.status()["xmltv-p1"]["error"])
+        self.refresh()                      # the new file is fresh and healthy: kept
+        self.assertEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
+
     def test_fresh_whichever_line_asked(self):
         """Xtream's xmltv.php is asked with the login of whichever line is idle: the same guide."""
         provider = {"id": "p1", "type": "xtream", "server": "http://panel.example",
@@ -1015,6 +1091,14 @@ class ProviderIndexTest(XmltvTestBase):
         self.refresh()
         self.assertIsNone(self.sink())
         self.assertEqual(index.status()["xmltv-p1"]["error"], "")
+
+    def test_fresh_empty_file_gives_a_sink(self):
+        """An index built from a feed with no programs is built again from the next download of it."""
+        sink = self.sink()
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual(r.meta["programs"], 0)
+        self.assertIsInstance(self.sink(), index.Sink)
 
     def test_deleted_file_gives_a_sink(self):
         self.refresh()
@@ -1079,6 +1163,7 @@ class EventIndexTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         index._notes.clear()
+        index._bad.clear()
         self.now = datetime.datetime(2026, 12, 6, 9, tzinfo=NY)
 
     def test_no_stream_url_or_login_stored(self):

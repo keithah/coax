@@ -53,21 +53,21 @@ Tests run with `python -m unittest <module> -v` from the repo root, in a Python 
 
 ### Task 1: Branch, and check the facts on the live Channels DVR
 
-**Needs from Keith:** the Channels DVR address. Read-only GET requests only. Nothing that names Keith's network, channels or accounts is written to the repo.
+**Needs from the maintainer:** the Channels DVR address. Read-only GET requests only. Nothing that names the maintainer's network, channels or accounts is written to the repo.
 
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-06-guide-page-design.md` (replace "Check first" with what was found)
 - Create: `tests/fixtures/guide/dvr_devices.json`, `dvr_guide.json`, `dvr_collections.json`
 
 - [ ] **Step 1:** `git fetch origin && git switch -c feat/guide-page origin/main`. Commit the spec and this plan.
-- [ ] **Step 2:** GET `/devices` and `/api/v1/channels`. Record which fields hold: channel id, number, name, call sign, Gracenote station, logo, HD, favorite, hidden or disabled, device id, source name. Compare with a channel that is already hidden; if there is none, ask Keith to hide one.
+- [ ] **Step 2:** GET `/devices` and `/api/v1/channels`. Record which fields hold: channel id, number, name, call sign, Gracenote station, logo, HD, favorite, hidden or disabled, device id, source name. Compare with a channel that is already hidden; if there is none, ask the maintainer to hide one.
 - [ ] **Step 3:** GET `/devices/<one device>/guide` and, once, `/devices/ANY/guide`. Record size, time, days covered, whether `time` and `duration` query values are honored, and the airing fields. Expected from `events._game`: `Source` (`tms` for Gracenote), `ProgramID`, `Title`, `EventTitle`, `Summary`, `Image`, `Time`, `Duration`. Also expected: `EpisodeTitle`.
 - [ ] **Step 4:** GET `/dvr/collections/channels`. Record what an entry of `items` looks like for a channel that is not coax's.
 - [ ] **Step 5:** Run in the pinned base image of the `Dockerfile`: `python -c "import sqlite3; sqlite3.connect(':memory:').execute(\"create virtual table t using fts5(a, tokenize='unicode61 remove_diacritics 2')\")"`. Expected: no output, exit 0. (It already works on the development machine's Python 3.13.)
 - [ ] **Step 6:** Write the three fixtures in the recorded shape with made-up channels (Raccoon Network HD, Cat Courtroom) and two devices, one of them `M3U-coaxmain` with channel id `coax-1`. Include one hidden, one favorite and one HD channel.
 - [ ] **Step 7:** Update the spec and commit `Spec: Channels DVR guide calls as read on a live server`.
 
-**Stop and go back to Keith** if enabled channels cannot be told from hidden ones, or if FTS5 is missing. If field names differ from Step 3, only `dvrguide.py` (Task 5) changes.
+**Stop and go back to the maintainer** if enabled channels cannot be told from hidden ones, or if FTS5 is missing. If field names differ from Step 3, only `dvrguide.py` (Task 5) changes.
 
 ### Task 2: The index file
 
@@ -350,8 +350,8 @@ Behavior:
 - [ ] **Step 2: Render** (AGENTS.md "Layout checks"): real server, scratch data, made-up channels, fake Xtream panel and fake Channels DVR. Guide page, both views, program details and both dialogs, at iPhone 13 and desktop size, light and dark. Read the screenshots. Nothing past its card or the viewport; the sticky column and row hold while scrolling; add a channel and see the row change in place.
 - [ ] **Step 3: Documentation.** README: a Guide section in plain English (what it shows, where programs come from, "matched by name", adding from a result, how fresh it is). AGENTS.md: layout lines, a "Guide page" section (files, sources, refresh, matching, routes), the new page in the UI patterns.
 - [ ] **Step 4:** `python -m unittest discover tests`. Expected: OK, with no failure that `origin/main` does not have.
-- [ ] **Step 5:** Commit `Docs: the Guide page`. Pushing, the pull request and any deploy wait for Keith.
+- [ ] **Step 5:** Commit `Docs: the Guide page`. Pushing, the pull request and any deploy wait for the maintainer.
 
 ## What this plan does not test
 
-Real provider guides and a full-size real Channels DVR guide are seen only when coax runs on the production server. Deploying needs Keith's go-ahead.
+Real provider guides and a full-size real Channels DVR guide are seen only when coax runs on the production server. Deploying needs the maintainer's go-ahead.

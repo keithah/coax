@@ -53,7 +53,8 @@ app/
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
-                     popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js
+                     popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js,
+                     pages/watch.js (the browser player), pages/watchpage.js (the Watch tab)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
 scripts/make_logo.py brand asset generator
@@ -95,9 +96,12 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
 
 1. Channels DVR reads `/output/m3u/<lineup>.m3u` (stream URLs `/stream/<uuid>.ts`, Gracenote ids, logos) and
    `/output/xmltv/<lineup>.xml`.
-2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.open()` picks the channel's streams in order
+2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
-   (per-line and provider-wide limits; a line released in the last 5 s is used last) and returns a `Session`, or 503.
+   (per-line and provider-wide limits; a line released in the last 5 s is used last) and returns a `Session`
+   (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
+   "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
+   Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
 3. `Session.iter_bytes()` spawns the engine (`hlsloop.py` or `tsloop.py <url> <ua> <channel_id>`, environment
    `COAX_PORT`, `COAX_SESSION`, `COAX_RESTART`, `COAX_NEWSTREAM` after a hand switch) and copies its stdout to the
    socket, flushing every chunk.
@@ -478,7 +482,7 @@ name, another feed (East, West), or a name or group marked with a country outsid
 LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start (all
 in a bracket there, "[US/UK] Sports"), else at its end and in brackets (`_group_marks`). Filler never enters
 an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
-name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
+name (`match.is_filler_keys`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
 **Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
 until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
@@ -507,6 +511,29 @@ Invariants: no stream, probe or provider line from this page, and no new provide
 timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an
 index, a log or an answer (`guide.Logins` in every Writer, which leaves out a channel key with one and its programs, and `_Views`; `index.error_text` for errors, which have no address
 at all). An index problem never stops or changes a lineup's guide.
+
+### Watching in the browser (app/watch.py, hub.WatchSession, pages/watch.js, pages/watchpage.js)
+
+The Guide page's Watch dialog, its dock and the Watch tab play a row's feed in the browser. A provider stream plays
+through `Hub.open_watch`: a `WatchSession` takes a free line only (it never evicts), gets a non-numeric channel id
+("w1") so the engine asks for no backups, extends no recording and checks no DVR join, and is never restarted,
+kept alive, charged to Smart Standby or written to history. It ends when its engine ends, after `WATCH_NO_VIDEO`
+(20 s) without new video, or when it is stopped. A coax channel's Default feed plays through Channels DVR, which tunes
+coax's `/stream` like a TV (so it holds a line as a tune does). `app/watch.py` pipes the MPEG-TS through ffmpeg
+(`pipe:0` to `pipe:1`, so no address or login reaches its command line) into one fragmented MP4 for the page, or
+MPEG-TS for VLC.
+
+Line order: a DVR tune, a recording, a line move or a hand switch that needs a line stops a watch first
+(`Hub._evict_watch`, reason "taken"), then an on demand play (`_evict_vod`). A watch waits up to 3 s for another watch
+of its provider that is stopping.
+
+Routes: `GET /api/watch` (`row`, the feed by what it is, `provider` and `stream_id` or `device` and `number`, found
+among the row's feeds as they are now and `cannot_play` when gone; `wid`, `format`, `seq`: the stream; a bare `feed`
+position is only an older playlist's), `GET /api/watch.m3u` (a playlist for VLC, no login, from the Base URL), `GET /api/watch/<wid>` (state, reason, how it plays), `POST /api/watch/<wid>/stop`
+(`seq`: a stop or GET with a lower number than the watch's is ignored, and a stop that arrives while its GET waits
+for a line ends it with 409). The page's player (`createPlayer` in pages/watch.js) feeds MediaSource (or
+ManagedMediaSource), takes the codec from the init segment's avcC box, keeps the last minute, and stops its watch at
+coax on every exit.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 

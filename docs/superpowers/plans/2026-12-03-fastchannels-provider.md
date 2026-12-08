@@ -24,7 +24,7 @@
 ## Review Focus
 
 1. **FC down or slow during a save:** a config save must never wait on or fail because of FC; reconcile errors show on the provider card and retry on the next reconcile. (Test in Task 4.)
-2. **A channel Keith turned on in FC by hand:** never turned off by coax, even after a coax channel used it and then stopped. (Test in Task 4.)
+2. **A channel the maintainer turned on in FC by hand:** never turned off by coax, even after a coax channel used it and then stopped. (Test in Task 4.)
 3. **FC flips a used channel to inactive/pending/DRM:** stream stays in the catalog with an `fc_state` warning and keeps playing; it is never dropped. (Test in Task 2.)
 4. **FC's API pages:** a catalog with more than one page is read completely; an empty answer never replaces a good catalog (existing `catalog.refresh` guard). (Test in Task 2.)
 5. **Smart Standby blocks an FC main stream:** order unchanged, IPTV plays during the block, FC first again after it. (Test in Task 6.)
@@ -119,7 +119,7 @@
   - `fcsync.desired(cfg, provider_id) -> set[str]`: FC ids of non-disabled stream refs on this provider in any channel (disabled channels included: their streams are still configured).
   - `fcsync.plan(desired: set, fc_enabled: dict[str,bool], owned: set) -> {"enable": set, "disable": set, "owned": set}`: pure.
     - desired & off → enable, add to owned;
-    - desired & on & not owned → nothing (Keith's);
+    - desired & on & not owned → nothing (the maintainer's);
     - owned & not desired → disable (only if FC still has it on), remove from owned;
     - owned & desired & off (FC turned it off) → enable again, and log a warning naming the channel and FC's `disable_reason`.
   - `fcsync.reconcile(provider, cfg) -> dict` (the `sync` record): list FC channels, `plan`, PATCH each change, re-resolve every desired id, write `in_use = desired`, save state. Never raises; errors go in `sync["error"]`.
@@ -184,5 +184,5 @@
 ### Task 8: Full suite and live check
 
 - [ ] **Step 1:** `python3 -m unittest discover -s tests` → all pass (report the count).
-- [ ] **Step 2:** Build a scratch image (`scripts/build-image.sh fastchannels-test`) and run it as a throwaway container with a copy of production config, never the production container. Add the FC provider at `http://192.168.42.10:5523`; check: catalog count matches the filter (about 578 today), adding A&E turns nothing on (already on by hand) and adding Cooking Channel turns it on in FC; removing Cooking Channel turns it off; A&E and one Local Now channel play from an idle tune; an FC stream with an IPTV backup fails over when FC answers 503; guide shows for the Local Now channel after FC's next scrape. Ask before any IPTV test stream if someone may be watching.
+- [ ] **Step 2:** Build a scratch image (`scripts/build-image.sh fastchannels-test`) and run it as a throwaway container with a copy of production config, never the production container. Add the FC provider at `http://192.168.1.60:5523`; check: catalog count matches the filter (about 578 today), adding A&E turns nothing on (already on by hand) and adding Cooking Channel turns it on in FC; removing Cooking Channel turns it off; A&E and one Local Now channel play from an idle tune; an FC stream with an IPTV backup fails over when FC answers 503; guide shows for the Local Now channel after FC's next scrape. Ask before any IPTV test stream if someone may be watching.
 - [ ] **Step 3:** Report exactly what was and was not tested.

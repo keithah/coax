@@ -31,6 +31,11 @@ from app import viewers
 log = logging.getLogger("coax.server")
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+# Played instead of a channel when every line its streams could use is taken (Channels DVR may tune more channels
+# than the providers allow): 10 s of a still screen saying "We've reached our stream limit", with silent audio.
+# 1920x1080 H.264 at 30 fps, a keyframe each second, AAC stereo, made once with ffmpeg from a rendered PNG.
+STREAM_LIMIT_CLIP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "stream-limit.ts")
+STREAM_LIMIT_SECONDS = 10.0
 MAX_BODY = 16 * 1024 * 1024
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
@@ -86,6 +91,12 @@ def bad_request(message):
 
 def not_found(message="not found"):
     return ApiError(404, message)
+
+
+class CatalogChanged(ApiError):
+    """A provider's catalog was refreshed while a change that read it waited for the config lock."""
+    def __init__(self):
+        super().__init__(409, "the provider's catalog was just refreshed: try again")
 
 
 def lazy(module_name):
@@ -176,12 +187,16 @@ class CatalogCache:
             else:
                 self._entries.pop(provider_id, None)
 
+    def stamp(self, provider_id):
+        """The catalog file's stamp, kept in an entry as "stamp": a cheap check that a loaded entry is still current."""
+        try:
+            return os.stat(self._path(provider_id)).st_mtime_ns
+        except OSError:
+            return None
+
     def get(self, provider_id):
         """Return an entry dict {catalog, by_id, group_counts} or None when there is no catalog yet."""
-        try:
-            stamp = os.stat(self._path(provider_id)).st_mtime_ns
-        except OSError:
-            stamp = None
+        stamp = self.stamp(provider_id)
         with self._lock:
             entry = self._entries.get(provider_id)
             if entry and (entry["stamp"] == stamp if stamp is not None else time.time() - entry["at"] < 5):
@@ -751,6 +766,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/egress/apply", "h_egress_apply"),
         ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/guide", "h_guide"),
+        ("GET", r"/api/guide/sources", "h_guide_sources"),
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
@@ -1048,17 +1064,9 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
-    def h_stream(self, uuid):
-        hub = self.app.hub
-        if hub is None:
-            raise ApiError(503, "stream hub is not running")
-        session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
-        if session is None:
-            raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
-        self.close_connection = True
-        sent = 0
+    def _stream_socket(self):
+        """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
         try:
-            # A DVR that vanishes without closing the socket must not hold the line forever.
             self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
@@ -1066,6 +1074,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
         except OSError:
             pass
+
+    def h_stream(self, uuid):
+        hub = self.app.hub
+        if hub is None:
+            raise ApiError(503, "stream hub is not running")
+        # One attempt says both: the session, or why there is none (every line taken is the stream limit).
+        session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        if session is None:
+            if full:
+                return self._stream_limit()
+            raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
+        self.close_connection = True
+        sent = 0
+        # A DVR that vanishes without closing the socket must not hold the line forever.
+        self._stream_socket()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")
@@ -1090,6 +1113,29 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    def _stream_limit(self):
+        """Send the stream limit clip at its own pace, then end the stream."""
+        with open(STREAM_LIMIT_CLIP, "rb") as f:     # read at call time, so a test can shorten the clip's pace
+            data = f.read()
+        self.close_connection = True
+        self._stream_socket()
+        rate = len(data) / STREAM_LIMIT_SECONDS
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            start = time.monotonic()
+            for at in range(0, len(data), 188 * 348):   # about 64 KB, whole packets
+                time.sleep(max(0.0, start + at / rate - time.monotonic()))
+                self.wfile.write(data[at:at + 188 * 348])
+                self.wfile.flush()
+        except DISCONNECT_ERRORS:
+            pass
+        except OSError as exc:
+            log.debug("stream limit clip to %s ended: %s", self.client_address[0], exc)
 
     def h_vod(self, provider_id, kind, item_id, ext):
         """A movie or episode for a Channels DVR Stream File: the provider's bytes passed through untouched."""
@@ -2525,13 +2571,11 @@ class Handler(BaseHTTPRequestHandler):
             hub = self.app.hub
             if hub is None:
                 raise bad_request("nothing is playing")
-            # A live channel's id is a number; a browser watch's is its own ("w1"), which hub.stop matches as text.
+            # hub.stop matches the id as text: a live channel's number, or a browser watch's own id ("w1").
             cid, inst = body.get("channel_id"), body.get("instance") or 0
             if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
                 raise bad_request("channel_id is required")
             cid = str(cid).strip()
-            if cid.isdigit():
-                cid = int(cid)
             if isinstance(inst, bool) or not str(inst).isdigit():
                 raise bad_request("instance must be a number")
             try:
@@ -2601,6 +2645,9 @@ class Handler(BaseHTTPRequestHandler):
     def h_guide(self):
         return self.app.browser.info()
 
+    def h_guide_sources(self):
+        return lazy("app.guide.sources").summary(self.app.store.get())
+
     def _guide_filters(self):
         q = self.query
         groups = []
@@ -2621,11 +2668,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guide_page(self):
         return (parse_int(self.query.get("offset"), "offset", 0, 0),
-                parse_int(self.query.get("limit"), "limit", 50, 1, 200))
+                parse_int(self.query.get("limit"), "limit", 50, 1, lazy("app.guide.browse").MAX_LIMIT))
 
     def h_guide_grid(self):
         q = self.query
-        hours = parse_int(q.get("hours"), "hours", 3, 1, 6)
+        hours = parse_int(q.get("hours"), "hours", 3, 1, lazy("app.guide.browse").MAX_HOURS)
         offset, limit = self._guide_page()
         if q.get("start"):
             start = parse_int(q["start"], "start", low=0)
@@ -2665,7 +2712,16 @@ class Handler(BaseHTTPRequestHandler):
         if not row:
             raise bad_request("row is required")
         feed = parse_int(self.query.get("feed"), "feed", default=0, low=0)
-        target = self.app.browser.watch_target(row, feed)
+        # The feed by what it is (a provider's stream, or a Channels DVR channel), so a reorder or a disabled stream
+        # between showing the feeds and Play never tunes another one. Only an older playlist sends a bare position.
+        ident = None
+        for pair in (("provider", "stream_id"), ("device", "number")):
+            given = [self.query.get(k) or "" for k in pair]
+            if any(given):
+                if not all(given) or ident:
+                    raise bad_request("a feed is provider and stream_id, or device and number")
+                ident = dict(zip(pair, given))
+        target = self.app.browser.watch_target(row, feed, ident)
         if target is None:
             raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
         name = " ".join(str(target.get("name") or target.get("label") or "Watch").split())
@@ -2687,8 +2743,25 @@ class Handler(BaseHTTPRequestHandler):
         ctype = "video/mp4" if fmt == "mp4" else "video/mp2t"
         if self.command == "HEAD":
             return self._send_bytes(200, b"", ctype, {"Cache-Control": "no-store"}, head_only=True)
+        wid = wid or watchmod.Watches.new_id()
+        # A tab closed while the source and ffmpeg start (seconds, before any byte) stops its watch then too.
+        starting = threading.Event()
+        threading.Thread(target=self._watch_starting, args=(wid, seq, starting), daemon=True).start()
         try:
-            watch = self.app.watches.play(wid or watchmod.Watches.new_id(), target, name, fmt,
+            self._watch_stream(wid, target, name, fmt, ctype, seq, starting)
+        finally:
+            starting.set()
+
+    def _watch_starting(self, wid, seq, starting):
+        while not starting.wait(0.5):
+            if self._client_gone():
+                self.app.watches.stop(wid, seq=seq)
+                return
+
+    def _watch_stream(self, wid, target, name, fmt, ctype, seq, starting):
+        watchmod = lazy("app.watch")
+        try:
+            watch = self.app.watches.play(wid, target, name, fmt,
                                           self.client_address[0], self.headers.get("User-Agent", ""), seq=seq)
         except watchmod.Refused as exc:
             raise ApiError(exc.status, exc.message, {"reason": exc.reason})
@@ -2697,17 +2770,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             chunks = watch.pipe.chunks()
             first = next(chunks, None)
+            starting.set()
             if first is None:
                 watch.end()
                 raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
-            try:
-                self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
-                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
-                    if hasattr(socket, opt):
-                        self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
-            except OSError:
-                pass
+            self._stream_socket()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
@@ -2737,11 +2804,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_watch_m3u(self):
         """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
-        row, feed, _target, name = self._watch_target()
+        row, _feed, target, name = self._watch_target()
         base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
         if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
-        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode({"row": row, "feed": feed, "format": "ts"}))
+        pair = ("provider", "stream_id") if target.get("kind") == "stream" else ("device", "number")
+        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode(
+            {"row": row, **{k: target.get(k) for k in pair}, "format": "ts"}))
         body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
         plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
         disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (
@@ -2771,7 +2840,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guide_stream(self, source):
         """The row of the provider stream that the query or body names."""
-        row = self.app.browser.stream(source.get("provider"), source.get("stream_id"))
+        row = self.app.browser.row("s:%s/%s" % (source.get("provider"), source.get("stream_id")))
         if row is None:
             raise not_found("unknown stream, or its provider is switched off")
         return row
@@ -2808,13 +2877,16 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or not isinstance(lineup, str):
             raise bad_request("name and lineup must be text")
         row = self._guide_stream(body)
-        # Before the update: the rows are built from the config, so never while its lock is held.
+        # Before the update: the rows are built from the config and the catalog is parsed, so never while its lock is
+        # held. Inside, only the catalog file's stamp is checked.
         entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
         browse = lazy("app.guide.browse")
 
         def mutate(cfg):
             if find_provider(cfg, row.provider).get("enabled", True) is False:
                 raise not_found("the provider is switched off")
+            if self.app.catalogs.stamp(row.provider) != entry["stamp"]:
+                raise CatalogChanged()
             state, channel_id = browse.streams_on_channels(cfg, {row.provider: entry}).get(
                 (row.provider, row.stream_id), ("", None))
             if channel_id is not None:
@@ -2832,7 +2904,11 @@ class Handler(BaseHTTPRequestHandler):
             cfg["channels"].append(channel)
             self._apply_lineups(cfg, channel["id"], [lineup] if lineup else self._default_lineups(cfg, {}))
             return channel
-        channel = self.app.store.update(mutate)
+        try:
+            channel = self.app.store.update(mutate)
+        except CatalogChanged:      # a refresh since it was read: read it again outside the lock, once
+            entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
+            channel = self.app.store.update(mutate)
         log.info("added channel %s from the Guide page", channel["id"])
         cfg = self.app.store.get()
         view = self._channel_view(channel, cfg, self._lineup_map(cfg))

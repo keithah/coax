@@ -956,8 +956,8 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-card { overflow: hidden; --gd-channel: 236px; --gd-head: 36px; }
 .gd-time select { width: auto; min-width: 118px; }
 .gd-time select:disabled { opacity: .5; cursor: not-allowed; }
-.gd-time .gd-prev svg { transform: rotate(90deg); }
-.gd-time .gd-next svg { transform: rotate(-90deg); }
+.gd-time .gd-prev svg, .gd-earlier svg, .gd-w-prev svg { transform: rotate(90deg); }
+.gd-time .gd-next svg, .gd-w-next svg { transform: rotate(-90deg); }
 .gd-toolbar { padding: 12px 16px; }
 .gd-toolbar + .gd-toolbar { padding-top: 10px; padding-bottom: 10px; }
 .gd-toolbar .gd-search { flex-basis: 200px; }
@@ -1016,7 +1016,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-title { font-weight: 560; font-size: 13px; line-height: 1.35; }
 .gd-sub { font-size: 12px; line-height: 1.35; color: var(--text-3); }
 .gd-earlier { flex: none; display: flex; margin-left: -4px; color: var(--text-3); }
-.gd-earlier svg { width: 13px; height: 13px; transform: rotate(90deg); }
+.gd-earlier svg { width: 13px; height: 13px; }
 @container (max-width: 56px) {      /* no room for a word: the label and the popover still have it all */
   .gd-prog { padding: 0; }
   .gd-prog-text, .gd-earlier { visibility: hidden; }
@@ -1048,10 +1048,9 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-episode { color: var(--text-2); overflow-wrap: anywhere; }
 .gd-desc { margin-top: 4px; max-width: 80ch; font-size: 13px; color: var(--text-3); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .gd-also { margin-top: 12px; }
-.gd-also h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.gd-also h4, .gd-places h4, .gd-w-feeds h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .gd-places { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .gd-places ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 0 16px; }
-.gd-places h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .gd-place { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 5px 0; min-width: 0; border-radius: 8px; }
 .gd-place .gd-acts { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 100%; padding-left: 46px; }
 
@@ -1063,7 +1062,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-at { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-2); }
 .gd-at b { color: var(--text); font-weight: 600; }
 .gd-text { margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
-.gd-about + .gd-places, .gd-about + .gd-error, .gd-about + .gd-wait, .gd-also + .gd-places, .gd-also + .gd-error, .gd-also + .gd-wait { margin-top: 18px; }
+.gd-also + .gd-places, .gd-also + .gd-error, .gd-also + .gd-wait { margin-top: 18px; }
 .gd-wait { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
 .modal .gd-error { margin: 0; }
 .gd-from, .gd-targets .r-main { overflow-wrap: anywhere; }
@@ -1134,8 +1133,6 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-w-steps { display: flex; align-items: center; gap: 10px; }
 .gd-w-steps:empty, .gd-w-more:empty, .gd-w-slot:empty { display: none; }
 .gd-w-steps svg { width: 14px; height: 14px; }
-.gd-w-prev svg { transform: rotate(90deg); }
-.gd-w-next svg { transform: rotate(-90deg); }
 .gd-w-pos { flex: 1; text-align: center; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .gd-w-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .gd-w-id { flex: 1; min-width: 0; }
@@ -1145,7 +1142,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-w-now .muted { margin: 0; }
 .gd-w-title { margin: 6px 0 2px; font-size: 15px; font-weight: 620; overflow-wrap: anywhere; }
 .gd-live { margin-bottom: 2px; }
-.gd-w-feeds h4 { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.gd-w-feeds h4 { margin-bottom: 6px; }
 .gd-w-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .gd-w-feed { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 100%; min-height: 42px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-3); color: var(--text); text-align: left; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
 .gd-w-feed:hover { border-color: var(--border-strong); background: var(--surface-hover); }
@@ -1167,12 +1164,11 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .watch-video { display: block; width: 100%; height: 100%; background: #000; }
 .watch-msg { position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); color: #fff; font-size: 14px; line-height: 1.45; text-align: center; text-shadow: 0 1px 3px rgba(0, 0, 0, .85); pointer-events: none; }
 .watch-unmute { position: absolute; top: 10px; right: 10px; }
-.watch-msg[hidden], .watch-unmute[hidden] { display: none; }
 .gd-dock { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: 360px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-1); box-shadow: var(--shadow-3); overflow: hidden; }     /* above the page, under dialogs */
-.gd-dock[hidden] { display: none; }
 .gd-dock-head { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; }
 .gd-dock-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 580; }
 .gd-dock .watch-player { border-radius: 0; }
+.gd-docked { padding-bottom: calc(360px * 9 / 16 + 43px + 40px); }      /* the floating dock's height (its 16:9 player and its bar) and its 20 px gap, so the page's last buttons stay clear; a phone's full-width dock sets its own below */
 @media (max-width: 600px) {
   /* Beside the sidebar rail, not over it: its bell and theme buttons stay reachable. */
   .gd-docked { padding-bottom: calc((100vw - var(--sidebar-w)) * 9 / 16 + 43px + env(safe-area-inset-bottom)); }      /* the dock's height: its 16:9 player and its bar (43 px, measured in Chromium at 390 px) */

@@ -101,7 +101,7 @@ async function poll() {
   const used = lines.reduce((a, l) => a + (l.used || 0), 0);
   const cap = lines.some((l) => !l.max) ? "∞" : lines.reduce((a, l) => a + (l.max || 0), 0);
   $("#kpis", root).innerHTML = [
-    kpi("Live channels", fmtInt(sessions.length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
+    kpi("Live channels", fmtInt(sessions.filter((x) => x.kind !== "watch").length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
     kpi("Viewers", fmtInt(viewers), "users", plays.length ? "channels and on demand" : "across all channels"),
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
@@ -452,7 +452,7 @@ function drawRefresh(map) {
   el.innerHTML = items.map((r) => {
     const st = r.state === "running" ? `<span class="badge badge-info"><span class="dot"></span>running</span>` : r.ok === false || r.state === "error" ? `<span class="badge badge-bad"><span class="dot"></span>failed</span>` : `<span class="badge badge-ok"><span class="dot"></span>ok</span>`;
     return `<div class="refresh-row"><div style="flex:1;min-width:0"><div class="row" style="gap:8px"><span style="font-weight:600" class="ellip">${esc(r.name || r.provider)}</span>${st}</div>
-      <div class="faint small">${r.state === "error" || r.ok === false ? esc(r.error || "") : `${fmtInt(r.streams)} streams · +${fmtInt(r.added || 0)} new · ${fmtInt(r.vanished_count || 0)} vanished${r.auto_added ? ` · ${fmtInt(r.auto_added)} auto-added` : ""}`}</div></div>
+      <div class="faint small" style="overflow-wrap:anywhere">${r.state === "error" || r.ok === false ? esc(r.error || "") : `${fmtInt(r.streams)} streams · +${fmtInt(r.added || 0)} new · ${fmtInt(r.vanished_count || 0)} vanished${r.auto_added ? ` · ${fmtInt(r.auto_added)} auto-added` : ""}`}</div></div>
       <span class="faint small num" title="${esc(r.finished_at || r.at || "")}">${fmtAgo(r.finished_at || r.at || r.started_at)}</span></div>`;
   }).join("");
 }

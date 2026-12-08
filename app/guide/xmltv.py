@@ -3,11 +3,13 @@
 refresh(config) downloads every provider's XMLTV source (gzip or plain), parses it
 with a streaming iterparse that clears each element after use, and writes one file
 per lineup, /data/cache/xmltv-<lineup_id>.xml, holding only the channels that
-enabled coax channels with guide mode "xmltv" or "both" point at. Channel ids are
-rewritten to coax-<channel id> in both <channel id> and <programme channel>. Channels in an event group never
-take the provider's programs: slot channels get airings read from the stream's name (app.guide.events), as do
-other channels with no guide of their own whose name is an event. refresh_events(config) redoes only the event
-channels' part of the existing files, with no download.
+enabled coax channels with guide mode "xmltv" or "both" point at, and FastChannels' programs for the
+Gracenote station of every other channel when FastChannels carries a channel with it (the guide where
+Gracenote is not used). Channel ids are rewritten to coax-<channel id> in both <channel id> and
+<programme channel>. Channels in an event group never take the provider's programs: slot channels get
+airings read from the stream's name (app.guide.events), as do other channels with no guide of their own whose
+name is an event. refresh_events(config) redoes only the event channels' part of the existing files, with no
+download.
 
 It also caches every channel id and display name each provider offers, in
 /data/cache/xmltv-ids-<provider_id>.json, for the UI picker.
@@ -149,12 +151,59 @@ def _channel_provider(channel):
     return pid
 
 
-def build_plan(config):
-    """Work out what each provider must supply.
+def fastchannels_stations(config, streams, keep=None):
+    """{station: (provider id, XMLTV id)} of the FastChannels streams with a Gracenote station, the first provider's
+    first: FastChannels' native guide has their programs. A stream FastChannels flags (fc_state: DRM, inactive and so
+    on) counts only for a station no other stream has. streams(provider id) gives a provider's streams, None without
+    one; with keep(provider id, XMLTV id), only the streams it keeps count."""
+    out, flagged = {}, {}
+    for provider in config.get("providers") or []:
+        if provider.get("type") != "fastchannels" or provider.get("enabled", True) is False:
+            continue
+        pid = str(provider.get("id"))
+        for stream in streams(pid) or ():
+            station, tvg_id = str(stream.get("station_id") or "").strip(), str(stream.get("tvg_id") or "").strip()
+            if station and tvg_id and (keep is None or keep(pid, tvg_id)):
+                (flagged if stream.get("fc_state") else out).setdefault(station, (pid, tvg_id))
+    for station, pick in flagged.items():
+        out.setdefault(station, pick)
+    return out
+
+
+def _catalog_streams(pid):
+    from app.providers import catalog
+    return (catalog.load(pid) or {}).get("streams")
+
+
+def _listed_ids():
+    """keep(provider id, XMLTV id) for fastchannels_stations: the id is among the channels the provider's guide listed
+    at its last download (xmltv-ids-<id>.json, the list the Guide page's index comes from), or that guide was never
+    read. A saved id the feed no longer has (a channel FastChannels dropped or disabled) would give no programs."""
+    listed = {}
+
+    def keep(pid, xmltv_id):
+        if pid not in listed:
+            data = load_ids(pid)
+            channels = data.get("channels") if isinstance(data, dict) else None
+            listed[pid] = None if not isinstance(channels, list) else {
+                c.get("id") for c in channels if isinstance(c, dict)}
+        return listed[pid] is None or xmltv_id in listed[pid]
+    return keep
+
+
+def build_plan(config, extra=None, routes=None):
+    """Work out what each provider must supply. A channel whose guide is not an XMLTV id the lineup uses takes
+    FastChannels' programs for its station, when FastChannels has a channel with it. In a lineup that sends the station
+    too, the source is registered in Channels DVR with Gracenote preferred (channels_dvr).
 
     Returns (needs, lineup_providers):
       needs: {provider_id: {xmltv_id: [coax channel id, ...]}}
       lineup_providers: {lineup_id: set of provider ids its guide depends on}
+    FastChannels' programs for a station are a bonus: a lineup does not depend on them (a failed FastChannels leaves
+    those channels without programs this round, not the lineup's old file), and extra, a dict when given, gets
+    {provider_id: set of xmltv ids} of those only needed for them. routes, a dict when given, gets
+    {(provider_id, xmltv_id, coax channel id): set of lineup ids that asked for it}: one channel can have its XMLTV
+    id in one lineup and FastChannels' programs for its station in another, and each lineup gets only its own.
     """
     channels = {}
     for ch in config.get("channels") or []:
@@ -164,6 +213,9 @@ def build_plan(config):
             continue
     needs = {}
     lineup_providers = {}
+    fallback = None
+    own = set()         # (provider id, xmltv id) some channel's own guide needs
+    bonus = set()       # ... and those only a station's FastChannels programs need
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
         # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides.
@@ -177,27 +229,37 @@ def build_plan(config):
                 continue
             g = ch.get("guide") or {}
             xmltv_id = (g.get("xmltv_id") or "").strip()
-            if not (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) or not xmltv_id:
-                continue
-            pid = _channel_provider(ch)
+            is_own = (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) and xmltv_id
+            if is_own:
+                pid = _channel_provider(ch)
+            else:
+                if fallback is None:
+                    # An id FastChannels' guide listed last time first; for a station with none (a channel new to its
+                    # guide is not in the last list yet), any of its ids, or it waits a refresh for its programs.
+                    fallback = fastchannels_stations(config, _catalog_streams)
+                    fallback.update(fastchannels_stations(config, _catalog_streams, _listed_ids()))
+                pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs
-            deps.add(pid)
+            if is_own:
+                deps.add(pid)
+                own.add((pid, xmltv_id))
+            else:
+                bonus.add((pid, xmltv_id))
             coax_ids = needs.setdefault(pid, {}).setdefault(xmltv_id, [])
             if int(ch["id"]) not in coax_ids:
                 coax_ids.append(int(ch["id"]))
+            if routes is not None:
+                routes.setdefault((pid, xmltv_id, int(ch["id"])), set()).add(str(lineup.get("id")))
+    if extra is not None:
+        for pid, xmltv_id in bonus - own:
+            extra.setdefault(pid, set()).add(xmltv_id)
     return needs, lineup_providers
 
 
 def _is_event_channel(config, ch):
     from app.guide import events
     return events.event_group(config, ch) is not None
-
-
-def _lineup_channel_ids(config):
-    """{lineup_id: set of coax channel ids in it}."""
-    return {str(lu.get("id")): {int(c) for c in lu.get("channels") or [] if str(c).isdigit()}
-            for lu in config.get("lineups") or []}
 
 
 # ----------------------------------------------------------------------
@@ -239,6 +301,19 @@ class _LineupWriter:
         finally:
             self.discard()
 
+    def absorb(self, stage):
+        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage."""
+        stage.channels.close()
+        stage.programmes.close()
+        for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+            with open(part, encoding="utf-8") as f:
+                shutil.copyfileobj(f, out)
+        self.channel_count += stage.channel_count
+        self.programme_count += stage.programme_count
+        self.listed |= stage.listed
+        self.covered |= stage.covered
+        stage.discard()
+
     def discard(self):
         for f in (self.channels, self.programmes):
             if not f.closed:
@@ -258,7 +333,7 @@ def parse_source(stream, wanted, route, sink=None):
     """Stream one XMLTV document.
 
     wanted: {xmltv_id: [coax channel id, ...]}
-    route:  {coax channel id: [_LineupWriter, ...]}
+    route:  {(xmltv_id, coax channel id): [_LineupWriter, ...]}, the lineups that asked for that id on that channel
     Returns (available, found) where available is the picker list
     [{"id", "names", "icon"}] and found is the set of wanted xmltv ids seen.
     sink: an optional app.guide.index.Sink; it sees every top-level element before _serialize renames it.
@@ -294,7 +369,7 @@ def parse_source(stream, wanted, route, sink=None):
                 found.add(xid)
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "id")
-                    for writer in route.get(coax_id, ()):
+                    for writer in route.get((xid, coax_id), ()):
                         writer.channels.write(text)
                         writer.channel_count += 1
                         writer.listed.add(coax_id)
@@ -303,7 +378,7 @@ def parse_source(stream, wanted, route, sink=None):
             if xid in wanted:
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "channel")
-                    for writer in route.get(coax_id, ()):
+                    for writer in route.get((xid, coax_id), ()):
                         writer.programmes.write(text)
                         writer.programme_count += 1
                         writer.covered.add(coax_id)
@@ -355,8 +430,8 @@ def _refresh(config, sinks):
     """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
-    needs, lineup_providers = build_plan(config)
-    lineup_members = _lineup_channel_ids(config)
+    bonus, routes = {}, {}
+    needs, lineup_providers = build_plan(config, bonus, routes)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
@@ -387,7 +462,7 @@ def _refresh(config, sinks):
                     # Nothing to fetch (no URL, or the provider is switched off): its channels have no XMLTV guide,
                     # but the rest of the lineup still does.
                     why = "switched off" if off else "no XMLTV URL"
-                    result.update(ok=True, error=why, missing=sorted(needs.get(pid, {})))
+                    result.update(ok=True, error=why, missing=sorted(set(needs.get(pid, {})) - bonus.get(pid, set())))
                     if result["missing"]:
                         # a provider switched off on purpose is not a problem worth a warning
                         log.log(logging.INFO if off else logging.WARNING,
@@ -395,20 +470,31 @@ def _refresh(config, sinks):
                                 pid, why, len(result["missing"]))
                     continue
                 wanted = needs.get(pid, {})
+                # Each source writes into its own staging files, added to the lineups only once it is read to its end:
+                # a parse that fails partway leaves nothing behind, so a bonus source (FastChannels' programs for a
+                # station) never holds back a lineup, and one the lineup depends on keeps its old file (failed below).
+                stages = {}
                 route = {}
-                for lineup_id, writer in writers.items():
-                    for xid_coax in wanted.values():
-                        for coax_id in xid_coax:
-                            if coax_id in lineup_members.get(lineup_id, ()):
-                                route.setdefault(coax_id, []).append(writer)
-                available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                for xid, coax_ids in wanted.items():
+                    for coax_id in coax_ids:
+                        route[(xid, coax_id)] = [
+                            stages.get(lineup_id) or stages.setdefault(lineup_id, _LineupWriter(folder, lineup_id))
+                            for lineup_id in routes.get((pid, xid, coax_id), ()) if lineup_id in writers]
+                try:
+                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                    for lineup_id, stage in stages.items():
+                        writers[lineup_id].absorb(stage)
+                finally:
+                    for stage in stages.values():
+                        stage.discard()
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
                     "channels": sorted(available, key=lambda c: c["id"].lower()),
                 })
+                # A station's FastChannels programs are a bonus: one FastChannels has none for is not missing.
                 result.update(ok=True, channels=len(available),
-                              missing=sorted(set(wanted) - found))
+                              missing=sorted(set(wanted) - found - bonus.get(pid, set())))
                 if result["missing"]:
                     log.warning("XMLTV for provider %s lacks %d channel ids: %s", pid,
                                 len(result["missing"]), ", ".join(result["missing"][:10]))
@@ -564,16 +650,25 @@ def _coax_id(xid):
 def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     """Download to a temp file, then parse it. The temp file is always removed.
 
-    If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the provider is marked failed, so those lineups are discarded. The provider's search index is
-    fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
-    failure there never reaches the guide.
+    If parsing fails partway, fragments already written to route's writers are harmless: they are the caller's
+    staging writers for this source, discarded on failure. The provider's search index is fed from the same parse
+    and added to sinks only when it finishes, for the caller to commit or discard; a failure there never reaches the
+    guide.
     """
     from app.guide import index
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
-        download(url, tmp, __import__("app").USER_AGENT, provider)
+        try:
+            download(url, tmp, __import__("app").USER_AGENT, provider)
+        except Exception as exc:
+            plain = _fastchannels_plain(provider, url, exc)
+            if not plain:
+                raise
+            download(plain, tmp, __import__("app").USER_AGENT, provider)
+            from app.providers import fastchannels
+            fastchannels.set_plain_guide(provider, True)
+            url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
@@ -589,6 +684,15 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
         return result
     finally:
         _unlink(tmp)
+
+
+def _fastchannels_plain(provider, url, exc):
+    """FastChannels' plain guide when its native one answered 404 (native output switched off since the catalog was
+    last read), else ""."""
+    if (provider.get("type") or "").lower() != "fastchannels":
+        return ""
+    from app.providers import fastchannels
+    return fastchannels.plain_guide_after(provider, url, exc)
 
 
 def _now():
