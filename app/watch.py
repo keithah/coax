@@ -529,7 +529,7 @@ class Watches:
                         if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
                 del self._watches[wid]
                 self._seqs.pop(wid, None)
-                self._stopped.pop(wid, None)
+                # Its stops stay (STOPPED_KEEP bounds them): one may be for the next play of the wid, not yet here.
 
     def get(self, wid):
         self._prune()

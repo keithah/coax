@@ -552,6 +552,20 @@ class WatchApiTest(ApiTestCase):
         watches._watches["old-wid-0001"].ended -= watchmod.ENDED_KEEP + 1
         self.assertIsNone(watches.status("old-wid-0001"))
 
+    def test_a_stop_ahead_of_its_get_survives_forgetting_the_old_watch(self):
+        watches = self.app.watches
+        self.hub.end_after = 3
+        status, _body, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=reuse-wid-1&format=ts&seq=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(self.wait_for(lambda: watches._watches["reuse-wid-1"].ended is not None))
+        watches._watches["reuse-wid-1"].ended -= watchmod.ENDED_KEEP + 1
+        opened = len(self.hub.calls)
+        # The player's next play is stopped before its GET arrives; the stop forgets the old ended watch.
+        self.request("POST", "/api/watch/reuse-wid-1/stop", {"seq": 2})
+        status, out, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=reuse-wid-1&format=ts&seq=2")
+        self.assertEqual((status, out.get("reason")), (409, "stopped"), out)
+        self.assertEqual(len(self.hub.calls), opened)
+
 
 class PipeHowTest(unittest.TestCase):
     def test_how_names_the_way(self):
