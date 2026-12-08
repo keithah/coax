@@ -2524,9 +2524,18 @@ class Handler(BaseHTTPRequestHandler):
             hub = self.app.hub
             if hub is None:
                 raise bad_request("nothing is playing")
+            # A live channel's id is a number; a browser watch's is its own ("w1"), which hub.stop matches as text.
+            cid, inst = body.get("channel_id"), body.get("instance") or 0
+            if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
+                raise bad_request("channel_id is required")
+            cid = str(cid).strip()
+            if cid.isdigit():
+                cid = int(cid)
+            if isinstance(inst, bool) or not str(inst).isdigit():
+                raise bad_request("instance must be a number")
             try:
-                name = hub.stop(int(body.get("channel_id")), int(body.get("instance") or 0))
-            except (LookupError, ValueError, TypeError) as exc:
+                name = hub.stop(cid, int(inst))
+            except LookupError as exc:
                 raise bad_request(str(exc))
             return {"ok": True, "text": "%s stopped." % name}
         if what == "vod":

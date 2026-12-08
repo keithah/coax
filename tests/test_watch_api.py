@@ -73,6 +73,16 @@ class StubWatchHub:
             self.sessions.append(session)
             return session
 
+    def stop(self, channel_id, instance=0):
+        """Like Hub.stop: finds the session by str(channel_id)."""
+        self.calls.append(("hub_stop", channel_id, instance))
+        with self.lock:
+            s = next((x for x in self.sessions if x.watch_id == str(channel_id) and not x.closed), None)
+        if s is None:
+            raise LookupError("this channel is not playing")
+        s.stop()
+        return "Watch: Cat Courtroom"
+
     def _holding(self, session):
         with self.lock:
             return session in self.holding
@@ -222,6 +232,33 @@ class WatchApiTest(ApiTestCase):
         self.assertEqual((status, out), (200, {}))
         status, out, _ = self.request("POST", "/api/watch/never-seen-1/stop")
         self.assertEqual((status, out), (200, {}))
+
+    def test_status_page_stop_ends_a_watch_by_its_id(self):
+        conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
+        self.assertEqual(response.status, 200)
+        got = []
+        reader = threading.Thread(target=self.drain, args=(response, got))
+        reader.start()
+        self.assertTrue(self.wait_for(lambda: got))
+        status, out, _ = self.request("POST", "/api/status/stop", {"type": "channel", "channel_id": "w1", "instance": 0})
+        self.assertEqual((status, out), (200, {"ok": True, "text": "Watch: Cat Courtroom stopped."}))
+        self.assertIn(("hub_stop", "w1", 0), self.hub.calls)
+        reader.join(5)
+        self.assertFalse(reader.is_alive(), "the watch did not end")
+        conn.close()
+        self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/status-stop-1")[1]["state"] == "ended"))
+        # A live channel's id still goes as a number, from a number or a numeric string.
+        for cid in (7, "7"):
+            status, out, _ = self.request("POST", "/api/status/stop", {"type": "channel", "channel_id": cid, "instance": "1"})
+            self.assertEqual((status, out["error"]), (400, "this channel is not playing"))
+            self.assertEqual(self.hub.calls[-1], ("hub_stop", 7, 1))
+        # Bad input is a clean 400, not a Python message.
+        for body in ({"type": "channel"}, {"type": "channel", "channel_id": None}, {"type": "channel", "channel_id": ""},
+                     {"type": "channel", "channel_id": "w1", "instance": "x"}, {"type": "channel", "channel_id": [1]}):
+            status, out, _ = self.request("POST", "/api/status/stop", body)
+            self.assertEqual(status, 400, body)
+            self.assertNotIn("int()", json.dumps(out))
+            self.assertNotIn("NoneType", json.dumps(out))
 
     def test_same_wid_replaces_the_old_watch_first(self):
         conn1, first = self.open_stream("row=s:p1:9&wid=same-wid-0001")

@@ -198,7 +198,7 @@ function stopVodButton(x) {
   return `<button type="button" class="btn btn-sm btn-danger" data-stop="vod" data-ip="${esc(x.client_ip)}" data-p="${esc(x.provider_id)}" data-k="${esc(x.kind)}" data-i="${esc(x.item_id)}" data-n="${esc(x.name)}">Stop stream</button>`;
 }
 function stopChannelButton(x) {
-  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel" data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">Stop stream</button>`;
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">Stop stream</button>`;
 }
 function cardInner(x, key) {
   {
@@ -318,7 +318,9 @@ async function onStop(b) {
   const live = b.dataset.stop === "channel";
   const ok = await confirmDialog({
     title: `Stop ${b.dataset.n}?`,
-    message: live
+    message: b.dataset.watch
+      ? "Stop this watch? The browser playing it stops, and its provider line is free."
+      : live
       ? "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too."
       : "This ends the play now and frees its provider line. The viewer's player stops; for the next few seconds it cannot reopen this title on its own.",
     confirm: "Stop stream",
@@ -329,7 +331,7 @@ async function onStop(b) {
   if (shown) shown.disabled = true;
   try {
     const r = await api.stopStream(live
-      ? { type: "channel", channel_id: Number(b.dataset.ch), instance: Number(b.dataset.inst) }
+      ? { type: "channel", channel_id: b.dataset.ch, instance: Number(b.dataset.inst) }
       : { type: "vod", client_ip: b.dataset.ip, provider_id: b.dataset.p, kind: b.dataset.k, item_id: b.dataset.i });
     if (r?.ok === false) toast("Nothing to stop", `${b.dataset.n}: ${r.text}`, "warn", 5000);
     else toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);

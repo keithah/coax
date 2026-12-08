@@ -40,6 +40,30 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
+    def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
+        js = source("status.js")
+        button = re.search(r"^function stopChannelButton\(.*?^}\n", js, re.S | re.M).group(0)
+        stop = re.search(r"^async function onStop\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const esc = (s) => String(s); const sent = []; let asked = null;"
+                 "const confirmDialog = async (o) => { asked = o; return true; };"
+                 "const api = { stopStream: async (b) => { sent.push(b); return { ok: true }; } };"
+                 "const toast = () => {}; const toastError = () => {}; const sameStop = () => null; const poll = () => {};"
+                 "function asButton(html) { const dataset = {};"
+                 "  for (const [, k, v] of html.matchAll(/data-([a-z]+)=\"([^\"]*)\"/g)) dataset[k] = v;"
+                 "  return { dataset, disabled: false }; }")
+        watch = {"kind": "watch", "channel_id": "w1", "instance": 0, "channel": "Watch: Raccoon Network HD"}
+        live = {"channel_id": 7, "instance": 1, "channel": "Cat Courtroom"}
+        got = run(stubs + button + stop + "(async () => { const out = [];"
+                  "for (const x of [%s, %s]) { asked = null; await onStop(asButton(stopChannelButton(x)));"
+                  " out.push({ sent: sent[sent.length - 1], message: asked.message }); }"
+                  "console.log(JSON.stringify(out)); })();" % (json.dumps(watch), json.dumps(live)))
+        self.assertEqual(got[0]["sent"], {"type": "channel", "channel_id": "w1", "instance": 0})
+        self.assertIn("browser", got[0]["message"])
+        self.assertNotIn("Channels DVR", got[0]["message"])
+        self.assertNotIn("recording", got[0]["message"])
+        self.assertEqual(got[1]["sent"], {"type": "channel", "channel_id": "7", "instance": 1})
+        self.assertIn("Channels DVR", got[1]["message"])
+
     def test_settings_can_remove_the_tsdb_key(self):
         js = source("settings.js")
         self.assertIn("data-tsdbclear", js)
