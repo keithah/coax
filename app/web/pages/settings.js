@@ -157,14 +157,16 @@ function drawGuide() {
 // "1 channel", "2 channels".
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 function guideSummaryHtml(s) {
-  // One row: a label, what it means, a trailing note; dimmed when it contributes nothing.
-  const guideRow = (label, text, tail, dim) => `<div class="row${dim ? " faint" : ""}" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${label}</strong><span>${text}</span>${tail ? `<span class="small">${tail}</span>` : ""}</div>`;
+  // One row in two columns, a label and its value (a trailing note goes under the value), so every row lines up;
+  // dimmed when it contributes nothing.
+  const COLS = "display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:4px 12px;align-items:start";
+  const guideRow = (label, text, tail, dim) => `<div class="${dim ? "faint" : ""}" style="${COLS}"><strong>${label}</strong><div style="min-width:0"><span>${text}</span>${tail ? `<div class="small faint">${tail}</div>` : ""}</div></div>`;
   const dvr = s.dvr || {}, own = s.own || [];
   const rows = [];
   rows.push(dvr.configured
     ? guideRow("Channels DVR", `Gracenote, for ${plural(dvr.stations || 0, "channel")} with a station`, "Configured", !dvr.stations)
     : guideRow("Channels DVR", "Not connected. Channels without their own guide count as No guide.", "", true));
-  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span style="min-width:0">${esc(o.name)}</span><span style="min-width:0;max-width:100%;text-align:right">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural(o.channels || 0, "channel")}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
+  const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural(o.channels || 0, "channel")}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
   if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
