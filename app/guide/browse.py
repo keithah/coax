@@ -914,6 +914,7 @@ class _Views:
     _PLACES = {"coax": "yours", "dvr": "dvr", "stream": "providers"}
 
     def __init__(self, config):
+        self._config = config
         self._logins = guide.Logins(config)
         self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
 
@@ -924,7 +925,7 @@ class _Views:
                 "source_name": row.source_name, "provider": row.provider, "stream_id": row.stream_id,
                 "channel_id": row.channel_id,
                 "channel_name": channel_name(channel, self._logins) if channel else "",
-                "state": row.state, "how": row.how}
+                "state": row.state, "how": row.how, "plays": _plays(self._config, row, self._logins)}
 
     def program(self, program):
         return {"start": program.start, "stop": program.stop, "title": self._logins.text(program.title),
@@ -999,6 +1000,11 @@ def _feeds(config, row, logins):
         one = bool(refs) and _one_line(providers[refs[0][0]])
         out.append(_feed(0, "Default", detail, "dvr", device=device, number=number, one_line=one))
     return out + [stream_feed(len(out) + i, pid, sid) for i, (pid, sid) in enumerate(refs)]
+
+
+def _plays(config, row, logins):
+    """Whether a row has a feed to play: a stream feed, or one through a Channels DVR device that is there."""
+    return any(f["kind"] == "stream" or f["device"] for f in _feeds(config, row, logins))
 
 
 def _one_line(provider):

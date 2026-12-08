@@ -829,7 +829,7 @@ class GridTest(GuideCase):
             "key": "s:p1/3", "kind": "stream", "name": "Raccoon News", "number": "",
             "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "provider": "p1",
             "stream_id": "3", "channel_id": None, "channel_name": "", "state": "",
-            "how": "", "programs": []}])
+            "how": "", "plays": True, "programs": []}])
         self.assertEqual(self.grid(offset=9)["rows"], [])
 
     def test_a_stream_names_the_channel_it_is_on(self):
@@ -2154,6 +2154,15 @@ class WatchFeedsTest(GuideCase):
             "Raccoon News 4K \u00b7 4K", "Raccoon News FHD \u00b7 FHD", "Raccoon News SD \u00b7 SD",
             "Raccoon News", "Stream 5 \u00b7 HD"])
         self.assertEqual(self.browser.feeds("s:p1/2")[0]["detail"], "Raccoon News FHD \u00b7 FHD")
+
+    def test_watch_rows_say_whether_they_play(self):
+        # The Guide page draws a play button only for a row with a feed.
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1"), channel(8, "Raccoon Gone", "p1/2")]
+        self.config["channels"][1]["streams"][0]["disabled"] = True
+        self.dvr({"HDHR/5": dvr("5.1", "Cat Court", source="Antenna")})
+        rows = {r["key"]: r["plays"] for r in self.browser.grid(Filters(), "", NOW, 3, 0, 50)["rows"]}
+        self.assertEqual({k: rows[k] for k in ("c:7", "c:8", "d:HDHR/5", "s:p2/9")},
+                         {"c:7": True, "c:8": False, "d:HDHR/5": True, "s:p2/9": True})
 
     def test_watch_unknown_row_is_none(self):
         for key in ("c:99", "d:HDHR/1", "s:p1/99", "x", ""):

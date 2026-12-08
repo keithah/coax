@@ -1109,3 +1109,55 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
   .gd-time .btn { width: 26px; padding: 0; }
   .gd-time select.input { padding: 0 15px 0 6px; font-size: 12.5px; background-position: calc(100% - 9px) 16px, calc(100% - 4px) 16px; }
 }
+
+/* Watch: the play buttons, the Watch dialog, the dock and the player of pages/watch.js */
+.gd-play svg { width: 14px; height: 14px; }
+.gd-channel .gd-play { flex: none; margin: 0 -6px; }
+.gd-place .gd-play { flex: none; }
+.gd-w { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.gd-w-steps { display: flex; align-items: center; gap: 10px; }
+.gd-w-steps:empty, .gd-w-more:empty, .gd-w-slot:empty { display: none; }
+.gd-w-steps svg { width: 14px; height: 14px; }
+.gd-w-prev svg { transform: rotate(90deg); }
+.gd-w-next svg { transform: rotate(-90deg); }
+.gd-w-pos { flex: 1; text-align: center; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.gd-w-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.gd-w-id { flex: 1; min-width: 0; }
+.gd-w-name { font-size: 16px; font-weight: 640; overflow-wrap: anywhere; }
+.gd-w-line { color: var(--text-3); overflow-wrap: anywhere; }
+.gd-w-now { padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.gd-w-now .muted { margin: 0; }
+.gd-w-title { margin: 6px 0 2px; font-size: 15px; font-weight: 620; overflow-wrap: anywhere; }
+.gd-live { margin-bottom: 2px; }
+.gd-w-feeds h4 { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.gd-w-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.gd-w-feed { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 100%; min-height: 42px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-3); color: var(--text); text-align: left; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
+.gd-w-feed:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.gd-w-feed[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.gd-w-label { font-weight: 580; }
+.gd-w-detail { flex: 1; min-width: 0; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.gd-w-list .gd-note { margin: 4px 2px 0; }
+.gd-w-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.gd-w-buttons svg { width: 14px; height: 14px; }
+.gd-w-buttons a[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+.gd-w-how { display: flex; align-items: center; gap: 8px; margin-top: -8px; color: var(--text-3); }
+.gd-w-how span { flex: 1; min-width: 0; }
+.gd-w-stats dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 16px; margin: -8px 0 0; padding: 12px; border-radius: 10px; background: var(--surface-3); }
+.gd-w-stats dt { font-size: 12px; color: var(--text-3); }
+.gd-w-stats dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.gd-w-stats p { margin: -8px 0 0; }
+.watch-player { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; background: #000; overflow: hidden; }
+.watch-player:fullscreen { aspect-ratio: auto; border-radius: 0; }
+.watch-video { display: block; width: 100%; height: 100%; background: #000; }
+.watch-msg { position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); color: #fff; font-size: 14px; line-height: 1.45; text-align: center; text-shadow: 0 1px 3px rgba(0, 0, 0, .85); pointer-events: none; }
+.watch-unmute { position: absolute; top: 10px; right: 10px; }
+.watch-msg[hidden], .watch-unmute[hidden] { display: none; }
+.gd-dock { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: 360px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-1); box-shadow: var(--shadow-3); overflow: hidden; }     /* above the page, under dialogs */
+.gd-dock[hidden] { display: none; }
+.gd-dock-head { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; }
+.gd-dock-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 580; }
+.gd-dock .watch-player { border-radius: 0; }
+@media (max-width: 600px) {
+  .gd-dock { left: 0; right: 0; bottom: 0; width: auto; border-width: 1px 0 0; border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .gd-w-buttons .btn { flex: 1 1 40%; }
+}

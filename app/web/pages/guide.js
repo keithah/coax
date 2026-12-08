@@ -1,9 +1,11 @@
 // Guide: every guide coax has in one place. A channel by time grid (a now and next list on a narrow screen) and
 // Airings, where a search finds each airing at any time with every place to watch it. Times are in coax's time zone.
-// A provider's stream can be added as a channel or as a backup from everywhere it shows.
-import { api } from "../api.js";
+// A provider's stream can be added as a channel or as a backup from everywhere it shows. A row with something to play
+// has a play button: the Watch dialog plays it in the browser, and the dock keeps it playing in a corner of the page.
+import { api, routes } from "../api.js";
 import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
+import { createPlayer, codecName } from "./watch.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
 const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
@@ -137,6 +139,11 @@ function freshState() {
     today: "",            // the first day in the day menu that is not over
     errorHtml: "",        // as drawn, to change them only when they differ
     agesHtml: "",
+    player: null,         // the one player of the page (pages/watch.js), made at the first play
+    playing: null,        // what it was last told to play: {key, feed, name}
+    playerAt: null,       // where its element is: the Watch dialog's state, "dock", or null
+    watch: null,          // the open Watch dialog's state
+    watchClock: 0,        // the timer of the how-it-plays line and the Stats
   };
 }
 
@@ -160,6 +167,8 @@ export function unmount() {
     clearInterval(S.clock);
     S.observer?.disconnect();
     S.narrow.removeEventListener("change", onWidth);
+    clearTimeout(S.watchClock);
+    S.player?.destroy();          // the watch ends: coax gets the line back
   }
   const open = [...S?.dialogs || []];
   S = root = null;
@@ -480,7 +489,8 @@ function renderFrame() {
     <div id="gdError" aria-live="polite"></div>
     <div class="gd-box" id="gdBox" tabindex="0" role="region" aria-label="Results"></div>
     <div class="gd-ages small" id="gdAges"></div>
-  </section>`;
+  </section>
+  <div class="gd-dock" id="gdDock" role="region" aria-label="Player" hidden></div>`;
   root.addEventListener("input", (e) => {
     if (e.target.id !== "gdSearch") return;
     kept.q = e.target.value;
@@ -516,8 +526,14 @@ function onClick(e) {
   const d = el.dataset;
   if ("program" in d) {
     focusOn(el);
-    programDialog(d.row, shownProgram(d));
-  } else if (d.action) act(el);
+    watchDialog(d.row, shownProgram(d));
+  } else if ("watch" in d) {
+    focusOn(el);
+    // In an airing, the dialog tells of that airing's program.
+    const airing = el.closest(".gd-airing"), opener = airing && $("[data-program]", airing);
+    watchDialog(el.closest("[data-key]").dataset.key, opener ? shownProgram(opener.dataset) : null, { play: true, from: opener?.dataset.row });
+  } else if (d.dock) dockAction(d.dock);
+  else if (d.action) act(el);
   else if ("groups" in d) groupsDialog();
   else if (d.view) {
     kept.view = d.view;
@@ -642,6 +658,13 @@ function actionsHtml(row, inGrid) {
     return inGrid ? `<button class="gd-act" tabindex="-1" title="${label}" ${attrs}>${icon(art)}</button>` : `<button class="btn btn-sm" ${attrs}>${label}</button>`;
   }).join("")}</div>`;
 }
+// The play button of a row that has something to play: it opens the Watch dialog and plays.
+function playHtml(row, inGrid) {
+  if (!row.plays) return "";
+  const attrs = `data-watch title="Watch" aria-label="${esc(`Watch ${channelText(row)}`)}"`;
+  return inGrid ? `<button class="gd-act gd-play" tabindex="-1" ${attrs}>${icon("play")}</button>`
+    : `<button class="btn btn-ghost btn-icon btn-sm gd-play" ${attrs}>${icon("play")}</button>`;
+}
 // The channel of a grid row, of the now and next list and of a place to watch. updateRow draws it again in its
 // element, which has the row's key.
 const keyAttrs = (row) => `data-key="${esc(row.key)}" tabindex="-1"`;
@@ -651,7 +674,7 @@ function channelHtml(row, inGrid = false) {
     added: on ? `Added to ${on}` : "Added", off: on ? `Added, turned off: ${on}` : "Added, turned off" }[row.state];
   return `${logoHtml(row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
     <div class="gd-ch-name ellip">${row.number ? `<span class="num gd-num">${esc(row.number)}</span> ` : ""}${esc(row.name)}</div>
-    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${actionsHtml(row, inGrid)}`;
+    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${playHtml(row, inGrid)}${actionsHtml(row, inGrid)}`;
 }
 // What the details need, on everything that opens them.
 const programAttrs = (key, p) => `data-program data-row="${esc(key)}" data-start="${esc(p.start)}" data-title="${esc(p.title)}" data-subtitle="${esc(p.subtitle)}"`;
@@ -817,18 +840,21 @@ const waitHtml = `<div class="gd-wait" role="status"><span class="sr-only">Loadi
 function problemHtml(title, text, button = "") {
   return `<div class="callout gd-error">${icon("alert")}<div><b>${esc(title)}</b> ${esc(text.charAt(0).toUpperCase() + text.slice(1))}</div>${button}</div>`;
 }
-// What a dialog needs from the server, with Try again when it fails. Undefined when the dialog was closed meanwhile.
-// `draw` puts what is shown until then in the dialog's own HTML.
-async function askFor(m, request, title, draw = (html) => html) {
+// What a dialog needs from the server, with Try again when it fails. Undefined when the dialog was closed meanwhile, or
+// when `alive` says the answer is not wanted any more. `draw` puts what is shown until then in `place`, the dialog's
+// own HTML or a part of it.
+async function askFor(m, request, title, draw = (html) => html, place = m.body, alive = () => true) {
+  const gone = () => m.closed || !alive();
   for (;;) {
-    m.body.innerHTML = draw(waitHtml);
+    place.innerHTML = draw(waitHtml);
     try {
       const got = await request();
-      return m.closed ? undefined : got;
+      return gone() ? undefined : got;
     } catch (e) {
-      if (m.closed) return undefined;
-      m.body.innerHTML = draw(problemHtml(title, e.message, `<button class="btn btn-sm" data-again>Try again</button>`));
-      await new Promise((resolve) => { $("[data-again]", m.body).onclick = resolve; });
+      if (gone()) return undefined;
+      place.innerHTML = draw(problemHtml(title, e.message, `<button class="btn btn-sm" data-again>Try again</button>`));
+      await new Promise((resolve) => { $("[data-again]", place).onclick = resolve; });
+      if (gone()) return undefined;
       $("[data-close]", m.el).focus();        // the button goes away
     }
   }
@@ -839,51 +865,299 @@ function shownProgram(d) {
   const programs = kept.view === "grid" ? S.grid.rows.find((r) => r.key === d.row).programs : S.airings.items.filter((a) => a.row === d.row);
   return programs.find((p) => isProgram(d, p));
 }
-function detailsHtml(p, rest) {
-  const now = nowSec(), picture = /^(https?:\/\/|\/)/i.test(p.image || "")
-    ? `<span class="gd-picture"><img src="${esc(p.image)}" alt="" decoding="async" referrerpolicy="no-referrer" data-fb=""></span>` : "";
-  return `<div class="gd-about">${picture}<div><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span>${p.start <= now && p.stop > now ? ` <span class="badge badge-accent">On now</span>` : ""}</p>
-    ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>${rest}`;
-}
 // The other programs of the channel at that start, each opens its own details.
 const alsoHtml = (also) => (!also.length ? "" : `<div class="gd-also"><h4>Also listed on this channel at this time</h4><ul>${also.map((p, i) =>
   `<li><button class="gd-link" data-also="${i}">${esc(titleText(p))}</button></li>`).join("")}</ul></div>`);
-// The details of a program and every place to watch it. `row` is the key of a channel that has it.
-async function programDialog(row, program) {
-  const values = S[kept.view].values;       // of the list on screen: a search may be typed and not asked yet
-  const also = kept.view === "grid" ? alsoAt(S.grid.rows.find((r) => r.key === row), program) : [];
-  const m = openDialog({ title: program.title, wide: true, onClose() { if (S) S.details = null; } });
-  m.el.addEventListener("click", (e) => {
-    const other = e.target.closest("[data-also]");
-    if (other) {
-      m.close();
-      programDialog(row, also[other.dataset.also]);
-      return;
+
+// ---------- Watch ----------
+// The Watch dialog, top to bottom: Prev and Next through the list on screen, the row, its program, what it can play,
+// the buttons, the player, how it plays and the Stats, then the program's other places. Its parts are drawn one by one:
+// the player's element stays where it is, so what plays never restarts.
+const WATCH_PARTS = ["steps", "head", "now", "feeds", "buttons"];
+const watchBody = () => `<div class="gd-w">${WATCH_PARTS.map((name) => `<div class="gd-w-${name}" data-part="${name}"></div>`).join("")}
+  <div class="gd-w-slot" data-slot></div>
+  <p class="gd-w-how small"><span data-how></span><button class="btn btn-ghost btn-sm" data-stats aria-expanded="false">Stats</button></p>
+  <div class="gd-w-stats small" data-panel role="status" hidden></div>
+  <div class="gd-w-more" data-part="more"></div></div>`;
+const part = (W, name) => $(`[data-part="${name}"]`, W.m.body);
+const isLive = () => !!S.player && ["loading", "playing"].includes(S.player.state);
+const playingFeed = (W) => (isLive() && S.playing?.key === W.key ? S.playing.feed : -1);
+const onNow = (row) => (row?.programs || []).find((p) => p.start <= nowSec() && p.stop > nowSec()) || null;
+const rowOf = (key) => shownRows().find((r) => r.key === key) || null;
+
+// The list the dialog steps through: the grid's rows or the airings, as on screen.
+const stepItems = () => (kept.view === "grid" ? S.grid?.rows : S.airings?.items) || [];
+function positionOf(W) {
+  const items = stepItems();
+  if (kept.view === "grid") return items.findIndex((r) => r.key === W.key);
+  const p = W.program, at = p ? items.findIndex((a) => a.row === W.from && a.start === p.start && sameWords(a, p)) : -1;
+  return at >= 0 ? at : items.findIndex((a) => a.row === W.key || Object.values(a.places || {}).flat().some((r) => r.key === W.key));
+}
+function stepsHtml(W) {
+  const items = stepItems(), at = positionOf(W), list = S[kept.view];
+  if (at < 0 || !list) return "";
+  return `<button class="btn btn-sm gd-w-prev" data-step="-1" ${at ? "" : "disabled"}>${icon("chevron")}Prev</button>
+    <span class="gd-w-pos">${fmtInt(at + 1)} of ${esc(totalText(list))}</span>
+    <button class="btn btn-sm gd-w-next" data-step="1" ${at + 1 < items.length ? "" : "disabled"}>Next${icon("chevron")}</button>`;
+}
+// Prev and Next again when the list on screen changed under the open dialog.
+function drawSteps() {
+  if (S.watch) redraw(part(S.watch, "steps"), stepsHtml(S.watch), "step");
+}
+// A part of the dialog drawn anew. The focus stays on the button it was on, by its data-<name>.
+function redraw(el, html, name) {
+  const at = document.activeElement?.dataset?.[name];
+  el.innerHTML = html;
+  if (at !== undefined) ($(`[data-${name}="${at}"]`, el) || $(`[data-${name}]:not([disabled])`, el))?.focus();
+}
+// The row's name and where it is from.
+function headHtml(head) {
+  return `${logoHtml(head.logo)}<div class="gd-w-id"><h3 class="gd-w-name">${esc(head.name)}</h3>${head.line ? `<p class="gd-w-line small">${esc(head.line)}</p>` : ""}</div>`;
+}
+const rowHead = (row) => ({ name: row.name, logo: row.logo, line: [row.source_name, row.group].filter(Boolean).join(" · ") });
+// What is on: the program the dialog was opened for, with "Live now" while it airs. A row with no guide says so.
+function cardHtml(p, row) {
+  if (!p) return `<p class="muted">${row ? emptyText(row) : "No guide"}</p>`;
+  const now = nowSec(), picture = /^(https?:\/\/|\/)/i.test(p.image || "")
+    ? `<span class="gd-picture"><img src="${esc(p.image)}" alt="" decoding="async" referrerpolicy="no-referrer" data-fb=""></span>` : "";
+  return `<div class="gd-about">${picture}<div>${p.start <= now && p.stop > now ? `<span class="badge badge-accent gd-live">Live now</span>` : ""}
+    <h3 class="gd-w-title">${esc(p.title)}</h3><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span></p>
+    ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>`;
+}
+// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (Browser.feeds).
+function providerOf(feeds, feed) {
+  return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
+}
+function feedsHtml(W) {
+  const { feeds } = W.info, on = playingFeed(W);
+  if (!feeds.length) return `<p class="muted">${W.info.gone ? "This row is no longer in the guide." : "There is nothing to play here."}</p>`;
+  return `<h4>Feeds</h4><ul class="gd-w-list">${feeds.map((f) => `<li><button class="gd-w-feed" data-feed="${f.index}" aria-pressed="${f.index === W.feed}"${f.index === on ? ` aria-current="true"` : ""}>
+      <span class="gd-w-label">${esc(f.label)}</span><span class="gd-w-detail">${esc(f.detail)}</span>${f.index === on ? `<span class="badge badge-accent">Playing</span>` : ""}</button>
+      ${f.one_line ? `<p class="gd-note small">While this plays, a TV or recording on another channel of ${esc(providerOf(feeds, f) || "this provider")} may not get a line.</p>` : ""}</li>`).join("")}</ul>`;
+}
+// Play here, Full screen, Dock, Open in new tab, Open in VLC, Close. Off until the feeds are known; a row with none
+// has only Close.
+function buttonsHtml(W) {
+  const close = `<button class="btn btn-sm" data-close>Close</button>`;
+  if (W.info && !W.info.feeds.length) return close;
+  const off = W.info ? "" : " disabled", vlc = W.info ? `href="${esc(routes.watchM3u({ row: W.key, feed: W.feed }))}" download` : `aria-disabled="true"`;
+  return `<button class="btn btn-primary btn-sm" data-do="play"${off}>${icon("play")}Play here</button>
+    <button class="btn btn-sm" data-do="full"${off}>Full screen</button>
+    <button class="btn btn-sm" data-do="dock"${off}>Dock</button>
+    <button class="btn btn-sm" data-do="tab"${off}>Open in new tab</button>
+    <a class="btn btn-sm" data-do="vlc" ${vlc}>Open in VLC</a>${close}`;
+}
+function statsHtml(s) {
+  const rows = [["Resolution", s.width && s.height ? `${s.width} × ${s.height}` : ""], ["Frame rate", s.fps ? `${Math.round(s.fps * 100) / 100} fps` : ""],
+    ["Video", codecName(s.video)], ["Audio", s.audio === null ? "" : s.audio ? "AAC stereo, from the source's sound" : "None in the source"],
+    ["Bitrate", `${fmtInt(s.kbps)} kb/s`], ["Buffer", `${s.buffer} s`], ["Dropped frames", fmtInt(s.dropped)]];
+  return `<dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v || "Not known yet")}</dd></div>`).join("")}</dl>`;
+}
+
+// Open the Watch dialog for a row, about `program` (null: what is on now) and playing at once with `play`. `from` is
+// the row whose airing the program is, when that is another one (a place of an airing).
+function watchDialog(key, program = null, { play = false, from = key } = {}) {
+  S.watch?.m.close();
+  const W = { key: null, from, program: null, info: null, feed: 0, stats: false, infoTurn: 0, detailTurn: 0, also: [] };
+  W.m = openDialog({ title: "Watch", wide: true, body: watchBody(), onClose: () => closedWatch(W) });
+  S.watch = W;
+  $("[data-close]", W.m.el).setAttribute("autofocus", "");       // not an action, however soon they come
+  W.m.el.addEventListener("click", (e) => onWatchClick(W, e));
+  showRow(W, key, program, { play, from });
+  return W;
+}
+function onWatchClick(W, e) {
+  const find = (sel) => e.target.closest(sel);
+  let b;
+  if ((b = find("[data-also]"))) showRow(W, W.key, W.also[b.dataset.also], { from: W.from });
+  else if ((b = find("[data-step]"))) step(W, Number(b.dataset.step));
+  else if ((b = find("[data-feed]"))) startPlay(W, Number(b.dataset.feed));
+  else if ((b = find("[data-stats]"))) {
+    W.stats = !W.stats;
+    b.setAttribute("aria-expanded", String(W.stats));
+    $("[data-panel]", W.m.body).hidden = !W.stats;
+    watchClock();
+  } else if ((b = find("[data-watch]"))) showRow(W, b.closest("[data-key]").dataset.key, W.program, { play: true, from: W.from });
+  else if ((b = find("[data-action]"))) act(b);
+  else if ((b = find("[data-do]"))) {
+    const what = b.dataset.do;
+    if (what === "play") startPlay(W, W.feed);
+    else if (what === "full") {
+      startPlay(W, W.feed);
+      S.player?.fullscreen();         // in the click: browsers allow full screen only there
+    } else if (what === "dock") toDock(W);
+    else if (what === "tab") {
+      stopPlayer();                   // one stream per viewer: the tab takes over
+      window.open(`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`, "_blank");
     }
-    const button = e.target.closest("[data-action]");
-    if (button) act(button);
+  }
+}
+// Show another row, or another program of the row, in the open dialog.
+function showRow(W, key, program, { play = false, from = key } = {}) {
+  const same = W.key === key, row = rowOf(key);
+  Object.assign(W, { key, from, program: program || (from === key ? onNow(row) : null) });
+  W.also = W.program && kept.view === "grid" ? alsoAt(S.grid?.rows.find((r) => r.key === from), W.program) : [];
+  drawSteps();
+  W.wantPlay = play || (same && W.wantPlay);        // when the feeds come
+  if (!same) {
+    W.info = null;
+    W.feed = S.playing?.key === key ? S.playing.feed : 0;
+    part(W, "head").innerHTML = row ? headHtml(rowHead(row)) : "";
+    part(W, "buttons").innerHTML = buttonsHtml(W);
+  }
+  if (S.playerAt === "dock" && S.playing?.key === key) placePlayer(W);        // back from the dock: it plays on
+  if (!same) loadWatch(W);
+  else if (play && W.info) startPlay(W, W.feed);
+  loadDetails(W);
+  watchClock();
+}
+// Prev and Next. What plays stops; the next row plays only when something was playing.
+function step(W, by) {
+  const items = stepItems(), item = items[positionOf(W) + by];
+  if (!item) return;
+  const playing = S.playerAt === W && isLive();
+  if (playing) stopPlayer();
+  if (positionOf(W) + by + 2 >= items.length) loadMore(kept.view);
+  if (kept.view === "grid") showRow(W, item.key, null, { play: playing });
+  else showRow(W, item.row, item, { play: playing });
+}
+// The row's name and feeds from coax.
+async function loadWatch(W) {
+  const key = W.key, turn = ++W.infoTurn, feeds = part(W, "feeds");
+  const request = () => api.guideWatch(key).catch((e) => {
+    if (e.status === 404) return null;
+    throw e;
   });
-  $("[data-close]", m.el).setAttribute("autofocus", "");       // not an action, however soon they come
-  const request = () => api.guideAiring({ ...values, row, start: program.start, title: program.title, subtitle: program.subtitle }).catch((e) => {
+  const info = await askFor(W.m, request, "Could not load what this row plays.", (html) => html, feeds, () => W.infoTurn === turn && W.key === key);
+  if (info === undefined) return;
+  W.info = info || { gone: true, feeds: [] };
+  if (info) part(W, "head").innerHTML = headHtml(info);
+  W.feed = Math.min(W.feed, Math.max(0, W.info.feeds.length - 1));
+  drawFeeds(W);
+  part(W, "buttons").innerHTML = buttonsHtml(W);
+  if (W.wantPlay && W.info.feeds.length) startPlay(W, W.feed);
+}
+// The program's details and every place to watch it.
+async function loadDetails(W) {
+  const turn = ++W.detailTurn, { from, program, also } = W, card = part(W, "now"), more = part(W, "more");
+  S.details = null;
+  card.innerHTML = cardHtml(program, rowOf(from));
+  if (!program) {
+    more.innerHTML = "";
+    return;
+  }
+  const values = S[kept.view]?.values || filterValues();      // of the list on screen: a search may be typed and not asked yet
+  const request = () => api.guideAiring({ ...values, row: from, start: program.start, title: program.title, subtitle: program.subtitle }).catch((e) => {
     if (e.status === 404) return null;
     throw e;
   });
   let airing, acted;
   do {            // again when an action was done meanwhile: it can be from before
     acted = S.acted;
-    airing = await askFor(m, request, "Could not load the details.", (html) => detailsHtml(program, alsoHtml(also) + html));
+    airing = await askFor(W.m, request, "Could not load the details.", (html) => alsoHtml(also) + html, more, () => W.detailTurn === turn);
   } while (airing && S.acted !== acted);
   if (airing === undefined) return;
-  const at = document.activeElement.dataset.also;
-  const draw = (html) => {
-    m.body.innerHTML = html;
-    if (at !== undefined) $(`[data-also="${at}"]`, m.body)?.focus();        // it was drawn anew
-  };
-  if (!airing) return draw(`<p>This program is no longer in the guide.</p>${alsoHtml(also)}`);
-  S.details = airing;
-  $("h2", m.el).textContent = airing.title;
-  m.el.setAttribute("aria-label", airing.title);
-  draw(detailsHtml(airing, alsoHtml(also) + placesHtml(airing)));
+  const at = document.activeElement.dataset?.also;
+  if (!airing) more.innerHTML = `<p>This program is no longer in the guide.</p>${alsoHtml(also)}`;
+  else {
+    S.details = airing;
+    card.innerHTML = cardHtml(airing, rowOf(from));
+    more.innerHTML = alsoHtml(also) + placesHtml(airing);
+  }
+  if (at !== undefined) $(`[data-also="${at}"]`, more)?.focus();        // it was drawn anew
+}
+function drawFeeds(W) {
+  if (W.info) redraw(part(W, "feeds"), feedsHtml(W), "feed");
+}
+function closedWatch(W) {
+  if (!S) return;
+  if (S.watch === W) S.watch = null;
+  S.details = null;
+  if (S.playerAt === W) {
+    stopPlayer();
+    S.playerAt = null;        // its element goes with the dialog
+  }
+}
+
+// ---------- The player ----------
+// One per page, made at the first play. Its element moves between the dialog and the dock: the same <video> plays on.
+function startPlay(W, index) {
+  const feeds = W.info?.feeds || [], feed = feeds[index];
+  if (!feed) return;
+  W.feed = index;
+  W.wantPlay = false;
+  if (!S.player) {
+    S.player = createPlayer();
+    S.player.onState(onPlayerState);
+  }
+  placePlayer(W);
+  if (playingFeed(W) !== index) {
+    S.playing = { key: W.key, feed: index, name: W.info.name };
+    S.player.play({ row: W.key, feed: index, provider: providerOf(feeds, feed) });
+  }
+  drawFeeds(W);
+  $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, feed: index }));
+  watchClock();
+}
+function placePlayer(to) {
+  if (S.playerAt === to) return;
+  const dock = $("#gdDock", root);
+  if (to === "dock") {
+    dock.innerHTML = dockHtml(S.playing?.name || "");
+    $("[data-slot]", dock).append(S.player.el);
+  } else $("[data-slot]", to.m.body).append(S.player.el);        // first, then the dock goes: the element never leaves the page
+  S.playerAt = to;
+  dock.hidden = to !== "dock";
+  if (to !== "dock") dock.innerHTML = "";
+}
+// The player goes to the corner of the page, playing this row, and the dialog closes.
+function toDock(W) {
+  startPlay(W, W.feed);
+  if (!S.player) return;
+  placePlayer("dock");
+  W.m.close();
+}
+// The dock: what plays, Open (back into the dialog), Full screen and Close.
+function dockHtml(name) {
+  return `<div class="gd-dock-head"><span class="gd-dock-name ellip">${esc(name)}</span>
+    <button class="btn btn-ghost btn-sm" data-dock="open">Open</button>
+    <button class="btn btn-ghost btn-sm" data-dock="full">Full screen</button>
+    <button class="btn btn-ghost btn-icon btn-sm" data-dock="close" aria-label="Close the player" title="Close">${icon("x")}</button></div>
+    <div class="gd-dock-slot" data-slot></div>`;
+}
+function dockAction(what) {
+  if (!S.player) return;
+  if (what === "full") S.player.fullscreen();
+  else if (what === "close") stopPlayer();
+  else if (what === "open" && S.playing) watchDialog(S.playing.key);
+}
+// Stop what plays. The dock goes; in the dialog the player stays, with nothing in it.
+function stopPlayer() {
+  if (!S.player) return;
+  S.player.stop();
+  S.playing = null;
+  if (S.playerAt === "dock") {
+    const dock = $("#gdDock", root);
+    dock.hidden = true;
+    dock.innerHTML = "";
+    S.playerAt = null;
+  }
+  if (S.watch) drawFeeds(S.watch);
+}
+function onPlayerState() {
+  if (!S?.watch) return;
+  drawFeeds(S.watch);
+  watchClock();
+}
+// The line under the player and the Stats, each second while the Stats are open, and until coax says how it plays.
+function watchClock() {
+  clearTimeout(S.watchClock);
+  const W = S.watch;
+  if (!W) return;
+  const here = S.playerAt === W && isLive(), s = here ? S.player.stats() : null;
+  $("[data-how]", W.m.body).textContent = s?.how || "";
+  if (W.stats) $("[data-panel]", W.m.body).innerHTML = s ? statsHtml(s) : `<p class="muted">Nothing is playing.</p>`;
+  if (here && (W.stats || !s.how)) S.watchClock = setTimeout(watchClock, 1000);
 }
 
 // ---------- Adding a stream ----------
@@ -1126,6 +1400,7 @@ const loadingHtml = () => `<div class="gd-loading" aria-hidden="true">${Array.fr
 // A new answer, or none any more, for one of the two lists.
 function render(kind, toTop = false) {
   renderControls();
+  drawSteps();
   if (kind === "grid") renderTime();
   if (kind === kept.view) renderBody(toTop);
   else if (!S.grid?.rows.length) renderBody();      // it points to the airings
@@ -1150,6 +1425,7 @@ function renderMore(kind, added) {
     enterCell();
     watchEnd();
   }
+  drawSteps();
 }
 // Ask for the next page when the end of the list is less than a screen away. Watched anew after every page: the
 // observer only tells of a change, and a short page leaves the end where it was.

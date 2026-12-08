@@ -49,16 +49,24 @@ globalThis.localStorage = { getItem: (k) => (k in stored ? stored[k] : null), se
 globalThis.document = { addEventListener() {} };
 const ui = (() => { %s; return { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
 const { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
+const qs = (p) => "?" + new URLSearchParams(p);
+const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
+  watchM3u: (p) => "/api/watch.m3u" + qs(p) };
+// The player (pages/watch.js); a test can put another createPlayer in its place.
+let { createPlayer, codecName } = (() => { %s; return { createPlayer, codecName }; })();
 const asked = [];
 const api = {};
-for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel"])
+for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel", "guideWatch"])
   api[name] = (p, ...more) => new Promise((resolve, reject) => asked.push({ name, p, more, resolve, reject }));
 const toasts = [], dropped = [], modals = [];
 const toast = (...what) => toasts.push(what), toastError = (what, e) => toasts.push([what, e.message]), invalidate = (...keys) => dropped.push(...keys);
 // An element that keeps what is set on it, and finds one such element for every selector.
 const fake = (more = {}) => { const els = {}; return Object.defineProperties({ innerHTML: "", textContent: "", value: "", disabled: false, isConnected: true, dataset: {}, on: {}, els,
   classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, matches: () => false, closest: () => null, contains: () => false, focus() {}, setAttribute() {},
-  addEventListener(type, f) { this.on[type] = f; }, querySelector: (s) => els[s] ??= fake(), querySelectorAll: () => [] }, Object.getOwnPropertyDescriptors(more)); };
+  addEventListener(type, f) { this.on[type] = f; }, querySelector: (s) => els[s] ??= fake(), querySelectorAll: () => [],
+  append(...kids) { for (const k of kids) { k.parent?.kids.splice(k.parent.kids.indexOf(k), 1); k.parent = this; (this.kids ??= []).push(k); } } }, Object.getOwnPropertyDescriptors(more)); };
+// All a dialog shows: its own HTML and that of its parts.
+const shownIn = (m) => [m.body.innerHTML, ...Object.values(m.body.els).map((e) => e.innerHTML)].join(" ");
 const openModal = (options) => { const m = { options, el: fake(), body: fake({ innerHTML: options.body }), close() { if (m.closed) return; m.closed = true; options.onClose?.(); } }; modals.push(m); return m; };
 document.activeElement = document.body = fake();
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
@@ -67,8 +75,8 @@ Date.now = () => %d;
 S = freshState();
 S.narrow = { matches: false, removeEventListener() {} };
 S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [], providers: [], collections: [], has: {}, ages: [] };
-(async () => { %s })().then((v) => console.log(JSON.stringify(v)), (e) => { console.error(e); process.exit(1); });
-""" % (plain(read("ui.js")), plain(read("pages", "guide.js")), now * 1000, body)
+(async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
+""" % (plain(read("ui.js")), plain(read("pages", "watch.js")), plain(read("pages", "guide.js")), now * 1000, body)
         out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30, env={**os.environ, "TZ": tz})
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -774,28 +782,30 @@ return out;""" % THREE, now=THREE)
                 self.assertNotIn("more at this time", self.html(function, row(pilot, copy), *args))
         got = self.run_js("""
 const row = %s, a = %s, out = []; kept.view = "grid"; S.grid = { values: {}, rows: [row] };
-const open = async (p) => { programDialog(row.key, p); const m = modals.at(-1), before = m.body.innerHTML; asked.pop().resolve({ ...a, subtitle: p.subtitle }); await settle(); return [m, before]; };
+const more = (m) => m.body.els['[data-part="more"]'].innerHTML;
+const open = async (p) => { watchDialog(row.key, p); const m = modals.at(-1), before = more(m); asked.pop().resolve({ ...a, subtitle: p.subtitle }); await settle(); return [m, before]; };
 const [m, before] = await open(row.programs[0]);
-for (const html of [before, m.body.innerHTML]) out.push([html.match(/data-also="\\d+"/g), html.includes("Cats: Finale")]);
-const button = { dataset: { also: "0" } };
+for (const html of [before, more(m)]) out.push([html.match(/data-also="\\d+"/g), html.includes("Cats: Finale")]);
+// Another program of the row at that time: in the same dialog, what plays goes on.
+const button = { dataset: { also: "0" } }, watches = asked.filter((x) => x.name === "guideWatch").length;
 m.el.on.click({ target: { closest: (s) => (s === "[data-also]" ? button : null) } });
-out.push([m.closed, modals.length, asked.at(-1).p.subtitle]); asked.length = 0;
-out.push((await open(row.programs[3]))[0].body.innerHTML.includes("data-also"));
-kept.view = "airings"; S.airings = { values: {}, items: [] }; out.push((await open(row.programs[0]))[0].body.innerHTML.includes("data-also"));
+out.push([!!m.closed, modals.length, asked.at(-1).p.subtitle, asked.filter((x) => x.name === "guideWatch").length - watches]); asked.length = 0;
+out.push(more((await open(row.programs[3]))[0]).includes("data-also"));
+kept.view = "airings"; S.airings = { values: {}, items: [] }; out.push(more((await open(row.programs[0]))[0]).includes("data-also"));
 return out;""" % (json.dumps(shown), json.dumps(self.airing(yours=1))))
-        self.assertEqual(got, [[['data-also="0"'], True]] * 2 + [[True, 2, "Finale"], False, False])
+        self.assertEqual(got, [[['data-also="0"'], True]] * 2 + [[False, 1, "Finale", 0], False, False])
 
     def test_focus_on_another_program_stays_when_the_details_come(self):
         got = self.run_js("""
 const row = %s, a = %s, out = []; kept.view = "grid"; S.grid = { values: {}, rows: [row] };
 for (const missing of [false, true]) {
-  programDialog(row.key, row.programs[0]); const m = modals.at(-1), focused = [];
-  m.body.els['[data-also="0"]'] = fake({ focus: () => focused.push(0) });
+  watchDialog(row.key, row.programs[0]); const m = modals.at(-1), focused = [];
+  m.body.els['[data-part="more"]'].els['[data-also="0"]'] = fake({ focus: () => focused.push(0) });
   document.activeElement = fake({ dataset: { also: "0" }, closest: (s) => (s === ".modal" ? m.el : null) });
   if (missing) asked.pop().reject(Object.assign(new Error("why"), { status: 404 })); else asked.pop().resolve(a);
   await settle(); out.push(focused.length); document.activeElement = document.body;
 }
-programDialog(row.key, row.programs[0]); modals.at(-1).body.els['[data-also="0"]'] = fake({ focus: () => out.push("no") });
+watchDialog(row.key, row.programs[0]); modals.at(-1).body.els['[data-part="more"]'].els['[data-also="0"]'] = fake({ focus: () => out.push("no") });
 asked.pop().resolve(a); await settle(); return out;""" % (
             json.dumps(row(program(THREE, SIX, "Cats", "Pilot"), program(THREE, SIX, "Cats", "Finale"))), json.dumps(self.airing(yours=1))))
         self.assertEqual(got, [1, 1])
@@ -962,7 +972,7 @@ const button = (p) => {
   for (const [, name, value] of html.matchAll(/data-(\w+)(?:="(.*?)")?/g)) el.dataset[name] = plain(value || "");
   return el;
 };
-S.grid = { values: {}, rows: [{ key: "c:1", programs }] }; S.airings = { values: {}, items: programs };
+S.grid = { values: {}, rows: [{ key: "c:1", programs }] }; S.airings = { values: {}, items: programs.map((p) => ({ ...p, places: { yours: [], dvr: [], providers: [] } })) };
 const out = [], focused = [];
 for (const view of ["grid", "airings"]) for (const p of programs) { kept.view = view; onClick({ target: button(p) }); const a = asked.pop().p; out.push([a.row, a.start, a.title, a.subtitle]); }
 const shown = programs.map((p, i) => Object.assign(button(p), { focus() { focused.push(i); } }));
@@ -974,11 +984,12 @@ return [out, focused];""" % (THREE, SIX))
 
     def test_an_action_while_the_details_are_out(self):
         got = self.run_js(self.SHOWN + """
-kept.view = "grid"; programDialog("s:p1/1", { start: %d, stop: %d, title: "Cats" });
+kept.view = "grid"; watchDialog("s:p1/1", { start: %d, stop: %d, title: "Cats" });
 const details = (state) => ({ start: %d, stop: %d, title: "Cats", ...places({ ...stream(), state }), counts: { yours: 0, dvr: 0, providers: 1 } });
+const airings = () => asked.filter((a) => a.name !== "guideWatch");
 updateRow("s:p1/1", { state: "added" }); asked.pop().resolve(details("off")); await settle();
-const again = asked.map((a) => a.name); asked.pop()?.resolve(details("added")); await settle();
-return [again, S.details.places.providers[0].state, asked.length];""" % (THREE, SIX, THREE, SIX))
+const again = airings().map((a) => a.name); asked.pop()?.resolve(details("added")); await settle();
+return [again, S.details.places.providers[0].state, airings().length];""" % (THREE, SIX, THREE, SIX))
         self.assertEqual(got, [["guideAiring"], "added", 0])
 
     def test_focus_after_the_last_button_of_a_row_is_gone(self):
@@ -1176,18 +1187,19 @@ turnOn(S.grid.rows[0]); unmount(); asked.pop().resolve({}); await settle(); retu
 kept.q = "typed, not asked yet"; S.grid = { values: { q: "cat", source: "provider:p1", hours: 3, start: 1 }, rows: [] };
 const bad = '<img onerror="x">', program = { start: %d, stop: %d, title: "Cat Courtroom", subtitle: "Pilot" };
 const a = { ...%s, title: bad, subtitle: bad, desc: bad, image: "https://pictures.example/a.png" }, out = {};
-programDialog("s:p1/1", program); const m = modals[0]; out.asked = asked[0].p; out.before = m.body.innerHTML;
-asked.pop().resolve(a); await settle(); out.html = m.body.innerHTML; out.title = m.el.querySelector("h2").textContent; out.kept = S.details === a;
+watchDialog("s:p1/1", program); const m = modals[0]; out.asked = asked.find((x) => x.name === "guideAiring").p; out.before = shownIn(m);
+asked.pop().resolve(a); await settle(); out.html = shownIn(m); out.title = m.options.title; out.kept = S.details === a;
 m.close(); out.gone = S.details;
-for (const image of ["", "javascript:alert(1)", "data:image/svg+xml,x"]) { programDialog("s:p1/1", program); asked.pop().resolve({ ...a, image }); await settle(); (out.images ??= []).push(/<img src/.test(modals.at(-1).body.innerHTML)); }
-for (const status of [404, 500]) { programDialog("s:p1/1", program); asked.pop().reject(Object.assign(new Error("why"), { status })); await settle(); (out.failed ??= []).push(modals.at(-1).body.innerHTML); }
-programDialog("s:p1/1", program); modals.at(-1).close(); asked.pop().resolve(a); await settle(); out.late = S.details;
+for (const image of ["", "javascript:alert(1)", "data:image/svg+xml,x"]) { watchDialog("s:p1/1", program); asked.pop().resolve({ ...a, image }); await settle(); (out.images ??= []).push(/<img src/.test(shownIn(modals.at(-1)))); }
+for (const status of [404, 500]) { watchDialog("s:p1/1", program); asked.pop().reject(Object.assign(new Error("why"), { status })); await settle(); (out.failed ??= []).push(modals.at(-1).body.els['[data-part="more"]'].innerHTML); }
+watchDialog("s:p1/1", program); modals.at(-1).close(); asked.pop().resolve(a); await settle(); out.late = S.details;
 return out;""" % (THREE, SIX, json.dumps(self.airing(yours=1, providers=25))))
         self.assertEqual({k: got["asked"][k] for k in ("row", "start", "q", "source")}, {"row": "s:p1/1", "start": THREE, "q": "cat", "source": "provider:p1"})
         for html in (got["before"], got["html"]):
             self.assertIn("3:00 PM to 6:00 PM", html)
         self.assertIn("Pilot", got["before"])
-        self.assertEqual(got["title"], '<img onerror="x">')
+        self.assertEqual(got["title"], "Watch")
+        self.assertIn('<h3 class="gd-w-title">&lt;img onerror=&quot;x&quot;&gt;</h3>', got["html"])
         self.assertNotIn("<img onerror", got["html"])
         self.assertIn('<img src="https://pictures.example/a.png"', got["html"])
         self.assertIn("Stream 24", got["html"])
@@ -1195,6 +1207,195 @@ return out;""" % (THREE, SIX, json.dumps(self.airing(yours=1, providers=25))))
         self.assertIn("This program is no longer in the guide.", got["failed"][0])
         self.assertNotIn("Try again", got["failed"][0])
         self.assertRegex(got["failed"][1], r"(?s)Why.*Try again")
+
+    # ---- watch
+    FEEDS = [{"index": 0, "label": "Default", "detail": "Ch 206 Gracenote", "kind": "dvr", "provider": "", "stream_id": "",
+              "device": "HDHR", "number": "206", "one_line": True},
+             {"index": 1, "label": "One", "detail": "Raccoon TV · HD", "kind": "stream", "provider": "p1", "stream_id": "1",
+              "device": "", "number": "", "one_line": False}]
+    INFO = {"name": "Raccoon Network HD", "logo": "", "line": "coax · News", "feeds": FEEDS}
+    # A player that says what it is told. `state` is what it plays.
+    FAKE_PLAYER = """
+const plays = [], stops = []; let destroyed = 0, made = 0, state = "idle", opened = [];
+globalThis.window = { open: (...a) => opened.push(a) };
+createPlayer = () => { made++; return { el: fake(), play(p) { plays.push(p); state = "loading"; return Promise.resolve(); },
+  stop() { stops.push(1); state = "ended"; return Promise.resolve(); }, destroy() { destroyed++; state = "ended"; return Promise.resolve(); },
+  fullscreen() {}, onState() {}, stats: () => ({ how: "Repackaged for the browser by coax", width: 1280, height: 720, fps: 59.94, video: "h264", audio: true, kbps: 5200, buffer: 8.2, dropped: 3 }),
+  get state() { return state; } }; };
+const click = (m, sel, data) => m.el.on.click({ target: { closest: (s) => (s === sel ? fake({ dataset: data }) : null) } });
+const parts = {}; root = fake({ querySelector: (s) => parts[s] ??= fake({ style: { setProperty() {} } }) });
+const part = (m, name) => m.body.els[`[data-part="${name}"]`].innerHTML;
+const answer = (name, value) => asked.find((a) => a.name === name && !a.done && (a.done = true)).resolve(value);
+"""
+
+    def test_watch_play_button_per_row_kind(self):
+        show = program(THREE, SIX)
+        cases = []
+        for kind, extra in (("coax", {}), ("dvr", {"key": "d:HDHR/5"}), ("stream", {"key": "s:p1/1", "provider": "p1", "stream_id": "1"})):
+            for plays in (True, False):
+                r = row(show, kind=kind, plays=plays, **extra)
+                place = {k: v for k, v in r.items() if k != "programs"}
+                airing = {**show, "row": r["key"], "desc": "", "image": "", "counts": {"yours": 1, "dvr": 0, "providers": 0},
+                          "places": {"yours": [place], "dvr": [], "providers": []}}
+                cases.append((kind, plays, r, airing))
+        got = self.run_js("return %s.map(([kind, plays, r, a]) => [rowHtml(r, %d, %d), nowNextHtml(r, %d), airingHtml(a)]);" % (
+            json.dumps(cases), THREE, SIX, THREE))
+        for (kind, plays, _r, _a), htmls in zip(cases, got):
+            for where, html in zip(("grid", "now and next", "airing"), htmls):
+                with self.subTest(kind=kind, plays=plays, where=where):
+                    buttons = re.findall(r"<button [^>]*data-watch[^>]*>", html)
+                    self.assertEqual(len(buttons), 1 if plays else 0)
+                    if plays:
+                        self.assertIn('aria-label="Watch 206 Raccoon Network HD"', buttons[0])
+                        self.assertEqual('tabindex="-1"' in buttons[0], where == "grid")       # the grid has one Tab stop
+        # The button opens the dialog for its row and plays.
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
+const button = fake({ dataset: { watch: "" } }); button.closest = (s) => (s === "button" ? button : s === "[data-key]" ? { dataset: { key: "c:1" } } : null);
+onClick({ target: button }); answer("guideWatch", %s); await settle();
+return [S.watch.key, asked.map((a) => a.name), plays];""" % (json.dumps(row(show, plays=True)), json.dumps(self.INFO)))
+        self.assertEqual(got, ["c:1", ["guideWatch", "guideAiring"], [{"row": "c:1", "feed": 0, "provider": "One"}]])
+
+    def test_watch_dialog_has_every_part_in_order(self):
+        on = program(THREE, SIX, "Cat Courtroom", "The Missing Tuna")
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s, other = { ...r, key: "c:2", programs: [] };
+S.grid = { values: {}, rows: [other, r, { ...other, key: "c:3" }], total: 498, end: true };
+watchDialog("c:1"); const m = modals.at(-1);
+const airing = asked.find((a) => a.name === "guideAiring").p;
+answer("guideWatch", %s); answer("guideAiring", { ...r.programs[0], desc: "", image: "", counts: { yours: 0, dvr: 0, providers: 0 }, places: { yours: [], dvr: [], providers: [] } });
+await settle();
+return { title: m.options.title, body: m.options.body, airing, watch: asked[0].p, plays,
+  parts: Object.fromEntries(["steps", "head", "now", "feeds", "buttons", "more"].map((n) => [n, part(m, n)])) };""" % (
+            json.dumps(row(on, plays=True)), json.dumps(self.INFO)))
+        self.assertEqual(got["title"], "Watch")
+        self.assertRegex(got["body"], r'(?s)data-part="steps".*data-part="head".*data-part="now".*data-part="feeds".*data-part="buttons"'
+                                      r'.*data-slot.*data-how.*>Stats</button>.*data-panel.*data-part="more"')
+        parts = got["parts"]
+        self.assertRegex(parts["steps"], r"(?s)data-step=\"-1\".*Prev.*2 of 498.*data-step=\"1\".*Next")
+        self.assertRegex(parts["head"], r"(?s)Raccoon Network HD.*coax · News")
+        self.assertRegex(parts["now"], r"(?s)Live now.*Cat Courtroom.*3:00 PM to 6:00 PM.*The Missing Tuna")
+        self.assertRegex(parts["feeds"], r"(?s)<h4>Feeds</h4>.*Default.*Ch 206 Gracenote.*While this plays, a TV or recording on "
+                                         r"another channel of One may not get a line\..*One.*Raccoon TV · HD")
+        self.assertEqual(re.findall(r">(?:<svg.*?</svg>)?([^<>]+)</(?:button|a)>", parts["buttons"]),
+                         ["Play here", "Full screen", "Dock", "Open in new tab", "Open in VLC", "Close"])
+        self.assertIn('href="/api/watch.m3u?row=c%3A1&amp;feed=0" download', parts["buttons"])
+        self.assertNotIn("disabled", parts["buttons"])
+        self.assertEqual((got["watch"], got["airing"]["row"], got["airing"]["start"]), ("c:1", "c:1", THREE))
+        self.assertEqual(got["plays"], [])          # a program opens the dialog without playing
+
+    def test_watch_dialog_for_a_program_later_and_a_row_without_a_guide_or_a_feed(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r, { ...r, key: "c:2", how: "", programs: [] }], total: 2, end: true };
+watchDialog("c:1", r.programs[1]); const later = modals.at(-1);
+answer("guideWatch", %s); await settle();
+watchDialog("c:2", null, { play: true }); const none = modals.at(-1);
+answer("guideWatch", { name: "Gone", logo: "", line: "", feeds: [] }); await settle();
+return [part(later, "now"), part(none, "now"), part(none, "feeds"), part(none, "buttons"), plays, asked.filter((a) => a.name === "guideAiring").length];""" % (
+            json.dumps(row(program(THREE, SIX), program(SIX, SIX + HOUR, "Owl Hour"), plays=True)), json.dumps(self.INFO)))
+        self.assertIn("Owl Hour", got[0])
+        self.assertIn("6:00 PM to 7:00 PM", got[0])
+        self.assertNotIn("Live now", got[0])
+        self.assertIn("No guide", got[1])
+        self.assertIn("There is nothing to play here.", got[2])
+        self.assertEqual(re.findall(r"<(?:button|a) ", got[3]), ["<button "])
+        self.assertIn(">Close</button>", got[3])
+        self.assertEqual((got[4], got[5]), ([], 1))
+
+    def test_watch_one_line_warning_only_under_a_feed_with_one_line(self):
+        got = self.run_js("""
+const feeds = %s, html = (f) => feedsHtml({ key: "c:1", feed: 0, info: { feeds: f } });
+return [html(feeds), html(feeds.map((f) => ({ ...f, one_line: false }))), html([{ ...feeds[1], one_line: true }])];""" % json.dumps(self.FEEDS))
+        text = "a TV or recording on another channel of"
+        self.assertEqual([h.count(text) for h in got], [1, 0, 1])
+        self.assertRegex(got[0], r"(?s)Ch 206 Gracenote</span>.*?</button>\s*<p class=\"gd-note small\">While this plays, a TV or recording "
+                                 r"on another channel of One may not get a line\.</p></li>")
+
+    def test_watch_prev_and_next(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const rows = ["c:1", "c:2", "c:3"].map((key) => ({ ...%s, key }));
+S.grid = { values: {}, rows, total: 498, end: true };
+const info = (name) => ({ ...%s, name });
+watchDialog("c:2"); const m = modals.at(-1); answer("guideWatch", info("Two")); await settle();
+const out = [part(m, "steps")];
+click(m, "[data-step]", { step: "1" }); answer("guideWatch", info("Three")); await settle();
+out.push([S.watch.key, part(m, "steps"), plays.length]);
+click(m, "[data-do]", { do: "play" }); await settle();
+out.push([plays.at(-1).row, modals.length]);
+// Something plays: Prev stops it and plays the row before.
+click(m, "[data-step]", { step: "-1" }); out.push([stops.length, plays.length]);
+answer("guideWatch", info("Two")); await settle();
+out.push([S.watch.key, plays.at(-1).row, plays.length, made, modals.length, part(m, "head")]);
+click(m, "[data-step]", { step: "-1" }); answer("guideWatch", info("One")); await settle();
+out.push(part(m, "steps"));
+return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO)))
+        self.assertRegex(got[0], r"(?s)data-step=\"-1\" >.*2 of 498.*data-step=\"1\" >")
+        key, steps, plays = got[1]
+        self.assertEqual((key, plays), ("c:3", 0))           # nothing played, so nothing plays
+        self.assertRegex(steps, r"(?s)3 of 498.*data-step=\"1\" disabled")        # the last row loaded
+        self.assertEqual(got[2], ["c:3", 1])
+        self.assertEqual(got[3], [1, 1])
+        self.assertEqual(got[4][:5], ["c:2", "c:2", 2, 1, 1])
+        self.assertIn("Two", got[4][5])
+        self.assertRegex(got[5], r"(?s)data-step=\"-1\" disabled.*1 of 498")
+
+    def test_watch_dock_keeps_one_player_and_one_fetch(self):
+        # The real player, with a fake browser: moving it between the dialog and the dock, drawing the grid again and changing a
+        # filter never make a second <video> or a second watch.
+        got = self.run_js(self.FAKE_PLAYER + """
+const real = (() => { %s; return createPlayer; })();
+createPlayer = () => { made++; return real(); };
+const fetched = [];
+document.createElement = (tag) => fake({ tagName: tag, play: () => Promise.resolve(), load() {}, removeAttribute() {} });
+globalThis.fetch = (url) => { fetched.push(url); return new Promise(() => {}); };
+globalThis.MediaSource = class { constructor() { this.on = {}; setImmediate(() => this.on.sourceopen?.()); } addEventListener(t, f) { this.on[t] = f; } };
+URL.createObjectURL = () => "blob:fake";
+const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true, start: %d, stop: %d };
+watchDialog("c:1", null, { play: true }); const m = modals.at(-1); answer("guideWatch", %s); await settle();
+const el = S.player.el, out = [m.body.els["[data-slot]"].kids.includes(el), S.player.state];
+renderBody(); load(); click(m, "[data-do]", { do: "dock" }); await settle();
+const dock = parts["#gdDock"];
+out.push([m.closed, dock.hidden, dock.els["[data-slot]"].kids.includes(el), S.player.el === el, S.player.state]);
+renderBody();
+onClick({ target: { closest: () => ({ dataset: { dock: "open" } }) } }); answer("guideWatch", %s); await settle();
+const back = modals.at(-1);
+out.push([back !== m, back.body.els["[data-slot]"].kids.includes(el), dock.hidden, S.player.el === el, S.player.state]);
+return [out, made, fetched.filter((u) => u.startsWith("/api/watch?")).length, fetched.filter((u) => /stop$/.test(u)).length];""" % (
+            plain(read("pages", "watch.js")), json.dumps(row(program(THREE, SIX), plays=True)), THREE, SIX,
+            json.dumps(self.INFO), json.dumps(self.INFO)))
+        out, made, watches, stops = got
+        self.assertEqual(out, [True, "loading", [True, False, True, True, "loading"], [True, True, True, True, "loading"]])
+        self.assertEqual((made, watches, stops), (1, 1, 0))
+
+    def test_watch_closing_and_leaving_stop_the_player(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
+const open = async () => { watchDialog("c:1", null, { play: true }); answer("guideWatch", %s); await settle(); return modals.at(-1); };
+const out = [];
+let m = await open(); m.close(); out.push([stops.length, S.playerAt, S.playing]);
+m = await open(); click(m, "[data-do]", { do: "dock" }); out.push([stops.length, S.playerAt, m.closed]);
+onClick({ target: { closest: () => ({ dataset: { dock: "close" } }) } }); out.push([stops.length, S.playerAt, parts["#gdDock"].hidden]);
+m = await open(); click(m, "[data-do]", { do: "tab" }); out.push([stops.length, opened]);
+m = await open(); click(m, "[data-do]", { do: "dock" }); unmount();
+out.push([destroyed, made, S]);
+return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO)))
+        self.assertEqual(got[0], [1, None, None])
+        self.assertEqual(got[1], [1, "dock", True])          # the dock plays on
+        self.assertEqual(got[2], [2, None, True])
+        self.assertEqual(got[3], [3, [["#/watch/c%3A1?feed=0", "_blank"]]])
+        self.assertEqual(got[4], [1, 1, None])
+
+    def test_watch_stats(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
+watchDialog("c:1", null, { play: true }); const m = modals.at(-1); answer("guideWatch", %s); await settle();
+click(m, "[data-stats]", {});
+return [m.body.els["[data-how]"].textContent, m.body.els["[data-panel]"].hidden, m.body.els["[data-panel]"].innerHTML];""" % (
+            json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO)))
+        self.assertEqual(got[:2], ["Repackaged for the browser by coax", False])
+        text = re.sub(r"<[^>]+>", " ", got[2])
+        for shown in ("Resolution", "1280 × 720", "59.94 fps", "H.264", "5,200 kb/s", "8.2 s", "Dropped frames"):
+            self.assertIn(shown, text)
 
     # ---- safety
     def test_text_is_escaped(self):
