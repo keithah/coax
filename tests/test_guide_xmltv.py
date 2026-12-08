@@ -210,6 +210,28 @@ class RefreshTests(XmltvTestBase):
                 with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
                     self.assertIn(b"NEW DAY", f.read())
 
+    def test_each_guide_goes_only_to_the_lineups_that_asked_for_it(self):
+        """Channel 4 is p2's bbc1.uk in an xmltv lineup and takes FastChannels' programs for its station in main: each
+        lineup gets only its own guide for it, not both."""
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        config["lineups"].append({"id": "x", "name": "X", "guide": "xmltv", "channels": [4]})
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": (
+            b'<tv><channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+            b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Raccoon Hour</title></programme></tv>')})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertTrue(summary["lineups"]["x"]["ok"], summary)
+
+        def titles(lineup):
+            root = ET.parse(os.path.join(self.tmp.name, "xmltv-%s.xml" % lineup)).getroot()
+            return ([c.findtext("display-name") for c in root.findall("channel[@id='coax-4']")],
+                    [p.findtext("title") for p in root.findall("programme[@channel='coax-4']")])
+        self.assertEqual(titles("main"), (["BBC One"], ["Raccoon Hour"]))
+        self.assertNotIn("Raccoon Hour", titles("x")[1])
+        self.assertEqual(len(titles("x")[0]), 1)
+
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
         order = []

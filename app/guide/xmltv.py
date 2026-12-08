@@ -172,7 +172,7 @@ def _catalog_streams(pid):
     return (catalog.load(pid) or {}).get("streams")
 
 
-def build_plan(config, extra=None):
+def build_plan(config, extra=None, routes=None):
     """Work out what each provider must supply. A channel whose guide is not an XMLTV id the lineup uses takes
     FastChannels' programs for its station, when FastChannels has a channel with it. In a lineup that sends the station
     too, the source is registered in Channels DVR with Gracenote preferred (channels_dvr).
@@ -182,7 +182,9 @@ def build_plan(config, extra=None):
       lineup_providers: {lineup_id: set of provider ids its guide depends on}
     FastChannels' programs for a station are a bonus: a lineup does not depend on them (a failed FastChannels leaves
     those channels without programs this round, not the lineup's old file), and extra, a dict when given, gets
-    {provider_id: set of xmltv ids} of those only needed for them.
+    {provider_id: set of xmltv ids} of those only needed for them. routes, a dict when given, gets
+    {(provider_id, xmltv_id, coax channel id): set of lineup ids that asked for it}: one channel can have its XMLTV
+    id in one lineup and FastChannels' programs for its station in another, and each lineup gets only its own.
     """
     channels = {}
     for ch in config.get("channels") or []:
@@ -224,6 +226,8 @@ def build_plan(config, extra=None):
             coax_ids = needs.setdefault(pid, {}).setdefault(xmltv_id, [])
             if int(ch["id"]) not in coax_ids:
                 coax_ids.append(int(ch["id"]))
+            if routes is not None:
+                routes.setdefault((pid, xmltv_id, int(ch["id"])), set()).add(str(lineup.get("id")))
     if extra is not None:
         for pid, xmltv_id in bonus - own:
             extra.setdefault(pid, set()).add(xmltv_id)
@@ -233,12 +237,6 @@ def build_plan(config, extra=None):
 def _is_event_channel(config, ch):
     from app.guide import events
     return events.event_group(config, ch) is not None
-
-
-def _lineup_channel_ids(config):
-    """{lineup_id: set of coax channel ids in it}."""
-    return {str(lu.get("id")): {int(c) for c in lu.get("channels") or [] if str(c).isdigit()}
-            for lu in config.get("lineups") or []}
 
 
 # ----------------------------------------------------------------------
@@ -299,7 +297,7 @@ def parse_source(stream, wanted, route, sink=None):
     """Stream one XMLTV document.
 
     wanted: {xmltv_id: [coax channel id, ...]}
-    route:  {coax channel id: [_LineupWriter, ...]}
+    route:  {(xmltv_id, coax channel id): [_LineupWriter, ...]}, the lineups that asked for that id on that channel
     Returns (available, found) where available is the picker list
     [{"id", "names", "icon"}] and found is the set of wanted xmltv ids seen.
     sink: an optional app.guide.index.Sink; it sees every top-level element before _serialize renames it.
@@ -335,7 +333,7 @@ def parse_source(stream, wanted, route, sink=None):
                 found.add(xid)
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "id")
-                    for writer in route.get(coax_id, ()):
+                    for writer in route.get((xid, coax_id), ()):
                         writer.channels.write(text)
                         writer.channel_count += 1
                         writer.listed.add(coax_id)
@@ -344,7 +342,7 @@ def parse_source(stream, wanted, route, sink=None):
             if xid in wanted:
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "channel")
-                    for writer in route.get(coax_id, ()):
+                    for writer in route.get((xid, coax_id), ()):
                         writer.programmes.write(text)
                         writer.programme_count += 1
                         writer.covered.add(coax_id)
@@ -396,9 +394,8 @@ def _refresh(config, sinks):
     """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
-    bonus = {}
-    needs, lineup_providers = build_plan(config, bonus)
-    lineup_members = _lineup_channel_ids(config)
+    bonus, routes = {}, {}
+    needs, lineup_providers = build_plan(config, bonus, routes)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
@@ -439,11 +436,10 @@ def _refresh(config, sinks):
                     continue
                 wanted = needs.get(pid, {})
                 route = {}
-                for lineup_id, writer in writers.items():
-                    for xid_coax in wanted.values():
-                        for coax_id in xid_coax:
-                            if coax_id in lineup_members.get(lineup_id, ()):
-                                route.setdefault(coax_id, []).append(writer)
+                for xid, coax_ids in wanted.items():
+                    for coax_id in coax_ids:
+                        route[(xid, coax_id)] = [writers[lineup_id] for lineup_id in routes.get((pid, xid, coax_id), ())
+                                                 if lineup_id in writers]
                 before = {lineup_id: (w.channel_count, w.programme_count) for lineup_id, w in writers.items()}
                 try:
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
