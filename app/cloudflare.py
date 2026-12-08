@@ -96,8 +96,15 @@ def test(token, hostname):
 
 def connect(token, hostname, saved):
     """Create or reuse the tunnel and its DNS record. Returns what to store, plus dns, record and message."""
-    zone = _zone(token, hostname)
-    acc, zid = zone["account"]["id"], zone["id"]
+    try:
+        zone = _zone(token, hostname)
+        acc, zid = zone["account"]["id"], zone["id"]
+    except CloudflareError:
+        # A token with tunnel rights but none on the domain: the tunnel still works, the record is added by hand.
+        accounts = _ok(token, "GET", "/accounts", what="Looking up the account") or []
+        if len(accounts) != 1:
+            raise
+        acc, zid = accounts[0]["id"], ""
     base = "/accounts/%s/cfd_tunnel" % acc
     tid = None
     if saved.get("tunnel_id") and saved.get("account_id") == acc:
@@ -118,7 +125,7 @@ def connect(token, hostname, saved):
     record = {"type": "CNAME", "name": hostname, "content": target(tid), "proxied": True}
     out = {"account_id": acc, "zone_id": zid, "tunnel_id": tid, "tunnel_token": secret, "dns_record_id": "",
            "record": record}
-    status, answer = _call(token, "GET", "/zones/%s/dns_records" % zid, name=hostname)
+    status, answer = _call(token, "GET", "/zones/%s/dns_records" % zid, name=hostname) if zid else (403, {})
     if status >= 400:
         return dict(out, dns="manual", message="The tunnel is ready, but this token cannot edit DNS. Add this record "
                     "in Cloudflare: CNAME %s to %s, proxied." % (hostname, target(tid)))
@@ -127,6 +134,13 @@ def connect(token, hostname, saved):
     if mine:
         return dict(out, dns="exists", dns_record_id=mine[0].get("id", ""), message="Tunnel set up. The DNS record "
                     "was already in place.")
+    ours = [r for r in existing if saved.get("dns_record_id") and r.get("id") == saved["dns_record_id"]
+            and r.get("type") == "CNAME" and str(r.get("content", "")).endswith(".cfargotunnel.com")]
+    if ours:   # coax's own record, still naming a tunnel that was replaced
+        status, answer = _call(token, "PATCH", "/zones/%s/dns_records/%s" % (zid, ours[0]["id"]), {"content": target(tid)})
+        if status < 400 and answer.get("success", False):
+            return dict(out, dns="updated", dns_record_id=ours[0]["id"], message="Tunnel set up. coax's DNS record "
+                        "now points at the new tunnel.")
     if existing:
         other = existing[0]
         return dict(out, dns="conflict", message="The tunnel is ready, but %s already has a %s record (%s). coax "

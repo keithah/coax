@@ -22,6 +22,7 @@ class FakeCloudflare:
         self.tunnels = {}       # id -> {"id", "name", "deleted_at", "config"}
         self.records = []       # {"id", "type", "name", "content", "proxied"}
         self.dns_forbidden = False
+        self.zone_hidden = False   # a token with tunnel rights but no zone rights
         self.calls = []
         fake = self
 
@@ -50,7 +51,16 @@ class FakeCloudflare:
                 if path == "/user/tokens/verify":
                     return self._send(200, {"id": "tok", "status": "active"})
                 if path == "/zones":
+                    if fake.zone_hidden:
+                        return self._send(200, [])
                     return self._send(200, [z for z in fake.zones if z["name"] == q.get("name")])
+                if path == "/accounts":
+                    return self._send(200, [{"id": "acc1", "name": "Home"}])
+                m = re.fullmatch(r"/zones/zone1/dns_records/([^/]+)", path)
+                if m and method == "PATCH":
+                    rec = next(r for r in fake.records if r["id"] == m.group(1))
+                    rec.update(body)
+                    return self._send(200, rec)
                 m = re.fullmatch(r"/accounts/acc1/cfd_tunnel(?:/([^/]+))?(/token|/configurations)?", path)
                 if m:
                     tid, sub = m.groups()
@@ -90,6 +100,9 @@ class FakeCloudflare:
 
             def do_PUT(self):
                 self._route("PUT")
+
+            def do_PATCH(self):
+                self._route("PATCH")
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -168,6 +181,24 @@ class CloudflareTests(unittest.TestCase):
         self.assertEqual(out["record"], {"type": "CNAME", "name": "coax.example.com",
                                          "content": tid + ".cfargotunnel.com", "proxied": True})
         self.assertTrue(out["tunnel_token"])   # the tunnel itself still works
+
+    def test_tunnel_only_token_connects_with_manual_record(self):
+        self.cf.zone_hidden = True
+        out = cloudflare.connect(TOKEN, "coax.example.com", {})
+        self.assertEqual(len(self.cf.tunnels), 1)
+        self.assertEqual(out["dns"], "manual")
+        self.assertEqual(out["account_id"], "acc1")
+        self.assertTrue(out["tunnel_token"])
+        self.assertEqual(self.cf.records, [])
+
+    def test_own_record_follows_a_replaced_tunnel(self):
+        first = cloudflare.connect(TOKEN, "coax.example.com", {})
+        self.cf.tunnels[first["tunnel_id"]]["deleted_at"] = "2026-12-08T00:00:00Z"   # deleted in the dashboard
+        again = cloudflare.connect(TOKEN, "coax.example.com", first)
+        self.assertNotEqual(again["tunnel_id"], first["tunnel_id"])
+        self.assertEqual(again["dns"], "updated")
+        self.assertEqual(len(self.cf.records), 1)
+        self.assertEqual(self.cf.records[0]["content"], again["tunnel_id"] + ".cfargotunnel.com")
 
     def test_apex_hostname_finds_its_zone(self):
         self.assertEqual(cloudflare.test(TOKEN, "example.com")["zone"], "example.com")

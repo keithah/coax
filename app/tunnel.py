@@ -20,7 +20,7 @@ PORT = 7781
 BACKOFF_FIRST = 5
 BACKOFF_MAX = 60
 STEADY = 60          # a run this long resets the backoff
-URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+URL_RE = re.compile(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com")   # api. is the request, not the address
 CONNECTED = "Registered tunnel connection"
 
 
@@ -33,6 +33,7 @@ class Tunnel:
         self._run = None                   # the current run: {"stop": Event, "thread", "proc"}
         self._state = {"state": "off", "url": "", "error": ""}
         self._home = tempfile.mkdtemp(prefix="coax-cloudflared-")   # never a user's ~/.cloudflared
+        self._closed = False               # stop() is final: a late config change starts nothing
 
     # -- config
     def _conf(self):
@@ -40,7 +41,8 @@ class Tunnel:
         return t if isinstance(t, dict) else {}
 
     def on_config(self, old_cfg, new_cfg):
-        if (old_cfg or {}).get("tunnel") != (new_cfg or {}).get("tunnel"):
+        runs = lambda cfg: {k: ((cfg or {}).get("tunnel") or {}).get(k) for k in ("mode", "tunnel_token")}
+        if runs(old_cfg) != runs(new_cfg):   # the API token and hostname alone never restart a running tunnel
             self.apply()
 
     # -- control
@@ -48,6 +50,8 @@ class Tunnel:
         """Stop whatever runs, then start what the config asks for."""
         with self._lock:
             self._stop_locked()
+            if self._closed:
+                return
             conf = self._conf()
             mode = conf.get("mode")
             if mode == "free":
@@ -68,6 +72,7 @@ class Tunnel:
 
     def stop(self):
         with self._lock:
+            self._closed = True
             self._stop_locked()
             self._set(state="off", url="", error="")
 

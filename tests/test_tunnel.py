@@ -137,6 +137,27 @@ class TunnelTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: len(self.runs()) == 2))
         self.assertEqual(self.runs()[1]["token"], "tok-secret-123")
 
+    def test_api_token_change_does_not_restart(self):
+        t = self.start(mode="account", hostname="coax.example.com", tunnel_token="tok-secret-123")
+        self.assertTrue(self.wait(lambda: t.status()["state"] == "connected"))
+        old = dict(t.store.cfg["tunnel"])
+        t.store.cfg["tunnel"] = dict(old, api_token="new-api-token")
+        t.on_config({"tunnel": old}, t.store.cfg)
+        time.sleep(0.3)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_api_address_is_not_the_tunnel(self):
+        self.assertIsNone(tunnelmod.URL_RE.search('failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel"'))
+        self.assertTrue(tunnelmod.URL_RE.search("|  https://quiet-fox-runs.trycloudflare.com  |"))
+
+    def test_no_start_after_stop(self):
+        t = self.start(mode="off")
+        t.stop()
+        t.store.cfg["tunnel"]["mode"] = "free"
+        t.apply()
+        time.sleep(0.3)
+        self.assertEqual(self.runs(), [])
+
     def test_missing_binary_is_one_error(self):
         with self.assertLogs("coax.tunnel", "ERROR") as logs:
             self.t = tunnelmod.Tunnel(FakeStore({"mode": "free"}), binary=os.path.join(self.dir, "nope"))
