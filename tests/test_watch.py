@@ -235,6 +235,31 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(watch.audio_track([t("fra"), t("fre")], "fr"), 0)
         self.assertEqual(watch.audio_track([t("und"), t("ger")], "deu"), 1)
 
+    def test_audio_track_with_the_most_channels_in_its_group(self):
+        # As the engine: within the chosen group the most channels win, then Dolby, then the earlier track; a stereo
+        # secondary track listed before the 5.1 main track does not play.
+        t = lambda lang, ch, codec="aac", main=True: {"lang": lang, "channels": ch, "codec": codec, "main": main}  # noqa: E731
+        self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6)], ""), 1)
+        self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6)], "eng"), 1)
+        self.assertEqual(watch.audio_track([t("eng", 6, "aac"), t("eng", 6, "eac3")], ""), 1)
+        self.assertEqual(watch.audio_track([t("eng", 2, "ac3"), t("eng", 2, "ac3")], ""), 0)
+        self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6), t("spa", 2)], "spa"), 2)   # language first
+        self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6, main=False)], "eng"), 0)  # never an extra track
+
+    def test_probe_reads_channels_and_codec_of_each_audio_track(self):
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=3",
+                        "-f", "lavfi", "-i", "sine=frequency=440:d=3", "-f", "lavfi", "-i", "sine=frequency=1000:d=3",
+                        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-c:a:0", "aac", "-ac:a:0", "2", "-c:a:1", "ac3", "-ac:a:1", "6", "-metadata:s:a:0", "language=eng",
+                        "-metadata:s:a:1", "language=eng", "-f", "mpegts", self.path()], check=True)
+        with open(self.path(), "rb") as handle:
+            info = watch.probe(handle.read())
+        self.assertEqual([(t["channels"], t["codec"]) for t in info["audio_tracks"]], [(2, "aac"), (6, "ac3")])
+        pipe = watch.Pipe(chunks_of(self.path()), "mp4", "cpu", language="eng")
+        pipe.start()
+        pipe.close()
+        self.assertEqual(pipe.info["audio_index"], 1)
+
     def test_command_maps_the_chosen_audio_track(self):
         info = {"video": "h264", "height": 720, "fps": 25.0, "audio": True, "audio_index": 2}
         cmd = watch.command(info, "cpu", "mp4")

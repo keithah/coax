@@ -68,9 +68,10 @@ def _canon(code):
 
 
 def audio_track(tracks, language):
-    """Which audio track plays (its number among the audio tracks), like the engines' choice: the first in the
-    preferred language, else the first in the main track's language (untagged counts as it), else the first; an extra
-    track (audio description...) only when there is nothing else. tracks: [{"lang", "main"}] in stream order."""
+    """Which audio track plays (its number among the audio tracks), like the engines' choice (aslots _group and
+    _choose): the tracks in the preferred language, else those in the main track's language (untagged counts as it),
+    else all; an extra track (audio description...) only when there is nothing else. In the group, the most channels
+    win, then Dolby, then the earlier track. tracks: [{"lang", "main", "channels", "codec"}] in stream order."""
     if not tracks:
         return 0
     candidates = [i for i, t in enumerate(tracks) if t.get("main", True)] or list(range(len(tracks)))
@@ -80,13 +81,15 @@ def audio_track(tracks, language):
     for group in ([i for i in candidates if want and langs[i] == want],
                   [i for i in candidates if langs[i] in ("", main_lang)]):
         if group:
-            return group[0]
-    return candidates[0]
+            break
+    else:
+        group = candidates
+    return max(group, key=lambda i: (int(tracks[i].get("channels") or 0), tracks[i].get("codec") in ("ac3", "eac3"), -i))
 
 
 def probe(head):
     """What the first bytes of a stream hold: {"video": codec or None, "height": int, "fps": float, "audio": bool,
-    "audio_tracks": [{"lang", "main"}] in stream order}."""
+    "audio_tracks": [{"lang", "main", "channels", "codec"}] in stream order}."""
     info = {"video": None, "height": 0, "fps": 0.0, "audio": False, "audio_tracks": []}
     try:
         result = subprocess.run([_ffprobe(), "-v", "error", "-probesize", str(PROBE_BYTES), "-analyzeduration",
@@ -105,7 +108,9 @@ def probe(head):
             info["audio"] = True
             disposition = stream.get("disposition") or {}
             info["audio_tracks"].append({"lang": str((stream.get("tags") or {}).get("language") or ""),
-                                         "main": not any(disposition.get(k) for k in EXTRA)})
+                                         "main": not any(disposition.get(k) for k in EXTRA),
+                                         "channels": int(stream.get("channels") or 0),
+                                         "codec": str(stream.get("codec_name") or "")})
     return info
 
 
