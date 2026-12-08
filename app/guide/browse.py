@@ -991,13 +991,14 @@ def _feeds(config, row, logins):
             if not r.get("disabled") and str(r.get("provider")) in providers and r.get("stream_id") not in (None, "")]
     out = []
     lineups = {str(lu.get("id")): lu for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False}
-    copy = next((c for c in row.dvr_copies if c[2] in lineups and c[1]), None)
+    # Through Channels DVR only when coax has a stream to send it: with none, its tune fails too.
+    copy = next((c for c in row.dvr_copies if c[2] in lineups and c[1]), None) if refs else None
     if copy:
         device, number, lineup = copy
         kind = events.guide_source(lineups[lineup].get("guide") or "per-channel", ch.get("guide") or {})
         detail = " ".join(part for part in ("Ch " + number, {"gracenote": "Gracenote", "xmltv": "XMLTV"}.get(kind, ""))
                           if part)
-        one = bool(refs) and _one_line(providers[refs[0][0]])
+        one = _one_line(providers[refs[0][0]])
         out.append(_feed(0, "Default", detail, "dvr", device=device, number=number, one_line=one))
     return out + [stream_feed(len(out) + i, pid, sid) for i, (pid, sid) in enumerate(refs)]
 

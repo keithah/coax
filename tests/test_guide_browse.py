@@ -2125,6 +2125,19 @@ class WatchFeedsTest(GuideCase):
         self.assertEqual(self.browser.feeds("c:7"), [])
         self.assertIsNone(self.browser.watch_target("c:7", 0))
 
+    def test_watch_no_default_feed_without_an_enabled_stream(self):
+        # Channels DVR still lists the channel, but coax has nothing to send it: no feed, no play button.
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1"), channel(8, "Raccoon West", "p2/9", "p1/2")]
+        self.config["channels"][0]["streams"][0]["disabled"] = True
+        self.config["channels"][1]["streams"][1]["disabled"] = True
+        self.config["providers"][1]["enabled"] = False
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News"), MAIN + "/coax-8": dvr("13", "Raccoon West")})
+        for key in ("c:7", "c:8"):
+            self.assertEqual(self.browser.feeds(key), [], key)
+            self.assertIsNone(self.browser.watch_target(key, 0), key)
+        rows = {r["key"]: r["plays"] for r in self.browser.grid(Filters(), "", NOW, 3, 0, 50)["rows"]}
+        self.assertEqual((rows["c:7"], rows["c:8"]), (False, False))
+
     def test_watch_one_line(self):
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1"), channel(8, "Raccoon News 2", "p2/9")]
         self.config["providers"][0]["lines"][0]["max_streams"] = 1
