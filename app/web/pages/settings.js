@@ -1,6 +1,6 @@
-// Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
-import { api } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog } from "../ui.js";
+// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
+import { api, routes } from "../api.js";
+import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
 
 const PRESETS = [
@@ -17,7 +17,8 @@ const PRESETS = [
 
 // Settings tabs. Every card stays in the page (one form, one save bar); a tab only shows its own cards.
 const TABS = [
-  ["general", "General", "Addresses, region, XMLTV sources, sports schedules, backups"],
+  ["general", "General", "Addresses, region, sports schedules, backups"],
+  ["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
@@ -26,6 +27,7 @@ let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); 
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
+let guideStatus = null, guideFailed = false;   // GET /api/guide/sources: the Guide tab's read-only cards
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -125,11 +127,69 @@ function goTab(id) {
   // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
+  if (changed && id === "guide") loadGuide();
   // A warning in the open section must not scroll its field away: only a section change scrolls.
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
   const top = $(".set-layout", root);
   if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+}
+// Read the guide status again (on mount, and whenever the Guide tab is shown); a failure shows in the summary card only.
+async function loadGuide() {
+  const mine = root;
+  try { guideStatus = await api.guideSources(); guideFailed = false; }
+  catch { guideStatus = null; guideFailed = true; }
+  if (root === mine) drawGuide();
+}
+function drawGuide() {
+  const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
+  const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
+  if (!guideStatus) {
+    const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
+    set("#gSummary", `<div class="card-head"><h2>Where your guide comes from</h2></div><div class="card-body"><p class="faint small">${msg}</p></div>`);
+    set("#gSources", ""); set("#gPlayers", "");
+    return;
+  }
+  set("#gSummary", guideSummaryHtml(guideStatus));
+  set("#gSources", guideSourcesHtml(guideStatus));
+  set("#gPlayers", otherPlayersHtml(guideStatus, base));
+}
+function guideSummaryHtml(s) {
+  // One row: a label, what it means, a trailing note; dimmed when it contributes nothing.
+  const guideRow = (label, text, tail, dim) => `<div class="row${dim ? " faint" : ""}" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${label}</strong><span>${text}</span>${tail ? `<span class="small">${tail}</span>` : ""}</div>`;
+  const dvr = s.dvr || {}, own = s.own || [];
+  const rows = [];
+  rows.push(dvr.configured
+    ? guideRow("Channels DVR", `Gracenote, for ${dvr.stations || 0} channels with a station`, "Connected", !dvr.stations)
+    : guideRow("Channels DVR", "Not connected: other players get rows 2 to 4", "", true));
+  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span>${esc(o.name)}</span><span>${o.error ? `<span class="badge badge-warn">${esc(o.error)}</span>` : `${o.channels || 0} channels, ${o.days_ahead || 0} days ahead`}</span></div>`).join("");
+  rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
+  if (s.fastchannels) rows.push(guideRow("FastChannels by station", `${s.fastchannels.channels || 0} channels`, "", !s.fastchannels.channels));
+  if (s.events > 0) rows.push(guideRow("Event slots", `${s.events} channels, airings from their names`, "", false));
+  const other = s.xmltv_none !== s.no_guide ? `${s.xmltv_none || 0} in other players` : "";
+  rows.push(guideRow("No guide", `${s.no_guide || 0} channels`, other, !s.no_guide));
+  return `<div class="card-head"><div><h2>Where your guide comes from</h2><p class="faint small">In the order coax tries them for each channel.</p></div></div><div class="card-body stack" style="gap:10px">${rows.join("")}</div>`;
+}
+function guideSourcesHtml(s) {
+  const GUIDE_KINDS = { provider: "Provider XMLTV", fastchannels: "FastChannels native guide", standalone: "Standalone" };
+  const own = s.own || [];
+  const rows = own.map((o) => {
+    const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : "not read yet";
+    const note = o.kind === "fastchannels" && o.native === false
+      ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
+    const err = o.error ? `<p class="small"><span class="badge badge-warn"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
+    return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
+      <div class="faint small">Read ${esc(read)} · ${o.programs || 0} programs · ${o.days_ahead || 0} days ahead</div>${err}${note}</div>`;
+  }).join("");
+  return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
+}
+function otherPlayersHtml(s, base) {
+  const rows = (s.lineups || []).map((l) => {
+    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id);
+    const field = (tag, url) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${tag} URL">${icon("copy")}</button></div>`;
+    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${field("M3U", m3u)}${field("XMLTV", xml)}</div>`;
+  }).join("");
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No lineups yet.</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
@@ -236,7 +296,11 @@ function render() {
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Auto-match region</h2><p class="faint small">Where you watch from, for guide matching: Auto-match only trusts Gracenote stations in these areas&#39; lineups. Add more than one if you watch channels from several countries. Backup streams come only from the groups you picked for each provider.</p></div><button class="btn btn-sm" data-radd>${icon("plus")}Add region</button></div>
       <div class="card-body stack" id="rgList" style="gap:10px">${regionsHtml()}</div></section>
 
-    <section class="card" data-tab="general"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
+    <section class="card" data-tab="guide" id="gSummary"></section>
+    <section class="card" data-tab="guide" id="gSources"></section>
+    <section class="card" data-tab="guide" id="gPlayers"></section>
+
+    <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
 
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
@@ -277,7 +341,13 @@ function render() {
   <div id="saveSlot"></div>`;
   showTab();
   drawRail();
+  drawGuide();
+  loadGuide();
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
+  $("#sForm", root).addEventListener("click", (e) => {
+    const cp = e.target.closest("[data-copy]");
+    if (cp) copyText(cp.dataset.copy);
+  });
   // The tab pattern: arrow keys (either axis: the menu is a column or a grid), Home and End open a section.
   $(".set-rail", root).addEventListener("keydown", (e) => {
     // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).

@@ -442,5 +442,76 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertLess(foot.index("Make a separate one"), foot.index("Add to your collection"))
         self.assertEqual(focused, "[data-shared]")
 
+    GUIDE = {"dvr": {"configured": True, "stations": 120},
+             "own": [{"id": "p1", "name": "Alpha", "kind": "provider", "channels": 30, "programs": 900,
+                      "read_at": 1700000000, "days_ahead": 5, "error": "", "native": None}],
+             "fastchannels": {"channels": 12}, "events": 4, "no_guide": 7, "xmltv_none": 9,
+             "lineups": [{"id": "l1", "name": "Main", "guide": "gracenote"}, {"id": "l2", "name": "Kids", "guide": "xmltv"}]}
+
+    def guide_fn(self, name, call):
+        js = source("settings.js")
+        fn = re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
+        stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
+                 "const icon = () => '';"
+                 "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml` };"
+                 "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
+        return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
+
+    def test_guide_summary_rows_in_order(self):
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(self.GUIDE))
+        spots = [out.index(t) for t in ("Channels DVR", "Each channel's own guide", "FastChannels by station",
+                                        "Event slots", "No guide")]
+        self.assertEqual(spots, sorted(spots))
+        self.assertIn("Gracenote, for 120 channels with a station", out)
+        self.assertIn("5 days ahead", out)
+        self.assertIn("7 channels", out)
+        self.assertIn("9 in other players", out)
+
+    def test_guide_summary_hides_fastchannels_when_null(self):
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(dict(self.GUIDE, fastchannels=None)))
+        self.assertNotIn("FastChannels", out)
+
+    def test_guide_summary_not_connected(self):
+        s = dict(self.GUIDE, dvr={"configured": False, "stations": 0})
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
+        self.assertIn("Not connected: other players get rows 2 to 4", out)
+
+    def test_guide_sources_native_note(self):
+        def src(native):
+            s = dict(self.GUIDE, own=[{"id": "f", "name": "FC", "kind": "fastchannels", "channels": 3, "programs": 5,
+                                       "read_at": None, "days_ahead": 0, "error": "", "native": native}])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("Turn on native output", src(False))
+        self.assertNotIn("Turn on native output", src(True))
+        self.assertIn("FastChannels native guide", src(True))
+
+    def test_guide_sources_shows_read_age_and_error(self):
+        s = dict(self.GUIDE)
+        s["own"] = [dict(s["own"][0], error="HTTP 500")]
+        out = self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("AGO(2023-11-14T22:13:20.000Z)", out)
+        self.assertIn("HTTP 500", out)
+
+    def test_guide_names_are_escaped(self):
+        s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], name="<b>x</b>")],
+                 lineups=[{"id": "l", "name": "<b>x</b>", "guide": "xmltv"}])
+        for fn, call in (("guideSummaryHtml", "guideSummaryHtml(%s)"), ("guideSourcesHtml", "guideSourcesHtml(%s)"),
+                         ("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h')")):
+            out = self.guide_fn(fn, call % json.dumps(s))
+            self.assertNotIn("<b>x</b>", out)
+
+    def test_other_players_lists_every_lineup(self):
+        out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780')" % json.dumps(self.GUIDE))
+        self.assertIn("Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV)", out)
+        self.assertIn("http://h:7780/output/xmltv/l1.xml", out)
+        self.assertIn("http://h:7780/output/xmltv/l2.xml", out)
+        self.assertIn("http://h:7780/output/m3u/l2.m3u", out)
+
+    def test_standalone_card_is_on_the_guide_tab(self):
+        js = source("settings.js")
+        self.assertRegex(js, r'<section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources')
+        self.assertIn('["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"]', js)
+
+
 if __name__ == "__main__":
     unittest.main()
