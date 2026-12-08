@@ -1144,6 +1144,8 @@ async function save() {
     loadPlexStatus();
     loadJellyfinStatus();
     loadEmbyStatus();
+    drawGuide();                          // For other players shows the saved Base URL
+    if (tab === "guide") loadGuide();     // else it is read when the tab opens
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

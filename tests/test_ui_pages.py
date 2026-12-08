@@ -600,6 +600,28 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertGreater(reset, -1)
         self.assertLess(reset, mount.find("render();"))     # render() draws the Guide cards
 
+    def test_saving_redraws_the_guide_cards(self):
+        js = source("settings.js")
+        fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
+                     for head in ("const fixUrl", "const urlOk"))
+        fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
+                 "let cfg = { server: { base_url: 'http://old:7780' } };"
+                 "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
+                 " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
+                 " plex: { port: 32499 }, jellyfin: { folder: '', jellyfin_folder: '' }, emby: { folder: '', emby_folder: '' } };"
+                 "const api = { putConfig: async (b) => ({ server: b.server }) };"
+                 "const $ = () => null; const noop = () => {};"
+                 "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
+                 " loadEmbyStatus = noop, tsdbClearHtml = () => '', keyHint = () => '', keySaved = () => false,"
+                 " jfKeySaved = () => false, jfSignedIn = () => false;"
+                 "const toastError = (t, e) => calls.push(['error', String(e)]); const warnAt = (...w) => calls.push(['warn', ...w]);"
+                 "const drawGuide = () => calls.push(['draw', cfg.server.base_url]); const loadGuide = () => calls.push(['load']);")
+        got = run(stubs + fn + "(async () => { const out = [];"
+                  "for (const t of ['general', 'guide']) { tab = t; calls.length = 0; await save(); out.push([...calls]); }"
+                  "console.log(JSON.stringify(out)); })();")
+        self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
+
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
