@@ -43,6 +43,8 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 
 export async function mount(el) {
   root = el;
+  // The last visit's guide status is old: show it as being read, and drop a read still on its way.
+  guideStatus = null; guideFailed = false; guideTurn++;
   const asked = askedTab();
   if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>

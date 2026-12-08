@@ -593,6 +593,13 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "console.log(JSON.stringify([guideStatus, guideFailed, drawn])); })();")
         self.assertEqual(got, [{"own": []}, False, [[{"own": []}, False]]])
 
+    def test_opening_settings_again_drops_the_old_guide_status(self):
+        js = source("settings.js")
+        mount = re.search(r"^export async function mount\(.*?^}\n", js, re.S | re.M).group(0)
+        reset = mount.find("guideStatus = null; guideFailed = false; guideTurn++;")
+        self.assertGreater(reset, -1)
+        self.assertLess(reset, mount.find("drawGuide();"))
+
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
