@@ -18,7 +18,7 @@ import threading
 import time
 from urllib.parse import quote
 
-from . import catalog
+from . import catalog, m3u
 from .net import ProviderError, get
 
 log = logging.getLogger("coax.providers")
@@ -155,6 +155,23 @@ def source_names(provider):
     return names
 
 
+def feed_ids(provider):
+    """{(number, name): XMLTV id} of the channels in FC's own feed (/m3u). FC's XMLTV (/epg.xml) covers exactly these,
+    under the feed's tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and
+    tvg-name, so the feed names the guide of a channel coax has not resolved yet."""
+    try:
+        resp = get(base(provider) + "/m3u", provider, label="FastChannels feed")
+    except ProviderError as exc:
+        if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
+            raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
+        raise
+    try:
+        entries = m3u.parse_bytes(resp.content)["entries"]
+    finally:
+        resp.close()
+    return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
+
+
 def channel_state(channel):
     """"" for a channel coax can play, else a short reason it cannot."""
     if channel.get("requires_drm_bridge"):
@@ -180,6 +197,13 @@ def fetch_catalog(provider):
         # Display names only: the channels are what matters, so their own source names group them meanwhile.
         log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
         names = {}
+    try:
+        feed = feed_ids(provider)
+    except ProviderError as exc:
+        # Guide ids only: the channels still play, and those coax has resolved keep their own id.
+        log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
+                    provider.get("id"), exc)
+        feed = {}
     state = load_state(provider.get("id"))
     in_use = {str(i) for i in state["in_use"]}
     root = base(provider)
@@ -202,7 +226,9 @@ def fetch_catalog(provider):
             "group": group,
             "logo": root + logo if logo.startswith("/") else logo,
             "num": str(channel.get("number") or ""),
-            "tvg_id": resolved.get("xmltv_id") or "",
+            # Number and name both: a renumber between the two reads must not give a channel another one's guide.
+            "tvg_id": (resolved.get("xmltv_id")
+                       or feed.get((str(channel.get("number") or ""), channel.get("name") or ""), "")),
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": root + play if play.startswith("/") else play,
             "format": "hls",

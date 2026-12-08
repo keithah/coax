@@ -172,6 +172,42 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(aetv["tvg_id"], "aenetworks_tve.aetv")
         self.assertTrue(aetv["logo"].startswith(self.fake.url + "/logos/"))
 
+    def serve_feed(self, numbers):
+        """FC's /m3u, with the channels named in `numbers` ({name: number}) given those numbers in the listing."""
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if ch["name"] in numbers:
+                    ch["number"] = numbers[ch["name"]]
+        ok = {"Content-Type": "application/json"}
+        self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, ok, json.dumps(p).encode()) for p in pages])
+        self.fake.set("/m3u", (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
+
+    def test_xmltv_id_from_the_feed_before_any_resolve(self):
+        # FC's XMLTV covers the channels in its feed; an unused channel has no resolved id, the feed has it by number.
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"],
+                         "localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3")
+
+    def test_feed_entry_with_another_name_is_not_taken(self):
+        # A renumber between the two reads must not give a channel another one's guide.
+        self.serve_feed({"12 News Beaumont TX": 5002})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"], "")
+
+    def test_resolved_xmltv_id_wins_over_the_feed(self):
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        sid = self.id_named("12 News Beaumont TX")
+        fastchannels.save_state("p9", {"resolved": {sid: {"play_url": "/play/localnow/x.m3u8",
+                                                           "xmltv_id": "localnow.x"}}})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"], "localnow.x")
+
+    def test_feed_failure_keeps_the_catalog(self):
+        self.fake.set("/m3u", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING") as logs:
+            streams = self.streams()
+        self.assertIn("FastChannels feed", "\n".join(logs.output))
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+
     def test_state_roundtrip_and_default(self):
         self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
         fastchannels.save_state("p9", {"owned": ["1"]})
