@@ -33,7 +33,7 @@ def rebuild(config, now=None):
 
 def _rebuild(config, now):
     from app.providers import catalog
-    failed, first = 0, None
+    failures = []
     logins = guide.Logins(config)
     with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
         memo = {}
@@ -61,21 +61,18 @@ def _rebuild(config, now):
                         airing = words and {**words, "start": airing["start"], "stop": airing["stop"]}
                     add(f"{pid}/{stream.get('stream_id')}", name, airing)
                 except Exception as e:  # noqa: BLE001 - one stream never stops the rebuild
-                    failed += 1
-                    if first is None:
-                        first = f"{type(e).__name__}: {e}"
+                    failures.append(f"{type(e).__name__}: {e}")
         # A team channel's own name says its team, so it has an entry of its own (browse._coax_programs).
         for ch in config.get("channels") or []:
             try:
                 add(channel_key(ch.get("id")), ch.get("name") or "", events.channel_airing(config, ch, now=now, memo=memo))
             except Exception as e:  # noqa: BLE001
-                failed += 1
-                if first is None:
-                    first = f"{type(e).__name__}: {e}"
-        if failed:
-            log.warning("event index: %d streams skipped after an error (first: %s)", failed, index._redact(first))
+                failures.append(f"{type(e).__name__}: {e}")
+        if failures:
+            log.warning("event index: %d streams skipped after an error (first: %s)", len(failures),
+                        index._redact(failures[0]))
             if not writer.programs:     # an empty index here says nothing is on: the old one stays
-                raise RuntimeError("%d streams failed" % failed)
+                raise RuntimeError("%d streams failed" % len(failures))
         count = writer.commit(empty=True)
     index.note("events", "")
     return count
