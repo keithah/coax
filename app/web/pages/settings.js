@@ -161,7 +161,8 @@ function guideSummaryHtml(s) {
   // dimmed when it contributes nothing.
   const COLS = "display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:4px 12px;align-items:start";
   const guideRow = (label, text, tail, dim) => `<div class="${dim ? "faint" : ""}" style="${COLS}"><strong>${label}</strong><div style="min-width:0"><span>${text}</span>${tail ? `<div class="small faint">${tail}</div>` : ""}</div></div>`;
-  const dvr = s.dvr || {}, own = s.own || [];
+  // A FastChannels source used only by station has a row in Guide sources, not here.
+  const dvr = s.dvr || {}, own = (s.own || []).filter((o) => o.channels > 0);
   const rows = [];
   rows.push(dvr.configured
     ? guideRow("Channels DVR", `Gracenote, for ${plural(dvr.stations || 0, "channel")} with a station`, "Configured", !dvr.stations)
@@ -181,9 +182,11 @@ function guideSourcesHtml(s) {
     const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : null;
     const note = o.kind === "fastchannels" && o.native === false
       ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
+    const missing = o.missing > 0 && !o.error
+      ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${o.missing === 1 ? "1 channel's XMLTV id has" : `${o.missing} channels' XMLTV ids have`} no programs in this feed</span></p>` : "";
     const err = o.error ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
-      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${note}</div>`;
+      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${missing}${note}</div>`;
   }).join("");
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }

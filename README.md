@@ -1513,10 +1513,12 @@ section. Everything is saved in `data/config.json`.
 
 The **Guide** section shows where each channel's guide comes from. *Where your guide comes from* lists the sources in
 the order coax tries them: Channels DVR's Gracenote stations, each channel's own XMLTV guide, FastChannels by station,
-event slots, and the channels that have no guide at all, each with a count. *Guide sources* lists every XMLTV feed coax
-reads for a channel's own guide (a provider's, a FastChannels native guide or a standalone source), with when it was last
-read, how many programs it holds and how many days ahead it goes, and any error it reported. *Standalone XMLTV sources*
-is on the same section.
+event slots, and the channels that have no guide at all, each with a count. A channel counts as having a guide only when
+its feed has programs for it that have not ended; a feed not read yet counts as having them. *Guide sources* lists every
+XMLTV feed coax reads for a channel's own guide or for FastChannels by station (a provider's, a FastChannels native guide
+or a standalone source), with when it was last read, how many programs it holds and how many days ahead it goes, how many
+of its channels' XMLTV ids it has no programs for, and any error it reported. *Standalone XMLTV sources* is on the same
+section.
 
 **Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
 with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the

@@ -519,6 +519,25 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertNotIn("Turn on native output", src(True))
         self.assertIn("FastChannels native guide", src(True))
 
+    def test_guide_summary_leaves_out_a_station_only_source(self):
+        fc = {"id": "f", "name": "Station Only FC", "kind": "fastchannels", "channels": 0, "by_station": 4, "missing": 0,
+              "programs": 5, "read_at": None, "days_ahead": None, "error": "", "native": False}
+        s = dict(self.GUIDE, own=self.GUIDE["own"] + [fc])
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
+        self.assertNotIn("Station Only FC", out)
+        out = self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("Station Only FC", out)
+        self.assertIn("Turn on native output", out)
+
+    def test_guide_sources_names_channels_missing_from_the_feed(self):
+        def src(missing, error=""):
+            s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], missing=missing, error=error)])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("1 channel's XMLTV id has no programs in this feed", src(1))
+        self.assertIn("3 channels' XMLTV ids have no programs in this feed", src(3))
+        self.assertNotIn("no programs in this feed", src(0))
+        self.assertNotIn("no programs in this feed", src(2, error="HTTP 500"))
+
     def test_guide_sources_shows_read_age_and_error(self):
         s = dict(self.GUIDE)
         s["own"] = [dict(s["own"][0], error="HTTP 500")]
