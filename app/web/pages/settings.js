@@ -134,7 +134,7 @@ function goTab(id) {
   const top = $(".set-layout", root);
   if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
 }
-// Read the guide status again (on mount, and whenever the Guide tab is shown); a failure shows in the summary card only.
+// Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {
   const mine = root;
   try { guideStatus = await api.guideSources(); guideFailed = false; }
@@ -346,7 +346,7 @@ function render() {
   showTab();
   drawRail();
   drawGuide();
-  loadGuide();
+  if (tab === "guide") loadGuide();   // the guide status is read only when that section is shown
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   $("#sForm", root).addEventListener("click", (e) => {
     const cp = e.target.closest("[data-copy]");
