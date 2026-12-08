@@ -167,7 +167,7 @@ function guideSummaryHtml(s) {
   rows.push(dvr.configured
     ? guideRow("Channels DVR", `Gracenote, for ${plural(dvr.stations || 0, "channel")} with a station`, "Configured", !dvr.stations)
     : guideRow("Channels DVR", "Not connected. Channels without their own guide count as No guide.", "", true));
-  const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural(o.channels || 0, "channel")}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
+  const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural((o.channels || 0) - (o.missing || 0), "channel")}${o.missing > 0 ? `, ${o.missing} not in the feed` : ""}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
   if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
@@ -188,7 +188,7 @@ function guideSourcesHtml(s) {
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
       <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${missing}${note}</div>`;
   }).join("");
-  return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
+  return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
 function otherPlayersHtml(s, base) {
   const rows = (s.lineups || []).map((l) => {

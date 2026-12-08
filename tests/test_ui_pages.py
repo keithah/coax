@@ -529,6 +529,15 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("Station Only FC", out)
         self.assertIn("Turn on native output", out)
 
+    def test_guide_summary_counts_only_channels_in_the_feed(self):
+        s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], channels=3, missing=1, days_ahead=None)])
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
+        self.assertIn("2 channels, 1 not in the feed", out)
+        s["own"][0]["missing"] = 0
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
+        self.assertIn("3 channels<", out)
+        self.assertNotIn("not in the feed", out)
+
     def test_guide_sources_names_channels_missing_from_the_feed(self):
         def src(missing, error=""):
             s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], missing=missing, error=error)])
