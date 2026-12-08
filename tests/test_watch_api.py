@@ -106,8 +106,11 @@ class FakePipe:
     """Passes the source through untouched: what Pipe does, minus ffmpeg."""
     fail_start = False
 
-    def __init__(self, source, fmt, hw):
-        self.source, self.fmt, self.hw = source, fmt, hw
+    made = []
+
+    def __init__(self, source, fmt, hw, language=""):
+        self.source, self.fmt, self.hw, self.language = source, fmt, hw, language
+        FakePipe.made.append(self)
         self.info = {}
         self.closed = False
         self._it = None
@@ -246,6 +249,15 @@ class WatchApiTest(ApiTestCase):
         self.assertEqual((status, out), (200, {}))
         status, out, _ = self.request("POST", "/api/watch/never-seen-1/stop")
         self.assertEqual((status, out), (200, {}))
+
+    def test_watch_plays_the_audio_language_of_settings(self):
+        self.store.update(lambda cfg: cfg.update(audio_language="spa"))
+        FakePipe.made = []
+        conn, response = self.open_stream("row=s:p1:9&wid=language-1")
+        self.assertEqual(response.status, 200)
+        self.assertEqual([p.language for p in FakePipe.made], ["spa"])
+        self.request("POST", "/api/watch/language-1/stop")
+        conn.close()
 
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")

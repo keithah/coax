@@ -2,7 +2,7 @@
 
 ffmpeg reads pipe:0 and writes pipe:1, so no address, and no login, ever reaches its command line or the output.
 The picture is copied when it is H.264 and converted otherwise (at most 1080p, the frame rate kept); the sound is
-AAC stereo, or silence when the stream has none."""
+AAC stereo from the track in Settings' Audio language (as the engines choose), or silence when the stream has none."""
 import http.client
 import json
 import logging
@@ -48,9 +48,46 @@ def _rate(text):
         return 0.0
 
 
+# ffprobe's dispositions of an extra track (the engines' "not main": audio description, hearing impaired, commentary)
+EXTRA = ("visual_impaired", "hearing_impaired", "comment", "descriptions")
+_CODES = {}
+
+
+def _canon(code):
+    """A language tag as its ISO 639-2 code from the Audio language list ("spa" for "es", "fra" for "fre"); "" for
+    none ("und", "mul", ...). The engines' aslots.canon, on the same list."""
+    if not _CODES:
+        from app import config as configmod
+        for entry in configmod.languages()["languages"]:
+            for name in (entry["code"], *entry.get("aliases", ())):
+                _CODES.setdefault(name.lower(), entry["code"])
+    c = (code or "").strip().lower()
+    if c in ("und", "mul", "mis", "zxx") or "qaa" <= c <= "qtz":
+        return ""
+    return _CODES.get(c, c if len(c) == 3 and c.isalpha() else "")
+
+
+def audio_track(tracks, language):
+    """Which audio track plays (its number among the audio tracks), like the engines' choice: the first in the
+    preferred language, else the first in the main track's language (untagged counts as it), else the first; an extra
+    track (audio description...) only when there is nothing else. tracks: [{"lang", "main"}] in stream order."""
+    if not tracks:
+        return 0
+    candidates = [i for i, t in enumerate(tracks) if t.get("main", True)] or list(range(len(tracks)))
+    langs = {i: _canon(tracks[i].get("lang")) for i in candidates}
+    want = _canon(language)
+    main_lang = langs[candidates[0]]
+    for group in ([i for i in candidates if want and langs[i] == want],
+                  [i for i in candidates if langs[i] in ("", main_lang)]):
+        if group:
+            return group[0]
+    return candidates[0]
+
+
 def probe(head):
-    """What the first bytes of a stream hold: {"video": codec or None, "height": int, "fps": float, "audio": bool}."""
-    info = {"video": None, "height": 0, "fps": 0.0, "audio": False}
+    """What the first bytes of a stream hold: {"video": codec or None, "height": int, "fps": float, "audio": bool,
+    "audio_tracks": [{"lang", "main"}] in stream order}."""
+    info = {"video": None, "height": 0, "fps": 0.0, "audio": False, "audio_tracks": []}
     try:
         result = subprocess.run([_ffprobe(), "-v", "error", "-probesize", str(PROBE_BYTES), "-analyzeduration",
                                  "3000000", "-show_streams", "-of", "json", "-i", "pipe:0"],
@@ -66,6 +103,9 @@ def probe(head):
             info["fps"] = _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
         elif kind == "audio":
             info["audio"] = True
+            disposition = stream.get("disposition") or {}
+            info["audio_tracks"].append({"lang": str((stream.get("tags") or {}).get("language") or ""),
+                                         "main": not any(disposition.get(k) for k in EXTRA)})
     return info
 
 
@@ -93,7 +133,7 @@ def command(info, hw, fmt, n=0):
     cmd += ["-drc_scale:a", "0", "-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
             "-i", "pipe:0"]
     if info.get("audio"):
-        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+        cmd += ["-map", "0:v:0", "-map", "0:a:%d" % int(info.get("audio_index") or 0)]
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
     cmd += ["-sn", "-dn", "-map_metadata", "-1"] + out
@@ -109,10 +149,11 @@ def command(info, hw, fmt, n=0):
 class Pipe:
     """One watch: a byte source in, a browser-ready stream out."""
 
-    def __init__(self, source, fmt, hw):
+    def __init__(self, source, fmt, hw, language=""):
         self.source = source
         self.fmt = fmt
         self.hw = hw
+        self.language = language     # Settings' Audio language ("" for the main track's)
         self.info = {}
         self.proc = None
         self.feeder = None
@@ -148,6 +189,7 @@ class Pipe:
             raise
         blob = b"".join(head)
         self.info = probe(blob)
+        self.info["audio_index"] = audio_track(self.info.get("audio_tracks") or [], self.language)
         self._sent = [blob]
         self._ways = attempt_count(self.info, self.hw)
         with self._lock:
@@ -564,7 +606,8 @@ class Watches:
                     raise Refused(503, "Channels DVR did not answer", "dvr") from None
             else:
                 source = watch.session.iter_bytes()
-            pipe = self.make_pipe(source, fmt, self._hw())
+            language = str((self.get_config() or {}).get("audio_language") or "")
+            pipe = self.make_pipe(source, fmt, self._hw(), language=language)
             if not watch.attach(source=source, pipe=pipe):
                 raise Refused(409, "this watch was stopped", "stopped")
             pipe.start()

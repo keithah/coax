@@ -53,6 +53,31 @@ def streams(data, directory):
     return {s["codec_type"]: s for s in info["streams"]}, info["format"]["format_name"]
 
 
+def make_multi_ts(path, tracks, seconds=4):
+    """A TS with H.264 and one sine audio track per (frequency, language, disposition) in tracks, in that order."""
+    cmd = [FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=%d" % seconds]
+    for freq, _lang, _disp in tracks:
+        cmd += ["-f", "lavfi", "-i", "sine=frequency=%d:d=%d" % (freq, seconds)]
+    cmd += ["-map", "0:v"] + sum([["-map", "%d:a" % (i + 1)] for i in range(len(tracks))], [])
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]
+    for i, (_freq, lang, disp) in enumerate(tracks):
+        cmd += ["-metadata:s:a:%d" % i, "language=%s" % lang, "-disposition:a:%d" % i, disp or "0"]
+    cmd += ["-f", "mpegts", path]
+    subprocess.run(cmd, check=True)
+
+
+def tone(data, directory):
+    """The frequency (Hz) of the sound in an output: zero crossings of its first channel over two seconds."""
+    out = os.path.join(directory, "tone.bin")
+    with open(out, "wb") as handle:
+        handle.write(data)
+    pcm = subprocess.run([FF, "-v", "error", "-i", out, "-ss", "1", "-t", "2", "-map", "0:a:0", "-ac", "1",
+                          "-ar", "48000", "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    samples = [int.from_bytes(pcm[i:i + 2], "little", signed=True) for i in range(0, len(pcm) - 1, 2)]
+    crossings = sum(1 for a, b in zip(samples, samples[1:]) if (a < 0) != (b < 0))
+    return crossings / 2 / (len(samples) / 48000)
+
+
 @needs_ff
 class WatchTest(unittest.TestCase):
     def setUp(self):
@@ -170,6 +195,51 @@ class WatchTest(unittest.TestCase):
                 self.assertEqual(pipe.info["video"], "mpeg2video")
                 self.assertAlmostEqual(pipe.info["fps"], 29.97, places=2)
                 self.assertTrue(pipe.info["audio"])
+
+    def test_audio_in_the_users_language(self):
+        # Settings > Transcode "Audio language", as the engine picks: that language when the stream has it, else the
+        # main track's; never an audio description track while another plays.
+        make_multi_ts(self.path(), [(440, "eng", ""), (1000, "spa", "")])
+        for language, hz in (("spa", 1000), ("es", 1000), ("", 440), ("fra", 440)):
+            with self.subTest(language=language):
+                pipe = watch.Pipe(chunks_of(self.path()), "mp4", "cpu", language=language)
+                pipe.start()
+                data = b"".join(pipe.chunks())
+                pipe.close()
+                self.assertAlmostEqual(tone(data, self.tmp.name), hz, delta=30)
+
+    def test_audio_description_is_never_chosen_over_another_track(self):
+        make_multi_ts(self.path(), [(1000, "spa", "visual_impaired"), (440, "eng", ""), (1500, "spa", "")])
+        pipe = watch.Pipe(chunks_of(self.path()), "mp4", "cpu", language="spa")
+        pipe.start()
+        data = b"".join(pipe.chunks())
+        pipe.close()
+        self.assertEqual([t["main"] for t in pipe.info["audio_tracks"]], [False, True, True])
+        self.assertAlmostEqual(tone(data, self.tmp.name), 1500, delta=30)
+        make_multi_ts(self.path(), [(1000, "eng", "visual_impaired"), (440, "spa", "")])
+        pipe = watch.Pipe(chunks_of(self.path()), "mp4", "cpu", language="eng")
+        pipe.start()
+        data = b"".join(pipe.chunks())
+        pipe.close()
+        self.assertAlmostEqual(tone(data, self.tmp.name), 440, delta=30)
+
+    def test_audio_track_choice(self):
+        t = lambda lang, main=True: {"lang": lang, "main": main}   # noqa: E731
+        self.assertEqual(watch.audio_track([], "spa"), 0)
+        self.assertEqual(watch.audio_track([t("eng"), t("spa")], "spa"), 1)
+        self.assertEqual(watch.audio_track([t("eng"), t("spa")], "SPA"), 1)
+        self.assertEqual(watch.audio_track([t("eng"), t("spa")], ""), 0)
+        self.assertEqual(watch.audio_track([t("eng", False), t("spa")], "eng"), 1)        # AD loses to another
+        self.assertEqual(watch.audio_track([t("eng", False), t("eng", False)], "eng"), 0)  # only AD: it plays
+        self.assertEqual(watch.audio_track([t("eng", False), t("fra"), t("")], "deu"), 1)  # the main track's
+        self.assertEqual(watch.audio_track([t("fra"), t("fre")], "fr"), 0)
+        self.assertEqual(watch.audio_track([t("und"), t("ger")], "deu"), 1)
+
+    def test_command_maps_the_chosen_audio_track(self):
+        info = {"video": "h264", "height": 720, "fps": 25.0, "audio": True, "audio_index": 2}
+        cmd = watch.command(info, "cpu", "mp4")
+        self.assertIn("0:a:2", cmd)
+        self.assertNotIn("0:a:0", cmd)
 
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
