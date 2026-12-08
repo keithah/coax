@@ -1,0 +1,507 @@
+"""Tests for app.guide.plexguide: Plex's guide service read into an XMLTV file (made-up answers in the service's
+shape, no network)."""
+
+import calendar
+import os
+import tempfile
+import threading
+import unittest
+import xml.etree.ElementTree as ET
+from unittest import mock
+
+from app import config as appconfig
+from app import guide
+from app.guide import plexguide, xmltv
+
+LINEUP = "5fc76ddc3d6790002db3a8e4"
+RACCOON = "5fc705e3dd53a6002d8f8d66"
+CATS = "5fc70603336b43002e137eca"
+OTTER = "5fc705eb052f6f002ef4608c"
+NOW = calendar.timegm((2026, 12, 8, 16, 0, 0))       # a Tuesday, 16:00 UTC
+HOUR = 3600
+
+
+def at(day, hour, minute=0):
+    return calendar.timegm((2026, 12, day, hour, minute, 0))
+
+
+def channels_answer():
+    return {"MediaContainer": {"title": "Raccoon Cable", "size": 3, "Channel": [
+        {"callSign": "RACN", "gridKey": RACCOON, "title": "Raccoon Network HD", "vcn": "001", "language": "en",
+         "thumb": "https://img.test/raccoon.png", "isHd": True},
+        {"callSign": "WCAT", "affiliateCallSign": "CATS", "gridKey": CATS, "title": "Cat Courtroom", "vcn": "002",
+         "thumb": "https://img.test/cats.png"},
+        {"callSign": "OTTR", "gridKey": OTTER, "title": "Otter Sports", "vcn": "003"},
+    ]}}
+
+
+def episode(key, begins, ends, show="Judge Whiskers", title="The Stolen Yarn", **more):
+    item = {"ratingKey": key, "type": "episode", "grandparentTitle": show, "title": title,
+            "summary": "A neighbor wants a ball of yarn back.", "contentRating": "TV-PG", "parentIndex": 17,
+            "index": 91, "year": 2012, "originallyAvailableAt": "2012-12-04T12:00:00Z",
+            "grandparentThumb": "https://img.test/whiskers.jpg",
+            "Genre": [{"tag": "Reality"}, {"tag": "Law"}],
+            "Media": [{"beginsAt": begins, "endsAt": ends, "videoResolution": "1080", "premiere": False,
+                       "live": False}]}
+    item.update(more)
+    return item
+
+
+def movie(key, begins, ends):
+    return {"ratingKey": key, "type": "movie", "title": "Night of the Possum", "year": 1987,
+            "summary": "A possum will not leave.", "thumb": "https://img.test/possum.jpg",
+            "Genre": [{"tag": "Horror"}],
+            "Media": [{"beginsAt": begins, "endsAt": ends, "videoResolution": "480"}]}
+
+
+def day_answer(programs):
+    return {"MediaContainer": {"size": len(programs), "totalSize": len(programs), "Metadata": programs}}
+
+
+class FakeService:
+    """Stands in for plexguide.fetch. grid: {(grid key, date): answer or Exception}; anything else is an empty day."""
+
+    def __init__(self, grid=None, channels=None):
+        self.grid = grid or {}
+        self.channels = channels_answer() if channels is None else channels
+        self.calls = []
+        self.lock = threading.Lock()
+
+    def __call__(self, path, params=None, token=""):
+        with self.lock:
+            self.calls.append((path, dict(params or {}), token))
+        if path.startswith("/lineups/"):
+            answer = self.channels
+        else:
+            answer = self.grid.get((params["channelGridKey"], params["date"]), day_answer([]))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def grid_calls(self):
+        return [(p["channelGridKey"], p["date"]) for path, p, _ in self.calls if path == "/grid"]
+
+
+class PlexGuideTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.object(guide, "CACHE_DIR", self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.dest = os.path.join(self.tmp.name, "out.xml")
+        plexguide._rest.clear()
+        self.addCleanup(plexguide._rest.clear)
+        self.source = {"id": "x1", "name": "Plex guide", "plex": {"lineup": LINEUP}}
+
+    def patched(self, service):
+        self.pauses = []
+        return mock.patch.multiple(plexguide, fetch=service, pause=self.pauses.append)
+
+    def build(self, service, wanted=(RACCOON,), now=NOW, token="tok"):
+        """Everything a source does over time, at once: the refresh's read (today), the fill (the other days), and
+        the refresh that follows the fill."""
+        with self.patched(service):
+            plexguide.build(self.dest, self.source, wanted, token=token, now=now)
+            plexguide.fill(self.source, wanted, now=now)
+            plexguide.build(self.dest, self.source, wanted, token=token, now=now)
+        return ET.parse(self.dest).getroot()
+
+    def build_only(self, service, wanted=(RACCOON,), now=NOW, token="tok"):
+        with self.patched(service):
+            left = plexguide.build(self.dest, self.source, wanted, token=token, now=now)
+        return ET.parse(self.dest).getroot(), left
+
+    def fill(self, service, wanted=(RACCOON,), now=NOW):
+        with self.patched(service):
+            return plexguide.fill(self.source, wanted, now=now)
+
+    def programs(self, root, key):
+        return [p for p in root.findall("programme") if p.get("channel") == key]
+
+
+class BuildTest(PlexGuideTestBase):
+    def test_every_station_of_the_lineup_is_listed_for_the_picker(self):
+        root = self.build(FakeService())
+        listed = {c.get("id"): c for c in root.findall("channel")}
+        self.assertEqual(set(listed), {RACCOON, CATS, OTTER})
+        names = [n.text for n in listed[CATS].findall("display-name")]
+        self.assertEqual(names, ["Cat Courtroom", "WCAT", "CATS"])
+        self.assertEqual(listed[CATS].find("icon").get("src"), "https://img.test/cats.png")
+        self.assertIsNone(listed[OTTER].find("icon"))
+
+    def test_only_wanted_stations_are_read(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        root = self.build(service, wanted=[RACCOON])
+        self.assertEqual({key for key, _ in service.grid_calls()}, {RACCOON})
+        self.assertEqual(len(self.programs(root, RACCOON)), 1)
+        self.assertEqual(self.programs(root, CATS), [])
+
+    def test_days_asked_are_yesterday_through_fourteen_ahead(self):
+        service = FakeService()
+        self.build(service)
+        days = sorted(day for _, day in service.grid_calls())
+        self.assertEqual(days[0], "2026-12-07")
+        self.assertEqual(days[-1], "2026-12-22")
+        self.assertEqual(len(days), 16)
+
+    def test_the_lineup_is_asked_with_the_token_and_the_grid_without(self):
+        service = FakeService()
+        self.build(service, token="secret")
+        tokens = {path.split("/")[1]: token for path, _, token in service.calls}
+        self.assertEqual(tokens, {"lineups": "secret", "grid": ""})
+
+    def test_an_episode_becomes_a_full_xmltv_programme(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 17, 30))])})
+        p = self.programs(self.build(service), RACCOON)[0]
+        self.assertEqual(p.get("start"), "20261208170000 +0000")
+        self.assertEqual(p.get("stop"), "20261208173000 +0000")
+        self.assertEqual(p.findtext("title"), "Judge Whiskers")
+        self.assertEqual(p.findtext("sub-title"), "The Stolen Yarn")
+        self.assertEqual(p.findtext("desc"), "A neighbor wants a ball of yarn back.")
+        self.assertEqual([c.text for c in p.findall("category")], ["Reality", "Law"])
+        numbers = {e.get("system"): e.text for e in p.findall("episode-num")}
+        self.assertEqual(numbers, {"xmltv_ns": "16.90.", "onscreen": "S17E91"})
+        self.assertEqual(p.findtext("date"), "20121204")
+        self.assertEqual(p.find("icon").get("src"), "https://img.test/whiskers.jpg")
+        self.assertEqual(p.findtext("rating/value"), "TV-PG")
+        self.assertEqual(p.findtext("video/quality"), "HDTV")
+        self.assertIsNone(p.find("new"))
+        self.assertIsNone(p.find("live"))
+
+    def test_a_first_airing_is_new_and_a_live_one_is_live(self):
+        first = episode("e1", at(8, 17), at(8, 18))
+        first["Media"][0].update(premiere=True, live=True)
+        p = self.programs(self.build(FakeService({(RACCOON, "2026-12-08"): day_answer([first])})), RACCOON)[0]
+        self.assertIsNotNone(p.find("new"))
+        self.assertIsNotNone(p.find("live"))
+
+    def test_a_movie_has_its_title_and_year_and_no_episode(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([movie("m1", at(8, 20), at(8, 22))])})
+        p = self.programs(self.build(service), RACCOON)[0]
+        self.assertEqual(p.findtext("title"), "Night of the Possum")
+        self.assertIsNone(p.find("sub-title"))
+        self.assertEqual(p.findall("episode-num"), [])
+        self.assertEqual(p.findtext("date"), "1987")
+        self.assertEqual([c.text for c in p.findall("category")], ["Movie", "Horror"])
+        self.assertIsNone(p.find("video"))
+
+    def test_an_episode_named_like_its_show_has_no_sub_title(self):
+        same = episode("e1", at(8, 17), at(8, 18), show="Otter Tonight", title="Otter Tonight")
+        p = self.programs(self.build(FakeService({(RACCOON, "2026-12-08"): day_answer([same])})), RACCOON)[0]
+        self.assertIsNone(p.find("sub-title"))
+
+    def test_an_airing_in_two_days_is_written_once_and_in_time_order(self):
+        late = episode("e2", at(8, 23, 30), at(9, 0, 30), title="Late")
+        early = episode("e1", at(8, 17), at(8, 18), title="Early")
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([late, early]),
+                               (RACCOON, "2026-12-09"): day_answer([late])})
+        titles = [p.findtext("sub-title") for p in self.programs(self.build(service), RACCOON)]
+        self.assertEqual(titles, ["Early", "Late"])
+
+    def test_a_station_key_that_is_no_file_name_is_never_asked(self):
+        service = FakeService()
+        self.build(service, wanted=[RACCOON, "../../etc"])
+        self.assertEqual({key for key, _ in service.grid_calls()}, {RACCOON})
+
+
+class CacheTest(PlexGuideTestBase):
+    def day(self, n=8, title="Kept"):
+        return {(RACCOON, "2026-12-%02d" % n): day_answer([episode("e%d" % n, at(n, 17), at(n, 18), title=title)])}
+
+    def test_a_second_read_soon_after_asks_for_no_day(self):
+        self.build(FakeService(self.day()))
+        again = FakeService(self.day())
+        root = self.build(again, now=NOW + HOUR)
+        self.assertEqual(again.grid_calls(), [])
+        self.assertEqual(len(self.programs(root, RACCOON)), 1)
+
+    def test_after_the_near_age_only_today_is_asked_again(self):
+        self.build(FakeService())
+        again = FakeService()
+        self.build(again, now=NOW + plexguide.NEAR_AGE + 60)
+        self.assertEqual([day for _, day in again.grid_calls()], ["2026-12-08"])
+
+    def test_after_the_far_age_every_day_is_asked_again(self):
+        self.build(FakeService())
+        again = FakeService()
+        self.build(again, now=NOW + plexguide.FAR_AGE + 60)
+        self.assertEqual(len(again.grid_calls()), 16)       # Dec 8 to 23: a day later, the window moved one day
+
+    def test_a_day_that_fails_keeps_what_it_had(self):
+        self.build(FakeService(self.day()))
+        down = FakeService({(RACCOON, "2026-12-08"): plexguide.PlexGuideError("HTTP 500")})
+        root = self.build(down, now=NOW + plexguide.FAR_AGE + 60)
+        self.assertEqual([p.findtext("sub-title") for p in self.programs(root, RACCOON)], ["Kept"])
+
+    def test_a_day_that_comes_back_empty_keeps_what_it_had(self):
+        self.build(FakeService(self.day()))
+        root = self.build(FakeService(), now=NOW + plexguide.NEAR_AGE + 60)
+        self.assertEqual([p.findtext("sub-title") for p in self.programs(root, RACCOON)], ["Kept"])
+
+    def test_days_gone_by_are_dropped(self):
+        self.build(FakeService(self.day()))
+        root = self.build(FakeService(), now=NOW + 3 * 24 * HOUR)
+        self.assertEqual(self.programs(root, RACCOON), [])
+
+    def test_a_station_no_longer_wanted_loses_its_stored_days(self):
+        self.build(FakeService(), wanted=[RACCOON, CATS])
+        folder = plexguide.store_dir("x1")
+        self.assertEqual(len(os.listdir(folder)), 2)
+        self.build(FakeService(), wanted=[CATS], now=NOW + 60)
+        self.assertEqual(os.listdir(folder), [plexguide.station_file(CATS)])
+
+
+class FailureTest(PlexGuideTestBase):
+    def test_the_service_down_with_nothing_stored_is_an_error(self):
+        down = FakeService(channels=plexguide.PlexGuideError("HTTP 503"))
+        with self.assertRaises(plexguide.PlexGuideError):
+            self.build(down)
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_every_day_failing_with_nothing_stored_is_an_error(self):
+        grid = {(RACCOON, "2026-12-%02d" % d): plexguide.PlexGuideError("HTTP 429") for d in range(7, 23)}
+        with self.assertRaises(plexguide.PlexGuideError):
+            self.build(FakeService(grid))
+
+    def test_the_service_down_later_writes_the_stored_guide(self):
+        good = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        self.build(good)
+        grid = {(RACCOON, "2026-12-%02d" % d): plexguide.PlexGuideError("HTTP 503") for d in range(7, 24)}
+        down = FakeService(grid, channels=plexguide.PlexGuideError("HTTP 503"))
+        root = self.build(down, now=NOW + plexguide.FAR_AGE + 60)
+        self.assertEqual(len(root.findall("channel")), 3)
+        self.assertEqual(len(self.programs(root, RACCOON)), 1)
+
+    def test_no_token_uses_the_stored_station_list(self):
+        self.build(FakeService())
+        refused = FakeService(channels=plexguide.PlexGuideError("HTTP 401"))
+        root = self.build(refused, now=NOW + 60, token="")
+        self.assertEqual(len(root.findall("channel")), 3)
+
+    def test_failures_in_a_row_stop_the_fill(self):
+        grid = {(RACCOON, "2026-12-%02d" % d): plexguide.PlexGuideError("HTTP 500") for d in range(9, 23)}
+        service = FakeService(grid)
+        self.build_only(service)
+        self.assertEqual(self.fill(service), 0)
+        self.assertEqual(len(service.grid_calls()), 1 + plexguide.GIVE_UP)
+
+    def test_too_many_requests_stops_the_asking_at_once(self):
+        wanted = [RACCOON, CATS, OTTER]
+        grid = {(key, "2026-12-%02d" % d): plexguide.Refused("HTTP 429") for key in wanted for d in range(7, 23)}
+        grid[(RACCOON, "2026-12-08")] = day_answer([episode("e1", at(8, 17), at(8, 18))])
+        service = FakeService(grid)
+        root, _ = self.build_only(service, wanted=wanted)
+        # the day that answered, then the refusal
+        self.assertEqual(service.grid_calls(), [(RACCOON, "2026-12-08"), (OTTER, "2026-12-08")])
+        self.assertEqual(len(self.programs(root, RACCOON)), 1)
+
+    def test_after_a_refusal_nothing_is_asked_for_a_while(self):
+        refused = FakeService({(RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
+        self.build_only(refused)
+        self.assertEqual(self.fill(refused), 0)
+        calm = FakeService()
+        self.assertEqual(self.fill(calm, now=NOW + plexguide.REST - 60), 0)
+        root, left = self.build_only(calm, wanted=[RACCOON, CATS], now=NOW + 60)    # a new station: not asked either
+        self.assertEqual(calm.grid_calls(), [])
+        self.assertEqual((len(root.findall("channel")), left), (3, 15 + 16))
+        self.assertEqual(self.fill(calm, now=NOW + plexguide.REST + 60), 15)
+
+    def test_reads_are_spaced_to_stay_under_the_services_limit(self):
+        service = FakeService()
+        self.build(service, wanted=[RACCOON, CATS])
+        self.assertEqual(len(service.grid_calls()), 32)
+        self.assertEqual(len(self.pauses), 30)          # between reads, not before the first of the read or the fill
+        self.assertTrue(all(plexguide.PACE - 0.05 < p <= plexguide.PACE for p in self.pauses), self.pauses[:3])
+        self.assertLess(60 / plexguide.PACE, 250)       # measured: refused at read 251 within a minute
+
+    def test_today_is_asked_before_later_days(self):
+        service = FakeService()
+        self.build(service, wanted=[RACCOON, CATS])
+        days = [day for _, day in service.grid_calls()]
+        self.assertEqual(days[:4], ["2026-12-08", "2026-12-08", "2026-12-09", "2026-12-09"])
+        self.assertEqual(days[-2:], ["2026-12-07", "2026-12-07"])
+
+
+class TodayFirstTest(PlexGuideTestBase):
+    """The refresh reads today; the fill reads the other days afterwards."""
+
+    def days(self):
+        return {(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18), title="Today")]),
+                (RACCOON, "2026-12-09"): day_answer([episode("e2", at(9, 17), at(9, 18), title="Tomorrow")])}
+
+    def test_the_refresh_asks_for_today_only_and_says_how_many_days_are_left(self):
+        service = FakeService(self.days())
+        root, left = self.build_only(service, wanted=[RACCOON, CATS])
+        self.assertEqual(service.grid_calls(), [(RACCOON, "2026-12-08"), (CATS, "2026-12-08")])
+        self.assertEqual(left, 30)
+        self.assertEqual([p.findtext("sub-title") for p in self.programs(root, RACCOON)], ["Today"])
+
+    def test_the_fill_asks_for_the_other_days_nearest_first_and_counts_what_it_stored(self):
+        service = FakeService(self.days())
+        self.build_only(service)
+        self.assertEqual(self.fill(service), 15)
+        days = [day for _, day in service.grid_calls()]
+        self.assertEqual(days[:3], ["2026-12-08", "2026-12-09", "2026-12-10"])
+        self.assertEqual(days[-2:], ["2026-12-22", "2026-12-07"])
+        root, left = self.build_only(FakeService(), now=NOW + 60)
+        self.assertEqual(left, 0)
+        self.assertEqual([p.findtext("sub-title") for p in self.programs(root, RACCOON)], ["Today", "Tomorrow"])
+
+    def test_a_fill_with_nothing_to_ask_stores_nothing(self):
+        self.build(FakeService())
+        again = FakeService()
+        self.assertEqual(self.fill(again, now=NOW + 60), 0)
+        self.assertEqual(again.grid_calls(), [])
+
+    def test_a_day_stored_while_a_station_is_being_read_is_not_lost(self):
+        """Each day is stored on its own: the refresh and the fill may work on one station at the same moment."""
+        service = FakeService(self.days())
+        self.build_only(service)
+        inner = FakeService(self.days())
+
+        def meanwhile(path, params=None, token=""):
+            if params and params.get("date") == "2026-12-10":
+                plexguide.store_day("x1", RACCOON, "2026-12-20",
+                                    [dict(plexguide._programs(day_answer([episode("e9", at(20, 17), at(20, 18),
+                                                                                  title="Meanwhile")]))[0])], NOW)
+            return inner(path, params, token)
+
+        self.fill(meanwhile)
+        root, _ = self.build_only(FakeService(), now=NOW + 60)
+        self.assertIn("Meanwhile", [p.findtext("sub-title") for p in self.programs(root, RACCOON)])
+
+
+class FillLaterTest(PlexGuideTestBase):
+    def test_one_fill_at_a_time_for_a_source_and_done_is_told_when_days_were_stored(self):
+        gate, started = threading.Event(), threading.Event()
+        inner = FakeService()
+
+        def slow(path, params=None, token=""):
+            started.set()
+            self.assertTrue(gate.wait(5))
+            return inner(path, params, token)
+
+        done = []
+        with mock.patch.multiple(plexguide, fetch=slow, pause=lambda seconds: None, clock=lambda: NOW):
+            self.assertTrue(plexguide.fill_later(self.source, [RACCOON], done.append))
+            self.assertTrue(started.wait(5))
+            self.assertFalse(plexguide.fill_later(self.source, [RACCOON], done.append))
+            gate.set()
+            self.assertTrue(plexguide.wait_for_fill("x1", 5))
+        self.assertEqual(done, ["x1"])
+        self.assertEqual(len(inner.grid_calls()), 16)       # nothing was stored before, so today as well
+
+    def test_done_is_not_told_when_nothing_was_stored(self):
+        self.build(FakeService())
+        done = []
+        with mock.patch.multiple(plexguide, fetch=FakeService(), pause=lambda seconds: None, clock=lambda: NOW + 60):
+            self.assertTrue(plexguide.fill_later(self.source, [RACCOON], done.append))
+            self.assertTrue(plexguide.wait_for_fill("x1", 5))
+        self.assertEqual(done, [])
+
+
+class AddressTest(unittest.TestCase):
+    def test_the_address_changes_with_the_stations_wanted(self):
+        plex = {"lineup": LINEUP}
+        one = plexguide.address(plex, [RACCOON])
+        self.assertTrue(one.startswith("plex://" + LINEUP))
+        self.assertEqual(one, plexguide.address(plex, [RACCOON]))
+        self.assertEqual(plexguide.address(plex, [RACCOON, CATS]), plexguide.address(plex, [CATS, RACCOON]))
+        self.assertNotEqual(one, plexguide.address(plex, [RACCOON, CATS]))
+
+    def test_the_address_changes_when_more_days_are_stored(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(guide, "CACHE_DIR", d):
+            plex = {"lineup": LINEUP}
+            before = plexguide.address(plex, [RACCOON], "x1")
+            plexguide.store_day("x1", RACCOON, "2026-12-09", [], NOW)
+            self.assertNotEqual(before, plexguide.address(plex, [RACCOON], "x1"))
+
+
+class RefreshTest(PlexGuideTestBase):
+    """The source inside xmltv.refresh: a lineup's guide file and the picker list."""
+
+    def config(self):
+        return {
+            "providers": [{"id": "p1", "name": "One", "type": "m3u", "xmltv_url": ""}],
+            "xmltv_sources": [{"id": "x1", "name": "Plex guide", "url": "", "plex": {"lineup": LINEUP}}],
+            "channels": [{"id": 7, "name": "Raccoon Network HD", "enabled": True,
+                          "streams": [{"provider": "p1", "stream_id": "1"}],
+                          "guide": {"mode": "xmltv", "xmltv_id": RACCOON, "xmltv_provider": "x1"}}],
+            "lineups": [{"id": "main", "name": "Main", "channels": [7]}],
+        }
+
+    def refresh(self, service):
+        downloads = mock.Mock(side_effect=AssertionError("a Plex guide source is not downloaded"))
+        self.later = []
+        with mock.patch.multiple(plexguide, fetch=service, sidecar_token=lambda config: "tok", clock=lambda: NOW,
+                                 pause=lambda seconds: None,
+                                 fill_later=lambda source, wanted, done: self.later.append((source, wanted, done))), \
+                mock.patch.object(xmltv, "download", downloads):
+            return xmltv.refresh(self.config())
+
+    def test_a_lineup_gets_the_stations_programs_under_its_coax_id(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        summary = self.refresh(service)
+        self.assertEqual(summary["providers"]["x1"], {"ok": True, "error": "", "channels": 3, "missing": []})
+        root = ET.parse(xmltv.guide_path("main")).getroot()
+        self.assertEqual([c.get("id") for c in root.findall("channel")], ["coax-7"])
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Judge Whiskers"])
+        self.assertEqual([c["id"] for c in xmltv.load_ids("x1")["channels"]], sorted([RACCOON, CATS, OTTER]))
+
+    def test_the_refresh_hands_the_other_days_to_the_fill_and_the_fill_asks_for_a_rebuild(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
+                               (RACCOON, "2026-12-09"): day_answer([episode("e2", at(9, 17), at(9, 18),
+                                                                            show="Tomorrow's Otters")])})
+        self.refresh(service)
+        self.assertEqual(len(self.later), 1)
+        source, wanted, done = self.later[0]
+        self.assertEqual((source["id"], sorted(wanted)), ("x1", [RACCOON]))
+        from app.providers import scheduler
+        with mock.patch.object(scheduler, "request_guide") as asked:
+            done("x1")
+        asked.assert_called_once_with()
+        with mock.patch.multiple(plexguide, fetch=service, pause=lambda seconds: None):
+            self.assertEqual(plexguide.fill(source, wanted, now=NOW), 15)
+        self.refresh(service)
+        self.assertEqual(self.later, [])                # nothing left: no fill, so no rebuild after rebuild
+        root = ET.parse(xmltv.guide_path("main")).getroot()
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")],
+                         ["Judge Whiskers", "Tomorrow's Otters"])
+
+    def test_plex_failing_keeps_the_lineups_previous_guide(self):
+        def guide_file():
+            with open(xmltv.guide_path("main"), encoding="utf-8") as f:
+                return f.read()
+
+        self.refresh(FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])}))
+        before = guide_file()
+        os.unlink(plexguide.stations_path("x1"))        # no station list stored: the next failure is a whole failure
+        summary = self.refresh(FakeService(channels=plexguide.PlexGuideError("HTTP 503")))
+        self.assertFalse(summary["providers"]["x1"]["ok"])
+        self.assertEqual(summary["providers"]["x1"]["error"], "the Plex lineup's stations could not be read: HTTP 503")
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertEqual(guide_file(), before)
+
+
+class ConfigTest(unittest.TestCase):
+    def cfg(self, source):
+        cfg = appconfig.default_config()
+        cfg["xmltv_sources"] = [dict(appconfig.default_xmltv_source(), **source)]
+        return cfg
+
+    def test_a_plex_guide_source_needs_no_url(self):
+        appconfig.validate(self.cfg({"id": "x1", "name": "Plex guide", "plex": {"lineup": LINEUP}}))
+
+    def test_a_plex_guide_source_needs_a_lineup_id(self):
+        for lineup in ("", "../x", 5, None):
+            with self.assertRaises(appconfig.ConfigError):
+                appconfig.validate(self.cfg({"id": "x1", "name": "Plex guide", "plex": {"lineup": lineup}}))
+
+    def test_any_other_source_still_needs_its_url(self):
+        with self.assertRaises(appconfig.ConfigError):
+            appconfig.validate(self.cfg({"id": "x1", "name": "Feed"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

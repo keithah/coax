@@ -67,6 +67,23 @@ class CleanupTest(unittest.TestCase):
             for name, keep in names.items():
                 self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
 
+    def test_plex_guide_days_of_a_deleted_source(self):
+        old = 2 * cleanup.DAY
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "data", "cache")
+            names = {"plexguide-gone/abc.json.gz": False, "plexguide-gone-stations.json": False,
+                     "plexguide-x1/abc.json.gz": True, "plexguide-x1-stations.json": True,
+                     "plexguide-new/abc.json.gz": True}
+            for name in names:
+                touch(os.path.join(c, name), 60 if "new" in name else old)
+            for folder in ("plexguide-gone", "plexguide-x1"):
+                t = time.time() - old
+                os.utime(os.path.join(c, folder), (t, t))
+            cleanup.run({"xmltv_sources": [{"id": "x1"}]}, os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            for name, keep in names.items():
+                self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
+            self.assertFalse(os.path.exists(os.path.join(c, "plexguide-gone")))
+
     def test_not_in_backups(self):
         from types import SimpleNamespace
         from app import snapshots

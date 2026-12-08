@@ -16,6 +16,7 @@ Config backups are handled by app.snapshots and are not touched here. Never rais
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 
@@ -72,6 +73,16 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
         names = []
     for name in names:
         path = os.path.join(cache, name)
+        m_plex = re.match(r"^plexguide-(.+?)(-stations\.json)?$", name)
+        if m_plex and m_plex.group(1) not in providers and _age(path, now) > DAY:
+            # a deleted Plex guide source's stored days (a folder) and station list (app.guide.plexguide)
+            if os.path.isdir(path) and not m_plex.group(2):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 0 if os.path.exists(path) else 1
+                continue
+            if os.path.isfile(path) and m_plex.group(2):
+                removed += _remove(path)
+                continue
         if not os.path.isfile(path):
             continue
         age = _age(path, now)

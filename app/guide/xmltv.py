@@ -436,8 +436,15 @@ def _refresh(config, sinks):
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
             # A standalone guide feed behaves like a provider that only has an XMLTV URL.
-            sources.append({"id": src.get("id"), "name": src.get("name"), "type": "m3u",
-                            "xmltv_url": src.get("url") or "", "lines": []})
+            entry = {"id": src.get("id"), "name": src.get("name"), "type": "m3u",
+                     "xmltv_url": src.get("url") or "", "lines": []}
+            if isinstance(src.get("plex"), dict):
+                # Plex's guide: not downloaded, written by app.guide.plexguide from the stations in use
+                from app.guide import plexguide
+                entry.update(plex=src["plex"], plex_token=plexguide.sidecar_token(config),
+                             xmltv_url=plexguide.address(src["plex"], needs.get(str(src.get("id")), {}),
+                                                         str(src.get("id") or "")))
+            sources.append(entry)
         for provider in sources:
             pid = str(provider.get("id") or "")
             result = {"ok": False, "error": "", "channels": 0, "missing": []}
@@ -646,7 +653,13 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
-        download(url, tmp, __import__("app").USER_AGENT, provider)
+        if provider.get("plex"):
+            from app.guide import plexguide
+            if plexguide.build(tmp, provider, wanted, token=provider.get("plex_token") or ""):
+                # days beyond today are still to read: in the background, and the guide is rebuilt when they are in
+                plexguide.fill_later(provider, list(wanted), _plex_filled)
+        else:
+            download(url, tmp, __import__("app").USER_AGENT, provider)
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
@@ -662,6 +675,13 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
         return result
     finally:
         _unlink(tmp)
+
+
+def _plex_filled(source_id):
+    """A Plex guide source's fill stored new days: have the scheduler rebuild the guide, with the config of then."""
+    from app.providers import scheduler
+    log.info("Plex guide %s: more days are in; the guide is rebuilt next", source_id)
+    scheduler.request_guide()
 
 
 def _now():

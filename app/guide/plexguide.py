@@ -1,0 +1,511 @@
+"""Plex's guide service (epg.provider.plex.tv, Gracenote data) read into an XMLTV file.
+
+A guide source with a `plex` entry ({"lineup": <Plex lineup id>}) is not downloaded: build() writes the XMLTV that
+app.guide.xmltv then parses like any other source. The file lists every station of the lineup (so the picker
+offers them all, the id is Plex's grid key, the same for one station in every lineup) and has programs only for
+the stations coax channels use.
+
+What the service does (measured Dec 8, 2026, private and undocumented, so all of it can change):
+  GET /lineups/<id>/channels            needs a Plex token (401 without); the sidecar's own is used
+  GET /grid?channelGridKey=K&date=D     one station, one UTC day, no token; there is no form for several
+                                        stations or days; about 82 KB, 10 KB compressed; 14 days ahead
+Programs carry Plex ids only (no Gracenote, TVDB or IMDb id).
+
+Each station's days are kept in <cache>/plexguide-<source id>/<grid key>.json.gz and asked again only when old:
+today after NEAR_AGE, the other days after FAR_AGE. A day that fails or comes back empty keeps what it had, and
+the station list falls back on its last copy.
+
+Today first, the future later: build() runs inside the guide refresh and reads only today's days (one read a
+station at most), fill() reads the other days afterwards in a thread of its own (fill_later) and, when it stored
+any, the guide is rebuilt from what is stored. Reads are PACE apart, one at a time (the service refuses the 251st
+grid read within a minute); after a 429 or GIVE_UP failures in a row nothing is asked for REST.
+build() raises only when there is nothing to write: no station list at all, or failures and not one program for
+any station (the caller then keeps the lineups' previous guide).
+"""
+
+import gzip
+import hashlib
+import json
+import logging
+import os
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+from app import guide
+
+log = logging.getLogger("coax.guide.plexguide")
+
+SERVICE = "https://epg.provider.plex.tv"
+TIMEOUT = (10, 30)              # connect, read (seconds)
+DAYS_AHEAD = 14                 # as far as the service goes
+NEAR_AGE = 6 * 3600             # today is asked again after this
+FAR_AGE = 24 * 3600             # every other day after this
+PACE = 1 / 3.0                  # seconds between reads: 180 a minute; the service refuses the 251st in a minute
+GIVE_UP = 5                     # failures in a row: ask nothing more for REST
+REST = 15 * 60                  # after a refusal or GIVE_UP failures (the refusal itself says "Retry-After: 60")
+HD = ("720", "1080", "2160", "4k")
+
+
+class PlexGuideError(RuntimeError):
+    """The service refused, failed, or left nothing to write."""
+
+
+class Refused(PlexGuideError):
+    """HTTP 429: too many requests (measured: the 251st read within a minute, "Retry-After: 60", answering again
+    10 s later). PACE keeps under it; if it still happens nothing more is asked in that pass."""
+
+
+# ----------------------------------------------------------------------
+# Seams that tests replace
+# ----------------------------------------------------------------------
+
+def clock():
+    return time.time()
+
+
+def pause(seconds):
+    time.sleep(seconds)
+
+
+def fetch(path, params=None, token=""):
+    """One GET of the service as JSON. Raises PlexGuideError for anything but a 200 with JSON."""
+    import requests   # lazy, as in app.guide.xmltv
+
+    headers = {"Accept": "application/json", "X-Plex-Product": "coax", "X-Plex-Client-Identifier": "coax-guide"}
+    if token:
+        headers["X-Plex-Token"] = token
+    try:
+        with requests.get(SERVICE + path, params=params, headers=headers, timeout=TIMEOUT) as response:
+            if response.status_code == 429:
+                raise Refused("HTTP 429")
+            if response.status_code != 200:
+                raise PlexGuideError("HTTP %d" % response.status_code)
+            return response.json()
+    except PlexGuideError:
+        raise
+    except Exception as e:  # noqa: BLE001 - network and JSON errors alike are one failed read
+        raise PlexGuideError(type(e).__name__) from None      # never the text: it can carry the address
+
+
+def sidecar_token(config):
+    """The Plex sidecar's own online token, or "" while Plex is not connected."""
+    try:
+        from app.plexserver import tls
+        settings = config.get("plex") or {}
+        return tls.read_identity(settings.get("identity_dir") or "/plex-identity").online_token or ""
+    except Exception as e:  # noqa: BLE001 - no token only means the station list comes from its last copy
+        log.debug("Plex guide: no sidecar token: %s", type(e).__name__)
+        return ""
+
+
+# ----------------------------------------------------------------------
+# Names and files
+# ----------------------------------------------------------------------
+
+def address(plex, wanted, source_id=None):
+    """What stands in for the source's URL: the lineup, the stations read from it and how many of their days are
+    stored. The search index is rebuilt when it changes, so a station picked a minute ago, or the days a fill just
+    brought, are not left out for hours."""
+    keys = hashlib.sha1("\n".join(sorted(wanted)).encode("utf-8")).hexdigest()[:12]
+    stored = 0
+    if source_id:
+        try:
+            stored = sum(len(_load(source_id, key)) for key in _keys(source_id, wanted))
+        except (OSError, ValueError):
+            stored = 0
+    return "plex://%s?stations=%s&days=%d" % (plex.get("lineup"), keys, stored)
+
+
+def store_dir(source_id):
+    return os.path.join(guide.cache_dir(), "plexguide-" + guide.check_id(source_id, "guide source id"))
+
+
+def stations_path(source_id):
+    return store_dir(source_id) + "-stations.json"
+
+
+def station_file(grid_key):
+    return grid_key + ".json.gz"
+
+
+def _read_json(path, opener=open):
+    try:
+        with opener(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _write_json(path, data, opener=open):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+    os.close(fd)
+    try:
+        with opener(tmp, "wt", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _day(ts):
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def _days(now):
+    """The UTC days to hold, in the order they are asked: today first, yesterday (a show still on just after
+    midnight UTC started there) last."""
+    return [_day(now + n * 86400) for n in range(DAYS_AHEAD + 1)] + [_day(now - 86400)]
+
+
+# ----------------------------------------------------------------------
+# The service's answers, reduced
+# ----------------------------------------------------------------------
+
+def _stations(answer):
+    """[{"id", "names", "icon"}] from a lineup's channel list."""
+    out, seen = [], set()
+    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+        key = str(ch.get("gridKey") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        names = []
+        for name in (ch.get("title"), ch.get("callSign"), ch.get("affiliateCallSign")):
+            name = str(name or "").strip()
+            if name and name not in names:
+                names.append(name)
+        out.append({"id": key, "names": names or [key], "icon": str(ch.get("thumb") or "")})
+    return out
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _programs(answer):
+    """One day's airings, each what its <programme> needs."""
+    out = []
+    for item in ((answer or {}).get("MediaContainer") or {}).get("Metadata") or []:
+        show, title = str(item.get("grandparentTitle") or "").strip(), str(item.get("title") or "").strip()
+        kind = item.get("type")
+        genres = [str(g.get("tag")) for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+        aired = "".join(c for c in str(item.get("originallyAvailableAt") or "")[:10] if c.isdigit())
+        year = str(item.get("year") or "")
+        icon = item.get("grandparentThumb") or item.get("thumb") or ""
+        if not icon:
+            for image in item.get("Image") or []:
+                if isinstance(image, dict) and image.get("type") == "coverPoster":
+                    icon = image.get("url") or ""
+                    break
+        base = {
+            "title": show or title,
+            "sub": title if show and title != show else "",
+            "desc": str(item.get("summary") or "").strip(),
+            "date": year if kind == "movie" else (aired if len(aired) == 8 else year),
+            "genres": (["Movie"] if kind == "movie" else []) + genres,
+            "icon": str(icon),
+            "season": _int(item.get("parentIndex")) if kind == "episode" else None,
+            "episode": _int(item.get("index")) if kind == "episode" else None,
+            "rating": str(item.get("contentRating") or ""),
+        }
+        if not base["title"]:
+            continue
+        for media in item.get("Media") or []:
+            start, stop = _int(media.get("beginsAt")), _int(media.get("endsAt"))
+            if start is None or stop is None or stop <= start:
+                continue
+            out.append(dict(base, start=start, stop=stop, hd=str(media.get("videoResolution") or "").lower() in HD,
+                            new=bool(media.get("premiere")), live=bool(media.get("live"))))
+    return out
+
+
+# ----------------------------------------------------------------------
+# XMLTV
+# ----------------------------------------------------------------------
+
+def _stamp(ts):
+    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
+
+
+def _channel_xml(station):
+    elem = ET.Element("channel", {"id": station["id"]})
+    for name in station["names"]:
+        ET.SubElement(elem, "display-name").text = name
+    if station.get("icon"):
+        ET.SubElement(elem, "icon", {"src": station["icon"]})
+    return elem
+
+
+def _programme_xml(key, p):
+    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": key})
+    ET.SubElement(elem, "title").text = p["title"]
+    if p.get("sub"):
+        ET.SubElement(elem, "sub-title").text = p["sub"]
+    if p.get("desc"):
+        ET.SubElement(elem, "desc").text = p["desc"]
+    if p.get("date"):
+        ET.SubElement(elem, "date").text = p["date"]
+    for genre in p.get("genres") or []:
+        ET.SubElement(elem, "category").text = genre
+    if p.get("icon"):
+        ET.SubElement(elem, "icon", {"src": p["icon"]})
+    season, episode = p.get("season"), p.get("episode")
+    if episode is not None and episode > 0:
+        has_season = season is not None and season > 0
+        ET.SubElement(elem, "episode-num", {"system": "xmltv_ns"}).text = "%s.%d." % (
+            season - 1 if has_season else "", episode - 1)
+        ET.SubElement(elem, "episode-num", {"system": "onscreen"}).text = (
+            "S%02dE%02d" % (season, episode) if has_season else "E%02d" % episode)
+    if p.get("hd"):
+        ET.SubElement(ET.SubElement(elem, "video"), "quality").text = "HDTV"
+    if p.get("new"):
+        ET.SubElement(elem, "new")
+    if p.get("live"):
+        ET.SubElement(elem, "live")
+    if p.get("rating"):
+        ET.SubElement(ET.SubElement(elem, "rating"), "value").text = p["rating"]
+    return elem
+
+
+def _write_xmltv(dest_path, stations, programs):
+    """programs: {grid key: [program, ...]}. Written beside dest_path and moved into place whole."""
+    folder = os.path.dirname(dest_path) or "."
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-plexguide-", suffix=".xml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+            for station in stations:
+                out.write("  " + ET.tostring(_channel_xml(station), encoding="unicode") + "\n")
+            for key in sorted(programs):
+                for p in programs[key]:
+                    out.write("  " + ET.tostring(_programme_xml(key, p), encoding="unicode") + "\n")
+            out.write("</tv>\n")
+        os.replace(tmp, dest_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ----------------------------------------------------------------------
+# The stored days
+# ----------------------------------------------------------------------
+
+_store_lock = threading.RLock()     # one day is stored at a time: the refresh and a fill may be on one station
+_rest = {}                          # source id -> when it may ask the service again (after a refusal or failures)
+_fills = {}                         # source id -> its fill thread
+_fills_lock = threading.Lock()
+
+
+def _keys(source_id, wanted):
+    keys = []
+    for key in sorted(set(wanted)):
+        try:
+            keys.append(guide.check_id(key, "Plex grid key"))
+        except ValueError:
+            log.warning("Plex guide %s: %r is not a station id; skipped", source_id, key)
+    return keys
+
+
+def _load(source_id, key):
+    """{day: {"read_at", "programs"}} of one station, {} when nothing is stored."""
+    kept = _read_json(os.path.join(store_dir(source_id), station_file(key)), gzip.open)
+    return kept["days"] if isinstance(kept, dict) and isinstance(kept.get("days"), dict) else {}
+
+
+def _save(source_id, key, days):
+    _write_json(os.path.join(store_dir(source_id), station_file(key)), {"days": days}, gzip.open)
+
+
+def store_day(source_id, key, day, programs, now):
+    """Keep one day of one station. An empty answer for a day that had programs is taken as a hiccup: they stay."""
+    with _store_lock:
+        days = _load(source_id, key)
+        have = days.get(day) or {}
+        days[day] = {"read_at": now, "programs": programs or have.get("programs") or []}
+        _save(source_id, key, days)
+
+
+def _prune(source_id, keys, days):
+    """Drop the days outside the window and the files of stations no longer wanted."""
+    folder = store_dir(source_id)
+    with _store_lock:
+        for key in keys:
+            stored = _load(source_id, key)
+            kept = {day: stored[day] for day in days if day in stored}
+            if len(kept) != len(stored):
+                _save(source_id, key, kept)
+        if os.path.isdir(folder):
+            keep = {station_file(key) for key in keys}
+            for name in os.listdir(folder):
+                if name not in keep:
+                    try:
+                        os.unlink(os.path.join(folder, name))
+                    except OSError:
+                        pass
+
+
+def _todo(source_id, keys, now, today_only=False):
+    """The (station, day) reads that are due: never read, or read longer ago than the day's age allows. Today
+    first, then day by day."""
+    days = _days(now)
+    today = days[0]
+    with _store_lock:
+        stores = {key: _load(source_id, key) for key in keys}
+
+    def stale(key, day):
+        have = stores[key].get(day)
+        if not isinstance(have, dict):
+            return True
+        return now - (have.get("read_at") or 0) > (NEAR_AGE if day == today else FAR_AGE)
+
+    return [(key, day) for day in (days[:1] if today_only else days) for key in keys if stale(key, day)]
+
+
+def _ask(source_id, tasks, now):
+    """Read and store the tasks, PACE apart. Returns (asked, failed, stored). A 429 or GIVE_UP failures in a row
+    end it and nothing is asked for REST: a guard that asks again at once would be refused again."""
+    asked = failed = stored = row = 0
+    if not tasks or now < _rest.get(source_id, 0):
+        return asked, failed, stored
+    last = None
+    for key, day in tasks:
+        if last is not None:
+            wait = PACE - (time.monotonic() - last)
+            if wait > 0:
+                pause(wait)
+        last = time.monotonic()
+        asked += 1
+        try:
+            programs = _programs(fetch("/grid", {"channelGridKey": key, "date": day}, ""))
+        except PlexGuideError as e:
+            failed += 1
+            row += 1
+            refused = isinstance(e, Refused)
+            if refused or row >= GIVE_UP:
+                _rest[source_id] = now + REST
+                log.warning("Plex guide %s: %s after %d reads; asking no more for %d minutes", source_id,
+                            "too many requests" if refused else "%d reads failed in a row (last: %s)" % (row, e),
+                            asked, REST // 60)
+                break
+            continue
+        row = 0
+        store_day(source_id, key, day, programs, now)
+        stored += 1
+    return asked, failed, stored
+
+
+# ----------------------------------------------------------------------
+# build (inside the guide refresh: today) and fill (afterwards: the other days)
+# ----------------------------------------------------------------------
+
+def _station_list(source_id, lineup, token):
+    """The lineup's stations from the service, else their last copy. Raises when there is neither."""
+    path, why = stations_path(source_id), "Plex is not connected"
+    if token:
+        try:
+            stations = _stations(fetch("/lineups/%s/channels" % lineup, None, token))
+            if stations:
+                _write_json(path, {"lineup": lineup, "stations": stations})
+                return stations
+            why = "the lineup has no stations"
+        except PlexGuideError as e:
+            why = str(e)
+    kept = _read_json(path)
+    if kept and kept.get("lineup") == lineup and kept.get("stations"):
+        log.warning("Plex guide %s: station list not read (%s); using the last one", source_id, why)
+        return kept["stations"]
+    raise PlexGuideError("the Plex lineup's stations could not be read: %s" % why)
+
+
+def build(dest_path, source, wanted, token="", now=None):
+    """Write the source's XMLTV to dest_path: every station of its lineup, and the stored programs of the wanted
+    grid keys. Only today's days are read here, so a guide refresh waits for one read a station at most. Returns the
+    number of days still to read, which fill() does afterwards."""
+    now = clock() if now is None else now
+    source_id, lineup = str(source.get("id") or ""), str((source.get("plex") or {}).get("lineup") or "")
+    guide.check_id(lineup, "Plex lineup id")
+    stations = _station_list(source_id, lineup, token)
+    keys = _keys(source_id, wanted)
+    _prune(source_id, keys, _days(now))
+    asked, failed, _ = _ask(source_id, _todo(source_id, keys, now, today_only=True), now)
+
+    programs, total = {}, 0
+    for key in keys:
+        with _store_lock:
+            days = _load(source_id, key)
+        by_start = {}
+        for day in sorted(days):
+            for p in days[day].get("programs") or []:
+                by_start.setdefault(p["start"], p)
+        programs[key] = [by_start[start] for start in sorted(by_start)]
+        total += len(programs[key])
+    if failed and not total:
+        raise PlexGuideError("no program could be read (%d of %d reads failed)" % (failed, asked))
+    _write_xmltv(dest_path, stations, programs)
+    left = len(_todo(source_id, keys, now))
+    log.log(logging.WARNING if failed else logging.INFO,
+            "Plex guide %s: %d stations, %d programs; %d days read, %d failed, %d left for later",
+            source_id, len(keys), total, asked - failed, failed, left)
+    return left
+
+
+def fill(source, wanted, now=None):
+    """Read every day that is due for the wanted grid keys, nearest first. Returns how many days it stored."""
+    now = clock() if now is None else now
+    source_id = str(source.get("id") or "")
+    keys = _keys(source_id, wanted)
+    asked, failed, stored = _ask(source_id, _todo(source_id, keys, now), now)
+    if asked:
+        log.log(logging.WARNING if failed else logging.INFO, "Plex guide %s: fill read %d days, %d failed",
+                source_id, stored, failed)
+    return stored
+
+
+def fill_later(source, wanted, done):
+    """Run fill() in a thread of its own, one at a time for a source, and call done(source id) when it stored
+    something (the caller then has the guide rebuilt). False when one is already running or no thread starts."""
+    source_id = str(source.get("id") or "")
+
+    def run():
+        try:
+            if fill(source, wanted):
+                done(source_id)
+        except Exception:  # noqa: BLE001 - a fill never takes anything down with it
+            log.exception("Plex guide %s: fill failed", source_id)
+
+    with _fills_lock:
+        running = _fills.get(source_id)
+        if running is not None and running.is_alive():
+            return False
+        thread = threading.Thread(target=run, name="plexguide-fill-" + source_id, daemon=True)
+        try:
+            thread.start()
+        except RuntimeError as e:
+            log.warning("Plex guide %s: no thread for the fill: %s", source_id, e)
+            return False
+        _fills[source_id] = thread
+        return True
+
+
+def wait_for_fill(source_id, timeout=None):
+    """Wait for the source's fill, if one runs. True when none is running afterwards."""
+    with _fills_lock:
+        thread = _fills.get(source_id)
+    if thread is None:
+        return True
+    thread.join(timeout)
+    return not thread.is_alive()

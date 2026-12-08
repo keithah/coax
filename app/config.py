@@ -535,7 +535,14 @@ def validate(cfg):
         label = "XMLTV source %s" % (source.get("name") or sid)
         _str(source.get("name"), label + ": name")
         _require(source["name"].strip() != "", label + ": name is required")
-        _url(source.get("url", ""), label + ": URL", required=True)
+        if "plex" in source:
+            # Plex's guide (app.guide.plexguide): a lineup id in place of an address
+            plex = source["plex"]
+            _require(isinstance(plex, dict) and isinstance(plex.get("lineup"), str)
+                     and ID_PATTERN.match(plex["lineup"]), label + ": the Plex lineup id is not valid")
+            _url(source.get("url", ""), label + ": URL")
+        else:
+            _url(source.get("url", ""), label + ": URL", required=True)
         _num_in(source.get("refresh_hours"), 1, 24 * 30, label + ": refresh hours")
     guide_sources = provider_ids | source_ids
 
