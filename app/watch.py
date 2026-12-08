@@ -552,41 +552,34 @@ class Watches:
         old = self.stop(wid)
         session = old.session if old is not None else None
         hub = self.get_hub()
-        holding = getattr(hub, "_holding", None)
-        if session is None or holding is None:
+        if session is None or hub is None:
             return
-        deadline = time.monotonic() + RELEASE_WAIT
-        while holding(session) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if holding(session):
+        if not self._wait_released(hub, [session], RELEASE_WAIT):
             log.warning("watch: the replaced watch is still stopping; its line stays busy")
 
-    def _stopping(self, provider_id):
+    def _stopping(self, hub, provider_id):
         """Sessions of this provider's watches that are stopping: ended (or ending) with the line still held, or
         ended in the last STOPPING_WAIT seconds. A new tab of the same player has another wid, so _replace misses
         them."""
         now = time.monotonic()
         with self._lock:
             found = [(w, w.session) for w in self._watches.values()
-                     if w.session is not None and str(getattr(w.session, "provider_id", "")) == str(provider_id)]
-        holding = getattr(self.get_hub(), "_holding", None)
+                     if w.session is not None and str(w.session.provider_id) == str(provider_id)]
         out = []
         for watch, session in found:
-            held = bool(holding(session)) if holding is not None else False
-            ending = watch.ended is not None or getattr(session, "closed", False) or bool(getattr(session, "reason", ""))
+            held = bool(hub._holding(session))
+            ending = watch.ended is not None or session.closed or bool(session.reason)
             if (ending and held) or (watch.ended is not None and now - watch.ended <= STOPPING_WAIT):
                 out.append(session)
         return out
 
-    def _wait_released(self, sessions):
-        """Wait up to STOPPING_WAIT for these sessions to release their lines. True when every one did."""
-        holding = getattr(self.get_hub(), "_holding", None)
-        if holding is None:
-            return True
-        deadline = time.monotonic() + STOPPING_WAIT
-        while any(holding(s) for s in sessions) and time.monotonic() < deadline:
+    @staticmethod
+    def _wait_released(hub, sessions, timeout):
+        """Wait up to `timeout` seconds for these sessions to release their lines. True when every one did."""
+        deadline = time.monotonic() + timeout
+        while any(hub._holding(s) for s in sessions) and time.monotonic() < deadline:
             time.sleep(0.05)
-        return not any(holding(s) for s in sessions)
+        return not any(hub._holding(s) for s in sessions)
 
     def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
         """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
@@ -617,8 +610,8 @@ class Watches:
                     if session is None:
                         # Another watch of this provider is stopping (its engine dies before its line is released):
                         # wait for the release, then ask once more. Never while its line is held.
-                        stopping = self._stopping(target["provider"])
-                        if stopping and self._wait_released(stopping):
+                        stopping = self._stopping(hub, target["provider"])
+                        if stopping and self._wait_released(hub, stopping, STOPPING_WAIT):
                             session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
                                                      user_agent)
                     if session is None:
