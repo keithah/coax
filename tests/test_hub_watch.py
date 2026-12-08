@@ -1,6 +1,7 @@
 """Hub watch sessions: one stream played for the browser on a free line, giving way to a tune."""
 
 import os
+import threading
 import time
 import unittest
 
@@ -83,13 +84,57 @@ class HubWatchTests(unittest.TestCase):
         # A tune freeing a line of this provider (it stopped a watch or a movie there) keeps it: a waiting browser watch
         # asking again would otherwise take it first, and the tune would find no free line.
         h, _ = make(config([provider("p1", 1)], []))
-        h._evicting["p1"] = time.monotonic() + 10
+        owner = object()
+        with h._lock:
+            h._start_evicting_locked({"p1"}, owner)
         self.assertIsNone(h.open_watch("p1", "s1", "Cat Court", "ip", "ua"))
         self.assertEqual(h.line_status()[0]["used"], 0)
-        h._evicting.pop("p1")
+        h._done_evicting({"p1"}, owner)
         w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
         self.assertIsInstance(w, hubmod.WatchSession)
         w.stop()
+
+    def test_a_tune_freeing_nothing_never_lifts_another_tunes_guard(self):
+        # Tune A picks a watch to stop while its viewer stops it too. Tune B of the same provider meanwhile finds
+        # nothing to stop: when it gives up it must not lift A's guard, or a new browser watch takes the line A frees.
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])])
+        h, _ = make(cfg, "--ignore-term")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        r = Reader(w)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 50))
+        real_info = hubmod.log.info
+
+        def info(msg, *args):
+            if threading.current_thread().name == "tuneA" and "to free its line" in msg:
+                threading.Thread(target=w.stop, args=("stopped",)).start()
+                wait_for(lambda: w.closed, 2)
+            return real_info(msg, *args)
+        gap = []
+        real_wait = h._released_within
+
+        def released_within(hold, timeout):
+            ok = real_wait(hold, timeout)
+            if threading.current_thread().name == "tuneA":
+                gap.append(h.open_watch("p1", "s2", "Raccoon Network", "ip", "ua"))   # before A asks again
+            return ok
+        h._released_within = released_within
+        hubmod.log.info = info
+        res = {}
+        try:
+            a = threading.Thread(target=lambda: res.__setitem__("A", h.open("uuid-1", "ip", "ua")), name="tuneA")
+            a.start()
+            self.assertTrue(wait_for(lambda: w.closed, 5))
+            time.sleep(0.2)
+            res["B"] = h.open("uuid-2", "ip", "ua")
+            a.join(20)
+        finally:
+            hubmod.log.info = real_info
+        self.assertEqual(gap, [None])                  # the browser watch did not get the line A was freeing
+        self.assertIsNotNone(res.get("A"))
+        res["A"].close()
+        if res.get("B") is not None:
+            res["B"].close()
 
     def test_tune_stops_a_watch_holding_its_line(self):
         h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))

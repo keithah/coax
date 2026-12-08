@@ -693,7 +693,7 @@ class Hub:
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
-        self._evicting = {}             # provider id -> monotonic deadline: a tune is taking a movie's line
+        self._evicting = {}             # provider id -> {owner: monotonic deadline}: tunes freeing a line there
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
 
     def _config(self):
@@ -955,6 +955,7 @@ class Hub:
         if provider is None:
             return False
         pids = {session.provider_id}
+        owner = object()
         evicted = False
         try:
             for attempt in (0, 1):
@@ -974,12 +975,12 @@ class Hub:
                         session.line_id, session.line_name = new.get("id"), new.get("name") or new.get("id")
                 if new is not None:
                     break
-                if attempt or not self._evict_watch(pids, session.name):
+                if attempt or not self._evict_watch(pids, session.name, owner):
                     return False
                 evicted = True
         finally:
             if evicted:
-                self._done_evicting(pids)
+                self._done_evicting(pids, owner)
         try:
             sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id else session.stream_id
             url = self._stream_url(provider, new, sid_)
@@ -1043,15 +1044,16 @@ class Hub:
         session = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None:
+            owner = object()   # this tune's own guard: another tune ending never lifts it
             try:
                 # A browser watch gives its line up first, then an on demand play.
                 for evict in (self._evict_watch, self._evict_vod):
-                    if evict(pids, channel_cfg.get("name")):
+                    if evict(pids, channel_cfg.get("name"), owner):
                         session = self._open(channel_cfg, cands, client_ip, user_agent)
                         if session is not None:
                             break
             finally:
-                self._done_evicting(pids)
+                self._done_evicting(pids, owner)
         if session is None:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session
@@ -1140,7 +1142,7 @@ class Hub:
         egress_settings = cfg.get("egress") or {}
         for line in self._lines(provider):
             with self._lock:
-                if self._evicting.get(provider_id, 0) > time.monotonic():
+                if self._evicting_locked(provider_id):
                     return None   # a tune is freeing a line of this provider: it is not for a watch
                 if not self._free_locked(provider, line):
                     continue
@@ -1171,7 +1173,7 @@ class Hub:
             return watch
         return None
 
-    def _evict_watch(self, provider_ids, for_name):
+    def _evict_watch(self, provider_ids, for_name, owner):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
         released (WatchSession.stop kills, then releases)."""
         with self._lock:
@@ -1180,22 +1182,37 @@ class Hub:
             if watch is None:
                 return False
             # The freed line is for the tune: an on demand retry must not grab it meanwhile.
-            for pid in provider_ids:
-                self._evicting[pid] = time.monotonic() + 10.0
+            self._start_evicting_locked(provider_ids, owner)
         log.info("[%s] every line is busy: stopping %s on %s / %s to free its line", for_name, watch.name,
                  watch.provider_name, watch.line_name)
         watch.stop("taken")
         # A stop already under way on another thread returns at once: wait until that one has killed and released.
         if not self._released_within(watch, 2 * STOP_TIMEOUT + 1.0):
             log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
-            self._done_evicting(provider_ids)
+            self._done_evicting(provider_ids, owner)
             return False
         return True
 
-    def _done_evicting(self, provider_ids):
+    def _start_evicting_locked(self, provider_ids, owner):
+        """Keep watches and on demand retries off these providers' lines while `owner` (one tune) frees one. Holds
+        `_lock`. Each tune has its own entry, so one tune finishing never lifts another's; the deadline is a backstop."""
+        deadline = time.monotonic() + 10.0
+        for pid in provider_ids:
+            self._evicting.setdefault(pid, {})[owner] = deadline
+
+    def _evicting_locked(self, provider_id):
+        """True while any tune is freeing a line of this provider. Holds `_lock`."""
+        now = time.monotonic()
+        return any(deadline > now for deadline in (self._evicting.get(provider_id) or {}).values())
+
+    def _done_evicting(self, provider_ids, owner):
         with self._lock:
             for pid in provider_ids:
-                self._evicting.pop(pid, None)
+                owners = self._evicting.get(pid)
+                if owners is not None:
+                    owners.pop(owner, None)
+                    if not owners:
+                        self._evicting.pop(pid, None)
 
     # -- video on demand (app/vodproxy.py) --------------------------------------------------------------------------
 
@@ -1207,7 +1224,7 @@ class Hub:
             return None
         for line in self._lines(provider):
             with self._lock:
-                if self._evicting.get(provider_id, 0) > time.monotonic():
+                if self._evicting_locked(provider_id):
                     return None   # a tune is taking a movie's line here: the movie's retry must not grab it back
                 if self._free_locked(provider, line):
                     hold = VodHold(provider, line, name, stop)
@@ -1219,14 +1236,13 @@ class Hub:
         with self._lock:
             self._drop_locked(hold, (hold.provider_id, hold.line_id))
 
-    def _evict_vod(self, provider_ids, for_name):
+    def _evict_vod(self, provider_ids, for_name, owner):
         """Stop one VOD play holding a line of these providers. True when a line was freed."""
         with self._lock:
             holds = [h for (pid, _lid), holders in self._slots.items() if pid in provider_ids
                      for h in holders if isinstance(h, VodHold)]
             if holds:
-                for pid in provider_ids:
-                    self._evicting[pid] = time.monotonic() + 10.0
+                self._start_evicting_locked(provider_ids, owner)
         for hold in holds:
             log.info("[%s] every line is busy: stopping VOD %s on %s / %s to free its line", for_name, hold.name,
                      hold.provider_name, hold.line_name)
@@ -1240,7 +1256,7 @@ class Hub:
             if not self._released_within(hold, VOD_STOP_WAIT):
                 log.warning("[%s] VOD %s still has a provider connection open; its line stays busy", for_name,
                             hold.name)
-                self._done_evicting(provider_ids)
+                self._done_evicting(provider_ids, owner)
                 return False
             return True
         return False
@@ -1504,6 +1520,7 @@ class Hub:
         provider = self._providers(cfg).get(provider_id)
         if provider is None or not provider.get("enabled", True):
             raise ValueError("that stream's provider is not enabled")
+        owner = object()
         evicted = False
         try:
             for attempt in (0, 1):
@@ -1528,12 +1545,12 @@ class Hub:
                 if line is not None:
                     break
                 # A browser watch on that provider gives its line up, then the switch looks again.
-                if attempt or same or not self._evict_watch({provider_id}, s.name):
+                if attempt or same or not self._evict_watch({provider_id}, s.name, owner):
                     raise ValueError("no free line on that stream's provider")
                 evicted = True
         finally:
             if evicted:
-                self._done_evicting({provider_id})
+                self._done_evicting({provider_id}, owner)
         new_key = (provider_id, line.get("id"))
         try:
             url = self._stream_url(provider, line, stream_id)
