@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -50,9 +51,14 @@ class AuthServerTests(ApiTestCase):
         cookie = (res.getheader("Set-Cookie") or "").split(";")[0]
         return status, data, res, cookie
 
-    def entries(self, event=None):
-        rows = audit.read(self.store.data_dir)
-        return [r for r in rows if event is None or r["event"] == event]
+    def entries(self, event=None, at_least=0):
+        # A change is audited right after its answer is sent, so wait a moment for its line.
+        for _ in range(50):
+            rows = [r for r in audit.read(self.store.data_dir) if event is None or r["event"] == event]
+            if len(rows) >= at_least:
+                return rows
+            time.sleep(0.02)
+        return rows
 
     def test_local_never_checked(self):
         status, _, _ = self.raw("GET", "/api/config", headers={"Cookie": "coax_session=bogus"})
@@ -145,12 +151,12 @@ class AuthServerTests(ApiTestCase):
     def test_change_audited_without_body(self):
         status, _, _ = self.raw("PUT", "/api/config?x=1", {"timezone": "America/New_York"})
         self.assertEqual(status, 200)
-        entry = self.entries("change")[0]
+        entry = self.entries("change", 1)[0]
         self.assertEqual((entry["user"], entry["via"], entry["method"], entry["path"], entry["status"]),
                          ("local", "local", "PUT", "/api/config", 200))
         self.assertNotIn("America/New_York", json.dumps(entry))
         self.raw("PUT", "/api/providers/nope", {"name": "x"})
-        self.assertEqual(self.entries("change")[0]["status"], 404)
+        self.assertEqual(self.entries("change", 2)[0]["status"], 404)
 
     def test_users_never_in_config_or_backup(self):
         self.app.users.add("Keith", "s3cret-pass")
