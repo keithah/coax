@@ -372,6 +372,15 @@ class LoginsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.logins.text(text), want)
 
+    def test_no_url_is_linear(self):
+        """A long run of letters without "://" right after it is scanned once (it backtracked per letter, seconds)."""
+        for text, want in (("1http://x", "1"), ("Cats 12://x http://y", "Cats 12://x"), ("a.b-http://x", "")):
+            self.assertEqual(guide.no_url(text), want, text)
+        text = "a" * 30000 + " ://"
+        started = time.monotonic()
+        self.assertEqual(guide.no_url(text), text)
+        self.assertLess(time.monotonic() - started, 0.5)
+
     def test_a_path_that_ends_with_the_password(self):
         for text in ("host.example/live/someuser/somepass", "host.example/someuser/somepass?x=1", "x/someuser/somepass#a",
                      "(host.example/someuser/somepass)", "x%2Fsomeuser%2Fsomepass", "host.example/someuser/somepass.ts", "someuser/somepass",
