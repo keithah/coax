@@ -278,7 +278,7 @@ return [a, b, c, d];""")
     def test_play_fetches_and_plays(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
-let done = false; const playing = p.play({ row: "c:1", feed: 2 }).then(() => { done = true; });
+let done = false; const playing = p.play({ row: "c:1", feed: { provider: "p 2", stream_id: "9/1" } }).then(() => { done = true; });
 await settle();
 const w = watches()[0];
 const before = done;
@@ -286,7 +286,7 @@ w.body.enqueue(INIT); w.body.enqueue(chunk(9));
 await settle(); await playing;
 return { url: w.url, wid: p.wid, before, done, states, mime: sources[0].buffers[0].mime, appended: sources[0].buffers[0].appended.length,
   plays, src: video.src, video: p.el.children.includes(video), stats: p.stats() };""")
-        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&feed=2&wid=%s&format=mp4&seq=1" % got["wid"])
+        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&provider=p%%202&stream_id=9%%2F1&wid=%s&format=mp4&seq=1" % got["wid"])
         self.assertFalse(got["before"])
         self.assertTrue(got["done"])
         self.assertEqual([s["state"] for s in got["states"]], ["loading", "playing"])
@@ -518,7 +518,7 @@ return seen;""")
 
 @unittest.skipUnless(NODE, "node is not installed")
 class WatchTabTests(unittest.TestCase):
-    """The own-tab page (app/web/pages/watchpage.js): #/watch/<row>?feed=<n>."""
+    """The own-tab page (app/web/pages/watchpage.js): #/watch/<row>?provider=<p>&stream_id=<s> (or device, number)."""
 
     def run_js(self, body):
         script = FAKES % {"init": json.dumps(INIT)} + """
@@ -528,7 +528,8 @@ const { routes, api } = (() => { %s; return { routes, api }; })();
 %s
 const makeRoot = () => { const slot = element("div"); const root = element("div"); root.innerHTML = ""; root.slot = slot;
   root.querySelector = (q) => (q === ".wp-slot" ? slot : null); return root; };
-const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", feeds: [{ index: 0, kind: "stream", label: "Main Provider" }, { index: 1, kind: "stream", label: "Backup" }] };
+const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", feeds: [{ index: 0, kind: "stream", label: "Main Provider", provider: "p1", stream_id: "5" },
+  { index: 1, kind: "stream", label: "Backup", provider: "p 2", stream_id: "9/1" }] };
 (async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("api.js")), plain(read("pages", "watch.js")), plain(read("pages", "watchpage.js")), body)
         out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
@@ -539,14 +540,20 @@ const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", 
     def test_hash_parsing(self):
         got = self.run_js("""
 return [parseHash("#/watch/" + encodeURIComponent("dvr:1/x:2") + "?feed=3"), parseHash("#/watch/abc"), parseHash("#/watch/abc?feed=zz"),
-  parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4")];""")
-        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3}, {"row": "abc", "feed": 0}, {"row": "abc", "feed": 0},
-                               {"row": "abc", "feed": 0}, {"row": "%E0%A4%A", "feed": 0}, {"row": "", "feed": 0},
-                               {"row": "a?b", "feed": 4}])
+  parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4"),
+  parseHash("#/watch/abc?provider=p%202&stream_id=9%2F1"), parseHash("#/watch/abc?device=HDHR&number=5.1"),
+  parseHash("#/watch/abc?provider=p1"), parseHash("#/watch/abc?device=HDHR&stream_id=1")];""")
+        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3, "ident": None}, {"row": "abc", "feed": 0, "ident": None},
+                               {"row": "abc", "feed": 0, "ident": None}, {"row": "abc", "feed": 0, "ident": None},
+                               {"row": "%E0%A4%A", "feed": 0, "ident": None}, {"row": "", "feed": 0, "ident": None},
+                               {"row": "a?b", "feed": 4, "ident": None},
+                               {"row": "abc", "feed": 0, "ident": {"provider": "p 2", "stream_id": "9/1"}},
+                               {"row": "abc", "feed": 0, "ident": {"device": "HDHR", "number": "5.1"}},
+                               {"row": "abc", "feed": 0, "ident": None}, {"row": "abc", "feed": 0, "ident": None}])
 
     def test_plays_on_mount_and_stops_on_unmount(self):
         got = self.run_js("""
-globalThis.location = { hash: "#/watch/" + encodeURIComponent("c:1/2") + "?feed=1" };
+globalThis.location = { hash: "#/watch/" + encodeURIComponent("c:1/2") + "?provider=p%202&stream_id=9%2F1" };
 answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(200, info) : undefined);
 const root = makeRoot();
 await mount(root);
@@ -557,7 +564,7 @@ unmount();
 await settle();
 return { guide: calls[0].url, watch: w && w.url.replace(/wid=[^&]+/, "wid=W"), html, shown: root.slot.children.length, aborted: !!w.aborted, stops: stops().length };""")
         self.assertEqual(got["guide"], "/api/guide/watch?row=c%3A1%2F2")
-        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&feed=1&wid=W&format=mp4&seq=1")
+        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&provider=p%202&stream_id=9%2F1&wid=W&format=mp4&seq=1")
         self.assertIn("Raccoon &lt;b&gt;Network&lt;/b&gt;", got["html"])
         self.assertIn("Cats", got["html"])
         self.assertEqual(got["shown"], 1)
@@ -600,8 +607,8 @@ return { watches: watches().length };""")
     def test_the_dialog_buttons(self):
         guide = read("pages", "guide.js")
         self.assertIn("stopPlayer();", guide)
-        self.assertIn("`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`", guide)
-        self.assertIn("routes.watchM3u({ row: W.key, feed: W.feed })", guide)
+        self.assertIn("`#/watch/${encodeURIComponent(W.key)}?${Object.entries(feedIdent(feed))", guide)
+        self.assertIn("routes.watchM3u({ row: W.key, ...feedIdent(W.info.feeds[W.feed]) })", guide)
 
 
 if __name__ == "__main__":

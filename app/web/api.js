@@ -70,12 +70,12 @@ export const routes = {
   guideAdd: (p) => `/api/guide/add${qs(p)}`,
   guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
-  // The browser player (pages/watch.js): {row, feed, wid, format} for the stream; a watch's state and its stop by wid.
+  // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
   // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
   watchState: (wid) => `/api/watch/${enc(wid)}`,
   watchStop: (wid) => `/api/watch/${enc(wid)}/stop`,
-  // {row, feed}: a one-entry .m3u for VLC
+  // {row, provider and stream_id or device and number}: a one-entry .m3u for VLC
   watchM3u: (p) => `/api/watch.m3u${qs(p)}`,
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,

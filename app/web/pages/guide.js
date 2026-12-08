@@ -5,7 +5,7 @@
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
-import { createPlayer, codecName, logoHtml, headHtml, providerOf } from "./watch.js";
+import { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } from "./watch.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
 const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
@@ -928,7 +928,7 @@ function feedsHtml(W) {
 function buttonsHtml(W) {
   const close = `<button class="btn btn-sm" data-close>Close</button>`;
   if (W.info && !W.info.feeds.length) return close;
-  const off = W.info ? "" : " disabled", vlc = W.info ? `href="${esc(routes.watchM3u({ row: W.key, feed: W.feed }))}" download` : `aria-disabled="true"`;
+  const off = W.info ? "" : " disabled", vlc = W.info ? `href="${esc(routes.watchM3u({ row: W.key, ...feedIdent(W.info.feeds[W.feed]) }))}" download` : `aria-disabled="true"`;
   return `<button class="btn btn-primary btn-sm" data-do="play"${off}>${icon("play")}Play here</button>
     <button class="btn btn-sm" data-do="full"${off}>Full screen</button>
     <button class="btn btn-sm" data-do="dock"${off}>Dock</button>
@@ -977,7 +977,8 @@ function onWatchClick(W, e) {
     } else if (what === "dock") toDock(W);
     else if (what === "tab") {
       stopPlayer();                   // one stream per viewer: the tab takes over
-      window.open(`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`, "_blank");
+      const feed = W.info?.feeds[W.feed];
+      if (feed) window.open(`#/watch/${encodeURIComponent(W.key)}?${Object.entries(feedIdent(feed)).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`, "_blank");
     }
   }
 }
@@ -1082,12 +1083,12 @@ function startPlay(W, index) {
   placePlayer(W);
   if (playingFeed(W) !== index) {
     S.playing = { key: W.key, feed: index, name: W.info.name };
-    S.player.play({ row: W.key, feed: index, provider: providerOf(feeds, feed) });
+    S.player.play({ row: W.key, feed: feedIdent(feed), provider: providerOf(feeds, feed) });
     // On a phone the player sits below the row and its feeds: bring it on screen.
     if (S.narrow.matches) $("[data-slot]", W.m.body)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }
   drawFeeds(W);
-  $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, feed: index }));
+  $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, ...feedIdent(feed) }));
   watchClock();
 }
 function placePlayer(to) {

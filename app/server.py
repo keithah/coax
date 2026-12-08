@@ -2701,7 +2701,16 @@ class Handler(BaseHTTPRequestHandler):
         if not row:
             raise bad_request("row is required")
         feed = parse_int(self.query.get("feed"), "feed", default=0, low=0)
-        target = self.app.browser.watch_target(row, feed)
+        # The feed by what it is (a provider's stream, or a Channels DVR channel), so a reorder or a disabled stream
+        # between showing the feeds and Play never tunes another one. Only an older playlist sends a bare position.
+        ident = None
+        for pair in (("provider", "stream_id"), ("device", "number")):
+            given = [self.query.get(k) or "" for k in pair]
+            if any(given):
+                if not all(given) or ident:
+                    raise bad_request("a feed is provider and stream_id, or device and number")
+                ident = dict(zip(pair, given))
+        target = self.app.browser.watch_target(row, feed, ident)
         if target is None:
             raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
         name = " ".join(str(target.get("name") or target.get("label") or "Watch").split())
@@ -2766,11 +2775,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_watch_m3u(self):
         """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
-        row, feed, _target, name = self._watch_target()
+        row, _feed, target, name = self._watch_target()
         base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
         if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
-        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode({"row": row, "feed": feed, "format": "ts"}))
+        pair = ("provider", "stream_id") if target.get("kind") == "stream" else ("device", "number")
+        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode(
+            {"row": row, **{k: target.get(k) for k in pair}, "format": "ts"}))
         body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
         plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
         disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (

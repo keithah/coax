@@ -216,6 +216,11 @@ export function providerOf(feeds, feed) {
   return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 
+// What a feed is, for coax to find it again whatever its place now: {provider, stream_id} or {device, number}.
+export function feedIdent(feed) {
+  return feed.kind === "stream" ? { provider: feed.provider, stream_id: feed.stream_id } : { device: feed.device, number: feed.number };
+}
+
 // A signal that aborts after `ms` (AbortSignal.timeout, or a timer where the browser lacks it: Safari before 16).
 function timeoutSignal(ms) {
   if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(ms);
@@ -225,7 +230,7 @@ function timeoutSignal(ms) {
 }
 
 // ---------- The player
-// createPlayer() -> {el, video, wid, play({row, feed, provider}), stop(), fullscreen(), stats(), onState(fn), state,
+// createPlayer() -> {el, video, wid, play({row, feed: feedIdent(...), provider}), stop(), fullscreen(), stats(), onState(fn), state,
 // destroy()}. States: "loading", "playing", "ended" (with the reason's text; "" when stopped by hand). play() resolves
 // once the video plays or the watch has ended.
 export function createPlayer() {
@@ -349,7 +354,7 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      res = await fetch(routes.watch({ row, feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
+      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -429,7 +434,7 @@ export function createPlayer() {
     return true;
   }
 
-  async function play({ row, feed = 0, provider = "" } = {}) {
+  async function play({ row, feed = null, provider = "" } = {}) {
     const my = ++gen;
     halt();
     await settled();

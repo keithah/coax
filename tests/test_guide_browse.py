@@ -2183,6 +2183,27 @@ class WatchFeedsTest(GuideCase):
         self.assertEqual((target["kind"], target["provider"], target["stream_id"], target["name"]),
                          ("stream", "p2", "9", "Raccoon News"))
 
+    def test_watch_target_by_what_the_feed_is_not_its_place(self):
+        # The dialog showed p2/9 second; another tab moves it and disables another stream before Play.
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p2/9", "p1/2")]
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News")})
+        pick = {"provider": "p2", "stream_id": "9"}
+        self.assertEqual(self.browser.watch_target("c:7", 0, pick)["provider"], "p2")
+        streams = self.config["channels"][0]["streams"]
+        streams[:] = [streams[2], streams[0], streams[1]]
+        streams[1]["disabled"] = True
+        self.config = dict(self.config)
+        target = self.browser.watch_target("c:7", 0, pick)
+        self.assertEqual((target["provider"], target["stream_id"], target["name"]), ("p2", "9", "Raccoon News"))
+        self.assertEqual(self.browser.watch_target("c:7", 0, {"device": MAIN, "number": "12"})["kind"], "dvr")
+        # Gone: nothing else plays in its place.
+        streams[2]["disabled"] = True
+        self.config = dict(self.config)
+        self.assertIsNone(self.browser.watch_target("c:7", 0, pick))
+        self.assertIsNone(self.browser.watch_target("c:7", 0, {"device": MAIN, "number": "13"}))
+        self.assertIsNone(self.browser.watch_target("c:7", 0, {"provider": "p1", "stream_id": "1"}))
+        self.assertEqual(self.browser.watch_target("c:7", 0)["kind"], "dvr")      # no pick: the default
+
     def test_watch_coax_row_through_the_first_enabled_lineup(self):
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={
             "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"})]

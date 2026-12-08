@@ -172,11 +172,14 @@ class StubBrowser:
         "x:bad": [{"index": 0, "label": "?", "detail": "", "kind": "other", "name": "Nothing"}],
     }
 
-    def watch_target(self, row_key, index):
+    def watch_target(self, row_key, index=0, ident=None):
         feeds = self.FEEDS.get(row_key)
-        if feeds is None or not 0 <= index < len(feeds):
+        if feeds is None:
             return None
-        return dict(feeds[index])
+        if ident:
+            found = [f for f in feeds if all(str(f.get(k)) == v for k, v in ident.items())]
+            return dict(found[0]) if found else None
+        return dict(feeds[index]) if 0 <= index < len(feeds) else None
 
 
 class WatchApiTest(ApiTestCase):
@@ -507,11 +510,23 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(response.getheader("Content-Type").startswith("audio/x-mpegurl"))
         self.assertIn('filename="Raccoon Network HD.m3u"', response.getheader("Content-Disposition"))
         self.assertEqual(body.decode(), "#EXTM3U\n#EXTINF:-1,Raccoon Network HD\n"
-                                        "http://coax.local:7780/api/watch?row=c%3A1&feed=1&format=ts\n")
+                                        "http://coax.local:7780/api/watch?row=c%3A1&provider=p1&stream_id=7&format=ts\n")
         self.assertNotIn(b"secret", body)
         self.assertEqual(self.hub.calls, [])
         status, out, _ = self.request("GET", "/api/watch.m3u?row=nope")
         self.assertEqual(status, 404, out)
+
+    def test_watch_feed_by_what_it_is(self):
+        status, out, _ = self.request("GET", "/api/watch?row=c:1&provider=p1&stream_id=8&wid=gone-feed-1")
+        self.assertEqual((status, out.get("reason")), (404, "cannot_play"), out)
+        for query in ("provider=p1", "number=101", "provider=p1&stream_id=7&device=M3U-coax&number=101"):
+            status, out, _ = self.request("GET", "/api/watch?row=c:1&wid=half-feed-1&" + query)
+            self.assertEqual(status, 400, (query, out))
+        self.assertEqual(self.hub.calls, [])
+        self.store.update(lambda cfg: cfg["server"].__setitem__("base_url", "http://coax.local:7780"))
+        status, body, _ = self.request("GET", "/api/watch.m3u?row=c:1&device=M3U-coax&number=101")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/watch?row=c%3A1&device=M3U-coax&number=101&format=ts\n", body.decode())
 
     def test_bad_wid_refused(self):
         status, out, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=../x")

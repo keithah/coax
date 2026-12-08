@@ -260,13 +260,22 @@ class Browser:
         line = " \u00b7 ".join(part for part in (row.source_name, logins.text(row.group)) if part)
         return {"name": row.name, "logo": logins.link(row.logo), "line": line, "feeds": _feeds(config, row, logins)}
 
-    def watch_target(self, row_key, index):
-        """A feed of a row with the row's "name", None for an unknown row or feed."""
+    def watch_target(self, row_key, index=0, ident=None):
+        """A feed of a row with the row's "name", None for an unknown row or feed. `ident` names the feed by what it
+        is ({"provider", "stream_id"} or {"device", "number"}), found among the row's feeds as they are now: a feed
+        moved to another place still plays, one disabled or gone is None. Without it the feed at `index` (an older
+        playlist's address)."""
         row = self.row(row_key)
         if row is None or isinstance(index, bool) or not isinstance(index, int) or index < 0:
             return None
         config = self._get_config()
         feeds = _feeds(config, row, guide.Logins(config))
+        if ident:
+            fields = ("provider", "stream_id") if "provider" in ident else ("device", "number")
+            want = tuple(str(ident.get(k) or "") for k in fields)
+            kind = "stream" if fields[0] == "provider" else "dvr"
+            found = next((f for f in feeds if f["kind"] == kind and tuple(str(f[k]) for k in fields) == want), None)
+            return {**found, "name": row.name} if found else None
         return {**feeds[index], "name": row.name} if index < len(feeds) else None
 
     def row(self, key):

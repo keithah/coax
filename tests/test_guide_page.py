@@ -53,7 +53,7 @@ const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };
 // The player (pages/watch.js); a test can put another createPlayer in its place.
-let { createPlayer, codecName, logoHtml, headHtml, providerOf } = (() => { %s; return { createPlayer, codecName, logoHtml, headHtml, providerOf }; })();
+let { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } = (() => { %s; return { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent }; })();
 const asked = [];
 const api = {};
 for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel", "guideWatch"])
@@ -1255,7 +1255,7 @@ const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
 const button = fake({ dataset: { watch: "" } }); button.closest = (s) => (s === "button" ? button : s === "[data-key]" ? { dataset: { key: "c:1" } } : null);
 onClick({ target: button }); answer("guideWatch", %s); await settle();
 return [S.watch.key, asked.map((a) => a.name), plays];""" % (json.dumps(row(show, plays=True)), json.dumps(self.INFO)))
-        self.assertEqual(got, ["c:1", ["guideWatch", "guideAiring"], [{"row": "c:1", "feed": 0, "provider": "One"}]])
+        self.assertEqual(got, ["c:1", ["guideWatch", "guideAiring"], [{"row": "c:1", "feed": {"device": "HDHR", "number": "206"}, "provider": "One"}]])
 
     def test_watch_dialog_has_every_part_in_order(self):
         on = program(THREE, SIX, "Cat Courtroom", "The Missing Tuna")
@@ -1280,7 +1280,7 @@ return { title: m.options.title, body: m.options.body, airing, watch: asked[0].p
                                          r"another channel of One may not get a line\..*One.*Raccoon TV · HD")
         self.assertEqual(re.findall(r">(?:<svg.*?</svg>)?([^<>]+)</(?:button|a)>", parts["buttons"]),
                          ["Play here", "Full screen", "Dock", "Open in new tab", "Open in VLC", "Close"])
-        self.assertIn('href="/api/watch.m3u?row=c%3A1&amp;feed=0" download', parts["buttons"])
+        self.assertIn('href="/api/watch.m3u?row=c%3A1&amp;device=HDHR&amp;number=206" download', parts["buttons"])
         self.assertNotIn("disabled", parts["buttons"])
         self.assertEqual((got["watch"], got["airing"]["row"], got["airing"]["start"]), ("c:1", "c:1", THREE))
         self.assertEqual(got["plays"], [])          # a program opens the dialog without playing
@@ -1383,7 +1383,7 @@ return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(s
         self.assertEqual(got[0], [1, None, None])
         self.assertEqual(got[1], [1, "dock", True])          # the dock plays on
         self.assertEqual(got[2], [2, None, True])
-        self.assertEqual(got[3], [3, [["#/watch/c%3A1?feed=0", "_blank"]]])
+        self.assertEqual(got[3], [3, [["#/watch/c%3A1?device=HDHR&number=206", "_blank"]]])
         self.assertEqual(got[4], [1, 1, None])
 
     def test_watch_a_program_of_the_docked_row_leaves_the_dock_alone(self):

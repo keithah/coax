@@ -527,8 +527,9 @@ Line order: a DVR tune, a recording, a line move or a hand switch that needs a l
 (`Hub._evict_watch`, reason "taken"), then an on demand play (`_evict_vod`). A watch waits up to 3 s for another watch
 of its provider that is stopping.
 
-Routes: `GET /api/watch` (`row`, `feed`, `wid`, `format`, `seq`: the stream), `GET /api/watch.m3u` (a playlist for
-VLC, no login, from the Base URL), `GET /api/watch/<wid>` (state, reason, how it plays), `POST /api/watch/<wid>/stop`
+Routes: `GET /api/watch` (`row`, the feed by what it is, `provider` and `stream_id` or `device` and `number`, found
+among the row's feeds as they are now and `cannot_play` when gone; `wid`, `format`, `seq`: the stream; a bare `feed`
+position is only an older playlist's), `GET /api/watch.m3u` (a playlist for VLC, no login, from the Base URL), `GET /api/watch/<wid>` (state, reason, how it plays), `POST /api/watch/<wid>/stop`
 (`seq`: a stop or GET with a lower number than the watch's is ignored, and a stop that arrives while its GET waits
 for a line ends it with 409). The page's player (`createPlayer` in pages/watch.js) feeds MediaSource (or
 ManagedMediaSource), takes the codec from the init segment's avcC box, keeps the last minute, and stops its watch at
