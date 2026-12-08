@@ -3,6 +3,7 @@
 // on an iPhone). No library. One watch id per player: playing again stops the old watch first, and closing, stopping
 // or leaving the page tells coax at once, so the line comes back without waiting for a failed write.
 import { routes } from "../api.js";
+import { esc } from "../ui.js";
 
 const KEEP = 60;          // seconds of video kept: older is removed
 const SLACK = 5;          // seconds over KEEP before a remove, so it is not one per fragment
@@ -174,6 +175,22 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
       pump();
     },
   };
+}
+
+// ---------- The row's header, for the Guide's Watch dialog and the Watch tab
+// An empty place when there is no logo, or when it does not load (ui.js puts data-fb in its place): names stay in line.
+export function logoHtml(src) {
+  const img = /^(https?:\/\/|\/)/i.test(src || "")
+    ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="">` : "";
+  return `<span class="logo gd-logo" aria-hidden="true">${img}</span>`;
+}
+// The row's name and where it is from. `tag` is the name's heading: h3 in the Guide's dialog, h1 on the Watch tab.
+export function headHtml(head, tag = "h3") {
+  return `${logoHtml(head.logo)}<div class="gd-w-id"><${tag} class="gd-w-name">${esc(head.name)}</${tag}>${head.line ? `<p class="gd-w-line small">${esc(head.line)}</p>` : ""}</div>`;
+}
+// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (Browser.feeds).
+export function providerOf(feeds, feed) {
+  return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 
 // ---------- The player

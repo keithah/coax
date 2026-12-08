@@ -53,7 +53,7 @@ const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };
 // The player (pages/watch.js); a test can put another createPlayer in its place.
-let { createPlayer, codecName } = (() => { %s; return { createPlayer, codecName }; })();
+let { createPlayer, codecName, logoHtml, headHtml, providerOf } = (() => { %s; return { createPlayer, codecName, logoHtml, headHtml, providerOf }; })();
 const asked = [];
 const api = {};
 for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel", "guideWatch"])

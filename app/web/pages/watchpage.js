@@ -2,7 +2,7 @@
 // only, and it plays on open. app.js hides the sidebar for it (it is not in the nav).
 import { api } from "../api.js";
 import { esc } from "../ui.js";
-import { createPlayer } from "./watch.js";
+import { createPlayer, headHtml, providerOf } from "./watch.js";
 
 // {row, feed} from the address. A row key holds ":" and "/", so it is encoded; a key that does not decode is used as
 // it stands, and a missing or bad feed is 0.
@@ -23,13 +23,6 @@ export function parseHash(hash) {
 let player = null;
 let turn = 0;     // each mount and unmount takes a number; a mount that was overtaken gives up
 
-function logoHtml(src) {
-  const img = /^(https?:\/\/|\/)/i.test(src || "") ? `<img src="${esc(src)}" alt="" decoding="async" referrerpolicy="no-referrer">` : "";
-  return `<span class="logo gd-logo" aria-hidden="true">${img}</span>`;
-}
-// The provider's name for the stream's messages: the label of the feed, or of the first stream feed.
-const providerOf = (feeds, feed) => (feed?.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "");
-
 export async function mount(root) {
   const mine = ++turn;
   const { row, feed } = parseHash(location.hash);
@@ -45,7 +38,7 @@ export async function mount(root) {
   const feeds = info.feeds || [];
   const picked = feeds.find((f) => f.index === feed) || feeds[0];
   root.className = `${root.className || ""} wp`.trim();
-  root.innerHTML = `<div class="gd-w-head wp-head">${logoHtml(info.logo)}<div class="gd-w-id"><h1 class="gd-w-name">${esc(info.name)}</h1>${info.line ? `<p class="gd-w-line small">${esc(info.line)}</p>` : ""}</div></div><div class="wp-slot"></div>`;
+  root.innerHTML = `<div class="gd-w-head wp-head">${headHtml(info, "h1")}</div><div class="wp-slot"></div>`;
   try { document.title = `${info.name} · coax`; } catch {}
   if (!picked) {
     root.querySelector(".wp-slot").innerHTML = `<p class="muted wp-msg">There is nothing to play here.</p>`;

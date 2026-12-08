@@ -5,7 +5,7 @@
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
-import { createPlayer, codecName } from "./watch.js";
+import { createPlayer, codecName, logoHtml, headHtml, providerOf } from "./watch.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
 const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
@@ -640,12 +640,6 @@ function move(by) {
 }
 
 // ---------- Channels and programs ----------
-// An empty place when there is no logo, or when it does not load (ui.js puts data-fb in its place): names stay in line.
-function logoHtml(src) {
-  const img = /^(https?:\/\/|\/)/i.test(src || "")
-    ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="">` : "";
-  return `<span class="logo gd-logo" aria-hidden="true">${img}</span>`;
-}
 const channelText = (row) => [row.number, row.name].filter(Boolean).join(" ");
 const titleText = (p) => [p.title, p.subtitle].filter(Boolean).join(": ");
 // What can be done with a provider's stream, {action: [label, icon]}.
@@ -912,10 +906,6 @@ function redraw(el, html, name) {
   el.innerHTML = html;
   if (at !== undefined) ($(`[data-${name}="${at}"]`, el) || $(`[data-${name}]:not([disabled])`, el))?.focus();
 }
-// The row's name and where it is from.
-function headHtml(head) {
-  return `${logoHtml(head.logo)}<div class="gd-w-id"><h3 class="gd-w-name">${esc(head.name)}</h3>${head.line ? `<p class="gd-w-line small">${esc(head.line)}</p>` : ""}</div>`;
-}
 const rowHead = (row) => ({ name: row.name, logo: row.logo, line: [row.source_name, row.group].filter(Boolean).join(" · ") });
 // What is on: the program the dialog was opened for, with "Live now" while it airs. A row with no guide says so.
 function cardHtml(p, row) {
@@ -925,10 +915,6 @@ function cardHtml(p, row) {
   return `<div class="gd-about">${picture}<div>${p.start <= now && p.stop > now ? `<span class="badge badge-accent gd-live">Live now</span>` : ""}
     <h3 class="gd-w-title">${esc(p.title)}</h3><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span></p>
     ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>`;
-}
-// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (Browser.feeds).
-function providerOf(feeds, feed) {
-  return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 function feedsHtml(W) {
   const { feeds } = W.info, on = playingFeed(W);
