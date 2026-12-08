@@ -232,9 +232,20 @@ function filterValues() {
 }
 // Where a group is from: "c" for your channels, "p:<provider>".
 const placeOf = (g) => (g.provider ? `p:${g.provider}` : "c");
+// The groups sent. A place with every group it offers ticked goes as its place alone, so even ticking every group of a
+// large catalog keeps the address short.
 function groupsValue() {
-  const list = S.info ? sentGroups() : [];
-  return list.length ? JSON.stringify(list) : "";
+  if (!S.info) return "";
+  const sent = new Set(sentGroups());
+  if (!sent.size) return "";
+  const places = new Map();
+  for (const g of offeredGroups()) {
+    const place = places.get(placeOf(g)) || places.set(placeOf(g), []).get(placeOf(g));
+    place.push(g.key);
+  }
+  const whole = new Set([...places].filter(([, keys]) => keys.every((k) => sent.has(k))).map(([place]) => place));
+  const byKey = new Map(offeredGroups().map((g) => [g.key, placeOf(g)]));
+  return JSON.stringify([...whole, ...[...sent].filter((k) => !whole.has(byKey.get(k)))]);
 }
 function query() {
   return { ...filterValues(), ...S.when, hours: S.narrow.matches ? LIST_HOURS : HOURS };

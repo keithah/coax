@@ -275,8 +275,9 @@ S.info.groups = [{ key: "c:Sports ⚽", name: "Sports ⚽", provider: "", picked
     def test_groups_in_query(self):
         got = self.run_js(self.GROUPS + """
 kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2"];
+kept.allGroups = true;
 return [query().groups, filtered()];""")
-        self.assertEqual(json.loads(got[0]), ["c:Sports ⚽", "p:p1:PPV: 1, 2"])
+        self.assertEqual(json.loads(got[0]), ["c", "p:p1:PPV: 1, 2"])
         self.assertTrue(got[1])
         self.assertEqual(self.run_js("return [query().groups, filtered()];"), ["", False])
 
@@ -308,6 +309,18 @@ return [one, kept.groups, query().groups];""")
         self.assertEqual(got[0], ["p:p9:Off", "p:p2:B", "p:p3:Later"])
         self.assertEqual(got[1], got[0])
         self.assertEqual(got[2], "")
+
+    def test_every_group_of_a_place_is_sent_as_one_key(self):
+        got = self.run_js(self.GROUPS + """
+kept.allGroups = true;
+kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2", "p:p1:Kids", "p:p2:B"];
+const all = JSON.parse(query().groups);
+kept.allGroups = false;
+const picked = JSON.parse(query().groups);
+kept.groups = ["p:p1:Kids"];
+kept.allGroups = true;
+return [all, picked, JSON.parse(query().groups)];""")
+        self.assertEqual(got, [["c", "p:p1", "p:p2"], ["c", "p:p1", "p:p2"], ["p:p1:Kids"]])
 
     def test_groups_follow_source(self):
         got = self.run_js(self.GROUPS + """

@@ -546,6 +546,13 @@ class RowsTest(GuideCase):
         self.assertEqual(self.keys(groups=frozenset({"c:Sports"})), ["c:7"])
         self.assertEqual(self.keys(groups=frozenset({"c:Sports", "p:p1:Sports"})), ["c:7", "s:p1/1"])
 
+    def test_groups_filter_by_whole_place(self):
+        self.groups_setup()
+        self.config["channels"].append(channel(8, "No group"))
+        self.assertEqual(self.keys(groups=frozenset({"p:p1"})), ["s:p1/2", "s:p1/1"])
+        self.assertEqual(self.keys(groups=frozenset({"c"})), ["c:7"])
+        self.assertEqual(self.keys(groups=frozenset({"p:p1"}), all_groups=True), ["s:p1/3", "s:p1/2", "s:p1/1"])
+
     def test_groups_filter_with_unknown_key_keeps_nothing(self):
         self.groups_setup()
         self.assertEqual(self.keys(groups=frozenset({"p:p9:Nope"})), [])

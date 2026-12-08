@@ -68,7 +68,7 @@ class Filters(NamedTuple):
     favorites: bool = False
     quality: str = ""               # "4k", "fhd" and "hd" keep that or better, "sd" only SD
     all_groups: bool = False
-    groups: frozenset = frozenset()  # group keys: when not empty, only rows in one of these groups
+    groups: frozenset = frozenset()  # group keys, or "c" / "p:<provider>" for all of a place: only rows in one
 
 
 class _Built(NamedTuple):
@@ -113,7 +113,7 @@ class Browser:
                 continue
             if ((filters.collection and filters.collection not in row.collections)
                     or (filters.favorites and not row.favorite) or (filters.quality and row.quality not in _AT_LEAST[filters.quality])
-                    or (filters.groups and row.group_key not in filters.groups)):
+                    or (filters.groups and not _in_groups(row, filters.groups))):
                 continue
             out.append(row)
         return out
@@ -1030,6 +1030,14 @@ class _Dvr:
         """(source, channel, how) of a station Stations.find gave, None when no channel has programs for it."""
         key = self._suppliers.get(found[0]) if found else None
         return ("dvr", key, found[1]) if key else None
+
+
+def _in_groups(row, groups):
+    """A row's group is among `groups`, by its key or by its place: "c" stands for every coax group, "p:<provider>"
+    for every group of the provider."""
+    if not row.group_key:
+        return False
+    return row.group_key in groups or ("c" if row.kind == "coax" else "p:" + row.provider) in groups
 
 
 def _groups(rows):
