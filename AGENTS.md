@@ -478,7 +478,7 @@ name, another feed (East, West), or a name or group marked with a country outsid
 LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start (all
 in a bracket there, "[US/UK] Sports"), else at its end and in brackets (`_group_marks`). Filler never enters
 an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
-name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
+name (`match.is_filler_keys`; the channel's name or a time is none, so a channel with a single show keeps its guide).
 
 **Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
 until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
