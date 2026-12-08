@@ -183,8 +183,10 @@ def drm(channel):
 
 def channel_state(channel):
     """"" for a channel coax can play, else a short reason it cannot."""
-    if channel.get("requires_drm_bridge"):
-        return "needs a bridge"
+    mark = drm(channel)
+    if mark:
+        # coax plays FC's plain route, which never goes through a bridge: a bridged channel does not play there either.
+        return "DRM via bridge" if mark == "bridge" else "DRM, no bridge"
     if (channel.get("stream_type") or "hls") != "hls":
         return "DASH"
     if channel.get("is_duplicate"):

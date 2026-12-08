@@ -134,9 +134,26 @@ class CatalogTests(unittest.TestCase):
         fastchannels.save_state("p9", {"in_use": ids})
         streams = self.streams()
         self.assertEqual(streams["CBS Sports Champions League"]["fc_state"], "pending review")
-        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DASH")
-        self.assertEqual(streams["&TV"]["fc_state"], "needs a bridge")
+        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DRM, no bridge")   # DRM says more than DASH
+        self.assertEqual(streams["&TV"]["fc_state"], "DRM via bridge")
         self.assertEqual(streams["20/20"]["fc_state"], "duplicate")
+
+    def test_drm_channels_are_marked(self):
+        # FastChannels' audit: "DRM" or "DRM:<type>" without a bridge for the source, requires_drm_bridge with one.
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        marks = {"Bravo (East)": {"is_active": False, "disable_reason": "DRM:Widevine"},
+                 "Comics Unleashed": {"is_active": False, "disable_reason": "DRM"},
+                 "&TV": {"requires_drm_bridge": True}}
+        for page in pages:
+            for ch in page["channels"]:
+                ch.update(marks.get(ch["name"], {}))
+        self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, {"Content-Type": "application/json"},
+                                                                       json.dumps(p).encode()) for p in pages])
+        fastchannels.save_state("p9", {"in_use": [self.id_named(n) for n in marks]})
+        streams = self.streams()
+        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DRM, no bridge")
+        self.assertEqual(streams["Comics Unleashed"]["fc_state"], "DRM, no bridge")
+        self.assertEqual(streams["&TV"]["fc_state"], "DRM via bridge")
 
     def test_not_approved_states_are_filtered(self):
         page = json.loads(fixture_bytes("fc_channels_p1.json"))
