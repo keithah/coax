@@ -586,6 +586,7 @@ class WatchSession(Session):
         super().__init__(hub, {"id": watch_id, "uuid": "", "name": "Watch: %s" % name}, provider, line, stream, url,
                          client_ip, user_agent)
         self.reason = ""
+        self.claimed = False   # a tune is stopping it or waiting for it to stop (Hub._evict_watch)
 
     def _watch(self, line):
         """Only the encoder and the provider's format, for the Status page: no timeline, no health, no history."""
@@ -1177,14 +1178,16 @@ class Hub:
     def _evict_watch(self, provider_ids, for_name, owner, skip=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
         released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
-        is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch on the
-        line `skip` ((provider id, line id)) is left alone."""
+        is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch another tune
+        is already stopping or waiting for is that tune's line, so it is skipped. A watch on the line `skip`
+        ((provider id, line id)) is left alone."""
         with self._lock:
             watches = [s for key, holders in self._slots.items() if key[0] in provider_ids and key != skip
-                       for s in holders if isinstance(s, WatchSession)]
+                       for s in holders if isinstance(s, WatchSession) and not s.claimed]
             watch = next((s for s in watches if s.closed), None) or next(iter(watches), None)
             if watch is None:
                 return False
+            watch.claimed = True
             # The freed line is for the tune: an on demand retry must not grab it meanwhile.
             self._start_evicting_locked(provider_ids, owner)
         if watch.closed:

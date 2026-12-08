@@ -173,6 +173,28 @@ class HubWatchTests(unittest.TestCase):
         s.close()
         playing.stop()
 
+    def test_two_tunes_never_wait_for_the_same_stopping_watch(self):
+        # Each tune frees its own line: the second stops the other watch instead of waiting for the first one's.
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]),
+                    "--ignore-term")
+        watches = [h.open_watch("p1", "s%d" % i, "W%d" % i, "ip", "ua") for i in (1, 2)]
+        readers = [Reader(w) for w in watches]
+        for r in readers:
+            r.start()
+        self.assertTrue(wait_for(lambda: all(r.bytes > 188 * 50 for r in readers)))
+        got = {}
+        first = threading.Thread(target=lambda: got.__setitem__("a", h.tune("uuid-1", "ip", "ua")))
+        first.start()
+        self.assertTrue(wait_for(lambda: any(w.closed for w in watches), 5))
+        time.sleep(0.3)                     # the first watch's engine is still dying
+        got["b"] = h.tune("uuid-2", "ip", "ua")
+        first.join(30)
+        self.assertIsNotNone(got["a"][0])
+        self.assertIsNotNone(got["b"][0])
+        self.assertEqual([w.reason for w in watches], ["taken", "taken"])
+        got["a"][0].close()
+        got["b"][0].close()
+
     def test_tune_stops_a_watch_holding_its_line(self):
         h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
         w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
