@@ -910,7 +910,10 @@ class Handler(BaseHTTPRequestHandler):
         self.user, self.via, self.status_sent, routed = None, "local", None, False
         try:
             self._identify()
-            if self.user is None and not (path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)):
+            # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
+            is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
+                urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
+            if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
                                                                                     "/output/", "/vod/")):
                     self.send_response(302)

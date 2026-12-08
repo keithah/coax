@@ -185,5 +185,12 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual((entry["user"], entry["channel"]), ("local", "Raccoon Network HD"))
 
 
+class ReviewFixTests(AuthServerTests):
+    def test_static_prefix_cannot_climb_out(self):
+        with remote():
+            for path in ("/brand/../index.html", "/brand/%2e%2e/pages/settings.js", "/vendor/fonts/../../api.js"):
+                self.assertIn(self.raw("GET", path)[0], (302, 401), path)
+
+
 if __name__ == "__main__":
     unittest.main()
