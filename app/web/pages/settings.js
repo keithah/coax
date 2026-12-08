@@ -162,7 +162,7 @@ function guideSummaryHtml(s) {
   rows.push(dvr.configured
     ? guideRow("Channels DVR", `Gracenote, for ${dvr.stations || 0} channels with a station`, "Connected", !dvr.stations)
     : guideRow("Channels DVR", "Not connected: other players get rows 2 to 4", "", true));
-  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span>${esc(o.name)}</span><span>${o.error ? `<span class="badge badge-warn">${esc(o.error)}</span>` : `${o.channels || 0} channels, ${o.days_ahead || 0} days ahead`}</span></div>`).join("");
+  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span style="min-width:0">${esc(o.name)}</span><span style="min-width:0;max-width:100%;text-align:right">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${o.channels || 0} channels, ${o.days_ahead || 0} days ahead`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", `${s.fastchannels.channels || 0} channels`, "", !s.fastchannels.channels));
   if (s.events > 0) rows.push(guideRow("Event slots", `${s.events} channels, airings from their names`, "", false));
@@ -177,7 +177,7 @@ function guideSourcesHtml(s) {
     const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : "not read yet";
     const note = o.kind === "fastchannels" && o.native === false
       ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
-    const err = o.error ? `<p class="small"><span class="badge badge-warn"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
+    const err = o.error ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
       <div class="faint small">Read ${esc(read)} · ${o.programs || 0} programs · ${o.days_ahead || 0} days ahead</div>${err}${note}</div>`;
   }).join("");
