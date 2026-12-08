@@ -164,6 +164,8 @@ export const api = {
   setUserPassword: (name, password) => put(`/api/users/${encodeURIComponent(name)}`, { password }),
   deleteUser: (name) => del(`/api/users/${encodeURIComponent(name)}`),
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
+  tunnel: () => get("/api/tunnel"),
+  saveTunnel: (body) => put("/api/tunnel", body),
   getConfig: () => get(routes.config()),
   eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),

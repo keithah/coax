@@ -231,6 +231,7 @@ class App:
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
         self.fails = authmod.FailLimit()
+        self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
         self.refreshing = set()
@@ -721,6 +722,8 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/users/([^/]{1,200})", "h_users_password"),
         ("DELETE", r"/api/users/([^/]{1,200})", "h_users_delete"),
         ("GET", r"/api/audit", "h_audit"),
+        ("GET", r"/api/tunnel", "h_tunnel_get"),
+        ("PUT", r"/api/tunnel", "h_tunnel_put"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
@@ -1164,6 +1167,39 @@ class Handler(BaseHTTPRequestHandler):
                 row["host"] = viewers.describe(row.get("ip")).get("host")
         return {"entries": rows}
 
+    def h_tunnel_get(self):
+        conf = configmod.mask(self.app.store.get())["tunnel"]
+        if self.app.tunnel is not None:
+            state = self.app.tunnel.status()
+        else:
+            state = {"state": "off", "url": "", "error": ""}
+        return dict(conf, state=state["state"], url=state.get("url", ""), error=state.get("error", ""),
+                    accounts=not self.app.users.empty())
+
+    def h_tunnel_put(self):
+        body = self._body_object()
+        mode = body.get("mode")
+        if mode not in configmod.TUNNEL_MODES:
+            raise bad_request("mode must be off, free or account")
+        if mode != "off" and self.app.users.empty():
+            raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
+        hostname = str(body.get("hostname") or "").strip().lower().rstrip(".")
+        if hostname and not configmod.HOSTNAME_RE.fullmatch(hostname):
+            raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
+        token = body.get("api_token")
+
+        def mutate(cfg):
+            t = cfg["tunnel"]
+            t["mode"] = mode
+            if "hostname" in body and hostname != t.get("hostname"):
+                t["hostname"] = hostname
+                for key in configmod.TUNNEL_CONNECT:   # Connect's tunnel and record were for the old name
+                    t[key] = ""
+            if isinstance(token, str) and token != configmod.MASK:
+                t["api_token"] = token.strip()
+        self.app.store.update(mutate)
+        return self.h_tunnel_get()
+
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
 
@@ -1341,6 +1377,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("unknown time zone %s (use a name like America/New_York)" % tzname)
             body["timezone"] = tzname
         body.pop("timezone_effective", None)
+        body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("plex_available", None)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are

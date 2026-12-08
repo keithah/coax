@@ -306,6 +306,8 @@ select.input { appearance: none; padding-right: 32px; background-image: linear-g
 .badge-bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .badge-info { background: var(--info-soft); color: var(--info); border-color: transparent; }
 .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.tn-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.tn-url { overflow-wrap: anywhere; }
 .badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border); font-size: 12px; }
 .chip button { border: 0; background: none; color: var(--text-3); cursor: pointer; padding: 0 2px; border-radius: 50%; line-height: 1; }

@@ -106,7 +106,20 @@ def default_config():
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
         "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
+        # Remote access through the built-in Cloudflare Tunnel (Settings > Access). mode: off, free (a random
+        # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
+        # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
+        "tunnel": default_tunnel(),
     }
+
+
+TUNNEL_MODES = ("off", "free", "account")
+TUNNEL_CONNECT = ("account_id", "zone_id", "tunnel_id", "tunnel_token", "dns_record_id")   # Connect's, by hostname
+HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def default_tunnel():
+    return dict({"mode": "off", "api_token": "", "hostname": ""}, **{k: "" for k in TUNNEL_CONNECT})
 
 
 def default_provider():
@@ -275,6 +288,9 @@ def fill_defaults(cfg):
         cfg["thesportsdb_key"] = ""
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
+    if not isinstance(cfg.get("tunnel"), dict):
+        cfg["tunnel"] = {}
+    _fill(cfg["tunnel"], default_tunnel())
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -442,6 +458,13 @@ def validate(cfg):
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
     _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
+    tunnel = cfg.get("tunnel")
+    _require(isinstance(tunnel, dict), "tunnel must be an object")
+    _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")
+    for key in default_tunnel():
+        _str(tunnel.get(key), "tunnel." + key)
+    _require(tunnel["hostname"] == "" or HOSTNAME_RE.fullmatch(tunnel["hostname"]) is not None,
+             "tunnel.hostname must be a host name like coax.example.com")
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
@@ -655,6 +678,9 @@ def mask(cfg):
                 line["password"] = MASK
     if out.get("thesportsdb_key"):
         out["thesportsdb_key"] = MASK
+    for key in ("api_token", "tunnel_token"):
+        if isinstance(out.get("tunnel"), dict) and out["tunnel"].get(key):
+            out["tunnel"][key] = MASK
     for dest in ("jellyfin", "emby"):
         for key in ("api_key", "token"):
             if isinstance(out.get(dest), dict) and out[dest].get(key):
@@ -737,6 +763,9 @@ def unmask(new_cfg, old_cfg):
                 line["password"] = previous.get("password", "")
     if new_cfg.get("thesportsdb_key") == MASK:
         new_cfg["thesportsdb_key"] = old_cfg.get("thesportsdb_key", "")
+    for key in ("api_token", "tunnel_token"):
+        if isinstance(new_cfg.get("tunnel"), dict) and new_cfg["tunnel"].get(key) == MASK:
+            new_cfg["tunnel"][key] = (old_cfg.get("tunnel") or {}).get(key, "")
     for dest in ("jellyfin", "emby"):
         server = new_cfg.get(dest)
         for key in ("api_key", "token"):

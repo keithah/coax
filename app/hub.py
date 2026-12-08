@@ -137,6 +137,10 @@ def _learn_secrets(cfg):
     value = str(cfg.get("thesportsdb_key") or "")
     if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)
+    for key in ("api_token", "tunnel_token"):   # the Cloudflare API token and the tunnel's own secret
+        value = str((cfg.get("tunnel") or {}).get(key) or "")
+        if len(value) >= 6:
+            found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg
 

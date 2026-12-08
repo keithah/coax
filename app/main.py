@@ -233,6 +233,13 @@ def main(argv=None):
                          name="tunnel-port").start()
     except OSError as exc:
         log.error("cannot listen on the tunnel port %d: %s", servermod.TUNNEL_PORT, exc)
+    try:
+        app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
+        store.listeners.append(app.tunnel.on_config)
+        app.tunnel.apply()
+    except Exception:  # noqa: BLE001 - coax works without remote access
+        log.exception("Cloudflare Tunnel failed to start")
+        app.tunnel = None
 
     stopping = threading.Event()
 
@@ -253,6 +260,8 @@ def main(argv=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         httpd.server_close()
+        if app.tunnel is not None:
+            app.tunnel.stop()
         if app.fcsync is not None:
             app.fcsync.stop()
         if app.guide is not None:

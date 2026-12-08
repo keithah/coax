@@ -721,6 +721,13 @@ at all). An index problem never stops or changes a lineup's guide.
   accounts, Logs > Audit lists the log.
 - cloudflared is in the image (Dockerfile, pinned by version and SHA-256 per architecture, `cloudflared --version`
   in the smoke run); no compose service. coax starts it itself (Settings > Access > Tunnel).
+- `app/tunnel.py` `Tunnel` (`app.tunnel`, a config listener): config key `tunnel` (`mode` off/free/account,
+  `api_token`, `hostname`, and Connect's `account_id`, `zone_id`, `tunnel_id`, `tunnel_token`, `dns_record_id`).
+  Free runs `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:7781` and reads the trycloudflare.com address
+  from its output; account runs `tunnel --no-autoupdate run` with `TUNNEL_TOKEN` in the child's env only. Own process
+  group, killed by PID (whole group) before any restart or mode change, backoff 5 s doubling to 60 s, `HOME` a temp
+  dir. `GET`/`PUT /api/tunnel` (refuses on while no account exists; a new hostname clears Connect's fields);
+  `PUT /api/config` drops `tunnel`. `api_token` and `tunnel_token` are masked in GET and redacted from logs.
 
 ## Web UI (app/web)
 
