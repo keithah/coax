@@ -95,6 +95,16 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             got = r.programs(["c1"], 0, t + 10000)["c1"]
         self.assertEqual([p.stop for p in got], [t + 1800, t + 5400])
+        # The next program is too far away to be this one's end: an hour is guessed.
+        later = t + index.MAX_GUESSED_STOP_GAP + 60
+        w = index.Writer("dvr", now=t)
+        w.channel("c1", {})
+        w.program("c1", t, None, "A")
+        w.program("c1", later, later + 60, "B")
+        w.commit()
+        with index.open_reader("dvr") as r:
+            got = r.programs(["c1"], 0, later + 120)["c1"]
+        self.assertEqual([p.stop for p in got], [t + 3600, later + 60])
 
     def test_search_words(self):
         n = self.now
