@@ -1067,9 +1067,10 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
-        session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        # One attempt says both: the session, or why there is none (every line taken is the stream limit).
+        session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
-            if hub.full(uuid):
+            if full:
                 return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         self.close_connection = True

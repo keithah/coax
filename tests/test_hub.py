@@ -61,11 +61,10 @@ class HubTests(unittest.TestCase):
         self.assertEqual((s1.provider_id, s1.line_id), ("p1", "l1"))
         self.assertEqual((s2.provider_id, s2.line_id), ("p1", "l2"))
         self.assertEqual((s3.provider_id, s3.line_id), ("p2", "l1"))
-        self.assertIsNone(h.open("uuid-4", "ip", "ua"))
-        self.assertTrue(h.full("uuid-4"))      # every line its stream could use is taken: the stream limit
+        self.assertEqual(h.tune("uuid-4", "ip", "ua"), (None, True))   # every line its stream could use is taken
         s1.close()
-        self.assertFalse(h.full("uuid-4"))
-        s4 = h.open("uuid-4", "ip", "ua")
+        s4, full = h.tune("uuid-4", "ip", "ua")
+        self.assertFalse(full)
         self.assertEqual((s4.provider_id, s4.line_id), ("p1", "l1"))
         for s in (s2, s3, s4):
             s.close()
@@ -79,9 +78,15 @@ class HubTests(unittest.TestCase):
         self.assertIsNotNone(b)
         self.assertIsNone(h.open("uuid-2", "ip", "ua"))
         self.assertIsNone(h.open("nope", "ip", "ua"))
-        self.assertFalse(h.full("uuid-2") or h.full("nope"))   # unavailable, not the stream limit
+        self.assertEqual([h.tune(u, "ip", "ua") for u in ("uuid-2", "nope")], [(None, False)] * 2)   # not the limit
         a.close()
         b.close()
+
+    def test_a_free_line_without_an_address_is_not_the_stream_limit(self):
+        h = hubmod.Hub(lambda: config([provider("p1", 1)], [channel(1, [("p1", "a")])]), stream_url=lambda *a: None,
+                       engine_command=EngineCommand())
+        self.assertEqual(h.tune("uuid-1", "ip", "ua"), (None, False))
+        self.assertEqual(h.line_status()[0]["used"], 0)
 
     def test_close_without_reading_and_double_close(self):
         h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))

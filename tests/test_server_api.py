@@ -121,14 +121,14 @@ class StubHub:
 
     at_limit = False
 
-    def open(self, uuid, ip, ua):
+    def tune(self, uuid, ip, ua):
         for channel in self.get_config()["channels"]:
-            if channel["uuid"] == uuid and channel["enabled"] and not self.at_limit:
-                return StubSession(self.chunks, self)
-        return None
+            if channel["uuid"] == uuid and channel["enabled"]:
+                return (None, True) if self.at_limit else (StubSession(self.chunks, self), False)
+        return None, False
 
-    def full(self, uuid):
-        return self.at_limit
+    def open(self, uuid, ip, ua):
+        return self.tune(uuid, ip, ua)[0]
 
     def backup_urls(self, channel_id):
         return ["http://backup/%d" % channel_id]
@@ -1005,6 +1005,20 @@ class InternalAndStream(ApiTestCase):
         self.assertEqual((status, headers.getheader("Content-Type"), body == clip), (200, "video/mp2t", True))
         self.assertGreater(took, 0.35)   # paced, not one burst
         self.assertEqual(len(clip) % 188, 0)
+
+    def test_stream_limit_is_decided_by_the_tune_attempt_itself(self):
+        # Every line was taken when the tune tried, and one freed right after: still the stream limit message, not a
+        # 503 from a second look at the lines (which used to be a separate walk).
+        self.hub.open = lambda uuid, ip, ua: None
+        self.hub.full = lambda uuid: False
+        self.hub.tune = lambda uuid, ip, ua: (None, True)
+        saved = servermod.STREAM_LIMIT_SECONDS
+        servermod.STREAM_LIMIT_SECONDS = 0.5
+        try:
+            status, body, headers = self.request("GET", "/stream/%s.ts" % self.channel["uuid"])
+        finally:
+            servermod.STREAM_LIMIT_SECONDS = saved
+        self.assertEqual((status, headers.getheader("Content-Type")), (200, "video/mp2t"))
 
     def test_stream_client_disconnect(self):
         self.hub.chunks = [b"G" * 188 * 1000] * 2000   # long enough to outlast the client

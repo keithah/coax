@@ -1030,19 +1030,25 @@ class Hub:
     # -- tune (ah4c tune()) ---------------------------------------------------------
 
     def open(self, uuid, client_ip, user_agent):
-        """Take a line slot for this channel. None means answer 503.
+        """Take a line slot for this channel. None means no stream: see tune()."""
+        return self.tune(uuid, client_ip, user_agent)[0]
 
-        With every line busy, a VOD play on one of the channel's providers gives its line up: a tune or a recording
-        always wins over a movie."""
+    def tune(self, uuid, client_ip, user_agent):
+        """Take a line slot for this channel: (session, False) or (None, full). `full` is True when the channel can
+        play but every line its streams could use was taken in this very attempt (the stream limit), False when it
+        cannot play (unknown, switched off, no line, no address could be built).
+
+        With every line busy, a browser watch, then a VOD play, on one of the channel's providers gives its line up:
+        a tune or a recording always wins over a watch or a movie."""
         cfg = self._config()
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
-            return None
+            return None, False
         providers = self._providers(cfg)
         cands = sorted(self._candidates(channel_cfg, providers),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-        session = self._open(channel_cfg, cands, client_ip, user_agent)
+        session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
@@ -1050,35 +1056,29 @@ class Hub:
                 # A browser watch gives its line up first, then an on demand play.
                 for evict in (self._evict_watch, self._evict_vod):
                     if evict(pids, channel_cfg.get("name"), owner):
-                        session = self._open(channel_cfg, cands, client_ip, user_agent)
+                        session, full = self._open(channel_cfg, cands, client_ip, user_agent)
                         if session is not None:
                             break
             finally:
                 self._done_evicting(pids, owner)
         if session is None:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
-        return session
-
-    def full(self, uuid):
-        """True when the channel can play but every line its streams could use is taken: the stream limit."""
-        cfg = self._config()
-        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
-        if channel_cfg is None or not channel_cfg.get("enabled", True):
-            return False
-        lines = [(provider, line) for _s, provider in self._candidates(channel_cfg, self._providers(cfg))
-                 if provider.get("enabled", True) for line in self._lines(provider)]
-        with self._lock:
-            return bool(lines) and not any(self._free_locked(provider, line) for provider, line in lines)
+        return session, full
 
     def _open(self, channel_cfg, cands, client_ip, user_agent):
+        """Take the first free line for the first stream that can use one: (session, False), or (None, full) where
+        `full` says every line was busy. A free line whose address cannot be built does not count as busy."""
         egress_settings = self._config().get("egress") or {}
+        busy = free = False
         for stream, provider in cands:
             if not provider.get("enabled", True):
                 continue
             for line in self._lines(provider):
                 with self._lock:
                     if not self._free_locked(provider, line):
+                        busy = True
                         continue
+                    free = True
                     # Reserve before building the URL so a concurrent tune cannot take it.
                     session = Session(self, channel_cfg, provider, line, stream, None, client_ip, user_agent)
                     self._route_locked(session, provider, egress_settings)
@@ -1103,8 +1103,8 @@ class Hub:
                     pass
                 log.info("[%s] %s tuned stream %s on %s / %s", session.name, client_ip, session.stream_id,
                          session.provider_name, session.line_name)
-                return session
-        return None
+                return session, False
+        return None, busy and not free
 
     def _route_locked(self, session, provider, egress_settings):
         """Decide the address a new session leaves by, then fixed for its life (app/egress.py). Holds `_lock`.

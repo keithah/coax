@@ -96,10 +96,10 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
 
 1. Channels DVR reads `/output/m3u/<lineup>.m3u` (stream URLs `/stream/<uuid>.ts`, Gracenote ids, logos) and
    `/output/xmltv/<lineup>.xml`.
-2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.open()` picks the channel's streams in order
+2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
-   (per-line and provider-wide limits; a line released in the last 5 s is used last) and returns a `Session`. With
-   none, `Hub.full()` says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
+   (per-line and provider-wide limits; a line released in the last 5 s is used last) and returns a `Session`
+   (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
 3. `Session.iter_bytes()` spawns the engine (`hlsloop.py` or `tsloop.py <url> <ua> <channel_id>`, environment
