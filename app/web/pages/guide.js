@@ -230,6 +230,8 @@ function filterValues() {
   return { q: searchText(), source: kept.source, collection: kept.collection, favorites: kept.favorites ? 1 : "",
     quality: kept.quality, all_groups: kept.allGroups ? 1 : "", groups: groupsValue() };
 }
+// Where a group is from: "c" for your channels, "p:<provider>".
+const placeOf = (g) => (g.provider ? `p:${g.provider}` : "c");
 function groupsValue() {
   const list = S.info ? sentGroups() : [];
   return list.length ? JSON.stringify(list) : "";
@@ -269,10 +271,16 @@ function dropGoneFilters() {
   kept.favorites = kept.favorites && has.favorites;
   if (!(has.qualities || []).includes(kept.quality)) kept.quality = "";
   kept.allGroups = kept.allGroups && providers.length > 0;
-  const known = new Set((S.info.groups || []).map((g) => g.key));
-  if (kept.groups.some((k) => !known.has(k))) {
-    kept.groups = kept.groups.filter((k) => known.has(k));
-    saveGroups();
+  // A tick is dropped only when its place lists groups and that group is not among them. A provider switched off or
+  // whose catalog is not read yet lists none: its ticks wait for it (they are not sent meanwhile).
+  if (Array.isArray(S.info.groups)) {
+    const known = new Set(S.info.groups.map((g) => g.key)), listing = new Set(S.info.groups.map(placeOf));
+    const place = (k) => (k.startsWith("c:") ? "c" : `p:${k.split(":")[1]}`);
+    const gone = (k) => listing.has(place(k)) && !known.has(k);
+    if (kept.groups.some(gone)) {
+      kept.groups = kept.groups.filter((k) => !gone(k));
+      saveGroups();
+    }
   }
 }
 

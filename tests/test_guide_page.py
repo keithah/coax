@@ -288,10 +288,26 @@ return [query().groups, filtered()];""")
 
     def test_gone_groups_dropped(self):
         got = self.run_js(self.GROUPS + """
-kept.groups = ["p:p2:B", "p:p9:Gone"];
+kept.groups = ["p:p2:B", "p:p2:Gone", "c:Gone"];
 dropGoneFilters();
 return [kept.groups, JSON.parse(stored["coax.guide.groups"])];""")
         self.assertEqual(got, [["p:p2:B"], ["p:p2:B"]])
+
+    def test_groups_kept_while_their_provider_is_missing(self):
+        """A provider switched off, or whose catalog is not read yet, lists no groups: its ticks wait for it."""
+        got = self.run_js(self.GROUPS + """
+stored["coax.guide.groups"] = JSON.stringify(["p:p9:Off", "p:p2:B"]);
+kept.groups = ["p:p9:Off", "p:p2:B"];
+S.info.providers.push({ id: "p3", name: "Not read" });
+kept.groups.push("p:p3:Later");
+dropGoneFilters();
+const one = [...kept.groups];
+delete S.info.groups;
+dropGoneFilters();
+return [one, kept.groups, query().groups];""")
+        self.assertEqual(got[0], ["p:p9:Off", "p:p2:B", "p:p3:Later"])
+        self.assertEqual(got[1], got[0])
+        self.assertEqual(got[2], "")
 
     def test_groups_follow_source(self):
         got = self.run_js(self.GROUPS + """
