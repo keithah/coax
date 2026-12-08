@@ -726,7 +726,8 @@ def provider_sink(provider_id, url, provider=None, others=()):
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again
                 with reader:
-                    fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS
+                    # An empty one is built again: its feed can have recovered.
+                    fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS and reader.meta["programs"] > 0
                 if fresh:
                     with _lock:
                         _skipped[source] = None

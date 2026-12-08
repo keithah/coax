@@ -1057,6 +1057,14 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertIsNone(self.sink())
         self.assertEqual(index.status()["xmltv-p1"]["error"], "")
 
+    def test_fresh_empty_file_gives_a_sink(self):
+        """An index built from a feed with no programs is built again from the next download of it."""
+        sink = self.sink()
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            self.assertEqual(r.meta["programs"], 0)
+        self.assertIsInstance(self.sink(), index.Sink)
+
     def test_deleted_file_gives_a_sink(self):
         self.refresh()
         os.unlink(index.path("xmltv-p1"))
