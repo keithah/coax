@@ -76,7 +76,7 @@ def _rebuild(config, now):
             log.warning("event index: %d streams skipped after an error (first: %s)", failed, index._redact(first))
             if not writer.programs:     # an empty index here says nothing is on: the old one stays
                 raise RuntimeError("%d streams failed" % failed)
-        count = writer.commit()
+        count = writer.commit(empty=True)
     index.note("events", "")
     return count
 

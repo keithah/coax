@@ -261,7 +261,7 @@ class Writer:
         db.execute("UPDATE program SET stop = start + 3600 WHERE stop IS NULL")
         db.execute("DELETE FROM program WHERE stop <= ?", (int(self.now) - KEEP_BEFORE,))
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
-        if count == 0 and not empty and self.source != "events" and _existing_programs(self.source) > 0:
+        if count == 0 and not empty and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")

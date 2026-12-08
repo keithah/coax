@@ -209,7 +209,7 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             self.assertEqual(r.meta["programs"], 1)
         self.write("events", [(n, n + 60, "A")])
-        self.assertEqual(index.Writer("events", now=n).commit(), 0)
+        self.assertEqual(index.Writer("events", now=n).commit(empty=True), 0)
         with index.open_reader("events") as r:
             self.assertEqual(r.meta["programs"], 0)
         # Nothing there yet: an empty first commit is allowed.
