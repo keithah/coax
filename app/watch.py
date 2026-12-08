@@ -4,12 +4,15 @@ ffmpeg reads pipe:0 and writes pipe:1, so no address, and no login, ever reaches
 The picture is copied when it is H.264 and converted otherwise (at most 1080p, the frame rate kept); the sound is
 AAC stereo from the track in Settings' Audio language (as the engines choose), or silence when the stream has none."""
 import http.client
+import importlib
 import json
 import logging
+import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -48,23 +51,22 @@ def _rate(text):
         return 0.0
 
 
-# ffprobe's dispositions of an extra track (the engines' "not main": audio description, hearing impaired, commentary)
+# ffprobe's dispositions of an extra track (the engines' "not main": audio description, hearing impaired, commentary).
+# ffprobe misses what the engine's aslots.describe also reads: ATSC AC-3 bsmod, DVB component type, supplementary audio.
 EXTRA = ("visual_impaired", "hearing_impaired", "comment", "descriptions")
-_CODES = {}
 
 
 def _canon(code):
-    """A language tag as its ISO 639-2 code from the Audio language list ("spa" for "es", "fra" for "fre"); "" for
-    none ("und", "mul", ...). The engines' aslots.canon, on the same list."""
-    if not _CODES:
-        from app import config as configmod
-        for entry in configmod.languages()["languages"]:
-            for name in (entry["code"], *entry.get("aliases", ())):
-                _CODES.setdefault(name.lower(), entry["code"])
-    c = (code or "").strip().lower()
-    if c in ("und", "mul", "mis", "zxx") or "qaa" <= c <= "qtz":
-        return ""
-    return _CODES.get(c, c if len(c) == 3 and c.isalpha() else "")
+    """A language tag as the engines read it (aslots.canon: "spa" for "es" or "esp", "" for "und"). The engine modules
+    import each other by bare name (they run as scripts from app/engine), so that folder goes at the end of the path."""
+    try:
+        aslots = importlib.import_module("aslots")
+    except ImportError:
+        engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+        if engine not in sys.path:
+            sys.path.append(engine)
+        aslots = importlib.import_module("aslots")
+    return aslots.canon(code)
 
 
 def audio_track(tracks, language):

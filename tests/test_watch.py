@@ -260,6 +260,13 @@ class WatchTest(unittest.TestCase):
         pipe.close()
         self.assertEqual(pipe.info["audio_index"], 1)
 
+    def test_audio_track_language_codes_as_the_engine_reads_them(self):
+        # The engine's canon: providers' own codes for a language count as it (esp for Spanish, jap, chn, nob...).
+        t = lambda lang: {"lang": lang, "main": True}   # noqa: E731
+        for tag, setting in (("esp", "spa"), ("esp", "es"), ("jap", "jpn"), ("chn", "zho"), ("nob", "nor"), ("sve", "swe")):
+            with self.subTest(tag=tag, setting=setting):
+                self.assertEqual(watch.audio_track([t("eng"), t(tag)], setting), 1)
+
     def test_command_maps_the_chosen_audio_track(self):
         info = {"video": "h264", "height": 720, "fps": 25.0, "audio": True, "audio_index": 2}
         cmd = watch.command(info, "cpu", "mp4")
