@@ -301,9 +301,7 @@ def _existing_programs(source):
     try:
         with Reader(source) as r:
             return r.meta["programs"]
-    except FileNotFoundError:
-        return 0
-    except (sqlite3.Error, ValueError, KeyError):
+    except (FileNotFoundError, sqlite3.Error, ValueError, KeyError):
         return 0
 
 
