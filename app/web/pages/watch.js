@@ -216,10 +216,6 @@ export function providerOf(feeds, feed) {
   return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 
-// ---------- The player
-// createPlayer() -> {el, video, wid, play({row, feed, provider}), stop(), fullscreen(), stats(), onState(fn), state,
-// destroy()}. States: "loading", "playing", "ended" (with the reason's text; "" when stopped by hand). play() resolves
-// once the video plays or the watch has ended.
 // A signal that aborts after `ms` (AbortSignal.timeout, or a timer where the browser lacks it: Safari before 16).
 function timeoutSignal(ms) {
   if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(ms);
@@ -228,6 +224,10 @@ function timeoutSignal(ms) {
   return ctrl.signal;
 }
 
+// ---------- The player
+// createPlayer() -> {el, video, wid, play({row, feed, provider}), stop(), fullscreen(), stats(), onState(fn), state,
+// destroy()}. States: "loading", "playing", "ended" (with the reason's text; "" when stopped by hand). play() resolves
+// once the video plays or the watch has ended.
 export function createPlayer() {
   const wid = newWid();
   const doc = globalThis.document;
