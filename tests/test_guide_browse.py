@@ -858,6 +858,21 @@ class RowsTest(GuideCase):
             self.assertNotIn(secret, text)
 
 
+class OwnProgramsTest(GuideCase):
+    """What the Plex matching job compares a channel by: the programs of its own guide."""
+
+    def test_each_channel_with_a_guide_of_its_own_has_its_programs_in_the_window(self):
+        self.catalog("p1", stream("1", "Cat Court", tvg_id="cc"), stream("2", "Dog Den"))
+        self.config["channels"] = [
+            channel(7, "Cat Court", "p1/1", guide={"mode": "xmltv", "xmltv_id": "cc", "xmltv_provider": "p1"}),
+            channel(8, "Dog Den", "p1/2")]
+        self.write("xmltv-p1", {"cc": [(NOW - 2 * HOUR, NOW - HOUR, "Over"), (NOW - 600, NOW + 600, "On now"),
+                                       (NOW + 600, NOW + HOUR, "Next"), (NOW + 9 * HOUR, NOW + 10 * HOUR, "Late")]})
+        self.assertEqual(self.browser.own_programs(NOW, NOW + 3 * HOUR), {7: [
+            {"start": NOW - 600, "stop": NOW + 600, "title": "On now"},
+            {"start": NOW + 600, "stop": NOW + HOUR, "title": "Next"}]})
+
+
 class GridTest(GuideCase):
     def grid(self, text="", start=NOW, hours=3, offset=0, limit=50, **filters):
         return self.browser.grid(Filters(**filters), text, start, hours, offset, limit)

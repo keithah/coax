@@ -159,6 +159,22 @@ class Browser:
                 {**views.program(p), "hit": True} if p in hits.get(row.key, ()) else views.program(p)
                 for p in programs.get(row.source, {}).get(row.channel, ())]} for row in page]}
 
+    def own_programs(self, start, stop):
+        """{coax channel id: [{"start", "stop", "title"}]} overlapping [start, stop), for the channels with programs
+        that are theirs: their own guide, their station's, or FastChannels' for the station. Not a station only
+        matched by name. What the Plex matching job compares a channel by (app.guide.plexjob)."""
+        rows = [row for row in self._all_rows() if row.kind == "coax" and row.channel_id is not None
+                and row.source and row.how in ("own", "id", "fastchannels")]
+        programs = {source: _read(source, lambda r: r.programs(channels, start, stop)) or {}
+                    for source, channels in _by_source(rows).items()}
+        out = {}
+        for row in rows:
+            found = [{"start": p.start, "stop": p.stop, "title": p.title}
+                     for p in programs.get(row.source, {}).get(row.channel, ())]
+            if found:
+                out[row.channel_id] = found
+        return out
+
     def airings(self, filters, text, offset, limit, since=0):
         """The airings a search finds that have not ended, soonest first, each with the first MAX_PLACES places under
         each heading among the rows the filters keep. limit is 1 to MAX_LIMIT. Merging all that a broad search finds takes

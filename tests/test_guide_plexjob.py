@@ -1,0 +1,159 @@
+"""The Plex matching job: which channels are judged, when, and what is kept (made-up channels, no network)."""
+
+import calendar
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import guide
+from app.guide import plexguide, plexjob, plexmatch
+
+NOW = calendar.timegm((2026, 12, 8, 16, 0, 0))
+DAY = "2026-12-08"
+HOUR = 3600
+T0 = calendar.timegm((2026, 12, 8, 17, 0, 0))
+
+STATIONS = [
+    {"id": "k-raccoon", "call_sign": "RACN", "names": ["Raccoon Network"]},
+    {"id": "k-raccoon-p", "call_sign": "RACNP", "names": ["Raccoon Network (Pacific)"]},
+    {"id": "k-court", "call_sign": "CATCRT", "names": ["Cat Courtroom"]},
+]
+
+
+def shows(*titles):
+    return [{"start": T0 + i * HOUR, "stop": T0 + (i + 1) * HOUR, "title": title} for i, title in enumerate(titles)]
+
+
+def channel(cid, name, **guide_more):
+    return {"id": cid, "name": name, "enabled": True, "streams": [],
+            "guide": dict({"mode": "xmltv", "station_id": "", "xmltv_id": "x%d" % cid, "xmltv_provider": "p1"},
+                          **guide_more)}
+
+
+class Service:
+    def __init__(self, days):
+        self.days, self.asked = days, []
+
+    def __call__(self, key, day):
+        self.asked.append((key, day))
+        answer = self.days.get(key, [])
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class JudgeTest(unittest.TestCase):
+    def setUp(self):
+        self.stations = plexmatch.Stations(STATIONS)
+        self.service = Service({"k-raccoon": shows("Cat Courtroom", "Judge Whiskers"),
+                                "k-raccoon-p": shows("Otter Hour", "Cat Courtroom"),
+                                "k-court": shows("Small Claws", "Hairball Appeals")})
+
+    def judge(self, channels, own, results=None, now=NOW):
+        config = {"channels": channels}
+        return plexjob.judge_channels(config, self.stations, own, self.service, now, results or {})
+
+    def test_a_channel_listing_the_stations_shows_is_matched(self):
+        ch = channel(7, "US: Raccoon Network FHD")
+        results, new = self.judge([ch], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        self.assertEqual(new, 1)
+        self.assertEqual((results["7"]["verdict"], results["7"]["key"]), ("same", "k-raccoon"))
+        self.assertEqual(plexjob.station_of(ch, results), "k-raccoon")
+        self.assertEqual({day for _, day in self.service.asked}, {DAY})
+
+    def test_a_channel_listing_other_shows_is_refused_and_gets_no_station(self):
+        ch = channel(7, "Raccoon Network")
+        results, new = self.judge([ch], {7: shows("Teleshopping", "Teleshopping Late")})
+        self.assertEqual((new, results["7"]["verdict"]), (0, "different"))
+        self.assertEqual(plexjob.station_of(ch, results), "")
+
+    def test_a_channel_with_no_shows_is_a_suggestion_and_gets_no_station(self):
+        ch = channel(7, "Cat Courtroom")
+        results, new = self.judge([ch], {})
+        self.assertEqual((new, results["7"]["verdict"], results["7"]["key"]), (0, "unverified", "k-court"))
+        self.assertEqual(plexjob.station_of(ch, results), "")
+
+    def test_a_channel_like_no_station_is_recorded_and_asks_nothing(self):
+        results, _ = self.judge([channel(7, "Judge Whiskers 24/7")], {7: shows("A Show", "B Show")})
+        self.assertEqual(results["7"]["verdict"], "none")
+        self.assertEqual(self.service.asked, [])
+
+    def test_the_station_set_by_hand_wins_and_the_channel_is_not_judged(self):
+        ch = channel(7, "Raccoon Network", plex_key="k-court")
+        results, _ = self.judge([ch], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        self.assertEqual((results, self.service.asked), ({}, []))
+        self.assertEqual(plexjob.station_of(ch, results), "k-court")
+
+    def test_a_matched_channel_is_not_judged_again(self):
+        ch = channel(7, "Raccoon Network")
+        results, _ = self.judge([ch], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        self.service.asked.clear()
+        again, new = self.judge([ch], {7: shows("Something Else", "Entirely")}, results, NOW + 30 * 86400)
+        self.assertEqual((new, self.service.asked, again["7"]["verdict"]), (0, [], "same"))
+
+    def test_a_refused_channel_is_judged_again_only_after_a_while(self):
+        ch = channel(7, "Raccoon Network")
+        results, _ = self.judge([ch], {7: shows("Teleshopping", "Teleshopping Late")})
+        self.service.asked.clear()
+        self.judge([ch], {7: shows("Cat Courtroom", "Judge Whiskers")}, results, NOW + plexjob.RETRY - 60)
+        self.assertEqual(self.service.asked, [])
+        week = [dict(p, start=p["start"] + plexjob.RETRY, stop=p["stop"] + plexjob.RETRY)
+                for p in shows("Cat Courtroom", "Judge Whiskers")]
+        self.service.days["k-raccoon"] = week
+        later, new = self.judge([ch], {7: week}, results, NOW + plexjob.RETRY + 60)
+        self.assertEqual((new, later["7"]["verdict"]), (1, "same"))
+
+    def test_a_renamed_channel_loses_its_station_and_is_judged_again(self):
+        results, _ = self.judge([channel(7, "Raccoon Network")], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        renamed = channel(7, "Cat Courtroom")
+        self.assertEqual(plexjob.station_of(renamed, results), "")
+        again, _ = self.judge([renamed], {7: shows("Small Claws", "Hairball Appeals")}, results)
+        self.assertEqual(again["7"]["key"], "k-court")
+
+    def test_a_channel_switched_off_is_not_judged(self):
+        ch = dict(channel(7, "Raccoon Network"), enabled=False)
+        results, _ = self.judge([ch], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        self.assertEqual((results, self.service.asked), ({}, []))
+
+    def test_a_station_two_channels_share_is_read_once(self):
+        own = {7: shows("Cat Courtroom", "Judge Whiskers"), 8: shows("Cat Courtroom", "Judge Whiskers")}
+        results, new = self.judge([channel(7, "Raccoon Network"), channel(8, "Raccoon Network HD")], own)
+        self.assertEqual(new, 2)
+        self.assertEqual(len(self.service.asked), len(set(self.service.asked)))
+
+    def test_a_refusal_ends_the_run_and_keeps_what_was_judged(self):
+        self.service.days["k-court"] = plexguide.Refused("HTTP 429")
+        channels = [channel(7, "Raccoon Network"), channel(8, "Cat Courtroom"), channel(9, "Raccoon Network HD")]
+        own = {cid: shows("Cat Courtroom", "Judge Whiskers") for cid in (7, 8, 9)}
+        results, new = self.judge(channels, own)
+        self.assertEqual((new, sorted(results)), (1, ["7"]))
+
+    def test_a_station_that_cannot_be_read_leaves_the_channel_for_the_next_run(self):
+        self.service.days["k-court"] = plexguide.PlexGuideError("HTTP 500")
+        results, _ = self.judge([channel(8, "Cat Courtroom")], {8: shows("Small Claws", "Hairball Appeals")})
+        self.assertEqual(results, {})
+
+    def test_a_channel_that_is_gone_is_forgotten(self):
+        results, _ = self.judge([channel(7, "Raccoon Network")], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        after, _ = self.judge([channel(8, "Judge Whiskers 24/7")], {}, results)
+        self.assertEqual(sorted(after), ["8"])
+
+
+class StoreTest(unittest.TestCase):
+    def test_results_are_kept_in_the_cache_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guide, "CACHE_DIR", tmp):
+            self.assertEqual(plexjob.load(), {})
+            plexjob.save({"7": {"verdict": "same", "key": "k-raccoon"}})
+            self.assertEqual(plexjob.load(), {"7": {"verdict": "same", "key": "k-raccoon"}})
+            self.assertEqual(os.listdir(tmp), ["plexmatch.json"])
+
+    def test_a_damaged_file_is_no_results(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guide, "CACHE_DIR", tmp):
+            with open(plexjob.results_path(), "w") as f:
+                f.write("{not json")
+            self.assertEqual(plexjob.load(), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

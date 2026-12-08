@@ -406,11 +406,24 @@ def refresh(config, wait=True):
     if good and not wait:
         try:
             threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
+            _match_plex(config)
             return summary
         except RuntimeError as e:
             log.warning("no thread for the search index, the refresh waits for it: %s", e)
     index.commit_all(good)
+    _match_plex(config)
     return summary
+
+
+def _match_plex(config):
+    """Start the job that finds the channels' Plex stations (app.guide.plexjob), while plex_guide is switched on. It
+    reads the channels' own programs from the search indexes; one still being built is read at the next refresh."""
+    if (config.get("plex_guide") or {}).get("enabled"):
+        try:
+            from app.guide import plexjob
+            plexjob.run_later(config)
+        except Exception:  # noqa: BLE001 - a bonus: never fails a refresh
+            log.exception("Plex matching not started")
 
 
 def _refresh(config, sinks):
@@ -545,6 +558,8 @@ def _add_plex(config, writers):
             channels[int(ch.get("id"))] = ch
         except (TypeError, ValueError):
             continue
+    from app.guide import plexjob
+    found = None
     wants = {}      # grid key: [(coax channel id, channel, writer)]
     for lineup in config.get("lineups") or []:
         writer = writers.get(str(lineup.get("id")))
@@ -555,7 +570,9 @@ def _add_plex(config, writers):
                 ch = channels.get(int(cid))
             except (TypeError, ValueError):
                 continue
-            key = str(((ch or {}).get("guide") or {}).get("plex_key") or "").strip()
+            if found is None:
+                found = plexjob.load()      # what the matching job found; a station set by hand wins
+            key = plexjob.station_of(ch, found) if ch else ""
             if not key or not ch.get("enabled", True) or int(cid) in writer.covered or _is_event_channel(config, ch):
                 continue
             users = wants.setdefault(key, [])
@@ -565,9 +582,9 @@ def _add_plex(config, writers):
         return
     from app.guide import plexguide
     try:
-        found, left = plexguide.listings(wants)
+        listed, left = plexguide.listings(wants)
         for key, users in wants.items():
-            programs = found.get(key) or []
+            programs = listed.get(key) or []
             for coax_id, ch, writer in users:
                 if not programs:
                     continue

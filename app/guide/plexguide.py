@@ -311,6 +311,97 @@ _fills = {}                         # source id -> its fill thread
 _fills_lock = threading.Lock()
 
 
+_turn_lock = threading.Lock()
+_last_read = [None]                 # when the service was last read, by anyone here: the limit is one for all of them
+
+
+def _turn():
+    """Wait until the service may be read again. Every read goes through here (the refresh, a fill, the matching
+    job), so together they stay PACE apart."""
+    with _turn_lock:
+        if _last_read[0] is not None:
+            wait = PACE - (time.monotonic() - _last_read[0])
+            if wait > 0:
+                pause(wait)
+        _last_read[0] = time.monotonic()
+
+
+def read_day(key, day):
+    """One station's programs of one UTC day, straight from the service and not stored (the matching job's reads).
+    Raises PlexGuideError."""
+    _turn()
+    return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
+
+
+# Gracenote's country codes (Settings > Auto-match region) as the service takes them. Answered when tried, Dec 2026:
+# US, CA, MX, GB, DE, FR, AU. The others are the same standard and untried.
+COUNTRIES = {"USA": "US", "CAN": "CA", "MEX": "MX", "GBR": "GB", "DEU": "DE", "FRA": "FR", "AUS": "AU", "ITA": "IT",
+             "ESP": "ES", "NLD": "NL", "BEL": "BE", "AUT": "AT", "CHE": "CH", "SWE": "SE", "NOR": "NO", "DNK": "DK",
+             "FIN": "FI", "IRL": "IE", "NZL": "NZ", "BRA": "BR", "ARG": "AR", "PRT": "PT", "POL": "PL", "IND": "IN"}
+STATIONS_AGE = 7 * 86400            # the region's station list is read again after this
+
+
+def _region_list(answer):
+    """[{"id", "call_sign", "names"}] of a lineup's channels: the names a channel may go by, not the network it
+    carries (every affiliate of a network would otherwise be a candidate for the network's name)."""
+    out = []
+    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+        key = str(ch.get("gridKey") or "")
+        if not key:
+            continue
+        names = []
+        for name in (ch.get("title"), ch.get("shortTitle"), ch.get("enhancedCallSign")):
+            name = str(name or "").strip()
+            if name and name not in names:
+                names.append(name)
+        out.append({"id": key, "call_sign": str(ch.get("callSign") or "").strip(), "names": names})
+    return out
+
+
+def region_stations(config, token, now=None):
+    """Every station of every Plex lineup of the Auto-match regions, once each, for the matching job. Read with the
+    token at most every STATIONS_AGE (or when the regions change) and kept; without a token, or when the service
+    fails, the last list. [] when there is none."""
+    now = clock() if now is None else now
+    regions = []
+    for region in ((config.get("gracenote") or {}).get("regions") or []):
+        country = COUNTRIES.get(str((region or {}).get("country") or "").upper())
+        postal = str((region or {}).get("postal") or "").strip()
+        if country and postal and (country, postal) not in regions:
+            regions.append((country, postal))
+    if not regions:
+        return []
+    path = stations_path(ENRICH)
+    kept = _read_json(path) or {}
+    same = kept.get("regions") == [list(r) for r in regions] and isinstance(kept.get("stations"), list)
+    if same and (not token or now - (kept.get("read_at") or 0) < STATIONS_AGE):
+        return kept["stations"]
+    if not token:
+        log.info("Plex guide: Plex is not connected, so its stations cannot be read")
+        return []
+    try:
+        stations = {}
+        for country, postal in regions:
+            _turn()
+            lineups = ((fetch("/lineups", {"country": country, "postalCode": postal}, token) or {})
+                       .get("MediaContainer") or {}).get("Lineup") or []
+            for lineup in lineups:
+                lineup_id = guide.check_id(str(lineup.get("id") or ""), "Plex lineup id")
+                _turn()
+                for station in _region_list(fetch("/lineups/%s/channels" % lineup_id, None, token)):
+                    have = stations.setdefault(station["id"], station)
+                    have["names"] += [n for n in station["names"] if n not in have["names"]]
+        if not stations:
+            raise PlexGuideError("no stations for the region")
+    except (PlexGuideError, ValueError) as e:
+        log.warning("Plex guide: the region's stations were not read (%s)%s", e,
+                    "; using the last list" if same else "")
+        return kept["stations"] if same else []
+    found = sorted(stations.values(), key=lambda s: s["id"])
+    _write_json(path, {"regions": [list(r) for r in regions], "read_at": now, "stations": found})
+    return found
+
+
 def _keys(source_id, wanted):
     keys = []
     for key in sorted(set(wanted)):
@@ -382,13 +473,8 @@ def _ask(source_id, tasks, now):
     asked = failed = stored = row = 0
     if not tasks or now < _rest.get(source_id, 0):
         return asked, failed, stored
-    last = None
     for key, day in tasks:
-        if last is not None:
-            wait = PACE - (time.monotonic() - last)
-            if wait > 0:
-                pause(wait)
-        last = time.monotonic()
+        _turn()
         asked += 1
         try:
             programs = _programs(fetch("/grid", {"channelGridKey": key, "date": day}, ""))

@@ -70,7 +70,12 @@ class FakeService:
     def __call__(self, path, params=None, token=""):
         with self.lock:
             self.calls.append((path, dict(params or {}), token))
-        if path.startswith("/lineups/"):
+        if path == "/lineups":
+            answer = {"MediaContainer": {"Lineup": [
+                {"id": LINEUP, "key": "/lineups/%s/channels" % LINEUP, "title": "Raccoon Cable", "type": "cable"},
+                {"id": "5fc76e78617400002f51f183", "key": "/lineups/5fc76e78617400002f51f183/channels",
+                 "title": "Local Broadcast Listings", "type": "ota"}]}}
+        elif path.startswith("/lineups/"):
             answer = self.channels
         else:
             answer = self.grid.get((params["channelGridKey"], params["date"]), day_answer([]))
@@ -92,6 +97,7 @@ class PlexGuideTestBase(unittest.TestCase):
         self.dest = os.path.join(self.tmp.name, "out.xml")
         plexguide._rest.clear()
         self.addCleanup(plexguide._rest.clear)
+        plexguide._last_read[0] = None
         self.source = {"id": "x1", "name": "Plex guide", "plex": {"lineup": LINEUP}}
 
     def patched(self, service):
@@ -311,7 +317,7 @@ class FailureTest(PlexGuideTestBase):
         service = FakeService()
         self.build(service, wanted=[RACCOON, CATS])
         self.assertEqual(len(service.grid_calls()), 32)
-        self.assertEqual(len(self.pauses), 30)          # between reads, not before the first of the read or the fill
+        self.assertEqual(len(self.pauses), 31)          # before every read but the very first, the fill's too
         self.assertTrue(all(plexguide.PACE - 0.05 < p <= plexguide.PACE for p in self.pauses), self.pauses[:3])
         self.assertLess(60 / plexguide.PACE, 250)       # measured: refused at read 251 within a minute
 
@@ -517,10 +523,12 @@ class EnrichTest(PlexGuideTestBase):
             with open(dest_path, "w", encoding="utf-8") as f:
                 f.write(provider_guide)
 
+        from app.guide import plexjob
         self.later = []
         with mock.patch.multiple(plexguide, fetch=service, clock=lambda: NOW, pause=lambda seconds: None,
                                  fill_later=lambda source, wanted, done: self.later.append((source, wanted, done))), \
-                mock.patch.object(xmltv, "download", download):
+                mock.patch.object(xmltv, "download", download), \
+                mock.patch.object(plexjob, "own_programs", None):       # no matching job in these tests
             summary = xmltv.refresh(config or self.config())
         return summary, ET.parse(xmltv.guide_path("main")).getroot()
 
@@ -584,6 +592,28 @@ class EnrichTest(PlexGuideTestBase):
             done(plexguide.ENRICH)
         asked.assert_called_once_with()
 
+    def test_a_station_the_matching_job_found_is_used_like_one_set_by_hand(self):
+        from app.guide import plexjob
+        config = self.config(key7="")
+        plexjob.save({"7": {"verdict": "same", "key": RACCOON, "sig": plexjob._sig(config["channels"][0])}})
+        _, root = self.refresh(self.service(), config)
+        self.assertEqual(self.titles(root, 7), ["Judge Whiskers"])
+
+    def test_a_suggestion_of_the_matching_job_is_not_used(self):
+        from app.guide import plexjob
+        config = self.config(key7="")
+        plexjob.save({"7": {"verdict": "unverified", "key": RACCOON, "sig": plexjob._sig(config["channels"][0])}})
+        service = self.service()
+        _, root = self.refresh(service, config)
+        self.assertEqual((self.titles(root, 7), service.calls), ([], []))
+
+    def test_the_matching_job_is_started_after_a_refresh_only_while_switched_on(self):
+        from app.guide import plexjob
+        for enabled, times in ((True, 1), (False, 0)):
+            with mock.patch.object(plexjob, "run_later") as started:
+                self.refresh(self.service(), self.config(enabled=enabled))
+            self.assertEqual(started.call_count, times, enabled)
+
     def test_two_lineups_with_the_channel_both_get_it_from_one_read(self):
         config = self.config()
         config["lineups"].append({"id": "second", "name": "Second", "guide": "xmltv", "channels": [7]})
@@ -592,6 +622,78 @@ class EnrichTest(PlexGuideTestBase):
         second = ET.parse(xmltv.guide_path("second")).getroot()
         self.assertEqual(self.titles(second, 7), ["Judge Whiskers"])
         self.assertEqual(len(service.grid_calls()), 1)
+
+
+class RegionStationsTest(PlexGuideTestBase):
+    """The stations the matching job chooses from: every Plex lineup of the Auto-match regions."""
+
+    CONFIG = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+
+    def stations(self, service, config=None, token="tok", now=NOW):
+        with self.patched(service):
+            return plexguide.region_stations(config or self.CONFIG, token, now)
+
+    def test_every_lineup_of_the_region_is_read_and_a_station_is_listed_once(self):
+        service = FakeService()
+        stations = self.stations(service)
+        self.assertEqual(sorted(s["id"] for s in stations), sorted([RACCOON, CATS, OTTER]))
+        self.assertEqual(service.calls[0], ("/lineups", {"country": "US", "postalCode": "10001"}, "tok"))
+        self.assertEqual(len(service.calls), 3)
+        cats = next(s for s in stations if s["id"] == CATS)
+        self.assertEqual((cats["call_sign"], cats["names"]), ("WCAT", ["Cat Courtroom"]))
+
+    def test_the_network_a_station_carries_is_not_one_of_its_names(self):
+        cats = next(s for s in self.stations(FakeService()) if s["id"] == CATS)
+        self.assertNotIn("CATS", cats["names"])
+
+    def test_they_are_kept_and_not_asked_again_for_a_week(self):
+        self.stations(FakeService())
+        service = FakeService()
+        self.assertEqual(len(self.stations(service, now=NOW + 6 * 86400)), 3)
+        self.assertEqual(service.calls, [])
+        self.stations(service, now=NOW + 8 * 86400)
+        self.assertEqual(len(service.calls), 3)
+
+    def test_another_region_is_asked_at_once(self):
+        self.stations(FakeService())
+        service = FakeService()
+        self.stations(service, {"gracenote": {"regions": [{"country": "CAN", "postal": "M5V 2T6"}]}})
+        self.assertEqual(service.calls[0][1], {"country": "CA", "postalCode": "M5V 2T6"})
+
+    def test_without_plex_connected_the_last_list_is_used(self):
+        self.stations(FakeService())
+        service = FakeService()
+        self.assertEqual(len(self.stations(service, token="", now=NOW + 30 * 86400)), 3)
+        self.assertEqual(service.calls, [])
+
+    def test_without_plex_connected_and_nothing_kept_there_are_none(self):
+        self.assertEqual(self.stations(FakeService(), token=""), [])
+
+    def test_the_service_failing_uses_the_last_list(self):
+        self.stations(FakeService())
+        failing = FakeService(channels=plexguide.PlexGuideError("HTTP 503"))
+        self.assertEqual(len(self.stations(failing, now=NOW + 8 * 86400)), 3)
+
+    def test_without_a_region_nothing_is_asked(self):
+        service = FakeService()
+        self.assertEqual(self.stations(service, {"gracenote": {"regions": []}}), [])
+        self.assertEqual(service.calls, [])
+
+
+class ReadDayTest(PlexGuideTestBase):
+    def test_one_day_of_one_station_without_a_token(self):
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        with self.patched(service):
+            programs = plexguide.read_day(RACCOON, "2026-12-08")
+        self.assertEqual([p["title"] for p in programs], ["Judge Whiskers"])
+        self.assertEqual(service.calls, [("/grid", {"channelGridKey": RACCOON, "date": "2026-12-08"}, "")])
+
+    def test_reads_wait_their_turn_with_every_other_read_of_the_service(self):
+        with self.patched(FakeService()):
+            plexguide.read_day(RACCOON, "2026-12-08")
+            plexguide.read_day(CATS, "2026-12-08")
+            plexguide.fill({"id": plexguide.ENRICH}, [OTTER], now=NOW)
+        self.assertEqual(len(self.pauses), 1 + 16)      # every read but the very first waited
 
 
 class EnrichConfigTest(unittest.TestCase):

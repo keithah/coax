@@ -236,6 +236,10 @@ class App:
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
         self._browser_lock = threading.Lock()
+        try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
+            lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
+        except ApiError:
+            pass
         self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
