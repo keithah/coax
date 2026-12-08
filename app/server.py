@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import config as configmod
 from app import ondemand
+from app import viewers
 
 log = logging.getLogger("coax.server")
 
@@ -3727,6 +3728,14 @@ class Handler(BaseHTTPRequestHandler):
                             p["provider_id"], "e" if p["kind"] == "episode" else "m", p["item_id"]))
             except Exception as exc:  # noqa: BLE001
                 log.warning("video on demand status failed: %s", exc)
+        # Each viewer's host name and place, once a background lookup has answered (never waited for here).
+        for s in sessions:
+            for c in s.get("clients") or []:
+                c.update(viewers.describe(c.get("ip")))
+        for p in plays:
+            seen = viewers.describe(p.get("client_ip"))
+            if seen:
+                p.update(client_host=seen.get("host"), client_location=seen.get("location"))
         return {
             "vod_plays": plays,
             "uptime": round(time.time() - self.app.started, 1),

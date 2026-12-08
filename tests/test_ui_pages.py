@@ -28,7 +28,7 @@ class UiPageTests(unittest.TestCase):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
-                 "const fmtBytes = () => ''; const stopVodButton = () => '';")
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const viewerAbout = () => '';")
         play = {"name": "A", "kind": "movie", "client_ip": "192.168.1.9", "provider_id": "p1", "sent": 0}
         got = run(stubs + fn + "console.log(JSON.stringify([vodCardInner(%s, 'k'), vodCardInner(%s, 'k')]))"
                   % (json.dumps(dict(play, converting=True)), json.dumps(play)))
@@ -39,6 +39,34 @@ class UiPageTests(unittest.TestCase):
         self.assertNotIn("Original format", got[0])
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
+
+    def test_viewers_show_their_host_name_and_place(self):
+        js = source("status.js")
+        about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
+        vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        card = re.search(r"^function cardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
+                 "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
+                 "const logo = () => ''; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
+                 "const fmtHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
+                 "const flag = (cc) => '[' + cc + ']';"
+                 "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
+                 ".filter(Boolean).join(', '); }")
+        place = {"city": "Mountain View", "region": "California", "country": "US"}
+        play = {"name": "A", "kind": "movie", "client_ip": "8.8.8.8", "provider_id": "p1", "sent": 0,
+                "client_host": "dns.google", "client_location": place}
+        live = {"channel_id": 1, "channel": "Cat Courtroom", "clients": [
+            {"ip": "192.168.1.20", "host": "appletv.lan", "location": None},
+            {"ip": "10.9.9.9"}]}
+        got = run(stubs + about + vod + card + "console.log(JSON.stringify([vodCardInner(%s, 'k'), cardInner(%s, 'k'),"
+                  " vodCardInner(%s, 'k')]))" % (json.dumps(play), json.dumps(live),
+                                                 json.dumps({k: v for k, v in play.items() if k.startswith("client_ip") or not k.startswith("client")})))
+        self.assertIn('<span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
+        self.assertIn("appletv.lan", got[1])
+        self.assertIn("10.9.9.9", got[1])
+        self.assertNotIn("undefined", got[1])
+        self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
 
     def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
         js = source("status.js")
