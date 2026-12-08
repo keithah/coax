@@ -101,7 +101,7 @@ async function poll() {
   const used = lines.reduce((a, l) => a + (l.used || 0), 0);
   const cap = lines.some((l) => !l.max) ? "∞" : lines.reduce((a, l) => a + (l.max || 0), 0);
   $("#kpis", root).innerHTML = [
-    kpi("Live channels", fmtInt(sessions.length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
+    kpi("Live channels", fmtInt(sessions.filter((x) => x.kind !== "watch").length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
     kpi("Viewers", fmtInt(viewers), "users", plays.length ? "channels and on demand" : "across all channels"),
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),

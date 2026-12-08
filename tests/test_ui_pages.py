@@ -40,6 +40,13 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
+    def test_live_channels_leave_out_browser_watches(self):
+        js = source("status.js")
+        expr = re.search(r'kpi\("Live channels", fmtInt\((.*?)\), "channels"', js).group(1)
+        got = run("const fmtInt = (n) => n; const sessions = [{}, {kind: 'watch'}, {kind: 'channel'}, {kind: 'watch'}];"
+                  "console.log(JSON.stringify(%s));" % expr)
+        self.assertEqual(got, 2)
+
     def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
         js = source("status.js")
         button = re.search(r"^function stopChannelButton\(.*?^}\n", js, re.S | re.M).group(0)
