@@ -1,0 +1,392 @@
+"""The Watch player (app/web/pages/watch.js), run in Node with a fake MediaSource, video and fetch (skipped without Node)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+WEB = os.path.join(os.path.dirname(__file__), "..", "app", "web")
+NODE = shutil.which("node") or ("/usr/local/bin/node" if os.path.exists("/usr/local/bin/node") else None)
+
+# The init segment (ftyp + moov) of a fragmented MP4 made with
+#   ffmpeg -f lavfi -i testsrc=size=320x240:rate=25 -f lavfi -i sine=r=48000 -t 1 -c:v libx264 -pix_fmt yuv420p
+#          -profile:v high -c:a aac -ac 2 -movflags frag_keyframe+empty_moov+default_base_moof -f mp4
+# ffprobe reads it as H.264 High (profile_idc 100 = 0x64), level 13 (0x0d): "avc1.64000d".
+INIT = (
+    "AAAAHGZ0eXBpc281AAACAGlzbzVpc282bXA0MQAABM1tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAALuAAAAAAAABAAABAAAAAAAA"
+    "AAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAB8XRy"
+    "YWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAA"
+    "AAAAAAAAAEAAAAABQAAAAPAAAAAAAY1tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADIAAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAA"
+    "dmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAE4bWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAA"
+    "AAAAAAABAAAADHVybCAAAAABAAAA+HN0YmwAAACsc3RzZAAAAAAAAAABAAAAnGF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAB"
+    "QADwAEgAAABIAAAAAAAAAAEUTGF2YzYzLjEuMTAxIGxpYngyNjQAAAAAAAAAAAAAAAAY//8AAAA2YXZjQwFkAA3/4QAZZ2QADazZ"
+    "QUH7ARAAAAMAEAAAAwMg8UKZYAEABmjr48siwP34+AAAAAAQcGFzcAAAAAEAAAABAAAAEHN0dHMAAAAAAAAAAAAAABBzdHNjAAAA"
+    "AAAAAAAAAAAUc3RzegAAAAAAAAAAAAAAAAAAABBzdGNvAAAAAAAAAAAAAAG/dHJhawAAAFx0a2hkAAAAAwAAAAAAAAAAAAAAAgAA"
+    "AAAAAAAAAAAAAAAAAAAAAAABAQAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAABW21kaWEA"
+    "AAAgbWRoZAAAAAAAAAAAAAAAAAAAu4AAAAAAVcQAAAAAAC1oZGxyAAAAAAAAAABzb3VuAAAAAAAAAAAAAAAAU291bmRIYW5kbGVy"
+    "AAAAAQZtaW5mAAAAEHNtaGQAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAMpzdGJsAAAAfnN0"
+    "c2QAAAAAAAAAAQAAAG5tcDRhAAAAAAAAAAEAAAAAAAAAAAACABAAAAAAu4AAAAAAADZlc2RzAAAAAAOAgIAlAAIABICAgBdAFQAA"
+    "AAAB9AAAAfQABYCAgAURkFblAAaAgIABAgAAABRidHJ0AAAAAAAB9AAAAfQAAAAAEHN0dHMAAAAAAAAAAAAAABBzdHNjAAAAAAAA"
+    "AAAAAAAUc3RzegAAAAAAAAAAAAAAAAAAABBzdGNvAAAAAAAAAAAAAABIbXZleAAAACB0cmV4AAAAAAAAAAEAAAABAAAAAAAAAAAA"
+    "AAAAAAAAIHRyZXgAAAAAAAAAAgAAAAEAAAAAAAAAAAAAAAAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGly"
+    "YXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAx"
+)
+MIME = 'video/mp4; codecs="avc1.64000d, mp4a.40.2"'
+DEFAULT = 'video/mp4; codecs="avc1.640028, mp4a.40.2"'
+
+
+def read(*path):
+    with open(os.path.join(WEB, *path), encoding="utf-8") as f:
+        return f.read()
+
+
+def plain(source):
+    """A module as plain script: without its imports and exports."""
+    return re.sub(r"^export ", "", re.sub(r"^import .*?;\n", "", source, flags=re.M | re.S), flags=re.M)
+
+
+FAKES = r"""
+const settle = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+const INIT = Uint8Array.from(Buffer.from(%(init)s, "base64"));
+const chunk = (n, size = 16) => { const b = new Uint8Array(size); b[0] = n; return b; };
+const aborted = () => Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+
+// Elements that keep what is set on them.
+const element = (tag) => ({ tagName: tag.toUpperCase(), children: [], attrs: {}, on: {}, hidden: false, className: "", textContent: "",
+  appendChild(c) { this.children.push(c); return c; }, append(...cs) { this.children.push(...cs); },
+  setAttribute(k, v) { this.attrs[k] = String(v); }, removeAttribute(k) { delete this.attrs[k]; if (k === "src") this.src = ""; },
+  addEventListener(t, f) { (this.on[t] ||= []).push(f); }, removeEventListener(t, f) { this.on[t] = (this.on[t] || []).filter((g) => g !== f); },
+  fire(t) { for (const f of this.on[t] || []) f({ type: t, target: this }); } });
+const plays = [];
+let refuse = 0;              // how many video.play() calls are refused (autoplay rules)
+const video = Object.assign(element("video"), { currentTime: 0, paused: true, muted: false, src: "", videoWidth: 1280, videoHeight: 720,
+  play() { plays.push({ muted: this.muted }); if (refuse > 0) { refuse--; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
+    this.paused = false; return Promise.resolve(); },
+  load() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: 3, totalVideoFrames: 900 }) });
+globalThis.document = { createElement: (tag) => (tag === "video" ? video : element(tag)) };
+const windowOn = {};
+globalThis.addEventListener = (t, f) => { (windowOn[t] ||= []).push(f); };
+globalThis.removeEventListener = (t, f) => { windowOn[t] = (windowOn[t] || []).filter((g) => g !== f); };
+URL.createObjectURL = () => "blob:fake";
+URL.revokeObjectURL = () => {};
+
+// MSE: an append or remove takes a turn of the event loop; each append adds FAKE.seconds of video to one buffered range.
+const FAKE = { seconds: 2, start: 0 };
+class FakeSourceBuffer {
+  constructor(mime) { this.mime = mime; this.updating = false; this.appended = []; this.removed = []; this.range = null; this.on = {}; }
+  get buffered() { const r = this.range; return { length: r ? 1 : 0, start: () => r[0], end: () => r[1] }; }
+  addEventListener(t, f) { (this.on[t] ||= []).push(f); }
+  busy(work) {
+    if (this.updating) throw Object.assign(new Error("still updating"), { name: "InvalidStateError" });
+    this.updating = true;
+    setImmediate(() => { work(); this.updating = false; for (const f of this.on.updateend || []) f({ type: "updateend" }); });
+  }
+  appendBuffer(b) { this.busy(() => { this.range = this.range ? [this.range[0], this.range[1] + FAKE.seconds] : [FAKE.start, FAKE.start + FAKE.seconds]; }); this.appended.push(b[0]); }
+  remove(a, b) { this.busy(() => { this.range = [Math.max(this.range[0], b), this.range[1]]; }); this.removed.push([a, b]); }
+}
+const sources = [];
+class FakeMediaSource {
+  constructor() { this.readyState = "closed"; this.on = {}; this.buffers = []; this.ended = false; sources.push(this);
+    setImmediate(() => { this.readyState = "open"; for (const f of this.on.sourceopen || []) f({ type: "sourceopen" }); }); }
+  addEventListener(t, f) { (this.on[t] ||= []).push(f); }
+  removeEventListener(t, f) { this.on[t] = (this.on[t] || []).filter((g) => g !== f); }
+  addSourceBuffer(mime) { const sb = new FakeSourceBuffer(mime); this.buffers.push(sb); return sb; }
+  endOfStream() { this.ended = true; this.readyState = "ended"; }
+}
+globalThis.MediaSource = FakeMediaSource;
+
+// fetch: /api/watch answers a body the test writes to (calls[i].body), unless `answer` gives something else.
+const calls = [];
+let answer = () => undefined;
+const json = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+let described = { state: "ended", reason: "engine_ended", how: "copied", source: { video: "h264", height: 720, fps: 59.94, audio: true } };
+globalThis.fetch = (url, opts = {}) => {
+  const call = { url, method: opts.method || "GET", keepalive: !!opts.keepalive, signal: opts.signal, sent: opts.body };
+  calls.push(call);
+  const own = answer(call);
+  if (own !== undefined) return Promise.resolve(own);
+  if (url.startsWith("/api/watch?")) {
+    return new Promise((resolve, reject) => {
+      if (opts.signal?.aborted) return reject(aborted());
+      const body = new ReadableStream({ start(c) { call.body = c; } });
+      opts.signal?.addEventListener("abort", () => { call.aborted = true; try { call.body.error(aborted()); } catch {} reject(aborted()); });
+      resolve({ ok: true, status: 200, body });
+    });
+  }
+  if (/\/stop$/.test(url)) return Promise.resolve(json(200, {}));
+  if (url.startsWith("/api/watch/")) return Promise.resolve(json(200, described));
+  return Promise.resolve(json(404, { error: "no such page" }));
+};
+const watches = () => calls.filter((c) => c.url.startsWith("/api/watch?"));
+const stops = () => calls.filter((c) => /\/stop$/.test(c.url));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class WatchPageTests(unittest.TestCase):
+    def run_js(self, body):
+        script = FAKES % {"init": json.dumps(INIT)} + """
+const { routes } = (() => { %s; return { routes }; })();
+%s
+(async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
+""" % (plain(read("api.js")), plain(read("pages", "watch.js")), body)
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    # ---- the codec string
+    def test_codec_from_the_init_segment(self):
+        got = self.run_js("""
+const whole = new Uint8Array(INIT.length + 64); whole.set(INIT); whole.set([0, 0, 0, 64, 109, 111, 111, 102], INIT.length);
+return [codecOf(INIT), mimeFor(INIT), mimeFor(whole), mimeFor(INIT.slice(0, 600)), mimeFor(chunk(1, 4000)), mimeFor(new Uint8Array(0))];""")
+        self.assertEqual(got, ["avc1.64000d", MIME, MIME, DEFAULT, DEFAULT, DEFAULT])
+
+    # ---- the feeder
+    def test_chunks_are_appended_in_order_one_at_a_time(self):
+        got = self.run_js("""
+const ms = new FakeMediaSource(); await settle();
+const f = feeder(ms, "video/mp4", { video: { currentTime: 0, paused: false } });
+for (let i = 1; i <= 8; i++) f.push(chunk(i));
+f.end();
+await settle(40);
+return [ms.buffers[0].appended, ms.buffers[0].mime, ms.ended];""")
+        self.assertEqual(got, [[1, 2, 3, 4, 5, 6, 7, 8], "video/mp4", True])
+
+    def test_trims_to_the_last_minute(self):
+        got = self.run_js("""
+const ms = new FakeMediaSource(); await settle();
+const v = { paused: false, get currentTime() { const r = ms.buffers[0]?.range; return r ? r[1] - 1 : 0; }, set currentTime(t) {} };
+const f = feeder(ms, "video/mp4", { video: v });
+let most = 0;
+for (let i = 1; i <= 50; i++) { f.push(chunk(i)); await settle(3); const r = ms.buffers[0].range; most = Math.max(most, r[1] - r[0]); }
+await settle(20);
+const sb = ms.buffers[0];
+return { appended: sb.appended.length, removed: sb.removed, range: sb.range, most };""")
+        self.assertEqual(got["appended"], 50)
+        self.assertTrue(got["removed"])
+        start, end = got["range"]
+        self.assertLessEqual(end - start, 66)
+        self.assertGreaterEqual(end - start, 60)
+        for a, b in got["removed"]:
+            self.assertLess(a, b)
+        self.assertLessEqual(got["most"], 68)
+
+    def test_jumps_to_near_the_newest_when_ten_seconds_behind(self):
+        got = self.run_js("""
+const run = async (start, paused) => {
+  FAKE.start = start;
+  const ms = new FakeMediaSource(); await settle();
+  const jumps = []; let at = 0;
+  const v = { paused, get currentTime() { return at; }, set currentTime(t) { at = t; jumps.push(t); } };
+  const f = feeder(ms, "video/mp4", { video: v });
+  for (let i = 1; i <= 7; i++) { f.push(chunk(i)); await settle(3); }
+  return jumps;
+};
+return [await run(0, false), await run(1000, false), await run(0, true)];""")
+        # 12 s buffered and still at 0: to 12 - 3. A first fragment at 1000 s: to its start, and on from there when it
+        # stalls. Paused: no stall to chase.
+        self.assertEqual(got, [[9], [1000, 1009], []])
+
+    # ---- reason texts
+    def test_reason_texts(self):
+        got = self.run_js("""
+return [
+  reasonText("no_line", { provider: "Acme TV", message: "every line of this provider is busy" }),
+  reasonText("no_line", { message: "every line of this provider is busy" }),
+  reasonText("no_line"),
+  reasonText("taken"), reasonText("no_video"), reasonText("dvr", { message: "Channels DVR did not answer" }), reasonText("browser"),
+  reasonText("engine_ended"), reasonText("engine_ended", { message: "the stream did not start" }),
+  reasonText("cannot_play", { message: "this row has nothing coax can play" }),
+  reasonText("stopped", { message: "this watch was stopped" }),
+  reasonText("something_new"), reasonText("something_new", { message: "Base URL missing." }),
+];""")
+        self.assertEqual(got, [
+            "Every line of Acme TV is busy.", "Every line of this provider is busy.", "Every line of this provider is busy.",
+            "The line was needed for a TV or a recording.", "The stream stopped sending video.", "Channels DVR did not answer.",
+            "This browser cannot play video here.",
+            "The stream ended.", "The stream did not start.", "This row has nothing coax can play.", "",
+            "The stream ended.", "Base URL missing.",
+        ])
+
+    def test_how_it_plays(self):
+        got = self.run_js("""
+return [howText({ how: "copied", source: { video: "h264" } }), howText({ how: "converted (GPU)", source: { video: "mpeg2video" } }),
+  howText({ how: "converted (CPU)", source: { video: "hevc" } }), howText({ how: "", source: {} }), howText(null)];""")
+        self.assertEqual(got, ["Repackaged for the browser by coax", "Converted from MPEG-2 on the GPU",
+                               "Converted from HEVC on the CPU", "", ""])
+
+    def test_watch_ids(self):
+        got = self.run_js("""
+const a = createPlayer().wid, b = createPlayer().wid;
+const saved = globalThis.crypto; Object.defineProperty(globalThis, "crypto", { value: { getRandomValues: saved.getRandomValues.bind(saved) }, configurable: true });
+const c = newWid();
+Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+const d = newWid();
+return [a, b, c, d];""")
+        for wid in got:
+            self.assertRegex(wid, r"^[A-Za-z0-9-]{8,40}$")
+        self.assertEqual(len(set(got)), 4)
+
+    # ---- the player
+    def test_play_fetches_and_plays(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+let done = false; const playing = p.play({ row: "c:1", feed: 2 }).then(() => { done = true; });
+await settle();
+const w = watches()[0];
+const before = done;
+w.body.enqueue(INIT); w.body.enqueue(chunk(9));
+await settle(); await playing;
+return { url: w.url, wid: p.wid, before, done, states, mime: sources[0].buffers[0].mime, appended: sources[0].buffers[0].appended.length,
+  plays, src: video.src, video: p.el.children.includes(video), stats: p.stats() };""")
+        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&feed=2&wid=%s&format=mp4" % got["wid"])
+        self.assertFalse(got["before"])
+        self.assertTrue(got["done"])
+        self.assertEqual([s["state"] for s in got["states"]], ["loading", "playing"])
+        self.assertEqual(got["mime"], MIME)
+        self.assertEqual(got["appended"], 2)
+        self.assertEqual(got["plays"], [{"muted": False}])
+        self.assertEqual(got["src"], "blob:fake")
+        self.assertTrue(got["video"])
+        stats = got["stats"]
+        self.assertEqual((stats["width"], stats["height"], stats["dropped"]), (1280, 720, 3))
+        self.assertEqual(stats["how"], "Repackaged for the browser by coax")
+        self.assertEqual((stats["video"], stats["fps"]), ("h264", 59.94))
+        self.assertIn("buffer", stats)
+        self.assertIn("kbps", stats)
+
+    def test_play_while_playing_stops_the_first_before_the_second_fetch(self):
+        got = self.run_js("""
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+let release; answer = (c) => (/\\/stop$/.test(c.url) ? new Promise((r) => { release = () => r(json(200, {})); }) : undefined);
+const second = p.play({ row: "c:2" }); await settle();
+const whileStopping = { aborted: !!watches()[0].aborted, stops: stops().length, watches: watches().length };
+release(); await settle();
+watches()[1].body.enqueue(INIT); await second;
+return { whileStopping, order: calls.filter((c) => c.url.startsWith("/api/watch?") || /\\/stop$/.test(c.url)).map((c) => [c.method, c.url.split("?")[1]?.split("&")[0] || "stop", c.keepalive]),
+  sources: sources.length };""")
+        self.assertEqual(got["whileStopping"], {"aborted": True, "stops": 1, "watches": 1})
+        self.assertEqual(got["order"], [["GET", "row=c%3A1", False], ["POST", "stop", True], ["GET", "row=c%3A2", False]])
+        self.assertEqual(got["sources"], 2)
+
+    def test_stop_aborts_and_posts_stop(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+p.play({ row: "s:p1/77" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+await p.stop(); await settle();
+const s = stops()[0];
+return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length };""")
+        self.assertTrue(got["aborted"])
+        self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, "{}"])
+        self.assertEqual(got["last"], {"state": "ended", "text": ""})
+        self.assertEqual(got["src"], "")
+        self.assertEqual(got["watches"], 1)
+
+    def test_errors_before_the_first_byte(self):
+        got = self.run_js("""
+const out = [];
+for (const [status, body, provider] of [[503, { error: "every line of this provider is busy", reason: "no_line" }, "Acme TV"],
+    [503, { error: "every line of this provider is busy", reason: "no_line" }, ""],
+    [503, { error: "Channels DVR did not answer", reason: "dvr" }, ""],
+    [409, { error: "this row has nothing coax can play", reason: "cannot_play" }, ""]]) {
+  answer = (c) => (c.url.startsWith("/api/watch?") ? json(status, body) : undefined);
+  const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+  await p.play({ row: "s:p1/77", provider });
+  out.push(states.at(-1));
+}
+return out;""")
+        self.assertEqual(got, [
+            {"state": "ended", "text": "Every line of Acme TV is busy."},
+            {"state": "ended", "text": "Every line of this provider is busy."},
+            {"state": "ended", "text": "Channels DVR did not answer."},
+            {"state": "ended", "text": "This row has nothing coax can play."},
+        ])
+
+    def test_a_stream_the_server_ends_says_why(self):
+        got = self.run_js("""
+const out = [];
+for (const reason of ["taken", "no_video", "engine_ended"]) {
+  described = { state: "ended", reason, how: "copied", source: {} };
+  const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+  const n = watches().length;
+  await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+  watches()[n].body.enqueue(INIT); await settle();
+  watches()[n].body.close(); await settle(20);
+  out.push(states.at(-1));
+}
+return { out, asked: calls.filter((c) => c.method === "GET" && /^\\/api\\/watch\\/[^/?]+$/.test(c.url)).length > 0, ended: sources.every((s) => s.ended) };""")
+        self.assertEqual(got["out"], [
+            {"state": "ended", "text": "The line was needed for a TV or a recording."},
+            {"state": "ended", "text": "The stream stopped sending video."},
+            {"state": "ended", "text": "The stream ended."},
+        ])
+        self.assertTrue(got["asked"])
+        self.assertTrue(got["ended"])
+
+    def test_no_media_source_says_the_browser_cannot_play(self):
+        got = self.run_js("""
+globalThis.MediaSource = undefined;
+const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+await p.play({ row: "c:1" });
+return { states, fetched: calls.length };""")
+        self.assertEqual(got, {"states": [{"state": "ended", "text": "This browser cannot play video here."}], "fetched": 0})
+
+    def test_managed_media_source_when_media_source_is_missing(self):
+        got = self.run_js("""
+globalThis.MediaSource = undefined;
+let made = 0; globalThis.ManagedMediaSource = class extends FakeMediaSource { constructor() { super(); made++; } };
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+return { made, remote: video.disableRemotePlayback, state: p.state };""")
+        self.assertEqual(got, {"made": 1, "remote": True, "state": "playing"})
+
+    def test_autoplay_refused_mutes_and_offers_unmute(self):
+        got = self.run_js("""
+refuse = 1;
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+const button = p.el.children.find((c) => /watch-unmute/.test(c.className));
+const shown = !button.hidden, muted = video.muted;
+button.fire("click");
+return { plays, shown, muted, after: [video.muted, button.hidden], text: button.textContent };""")
+        self.assertEqual(got["plays"], [{"muted": False}, {"muted": True}])
+        self.assertTrue(got["shown"])
+        self.assertTrue(got["muted"])
+        self.assertEqual(got["after"], [False, True])
+        self.assertEqual(got["text"], "Unmute")
+
+    def test_pagehide_posts_stop_with_keepalive(self):
+        got = self.run_js("""
+const p = createPlayer();
+for (const f of windowOn.pagehide || []) f({ type: "pagehide" });
+const idle = stops().length;
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+for (const f of windowOn.pagehide || []) f({ type: "pagehide" });
+await settle();
+return { idle, stops: stops().map((s) => [s.url, s.keepalive]), wid: p.wid, aborted: !!watches()[0].aborted };""")
+        self.assertEqual(got["idle"], 0)
+        self.assertEqual(got["stops"], [["/api/watch/%s/stop" % got["wid"], True]])
+        self.assertTrue(got["aborted"])
+
+    def test_fullscreen(self):
+        got = self.run_js("""
+const p = createPlayer(); const seen = [];
+p.el.requestFullscreen = () => { seen.push("element"); return Promise.resolve(); };
+video.webkitEnterFullscreen = () => seen.push("video");
+p.fullscreen();
+delete p.el.requestFullscreen;
+p.fullscreen();
+return seen;""")
+        self.assertEqual(got, ["element", "video"])
+
+
+if __name__ == "__main__":
+    unittest.main()
