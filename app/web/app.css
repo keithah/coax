@@ -1114,7 +1114,17 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-play svg { width: 14px; height: 14px; }
 .gd-channel .gd-play { flex: none; margin: 0 -6px; }
 .gd-place .gd-play { flex: none; }
-.gd-w { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.gd-w, .gd-w-cols, .gd-w-side, .gd-w-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* The player never taller than the window leaves room for (the dialog's head, its padding and the line under it) */
+.gd-w .watch-player:not(:fullscreen) { width: min(100%, calc((100vh - 190px) * 16 / 9)); width: min(100%, calc((100dvh - 190px) * 16 / 9)); margin-inline: auto; }
+/* A wide screen with the player in the dialog: the player and its lines on the left, kept in view while the rest
+   scrolls; the row, its program, its feeds and the buttons on the right. */
+@media (min-width: 1000px) {
+  .modal:has(.gd-w-slot:not(:empty)) { width: min(1280px, 100%); }
+  .gd-w-cols:has(.gd-w-slot:not(:empty)) { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr); gap: 22px; align-items: start; }
+  .gd-w-cols:has(.gd-w-slot:not(:empty)) .gd-w-main { grid-column: 1; grid-row: 1; position: sticky; top: 0; }
+  .gd-w-cols:has(.gd-w-slot:not(:empty)) .gd-w-side { grid-column: 2; grid-row: 1; }
+}
 .gd-w-steps { display: flex; align-items: center; gap: 10px; }
 .gd-w-steps:empty, .gd-w-more:empty, .gd-w-slot:empty { display: none; }
 .gd-w-steps svg { width: 14px; height: 14px; }
