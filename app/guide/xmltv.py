@@ -3,8 +3,9 @@
 refresh(config) downloads every provider's XMLTV source (gzip or plain), parses it
 with a streaming iterparse that clears each element after use, and writes one file
 per lineup, /data/cache/xmltv-<lineup_id>.xml, holding only the channels that
-enabled coax channels with guide mode "xmltv" or "both" point at. Channel ids are
-rewritten to coax-<channel id> in both <channel id> and <programme channel>. Channels in an event group never
+enabled coax channels with guide mode "xmltv" or "both" point at, and FastChannels' programs for the
+Gracenote station of every other channel when FastChannels carries a channel with it (the guide where
+Gracenote is not used). Channel ids are rewritten to coax-<channel id> in both <channel id> and <programme channel>. Channels in an event group never
 take the provider's programs: slot channels get airings read from the stream's name (app.guide.events), as do
 other channels with no guide of their own whose name is an event. refresh_events(config) redoes only the event
 channels' part of the existing files, with no download.
@@ -149,8 +150,25 @@ def _channel_provider(channel):
     return pid
 
 
+def _fastchannels_stations(config):
+    """{station: (provider id, XMLTV id)} of the FastChannels streams with a Gracenote station, the first provider's
+    first: FastChannels' native guide has their programs."""
+    out = {}
+    for provider in config.get("providers") or []:
+        if provider.get("type") != "fastchannels" or provider.get("enabled", True) is False:
+            continue
+        from app.providers import catalog
+        for stream in (catalog.load(str(provider.get("id"))) or {}).get("streams") or []:
+            station, tvg_id = str(stream.get("station_id") or "").strip(), str(stream.get("tvg_id") or "").strip()
+            if station and tvg_id:
+                out.setdefault(station, (str(provider.get("id")), tvg_id))
+    return out
+
+
 def build_plan(config):
-    """Work out what each provider must supply.
+    """Work out what each provider must supply. A channel whose guide is not an XMLTV id the lineup uses takes
+    FastChannels' programs for its station, when FastChannels has a channel with it. In a lineup that sends the station
+    Channels DVR keeps Gracenote's programs (it prefers them); the file has FastChannels' for every other reader.
 
     Returns (needs, lineup_providers):
       needs: {provider_id: {xmltv_id: [coax channel id, ...]}}
@@ -164,6 +182,7 @@ def build_plan(config):
             continue
     needs = {}
     lineup_providers = {}
+    fallback = None
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
         # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides.
@@ -177,9 +196,11 @@ def build_plan(config):
                 continue
             g = ch.get("guide") or {}
             xmltv_id = (g.get("xmltv_id") or "").strip()
-            if not (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) or not xmltv_id:
-                continue
-            pid = _channel_provider(ch)
+            if (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) and xmltv_id:
+                pid = _channel_provider(ch)
+            else:
+                fallback = _fastchannels_stations(config) if fallback is None else fallback
+                pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs
             deps.add(pid)

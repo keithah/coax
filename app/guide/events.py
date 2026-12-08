@@ -1302,7 +1302,8 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
             out.append((ch, None, None, _team(config, ch, tag, stream, now, memo)))
             continue
         source = guide_source(lineup.get("guide") or "per-channel", ch.get("guide") or {})
-        if source == "gracenote" or (source == "xmltv" and covered is not None and ch.get("id") in covered):
+        # Programs in the file, an XMLTV id's or FastChannels' for the station, are its guide.
+        if source == "gracenote" or (covered is not None and ch.get("id") in covered):
             continue
         ref = main_ref(config, ch)
         parsed = parse(_stream_name(ref), zone, now) if ref else None

@@ -1841,6 +1841,10 @@ says *guide from FastChannels*. Channels DVR's programs for the station always c
 of a station matched by name. FastChannels carries about 150 such stations (A&E, AMC, Discovery, HGTV, Food Network,
 FS1 and others), not ESPN, CNN or local stations.
 
+The same programs go into each lineup's XMLTV file, for a channel whose guide is its Gracenote station, so an app that
+reads only the XMLTV (Kodi, or a lineup set to XMLTV) has a guide for it too. Channels DVR still takes Gracenote's
+programs for a channel it gets a station for.
+
 **Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
 the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels
 DVR channel without programs is treated the same way. It is a good guess, not a fact, so check it before you record

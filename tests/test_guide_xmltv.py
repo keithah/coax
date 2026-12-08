@@ -126,6 +126,35 @@ class RefreshTests(XmltvTestBase):
         self.assertEqual(names, ["ESPN & More"])
         self.assertEqual(self.leftovers(), [])
 
+    def test_station_channel_takes_fastchannels_programs(self):
+        """A channel whose guide is its Gracenote station gets FastChannels' programs for that station in the file; a
+        channel whose guide is an XMLTV id keeps the provider's."""
+        from app.providers import catalog
+        patcher = mock.patch.object(catalog, "DATA_DIR", self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.makedirs(os.path.join(self.tmp.name, "cache"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "cache", "catalog-fc.json"), "w", encoding="utf-8") as f:
+            json.dump({"groups": ["Fubo"], "streams": [
+                {"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7", "station_id": "50000"},
+                {"stream_id": "8", "name": "CNN", "group": "Fubo", "tvg_id": "fubo.8", "station_id": "10142"}]}, f)
+        config = make_config()
+        config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
+                                    "xmltv_url": "http://fc.test/native.xml"})
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": (
+            b'<tv><channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+            b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Raccoon Hour</title></programme>'
+            b'<programme channel="fubo.8" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Not this one</title></programme></tv>')})
+        self.assertEqual(xmltv.build_plan(config)[0]["fc"], {"fubo.7": [4]})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+        titles = {p.get("channel"): p.findtext("title") for p in root.findall("programme")}
+        self.assertEqual(titles["coax-4"], "Raccoon Hour")
+        self.assertNotEqual(titles["coax-1"], "Not this one")
+
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
         order = []
