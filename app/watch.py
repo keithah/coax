@@ -127,14 +127,19 @@ class Pipe:
 
     def start(self):
         self._it = iter(self.source)
-        head, begun = [], time.monotonic()
+        head, begun = [], None
         size = 0
         try:
-            while size < PROBE_BYTES and time.monotonic() - begun < PROBE_SECONDS and not self._stop.is_set():
+            # The window starts at the first byte: an engine can take seconds to send it, and one chunk read alone
+            # misses the frame rate, or the program tables and the sound.
+            while size < PROBE_BYTES and (begun is None or time.monotonic() - begun < PROBE_SECONDS) \
+                    and not self._stop.is_set():
                 try:
                     data = next(self._it)
                 except StopIteration:
                     break
+                if begun is None:
+                    begun = time.monotonic()
                 head.append(data)
                 size += len(data)
         except Exception:

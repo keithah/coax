@@ -146,6 +146,31 @@ class WatchTest(unittest.TestCase):
         pipe.feeder.join(2)
         self.assertFalse(pipe.feeder.is_alive())
 
+    def test_probe_waits_for_a_slow_first_byte(self):
+        # The engine's first output can take seconds; the probe window starts at the first chunk, not at start().
+        # One 64 KB chunk of 1080p MPEG-2 reads as 59.94 fps, and one cut mid-stream holds no PAT/PMT at all.
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=1920x1080:r=30000/1001:d=6", "-f", "lavfi", "-i", "sine=frequency=440:d=6",
+                        "-c:v", "mpeg2video", "-b:v", "8M", "-c:a", "ac3", "-f", "mpegts", self.path()], check=True)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        for skip in (0, 188 * 5000):
+            with self.subTest(skip=skip):
+                def slow():
+                    time.sleep(3.5)
+                    for at in range(skip, len(blob), 65536):
+                        yield blob[at:at + 65536]
+                        time.sleep(0.02)
+
+                pipe = watch.Pipe(slow(), "mp4", "cpu")
+                try:
+                    pipe.start()
+                finally:
+                    pipe.close()
+                self.assertEqual(pipe.info["video"], "mpeg2video")
+                self.assertAlmostEqual(pipe.info["fps"], 29.97, places=2)
+                self.assertTrue(pipe.info["audio"])
+
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
         self.assertIn("pipe:0", cmd)
