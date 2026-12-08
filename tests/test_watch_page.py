@@ -164,6 +164,18 @@ w.body.close(); await settle(20);
 return [sources[0].buffers[0].mime, sources[0].buffers[0].appended.length, sources[0].ended];""")
         self.assertEqual(got, [DEFAULT, 1, True])
 
+    def test_room_waits_while_the_queue_is_full(self):
+        got = self.run_js("""
+const ms = new FakeMediaSource(); await settle();
+const f = feeder(ms, "video/mp4", { video: { currentTime: 0, paused: false } });
+for (let i = 1; i <= 12; i++) f.push(chunk(i));
+let free = false; f.room().then(() => { free = true; });
+await new Promise(setImmediate);
+const before = free;
+await settle(40);
+return [before, free];""")
+        self.assertEqual(got, [False, True])
+
     def test_a_status_that_never_answers_does_not_hold_the_end(self):
         got = self.run_js("""
 answer = (call) => /^\\/api\\/watch\\/[^/?]+$/.test(call.url)

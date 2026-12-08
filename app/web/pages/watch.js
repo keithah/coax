@@ -12,6 +12,7 @@ const EDGE = 3;           // seconds before the newest video that a jump lands o
 const RATE_MS = 5000;     // the bitrate is averaged over this
 const INFO_MS = 5000;     // Stats asks coax how it plays at most this often
 const STOP_MS = 3000;     // a stop coax has not answered by then is given up on, so the next watch can start
+const ROOM = 8;           // chunks waiting for the SourceBuffer before the reader waits
 const VIDEO_CODEC = "avc1.640028";   // H.264 High 4.0, when the first chunk does not say
 const AUDIO_CODEC = "mp4a.40.2";     // coax always sends AAC LC stereo
 
@@ -127,11 +128,20 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
     const r = sb.buffered;
     return r && r.length ? [r.start(0), r.end(r.length - 1)] : null;
   };
+  // Room for more: a reader waits on this so the queue in front of the SourceBuffer stays short.
+  let waiting = [];
+  const freed = () => {
+    if (!dead && queue.length >= ROOM) return;
+    const ws = waiting;
+    waiting = [];
+    for (const fn of ws) fn();
+  };
   const fail = (e) => {
     if (dead) return;
     dead = true;
     queue.length = 0;
     onError?.(e);
+    freed();
   };
   function chase() {
     const r = range();
@@ -172,7 +182,7 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
       try { ms.endOfStream(); } catch {}
     }
   }
-  sb.addEventListener("updateend", () => { chase(); pump(); });
+  sb.addEventListener("updateend", () => { chase(); pump(); freed(); });
   sb.addEventListener("error", () => fail(new Error("The browser could not play this video.")));
   return {
     push(chunk) {
@@ -183,6 +193,9 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
     end() {
       ended = true;
       pump();
+    },
+    room() {
+      return dead || queue.length < ROOM ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve));
     },
   };
 }
@@ -376,6 +389,9 @@ export function createPlayer() {
           if (size < HEAD_MAX && !codecOf(joined(head))) continue;
           if (!open()) return;
         } else {
+          // Read no further than the browser takes in.
+          await Promise.race([feedIn.room(), aborted]);
+          if (signal.aborted) break;
           feedIn.push(value);
         }
         if (cur === w && state.state === "loading") {
