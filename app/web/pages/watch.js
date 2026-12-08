@@ -255,6 +255,14 @@ export function createPlayer() {
   el.append(video, msg, unmute);
   unmute.addEventListener("click", () => { video.muted = false; unmute.hidden = true; });
   video.addEventListener("volumechange", () => { if (!video.muted) unmute.hidden = true; });
+  // The picture is on screen: only now is the watch playing (not when its first bytes were handed to the browser).
+  video.addEventListener("playing", () => {
+    const w = cur;
+    if (!w || !w.fed || state.state !== "loading") return;
+    setState("playing");
+    w.ready();
+    describe(w);
+  });
 
   const listeners = new Set();
   let state = { state: "idle", text: "" };
@@ -401,11 +409,9 @@ export function createPlayer() {
           if (signal.aborted) break;
           feedIn.push(value);
         }
-        if (cur === w && state.state === "loading") {
-          startVideo();
-          setState("playing");
-          w.ready();
-          describe(w);
+        if (cur === w && !w.fed) {
+          w.fed = true;
+          startVideo();   // "playing" is published when the video says it plays (the listener on `video`)
         }
       }
     } catch {

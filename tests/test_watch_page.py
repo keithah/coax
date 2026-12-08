@@ -62,7 +62,7 @@ const plays = [];
 let refuse = 0;              // how many video.play() calls are refused (autoplay rules)
 const video = Object.assign(element("video"), { currentTime: 0, paused: true, muted: false, src: "", videoWidth: 1280, videoHeight: 720,
   play() { plays.push({ muted: this.muted }); if (refuse > 0) { refuse--; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
-    this.paused = false; return Promise.resolve(); },
+    this.paused = false; setImmediate(() => this.fire("playing")); return Promise.resolve(); },
   load() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: 3, totalVideoFrames: 900 }) });
 globalThis.document = { createElement: (tag) => (tag === "video" ? video : element(tag)) };
 const windowOn = {};
@@ -382,6 +382,19 @@ return { waits, watches: watches().length, state: p.state, stopSignal: !!stops()
         self.assertTrue(got["waits"])
         self.assertTrue(all(0 < ms <= 5000 for ms in got["waits"]))
         self.assertTrue(got["stopSignal"])
+
+    def test_playing_is_published_when_the_video_plays_not_when_bytes_are_fed(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = [];
+p.onState((s) => states.push(s.state));
+video.play = function () { plays.push({ muted: this.muted }); return Promise.resolve(); };   // plays, but says nothing yet
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+const before = [...states];
+video.fire("playing"); await settle();
+return { before, after: states };""")
+        self.assertEqual(got["before"], ["loading"])
+        self.assertEqual(got["after"], ["loading", "playing"])
 
     def test_stop_aborts_and_posts_stop(self):
         got = self.run_js("""
