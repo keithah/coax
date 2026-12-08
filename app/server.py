@@ -755,6 +755,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/egress/apply", "h_egress_apply"),
         ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/guide", "h_guide"),
+        ("GET", r"/api/guide/sources", "h_guide_sources"),
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
@@ -2631,6 +2632,9 @@ class Handler(BaseHTTPRequestHandler):
     # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.
     def h_guide(self):
         return self.app.browser.info()
+
+    def h_guide_sources(self):
+        return lazy("app.guide.sources").summary(self.app.store.get())
 
     def _guide_filters(self):
         q = self.query

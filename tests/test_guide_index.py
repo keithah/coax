@@ -65,6 +65,12 @@ class IndexTest(unittest.TestCase):
         with index.open_reader("dvr") as r:
             self.assertEqual(r.programs(["c1"], 0, self.now + 100)["c1"][0].program_id, "EP012345670012")
 
+    def test_horizon_is_latest_stop(self):
+        n = self.now
+        self.write("dvr", [(n, n + 3600, "A"), (n + 3600, n + 9000, "B")])
+        self.assertEqual(index.horizon("dvr"), n + 9000)
+        self.assertIsNone(index.horizon("nothing"))
+
     def test_window_kept(self):
         n = self.now
         h3, d14 = 3 * 3600, 14 * 86400

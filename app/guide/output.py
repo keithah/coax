@@ -147,6 +147,21 @@ def listed_channels(config, lineup_id):
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
+def sends_station(lineup, ch):
+    """The station id the M3U sends for a channel in a lineup (tvc-guide-stationid), "" for none. A lineup's guide
+    decides: always (when the channel has a station id) for gracenote and both, never for xmltv, and for per-channel
+    only when the channel's mode is gracenote or both."""
+    lineup_guide = lineup.get("guide") or "per-channel"
+    g = ch.get("guide") or {}
+    if lineup_guide in STATION_ID_MODES:
+        wants_station = True
+    elif lineup_guide == "xmltv":
+        wants_station = False
+    else:
+        wants_station = g.get("mode") in STATION_ID_MODES
+    return _attr(g.get("station_id")) if wants_station else ""
+
+
 def m3u(config, lineup_id):
     """M3U text for one lineup. Raises KeyError if the lineup does not exist.
 
@@ -164,7 +179,6 @@ def m3u(config, lineup_id):
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
-    lineup_guide = lineup.get("guide") or "per-channel"
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     start = lineup.get("start_number")
@@ -180,15 +194,8 @@ def m3u(config, lineup_id):
             # A lineup with a start number numbers its channels in its own order from there.
             ("channel-number", str(start + position - 1) if start is not None else (ch.get("number") or "")),
         ]
-        g = ch.get("guide") or {}
-        station_id = _attr(g.get("station_id"))
-        if lineup_guide in STATION_ID_MODES:
-            wants_station = True
-        elif lineup_guide == "xmltv":
-            wants_station = False
-        else:
-            wants_station = g.get("mode") in STATION_ID_MODES
-        if wants_station and station_id:
+        station_id = sends_station(lineup, ch)
+        if station_id:
             attrs.append(("tvc-guide-stationid", station_id))
         attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
         lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")

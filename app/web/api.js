@@ -61,6 +61,7 @@ export const routes = {
   embyCheck: () => "/api/emby/check",
   embyRemove: () => "/api/emby/remove",
   guide: () => "/api/guide",
+  guideSources: () => "/api/guide/sources",
   // Both take the filters {q, source, collection, favorites, hd, all_groups} and {offset, limit}; on/off ones are 1 or "".
   // The grid also {start} or {day, time}, and {hours}.
   guideGrid: (p) => `/api/guide/grid${qs(p)}`,
@@ -230,6 +231,8 @@ export const api = {
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 
   guide: () => get(routes.guide()),
+  // {dvr, own: [source rows], fastchannels, events, no_guide, xmltv_none, lineups}: where each listed channel's guide comes from
+  guideSources: () => get(routes.guideSources()),
   guideGrid: (p) => get(routes.guideGrid(p)),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone

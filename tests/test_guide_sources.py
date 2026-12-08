@@ -1,0 +1,158 @@
+"""The Settings Guide tab's summary: where each listed channel's guide comes from."""
+
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import guide
+from app.guide import index, sources
+from app.providers import catalog, fastchannels
+
+NOW = 1796587200
+DAY = 86400
+
+
+def provider(pid, name, **more):
+    return {"id": pid, "name": name, "type": "m3u", "xmltv_url": "http://%s.test/xmltv" % pid, **more}
+
+
+def channel(cid, mode, station="", xmltv_id="", xmltv_provider="", pid="p1", stream="1"):
+    return {"id": cid, "uuid": "uuid-%s" % cid, "name": "Chan %s" % cid, "enabled": True,
+            "streams": [{"provider": pid, "stream_id": stream}],
+            "guide": {"mode": mode, "station_id": station, "xmltv_id": xmltv_id, "xmltv_provider": xmltv_provider}}
+
+
+def config(**more):
+    cfg = {
+        "server": {"base_url": "http://coax.test"},
+        "providers": [
+            provider("p1", "One"), provider("p2", "Two"),
+            {"id": "fc", "name": "FastChannels", "type": "fastchannels", "enabled": True},
+            provider("ev", "Events", groups=["Games"], event_groups={"Games": {"kind": "slots"}}),
+        ],
+        "channels": [
+            channel(1, "xmltv", xmltv_id="own.1", xmltv_provider="p1"),
+            channel(2, "gracenote", station="10001"),
+            channel(3, "gracenote", pid="ev", stream="g1"),
+            channel(4, "gracenote", station="99999"),
+        ],
+        "lineups": [{"id": "main", "name": "Main", "guide": "per-channel", "channels": [1, 2, 3, 4]}],
+        "channels_dvr": {"url": "http://dvr.test:8089"},
+    }
+    cfg.update(more)
+    return cfg
+
+
+class SourcesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = os.path.join(tmp.name, "cache")
+        os.mkdir(self.cache)
+        for owner, name, value in ((guide, "CACHE_DIR", self.cache), (catalog, "DATA_DIR", tmp.name)):
+            patch = mock.patch.object(owner, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        index._notes.clear()
+        index._logged.clear()
+        self.catalog("fc", [{"stream_id": "f1", "name": "Src", "group": "X", "station_id": "10001", "tvg_id": "Src.42"}])
+        self.catalog("ev", [{"stream_id": "g1", "name": "NFL Game Pass 01", "group": "Games"}])
+
+    def catalog(self, pid, streams):
+        with open(os.path.join(self.cache, "catalog-%s.json" % pid), "w", encoding="utf-8") as f:
+            json.dump({"groups": sorted({s["group"] for s in streams}), "streams": streams}, f)
+
+    def index(self, source, ends, now=NOW):
+        w = index.Writer(source, now=now)
+        w.channel("c1", {"name": "Chan"})
+        w.program("c1", now, ends, "Show")
+        w.commit()
+
+    def row(self, out, pid):
+        return next((r for r in out["own"] if r["id"] == pid), None)
+
+    def test_counts_own_station_event_and_none(self):
+        out = sources.summary(config(), now=NOW)
+        self.assertEqual(self.row(out, "p1")["channels"], 1)
+        self.assertEqual(out["fastchannels"], {"channels": 1})
+        self.assertEqual(out["events"], 1)
+        self.assertEqual(out["xmltv_none"], 1)
+        self.assertEqual(out["dvr"], {"configured": True, "stations": 2})
+        self.assertEqual(out["lineups"], [{"id": "main", "name": "Main", "guide": "per-channel"}])
+
+    def test_no_guide_depends_on_channels_dvr(self):
+        self.assertEqual(sources.summary(config(), now=NOW)["no_guide"], 0)
+        out = sources.summary(config(channels_dvr={"url": ""}), now=NOW)
+        self.assertEqual((out["no_guide"], out["dvr"]["configured"], out["xmltv_none"]), (1, False, 1))
+
+    def test_channel_in_two_lineups_counts_once_by_best(self):
+        cfg = config()
+        cfg["lineups"] = [{"id": "a", "name": "A", "guide": "per-channel", "channels": [1]},
+                          {"id": "b", "name": "B", "guide": "gracenote", "channels": [1]}]
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual(self.row(out, "p1")["channels"], 1)
+        self.assertEqual(out["xmltv_none"], 0)
+
+    def test_fastchannels_hidden_when_switched_off(self):
+        cfg = config()
+        cfg["providers"][2]["enabled"] = False
+        out = sources.summary(cfg, now=NOW)
+        self.assertIsNone(out["fastchannels"])
+        self.assertFalse([r for r in out["own"] if r["kind"] == "fastchannels"])
+
+    def test_fastchannels_row_for_its_own_xmltv_channel(self):
+        cfg = config()
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="Other.7", xmltv_provider="fc", pid="fc", stream="f1"))
+        cfg["lineups"][0]["channels"].append(5)
+        with mock.patch.object(fastchannels, "load_state", return_value={"plain_guide": True}):
+            row = self.row(sources.summary(cfg, now=NOW), "fc")
+        self.assertEqual((row["kind"], row["channels"], row["native"]), ("fastchannels", 1, False))
+
+    def test_switched_off_and_no_url_rows(self):
+        cfg = config()
+        cfg["providers"][0]["enabled"] = False
+        cfg["channels"][0]["streams"].append({"provider": "p2", "stream_id": "9"})     # still listed on p2
+        cfg["providers"][1]["xmltv_url"] = ""
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="two.1", xmltv_provider="p2", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual(self.row(out, "p1")["error"], "switched off")
+        self.assertEqual(self.row(out, "p2")["error"], "no XMLTV URL")
+
+    def test_days_ahead_and_missing_index(self):
+        cfg = config()
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="two.1", xmltv_provider="p2", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        self.index("xmltv-p1", NOW + int(2.5 * DAY), now=NOW)
+        out = sources.summary(cfg, now=NOW)
+        p1, p2 = self.row(out, "p1"), self.row(out, "p2")
+        self.assertEqual((p1["days_ahead"], p1["programs"], p1["read_at"]), (2.5, 1, NOW))
+        self.assertEqual((p2["days_ahead"], p2["read_at"], p2["programs"]), (None, None, 0))
+
+    def test_no_lineups(self):
+        out = sources.summary({}, now=NOW)
+        self.assertEqual(out["own"], [])
+        self.assertEqual(out["lineups"], [])
+        self.assertEqual((out["events"], out["no_guide"], out["xmltv_none"], out["dvr"]["stations"]), (0, 0, 0, 0))
+        self.assertIsNone(out["fastchannels"])
+
+    def test_standalone_source_row(self):
+        cfg = config(xmltv_sources=[{"id": "x1", "name": "Free guide", "url": "http://x1.test/g.xml"}])
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="a", xmltv_provider="x1", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        row = self.row(sources.summary(cfg, now=NOW), "x1")
+        self.assertEqual((row["kind"], row["name"], row["channels"]), ("standalone", "Free guide", 1))
+
+    def test_names_never_carry_logins(self):
+        cfg = config()
+        cfg["providers"][0]["name"] = "http://host.test/someuser/somepass/x"
+        cfg["providers"][0]["lines"] = [{"id": "l1", "username": "someuser", "password": "somepass"}]
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual(self.row(out, "p1")["name"], guide.Logins(cfg).text(cfg["providers"][0]["name"]) or "p1")
+        self.assertNotIn("somepass", json.dumps(out))
+
+
+if __name__ == "__main__":
+    unittest.main()

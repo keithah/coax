@@ -513,6 +513,18 @@ def status():
     return out
 
 
+def horizon(source):
+    """The latest end of any program in the file, None when the file is missing or damaged."""
+    try:
+        with Reader(source) as r:
+            return r._db.execute("SELECT MAX(stop) FROM ends").fetchone()[0]
+    except FileNotFoundError:
+        return None
+    except (sqlite3.Error, ValueError, KeyError) as e:
+        log.warning("guide index %s unreadable: %s", source, _redact(e))
+        return None
+
+
 # ----------------------------------------------------------------------
 # Provider XMLTV: fed from the refresh's single download
 # ----------------------------------------------------------------------
