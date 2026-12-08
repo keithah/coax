@@ -30,6 +30,11 @@ from app import ondemand
 log = logging.getLogger("coax.server")
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+# Played instead of a channel when every line its streams could use is taken (Channels DVR may tune more channels
+# than the providers allow): 10 s of a still screen saying "We've reached our stream limit", with silent audio.
+# 1920x1080 H.264 at 30 fps, a keyframe each second, AAC stereo, made once with ffmpeg from a rendered PNG.
+STREAM_LIMIT_CLIP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "stream-limit.ts")
+STREAM_LIMIT_SECONDS = 10.0
 MAX_BODY = 16 * 1024 * 1024
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
@@ -1064,6 +1069,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "stream hub is not running")
         session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
+            if hub.full(uuid):
+                return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         self.close_connection = True
         sent = 0
@@ -1093,6 +1100,29 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    def _stream_limit(self, clip=STREAM_LIMIT_CLIP, seconds=STREAM_LIMIT_SECONDS):
+        """Send the stream limit clip at its own pace, then end the stream."""
+        with open(clip, "rb") as f:
+            data = f.read()
+        self.close_connection = True
+        self._stream_socket()
+        rate = len(data) / seconds
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            start = time.monotonic()
+            for at in range(0, len(data), 188 * 348):   # about 64 KB, whole packets
+                time.sleep(max(0.0, start + at / rate - time.monotonic()))
+                self.wfile.write(data[at:at + 188 * 348])
+                self.wfile.flush()
+        except DISCONNECT_ERRORS:
+            pass
+        except OSError as exc:
+            log.debug("stream limit clip to %s ended: %s", self.client_address[0], exc)
 
     def h_vod(self, provider_id, kind, item_id, ext):
         """A movie or episode for a Channels DVR Stream File: the provider's bytes passed through untouched."""

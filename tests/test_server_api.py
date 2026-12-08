@@ -119,11 +119,16 @@ class StubHub:
         self.closed = []
         self.chunks = [b"G" * 188 * 10] * 5
 
+    at_limit = False
+
     def open(self, uuid, ip, ua):
         for channel in self.get_config()["channels"]:
-            if channel["uuid"] == uuid and channel["enabled"]:
+            if channel["uuid"] == uuid and channel["enabled"] and not self.at_limit:
                 return StubSession(self.chunks, self)
         return None
+
+    def full(self, uuid):
+        return self.at_limit
 
     def backup_urls(self, channel_id):
         return ["http://backup/%d" % channel_id]
@@ -983,6 +988,23 @@ class InternalAndStream(ApiTestCase):
         self.request("PUT", "/api/channels/1", {"enabled": False})
         status, _, _ = self.request("GET", "/stream/%s.ts" % self.channel["uuid"])
         self.assertEqual(status, 503)
+
+    def test_stream_limit_plays_the_message_then_ends(self):
+        self.hub.at_limit = True
+        saved = servermod.STREAM_LIMIT_SECONDS
+        servermod.STREAM_LIMIT_SECONDS = 0.5
+        try:
+            started = time.monotonic()
+            status, body, headers = self.request("GET", "/stream/%s.ts" % self.channel["uuid"])
+            took = time.monotonic() - started
+        finally:
+            servermod.STREAM_LIMIT_SECONDS = saved
+            self.hub.at_limit = False
+        with open(servermod.STREAM_LIMIT_CLIP, "rb") as f:
+            clip = f.read()
+        self.assertEqual((status, headers.getheader("Content-Type"), body == clip), (200, "video/mp2t", True))
+        self.assertGreater(took, 0.35)   # paced, not one burst
+        self.assertEqual(len(clip) % 188, 0)
 
     def test_stream_client_disconnect(self):
         self.hub.chunks = [b"G" * 188 * 1000] * 2000   # long enough to outlast the client

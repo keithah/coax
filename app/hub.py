@@ -1056,6 +1056,17 @@ class Hub:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session
 
+    def full(self, uuid):
+        """True when the channel can play but every line its streams could use is taken: the stream limit."""
+        cfg = self._config()
+        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
+        if channel_cfg is None or not channel_cfg.get("enabled", True):
+            return False
+        lines = [(provider, line) for _s, provider in self._candidates(channel_cfg, self._providers(cfg))
+                 if provider.get("enabled", True) for line in self._lines(provider)]
+        with self._lock:
+            return bool(lines) and not any(self._free_locked(provider, line) for provider, line in lines)
+
     def _open(self, channel_cfg, cands, client_ip, user_agent):
         egress_settings = self._config().get("egress") or {}
         for stream, provider in cands:

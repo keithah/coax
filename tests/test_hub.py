@@ -62,7 +62,9 @@ class HubTests(unittest.TestCase):
         self.assertEqual((s2.provider_id, s2.line_id), ("p1", "l2"))
         self.assertEqual((s3.provider_id, s3.line_id), ("p2", "l1"))
         self.assertIsNone(h.open("uuid-4", "ip", "ua"))
+        self.assertTrue(h.full("uuid-4"))      # every line its stream could use is taken: the stream limit
         s1.close()
+        self.assertFalse(h.full("uuid-4"))
         s4 = h.open("uuid-4", "ip", "ua")
         self.assertEqual((s4.provider_id, s4.line_id), ("p1", "l1"))
         for s in (s2, s3, s4):
@@ -77,6 +79,7 @@ class HubTests(unittest.TestCase):
         self.assertIsNotNone(b)
         self.assertIsNone(h.open("uuid-2", "ip", "ua"))
         self.assertIsNone(h.open("nope", "ip", "ua"))
+        self.assertFalse(h.full("uuid-2") or h.full("nope"))   # unavailable, not the stream limit
         a.close()
         b.close()
 
