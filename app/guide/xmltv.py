@@ -5,10 +5,11 @@ with a streaming iterparse that clears each element after use, and writes one fi
 per lineup, /data/cache/xmltv-<lineup_id>.xml, holding only the channels that
 enabled coax channels with guide mode "xmltv" or "both" point at, and FastChannels' programs for the
 Gracenote station of every other channel when FastChannels carries a channel with it (the guide where
-Gracenote is not used). Channel ids are rewritten to coax-<channel id> in both <channel id> and <programme channel>. Channels in an event group never
-take the provider's programs: slot channels get airings read from the stream's name (app.guide.events), as do
-other channels with no guide of their own whose name is an event. refresh_events(config) redoes only the event
-channels' part of the existing files, with no download.
+Gracenote is not used). Channel ids are rewritten to coax-<channel id> in both <channel id> and
+<programme channel>. Channels in an event group never take the provider's programs: slot channels get
+airings read from the stream's name (app.guide.events), as do other channels with no guide of their own whose
+name is an event. refresh_events(config) redoes only the event channels' part of the existing files, with no
+download.
 
 It also caches every channel id and display name each provider offers, in
 /data/cache/xmltv-ids-<provider_id>.json, for the UI picker.
@@ -165,14 +166,17 @@ def _fastchannels_stations(config):
     return out
 
 
-def build_plan(config):
+def build_plan(config, extra=None):
     """Work out what each provider must supply. A channel whose guide is not an XMLTV id the lineup uses takes
     FastChannels' programs for its station, when FastChannels has a channel with it. In a lineup that sends the station
-    Channels DVR keeps Gracenote's programs (it prefers them); the file has FastChannels' for every other reader.
+    too, the source is registered in Channels DVR with Gracenote preferred (channels_dvr).
 
     Returns (needs, lineup_providers):
       needs: {provider_id: {xmltv_id: [coax channel id, ...]}}
       lineup_providers: {lineup_id: set of provider ids its guide depends on}
+    FastChannels' programs for a station are a bonus: a lineup does not depend on them (a failed FastChannels leaves
+    those channels without programs this round, not the lineup's old file), and extra, a dict when given, gets
+    {provider_id: set of xmltv ids} of those only needed for them.
     """
     channels = {}
     for ch in config.get("channels") or []:
@@ -183,6 +187,8 @@ def build_plan(config):
     needs = {}
     lineup_providers = {}
     fallback = None
+    own = set()         # (provider id, xmltv id) some channel's own guide needs
+    bonus = set()       # ... and those only a station's FastChannels programs need
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
         # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides.
@@ -196,17 +202,25 @@ def build_plan(config):
                 continue
             g = ch.get("guide") or {}
             xmltv_id = (g.get("xmltv_id") or "").strip()
-            if (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) and xmltv_id:
+            is_own = (lineup_wants_xmltv or g.get("mode") in GUIDE_MODES) and xmltv_id
+            if is_own:
                 pid = _channel_provider(ch)
             else:
                 fallback = _fastchannels_stations(config) if fallback is None else fallback
                 pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs
-            deps.add(pid)
+            if is_own:
+                deps.add(pid)
+                own.add((pid, xmltv_id))
+            else:
+                bonus.add((pid, xmltv_id))
             coax_ids = needs.setdefault(pid, {}).setdefault(xmltv_id, [])
             if int(ch["id"]) not in coax_ids:
                 coax_ids.append(int(ch["id"]))
+    if extra is not None:
+        for pid, xmltv_id in bonus - own:
+            extra.setdefault(pid, set()).add(xmltv_id)
     return needs, lineup_providers
 
 
@@ -376,7 +390,8 @@ def _refresh(config, sinks):
     """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
-    needs, lineup_providers = build_plan(config)
+    bonus = {}
+    needs, lineup_providers = build_plan(config, bonus)
     lineup_members = _lineup_channel_ids(config)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
@@ -408,7 +423,7 @@ def _refresh(config, sinks):
                     # Nothing to fetch (no URL, or the provider is switched off): its channels have no XMLTV guide,
                     # but the rest of the lineup still does.
                     why = "switched off" if off else "no XMLTV URL"
-                    result.update(ok=True, error=why, missing=sorted(needs.get(pid, {})))
+                    result.update(ok=True, error=why, missing=sorted(set(needs.get(pid, {})) - bonus.get(pid, set())))
                     if result["missing"]:
                         # a provider switched off on purpose is not a problem worth a warning
                         log.log(logging.INFO if off else logging.WARNING,
@@ -428,8 +443,9 @@ def _refresh(config, sinks):
                     "fetched_at": _now(),
                     "channels": sorted(available, key=lambda c: c["id"].lower()),
                 })
+                # A station's FastChannels programs are a bonus: one FastChannels has none for is not missing.
                 result.update(ok=True, channels=len(available),
-                              missing=sorted(set(wanted) - found))
+                              missing=sorted(set(wanted) - found - bonus.get(pid, set())))
                 if result["missing"]:
                     log.warning("XMLTV for provider %s lacks %d channel ids: %s", pid,
                                 len(result["missing"]), ", ".join(result["missing"][:10]))

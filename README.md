@@ -1842,8 +1842,10 @@ of a station matched by name. FastChannels carries about 150 such stations (A&E,
 FS1 and others), not ESPN, CNN or local stations.
 
 The same programs go into each lineup's XMLTV file, for a channel whose guide is its Gracenote station, so an app that
-reads only the XMLTV (Kodi, or a lineup set to XMLTV) has a guide for it too. Channels DVR still takes Gracenote's
-programs for a channel it gets a station for.
+reads only the XMLTV (Kodi, or a lineup set to XMLTV) has a guide for it too. Where the lineup also sends the station,
+coax adds its source to Channels DVR with Gracenote as the preferred guide. If FastChannels is down when the guide is
+refreshed, those channels go without its programs until the next refresh; the rest of the lineup's guide is not held
+back.
 
 **Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
 the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels

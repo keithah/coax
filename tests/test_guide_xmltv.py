@@ -154,6 +154,15 @@ class RefreshTests(XmltvTestBase):
         titles = {p.get("channel"): p.findtext("title") for p in root.findall("programme")}
         self.assertEqual(titles["coax-4"], "Raccoon Hour")
         self.assertNotEqual(titles["coax-1"], "Not this one")
+        # FastChannels down: the lineup is still rebuilt from its own providers, only without FastChannels' programs.
+        mapping["http://fc.test/native.xml"] = OSError("connection refused")
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+        channels = {p.get("channel") for p in root.findall("programme")}
+        self.assertIn("coax-1", channels)
+        self.assertNotIn("coax-4", channels)
+        self.assertEqual(xmltv.build_plan(config)[1]["main"], {"p1"})
 
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
