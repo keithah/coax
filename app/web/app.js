@@ -228,3 +228,16 @@ route();
     }
   } catch {}
 })();
+
+// ---------- Signed-in user (only from outside the home network; local users never sign in) ----------
+api.me().then((me) => {
+  if (me.local || !me.user) return;
+  const who = document.createElement("div");
+  who.className = "who small";
+  who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button">Sign out</button>`;
+  who.querySelector("button").addEventListener("click", async () => {
+    try { await api.logout(); } catch {}
+    location.href = "/login.html";
+  });
+  $("#buildVer").before(who);
+}).catch(() => {});

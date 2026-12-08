@@ -1185,3 +1185,18 @@ body.watch-only .sidebar, body.watch-only .mobile-bar { display: none; }
 body.watch-only .shell { padding-left: 0; }
 .wp { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .wp .watch-player { width: 100%; max-height: calc(100vh - 110px); }
+
+/* Sign-in page and the signed-in user in the sidebar */
+.login-page { min-height: 100vh; min-height: 100dvh; }
+.login-wrap { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; }
+.login-card { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 16px; }
+.login-brand img { height: 34px; width: auto; }
+.login-error { color: var(--bad); font-size: 13px; margin: 0; }
+.who { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 6px; min-width: 0; }
+.who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.login-brand .wm-light { display: none; }
+[data-theme="light"] .login-brand .wm-dark { display: none; }
+[data-theme="light"] .login-brand .wm-light { display: block; }
+.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
+.nowrap { white-space: nowrap; }

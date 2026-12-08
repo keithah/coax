@@ -130,6 +130,10 @@ async function request(method, url, body, { timeout = 30000 } = {}) {
   if (text) {
     try { data = JSON.parse(text); } catch { data = text; }
   }
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    // Signed out (or the session ended): the sign-in page brings the browser back here afterwards.
+    location.href = "/login.html?next=" + encodeURIComponent(location.pathname + location.hash);
+  }
   if (!res.ok) {
     const msg = (data && typeof data === "object" && (data.error || data.message)) || (typeof data === "string" && data.slice(0, 200)) || `${res.status} ${res.statusText}`;
     throw new ApiError(msg, res.status, data);
@@ -153,6 +157,13 @@ export function list(data, key) {
 }
 
 export const api = {
+  me: () => get("/api/auth/me"),
+  logout: () => post("/api/auth/logout", {}),
+  users: () => get("/api/users"),
+  addUser: (name, password) => post("/api/users", { name, password }),
+  setUserPassword: (name, password) => put(`/api/users/${encodeURIComponent(name)}`, { password }),
+  deleteUser: (name) => del(`/api/users/${encodeURIComponent(name)}`),
+  audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   getConfig: () => get(routes.config()),
   eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),

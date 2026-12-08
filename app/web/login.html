@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#070A16">
+  <title>Sign in · coax</title>
+  <link rel="icon" type="image/svg+xml" href="brand/coax-favicon.svg">
+  <link rel="stylesheet" href="app.css">
+  <script>
+    try {
+      var t = localStorage.getItem("coax.theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <form class="card card-pad login-card" id="loginForm" novalidate>
+      <div class="login-brand">
+        <img class="wm-dark" src="brand/coax-wordmark-dark.svg" alt="coax" width="128" height="34">
+        <img class="wm-light" src="brand/coax-wordmark-light.svg" alt="coax" width="128" height="34">
+      </div>
+      <p class="faint small" id="loginNote">Sign in to manage coax from outside your home network.</p>
+      <div class="field">
+        <label for="loginName">User name</label>
+        <input class="input" id="loginName" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="loginPass">Password</label>
+        <input class="input" id="loginPass" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <p class="login-error" id="loginError" role="alert" hidden></p>
+      <button class="btn btn-primary" id="loginBtn" type="submit">Sign in</button>
+    </form>
+  </main>
+  <script type="module" src="login.js"></script>
+</body>
+</html>
