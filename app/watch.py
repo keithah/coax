@@ -283,7 +283,10 @@ class Pipe:
                 return
             log.warning("watch ffmpeg way %d exited with %s before any output; trying the next", self._way, code)
             self._off.set()
-            self.feeder.join(5)
+            # The feeder may be inside a slow read of the source: the next way waits for it rather than give up. The
+            # read ends on its own (the hub's and Channels DVR's no-video limits) or on a stop.
+            while self.feeder.is_alive() and not self._stop.is_set():
+                self.feeder.join(0.5)
             with self._lock:
                 if self._stop.is_set() or self.feeder.is_alive():
                     return
