@@ -2838,12 +2838,15 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("name and lineup must be text")
         row = self._guide_stream(body)
         # Before the update: the rows are built from the config, so never while its lock is held.
-        entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
+        _entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
         browse = lazy("app.guide.browse")
 
         def mutate(cfg):
             if find_provider(cfg, row.provider).get("enabled", True) is False:
                 raise not_found("the provider is switched off")
+            entry = self.app.catalogs.get(row.provider)     # again: a refresh can have dropped the stream since
+            if not entry or row.stream_id not in entry["by_id"]:
+                raise not_found("unknown stream")
             state, channel_id = browse.streams_on_channels(cfg, {row.provider: entry}).get(
                 (row.provider, row.stream_id), ("", None))
             if channel_id is not None:

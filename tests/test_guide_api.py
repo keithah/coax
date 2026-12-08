@@ -417,6 +417,19 @@ class AddTest(GuideApiCase):
                 status, answer = self.add(sid, sent)
                 self.assertEqual((status, self.store.get()["channels"]), (400, []), answer)
 
+    def test_stream_gone_during_the_add_is_404(self):
+        """A catalog refresh that drops the stream after its options were read adds no channel."""
+        real = servermod.Handler._guide_new_channel
+
+        def prepared(handler, cfg, row):
+            found = real(handler, cfg, row)
+            self.catalog("p1", stream("2", "US| Comedy Central", tvg_id="cc.us"))
+            return found
+        options = self.options("1")
+        with mock.patch.object(servermod.Handler, "_guide_new_channel", prepared):
+            status, answer = self.add("1", options["choices"][0]["guide"])
+        self.assertEqual((status, self.store.get()["channels"]), (404, []), answer)
+
     def test_add_unknown_guide_is_400(self):
         for guide_ in (STATION, {**XMLTV, "xmltv_id": "cc.us"}, {**XMLTV, "station_id": "111"}, {}, None, "xmltv"):
             with self.subTest(guide=guide_):
