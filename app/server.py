@@ -231,6 +231,7 @@ class App:
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
         self._browser_lock = threading.Lock()
+        self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
@@ -259,6 +260,14 @@ class App:
             if self._browser is None:
                 self._browser = lazy("app.guide.browse").Browser(self.store.get, self.catalogs)
             return self._browser
+
+    @property
+    def watches(self):
+        """app.watch.Watches, the Guide page's browser watches. Made on first use."""
+        with self._browser_lock:
+            if self._watches is None:
+                self._watches = lazy("app.watch").Watches(lambda: self.hub, self.store.get)
+            return self._watches
 
     @staticmethod
     def _read_json(path, what):
@@ -747,6 +756,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide/add", "h_guide_add_options"),
         ("POST", r"/api/guide/add", "h_guide_add"),
         ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
+        ("GET", r"/api/watch", "h_watch"),
+        ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
+        ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
+        ("POST", r"/api/watch/([A-Za-z0-9-]{8,40})/stop", "h_watch_stop"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -2625,6 +2638,105 @@ class Handler(BaseHTTPRequestHandler):
         if airing is None:
             raise not_found("this program is no longer in the guide")
         return airing
+
+    # -- browser watches (the Guide page's player, and VLC through the .m3u)
+    def _watch_target(self):
+        row = self.query.get("row") or ""
+        if not row:
+            raise bad_request("row is required")
+        feed = parse_int(self.query.get("feed"), "feed", default=0, low=0)
+        target = self.app.browser.watch_target(row, feed)
+        if target is None:
+            raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
+        name = " ".join(str(target.get("name") or target.get("label") or "Watch").split())
+        return row, feed, target, name
+
+    def h_watch(self):
+        """One long video/mp4 (or video/mp2t with format=ts) response of one feed of a Guide row. Errors before the
+        first byte are JSON with a reason code. However it ends, ffmpeg and the source are stopped and the line is
+        released (the hub kills the engine first)."""
+        watchmod = lazy("app.watch")
+        wid = self.query.get("wid") or ""
+        if wid and not watchmod.WID.match(wid):
+            raise bad_request("wid must be 8 to 40 letters, digits or dashes")
+        fmt = self.query.get("format") or "mp4"
+        if fmt not in ("mp4", "ts"):
+            raise bad_request("format must be mp4 or ts")
+        _row, _feed, target, name = self._watch_target()
+        ctype = "video/mp4" if fmt == "mp4" else "video/mp2t"
+        if self.command == "HEAD":
+            return self._send_bytes(200, b"", ctype, {"Cache-Control": "no-store"}, head_only=True)
+        try:
+            watch = self.app.watches.play(wid or watchmod.Watches.new_id(), target, name, fmt,
+                                          self.client_address[0], self.headers.get("User-Agent", ""))
+        except watchmod.Refused as exc:
+            raise ApiError(exc.status, exc.message, {"reason": exc.reason})
+        self.close_connection = True
+        left = False
+        try:
+            chunks = watch.pipe.chunks()
+            first = next(chunks, None)
+            if first is None:
+                watch.end()
+                raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
+            try:
+                self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                    if hasattr(socket, opt):
+                        self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+            except OSError:
+                pass
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            # A closed tab sends no stop: notice the closed socket even while nothing is being written.
+            threading.Thread(target=self._watch_client, args=(watch,), daemon=True).start()
+            self.wfile.write(first)
+            self.wfile.flush()
+            for chunk in chunks:
+                if chunk:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except DISCONNECT_ERRORS:
+            left = True
+        except OSError as exc:
+            left = True
+            log.debug("watch client %s went away: %s", self.client_address[0], exc)
+        finally:
+            watch.end("stopped" if left else None)
+
+    def _watch_client(self, watch):
+        while not watch.done.wait(1.0):
+            if self._client_gone():
+                watch.end("stopped")
+                return
+
+    def h_watch_m3u(self):
+        """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
+        row, feed, _target, name = self._watch_target()
+        base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
+        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode({"row": row, "feed": feed, "format": "ts"}))
+        body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
+        plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
+        disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (
+            plain, urllib.parse.quote(name + ".m3u", safe=""))
+        self._send_bytes(200, body.encode("utf-8"), "audio/x-mpegurl; charset=utf-8",
+                         {"Cache-Control": "no-store", "Content-Disposition": disposition})
+
+    def h_watch_status(self, wid):
+        info = self.app.watches.status(wid)
+        if info is None:
+            raise ApiError(404, "no such watch", {"reason": "stopped"})
+        return info
+
+    def h_watch_stop(self, wid):
+        self.app.watches.stop(wid)
+        return {}
 
     def _guide_stream(self, source):
         """The row of the provider stream that the query or body names."""

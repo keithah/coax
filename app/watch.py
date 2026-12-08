@@ -3,12 +3,17 @@
 ffmpeg reads pipe:0 and writes pipe:1, so no address, and no login, ever reaches its command line or the output.
 The picture is copied when it is H.264 and converted otherwise (at most 1080p, the frame rate kept); the sound is
 AAC stereo, or silence when the stream has none."""
+import http.client
 import json
 import logging
+import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
+import urllib.parse
+import uuid
 
 from app.plexserver import transcode
 
@@ -18,6 +23,11 @@ PROBE_BYTES = 2_000_000
 PROBE_SECONDS = 3.0
 CHUNK = 65536
 MAX_REPLAY = 16_000_000
+ENDED_KEEP = 60.0           # an ended watch is still described this long, then forgotten
+DVR_CONNECT_TIMEOUT = 10.0
+DVR_READ_TIMEOUT = 20.0     # the hub's WATCH_NO_VIDEO: a Channels DVR stream that stalls this long ends the watch
+RELEASE_WAIT = 7.0          # how long a replaced watch may take to kill its engine and release its line
+WID = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 
 
 def _ffmpeg():
@@ -139,6 +149,16 @@ class Pipe:
                 return
             self._launch(0)
 
+    def how(self):
+        """How the picture is made: "copied", "converted (GPU)" or "converted (CPU)"; "" before the probe."""
+        if not self.info:
+            return ""
+        ways = transcode.attempts(_plan(self.info), self.hw)
+        way = ways[min(self._way, len(ways) - 1)][0]
+        if way == "copy":
+            return "copied"
+        return "converted (CPU)" if way == "cpu" else "converted (GPU)"
+
     def _launch(self, n):
         self._way = n
         self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt, n), stdin=subprocess.PIPE,
@@ -242,3 +262,281 @@ class Pipe:
                 with self._lock:
                     self._source_closed = True
                 return
+
+
+class DvrUnavailable(Exception):
+    """Channels DVR did not answer, or would not give the stream."""
+
+
+class DvrStream:
+    """A Channels DVR channel's stream, read in chunks. Connected when made (so an unreachable DVR fails before the
+    first byte); `reason` says why it ended by itself: "no_video" (nothing for DVR_READ_TIMEOUT) or "engine_ended"."""
+
+    def __init__(self, url):
+        parts = urllib.parse.urlsplit(url)
+        kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        self.reason = ""
+        self._closed = False
+        self._conn = kind(parts.hostname, parts.port, timeout=DVR_CONNECT_TIMEOUT)
+        self._sock = None
+        self._resp = None
+        path = parts.path + ("?" + parts.query if parts.query else "")
+        try:
+            self._conn.connect()
+            self._sock = self._conn.sock
+            self._sock.settimeout(DVR_READ_TIMEOUT)
+            self._conn.request("GET", path, headers={"User-Agent": "coax"})
+            self._resp = self._conn.getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            self.close()
+            raise DvrUnavailable(type(exc).__name__) from None
+        if self._resp.status != 200:
+            status = self._resp.status
+            self.close()
+            raise DvrUnavailable("HTTP %d" % status)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._closed:
+            raise StopIteration
+        why = "engine_ended"
+        try:
+            data = self._resp.read1(CHUNK)
+        except TimeoutError:
+            data, why = b"", "no_video"
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            data = b""
+        if data:
+            return data
+        if not self._closed:
+            self.reason = self.reason or why
+            if why == "no_video":
+                log.warning("watch: Channels DVR sent nothing for %.0fs; watch ended", DVR_READ_TIMEOUT)
+        self.close()
+        raise StopIteration
+
+    def close(self):
+        """Safe from any thread and more than once: a read in progress on another thread returns at once."""
+        self._closed = True
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for handle in (self._resp, self._conn):
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def dvr_stream(cfg, device, number):
+    """GET {dvr}/devices/{device}/channels/{number}/stream.mpg. Raises DvrUnavailable when it does not answer."""
+    from app import channels_dvr
+    try:
+        base = channels_dvr.dvr_url(cfg)
+    except Exception:  # noqa: BLE001 - no Channels DVR URL set
+        raise DvrUnavailable("no Channels DVR URL") from None
+    url = "%s/devices/%s/channels/%s/stream.mpg" % (base, urllib.parse.quote(str(device), safe=""),
+                                                    urllib.parse.quote(str(number), safe=""))
+    return DvrStream(url)
+
+
+class Refused(Exception):
+    """A watch that cannot start: an HTTP status, a message and a reason code for the page."""
+
+    def __init__(self, status, message, reason):
+        super().__init__(message)
+        self.status, self.message, self.reason = status, message, reason
+
+
+class Watch:
+    """One watch: its pipe, its hub session (None for a Channels DVR watch) and its source, until it ends."""
+
+    def __init__(self, wid, kind):
+        self.wid = wid
+        self.kind = kind
+        self.pipe = None
+        self.session = None
+        self.source = None
+        self.started = time.time()
+        self.ended = None           # time.monotonic() when it ended
+        self.done = threading.Event()
+        self._reason = ""
+        self._lock = threading.Lock()
+
+    @property
+    def reason(self):
+        return self._reason if self.ended is not None else ""
+
+    def attach(self, session=None, source=None, pipe=None):
+        """Give the watch what it now holds. False (and all of it stopped) when the watch already ended."""
+        with self._lock:
+            if self.ended is None:
+                self.session = session or self.session
+                self.source = source if source is not None else self.source
+                self.pipe = pipe or self.pipe
+                return True
+        _stop(pipe, session, source, "stopped")
+        return False
+
+    def end(self, reason=None):
+        """Stop everything: ffmpeg and the source, then the hub session (which kills its engine, then releases its
+        line). reason None means it ended by itself: the session's or source's own reason is kept. Idempotent."""
+        with self._lock:
+            if self.ended is None:
+                own = (self.session.reason if self.session is not None else "") or \
+                    getattr(self.source, "reason", "") or ""
+                self._reason = own or reason or "engine_ended"
+                self.ended = time.monotonic()
+            pipe, session, source = self.pipe, self.session, self.source
+        _stop(pipe, session, source, self._reason)
+        self.done.set()
+
+    def describe(self):
+        info = getattr(self.pipe, "info", None) or {}
+        how = ""
+        if self.pipe is not None:
+            try:
+                how = self.pipe.how()
+            except Exception:  # noqa: BLE001
+                how = ""
+        return {"state": "ended" if self.ended is not None else "playing", "reason": self.reason, "how": how,
+                "source": {"video": info.get("video"), "height": info.get("height") or 0,
+                           "fps": info.get("fps") or 0, "audio": bool(info.get("audio"))}}
+
+
+def _stop(pipe, session, source, reason):
+    if pipe is not None:
+        try:
+            pipe.close()
+        except Exception:  # noqa: BLE001
+            log.exception("watch: closing the pipe")
+    elif source is not None and hasattr(source, "close"):
+        try:
+            source.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if session is not None:
+        try:
+            session.stop(reason)
+        except Exception:  # noqa: BLE001
+            log.exception("watch: stopping the session")
+
+
+class Watches:
+    """Every browser watch by its id (`wid`, from the page). One wid plays one thing: a new watch with the id of a
+    running one stops that one first, engine dead and line released, before it takes a line."""
+
+    def __init__(self, get_hub, get_config, hw=None):
+        self.get_hub = get_hub
+        self.get_config = get_config
+        self.hw = hw                    # "vaapi", "nvenc" or "cpu"; found on first use
+        self.make_pipe = Pipe
+        self.dvr_source = dvr_stream
+        self._watches = {}
+        self._lock = threading.Lock()   # guards _watches
+        self._opening = threading.Lock()  # one open at a time: stop the old, then take a line
+
+    @staticmethod
+    def new_id():
+        return uuid.uuid4().hex
+
+    def _hw(self):
+        if self.hw is None:
+            try:
+                self.hw = transcode.detect_hw(_ffmpeg())
+            except Exception:  # noqa: BLE001
+                self.hw = "cpu"
+        return self.hw
+
+    def _prune(self):
+        now = time.monotonic()
+        with self._lock:
+            for wid in [w for w, watch in self._watches.items()
+                        if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
+                del self._watches[wid]
+
+    def get(self, wid):
+        self._prune()
+        with self._lock:
+            return self._watches.get(wid)
+
+    def status(self, wid):
+        watch = self.get(wid)
+        return watch.describe() if watch is not None else None
+
+    def stop(self, wid, reason="stopped"):
+        watch = self.get(wid)
+        if watch is not None:
+            watch.end(reason)
+        return watch
+
+    def _replace(self, wid):
+        """Stop the running watch with this id and wait until its line is back."""
+        old = self.stop(wid)
+        session = old.session if old is not None else None
+        hub = self.get_hub()
+        holding = getattr(hub, "_holding", None)
+        if session is None or holding is None:
+            return
+        deadline = time.monotonic() + RELEASE_WAIT
+        while holding(session) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if holding(session):
+            log.warning("watch: the replaced watch is still stopping; its line stays busy")
+
+    def play(self, wid, target, name, fmt, client_ip, user_agent):
+        """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte."""
+        kind = target.get("kind")
+        if kind == "stream" and not (target.get("provider") and target.get("stream_id") not in (None, "")):
+            kind = None
+        if kind == "dvr" and not (target.get("device") and target.get("number") not in (None, "")):
+            kind = None
+        if kind not in ("stream", "dvr"):
+            raise Refused(409, "this row has nothing coax can play", "cannot_play")
+        with self._opening:
+            self._replace(wid)
+            watch = Watch(wid, kind)
+            if kind == "stream":
+                hub = self.get_hub()
+                if hub is None:
+                    raise Refused(503, "the stream hub is not running", "no_line")
+                session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
+                                         user_agent)
+                if session is None:
+                    raise Refused(503, "every line of this provider is busy", "no_line")
+                watch.session = session
+            self._prune()
+            with self._lock:
+                self._watches[wid] = watch
+        try:
+            if kind == "dvr":
+                try:
+                    source = self.dvr_source(self.get_config(), target["device"], str(target["number"]))
+                except DvrUnavailable as exc:
+                    log.warning("watch: Channels DVR did not answer (%s)", exc)
+                    watch.end("dvr")
+                    raise Refused(503, "Channels DVR did not answer", "dvr") from None
+            else:
+                source = watch.session.iter_bytes()
+            pipe = self.make_pipe(source, fmt, self._hw())
+            if not watch.attach(source=source, pipe=pipe):
+                raise Refused(409, "this watch was stopped", "stopped")
+            pipe.start()
+        except Refused:
+            watch.end("stopped")
+            raise
+        except BaseException as exc:
+            log.warning("watch: could not start: %s", type(exc).__name__)
+            watch.end("dvr" if kind == "dvr" else "engine_ended")
+            if isinstance(exc, Exception):
+                if kind == "dvr":
+                    raise Refused(503, "Channels DVR did not answer", "dvr") from None
+                raise Refused(503, "the stream did not start", "engine_ended") from None
+            raise
+        return watch
