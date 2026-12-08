@@ -4,10 +4,15 @@ const form = document.getElementById("loginForm");
 const error = document.getElementById("loginError");
 const button = document.getElementById("loginBtn");
 
-// Only a path on this server: "//host" and "/\host" would leave it.
+// Only a page on this server. Resolved the way the browser will ("/\t/host" and "/\\host" both leave it), then the
+// origin must still be this one.
 export function safeNext(search) {
   const next = new URLSearchParams(search).get("next") || "/";
-  return /^\/(?![/\\])/.test(next) ? next : "/";
+  try {
+    const url = new URL(next, location.origin);
+    if (next.startsWith("/") && url.origin === location.origin) return url.pathname + url.search + url.hash;
+  } catch { /* not a URL */ }
+  return "/";
 }
 
 function show(message) {
