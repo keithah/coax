@@ -274,11 +274,14 @@ export function createPlayer() {
       if (s === stopping) return;
     }
   }
-  // The watch ended while it was the running one: say why.
+  // The watch ended while it was the running one: say why. A watch that never played drops its video (the browser
+  // would spin under the message), and the controls go: their Play cannot start anything.
   function finish(w, text) {
     if (cur !== w) return;
     cur = null;
     w.ready();
+    if (state.state !== "playing") detach();
+    video.controls = false;
     setState("ended", text);
   }
   async function describe(w) {
@@ -399,6 +402,7 @@ export function createPlayer() {
     const w = { ctrl: new AbortController(), seq: ++seq, provider, url: "", info: null, infoAt: 0, bytes: [], mime: "",
       ready };
     cur = w;
+    video.controls = true;
     setState("loading");
     run(w, Source, row, feed).catch((e) => {
       console.error(e);
