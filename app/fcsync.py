@@ -40,11 +40,12 @@ def used(cfg, provider_id):
             if ref.get("provider") == provider_id and ref.get("stream_id") is not None}
 
 
-def plan(desired, fc_enabled, owned):
+def plan(desired, fc_enabled, owned, no_bridge=frozenset()):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
-    sent, and an owned id it does not list stays owned. Returns {"enable", "disable", "owned"} (owned: what coax owns
-    once the changes are made)."""
-    enable = {i for i in desired if fc_enabled.get(i) is False}
+    sent, and an owned id it does not list stays owned. An id in no_bridge (DRM that FC has no bridge for) is never
+    turned on: it would play nothing. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes
+    are made)."""
+    enable = {i for i in desired if fc_enabled.get(i) is False and i not in no_bridge}
     disable = {i for i in owned - desired if fc_enabled.get(i) is True}
     new_owned = (owned & desired) | enable
     # Missing from FC's listing (a moment's gap): still coax's, so it is turned off once FC lists it again unused.
@@ -76,7 +77,7 @@ def reconcile(provider, cfg):
     """Bring FC in step with the channels using this provider. Returns the sync record; never raises."""
     pid = provider.get("id")
     wanted = desired(cfg, pid)
-    sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
+    sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0, "drm": 0}
     errors = []
     new_owned = None
     try:
@@ -85,8 +86,14 @@ def reconcile(provider, cfg):
         fc_enabled = {i: bool(c.get("is_enabled")) for i, c in by_id.items()}
         with fastchannels.state_lock(pid):
             owned = {str(i) for i in fastchannels.load_state(pid)["owned"]}
-        steps = plan(wanted, fc_enabled, owned)
+        no_bridge = {i for i, c in by_id.items() if fastchannels.drm(c) == "no bridge"}
+        steps = plan(wanted, fc_enabled, owned, no_bridge)
         new_owned = set(steps["owned"])
+        drm_used = sorted(wanted & no_bridge)
+        sync["drm"] = len(drm_used)
+        if drm_used:
+            log.info("FastChannels has no bridge for the DRM channel(s) %s used by coax channels; not turning them on",
+                     ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in drm_used))
         for fc_id in sorted(steps["enable"]):
             name = by_id[fc_id].get("name") or fc_id
             if fc_id in owned:

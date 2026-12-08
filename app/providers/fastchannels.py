@@ -172,6 +172,15 @@ def feed_ids(provider):
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
 
+def drm(channel):
+    """"bridge" for a DRM channel FC plays through one of its bridges, "no bridge" for one FC has no bridge for, else
+    "". FC's audit decides it per source: with a bridge mode on that handles the source's license it keeps the channel
+    active and sets requires_drm_bridge, without one it turns the channel off with a "DRM" or "DRM:<type>" reason."""
+    if channel.get("requires_drm_bridge"):
+        return "bridge"
+    return "no bridge" if str(channel.get("disable_reason") or "").startswith("DRM") else ""
+
+
 def channel_state(channel):
     """"" for a channel coax can play, else a short reason it cannot."""
     if channel.get("requires_drm_bridge"):

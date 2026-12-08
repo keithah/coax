@@ -78,6 +78,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(steps, {"enable": set(), "disable": {"1"}, "owned": set()})
 
 
+    def test_drm_without_a_bridge_is_never_turned_on(self):
+        # FastChannels has no bridge for it: turning it on plays nothing, and FC turns it off again at its next audit.
+        self.assertEqual(fcsync.plan({"1"}, {"1": False}, set(), no_bridge={"1"}),
+                         {"enable": set(), "disable": set(), "owned": set()})
+        # Owned from before it became DRM: still coax's, so it is turned off once a bridge brings it back unused.
+        self.assertEqual(fcsync.plan({"1"}, {"1": False}, {"1"}, no_bridge={"1"}),
+                         {"enable": set(), "disable": set(), "owned": {"1"}})
+
 class FcCase(unittest.TestCase):
     def setUp(self):
         self.fake = FakeProvider()
@@ -120,6 +128,33 @@ class ReconcileTests(FcCase):
         self.assertEqual(sync["error"], "")
         self.assertEqual((sync["enabled"], sync["disabled"]), (1, 0))
         self.assertEqual(state["sync"], sync)
+
+    def test_drm_without_a_bridge_is_not_turned_on(self):
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if str(ch["id"]) == COOKING:
+                    ch.update({"is_active": False, "is_enabled": False, "disable_reason": "DRM:Widevine"})
+        self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+        with self.assertLogs("coax.fcsync", "INFO") as logs:
+            sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
+        self.assertEqual(self.patches(), [])
+        self.assertEqual(fastchannels.load_state("p9")["owned"], [])
+        self.assertEqual((sync["error"], sync["drm"]), ("", 1))
+        self.assertIn("DRM", "\n".join(logs.output))
+
+    def test_drm_with_a_bridge_is_turned_on(self):
+        # FastChannels plays it through its bridge (requires_drm_bridge): an ordinary channel for coax.
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if str(ch["id"]) == COOKING:
+                    ch.update({"requires_drm_bridge": True, "is_enabled": False})
+        self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+        sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
+        self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
+                                           "body": {"is_enabled": True}}])
+        self.assertEqual(sync["drm"], 0)
 
     def test_turns_off_only_what_it_owns(self):
         fastchannels.save_state("p9", {"owned": [AETV]})
