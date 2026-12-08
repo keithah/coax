@@ -198,6 +198,9 @@ class Pipe:
         except Exception:
             self.close()
             raise
+        if self._stop.is_set():
+            self._close_source()   # close() could not while this thread was inside the source
+            return
         blob = b"".join(head)
         info = probe(blob)
         info["audio_index"] = audio_track(info.get("audio_tracks") or [], self.language)
@@ -206,9 +209,11 @@ class Pipe:
         self._sent = [blob]
         self._ways = len(self._attempts)
         with self._lock:
-            if self._stop.is_set():
-                return
-            self._launch(0)
+            stopped = self._stop.is_set()
+            if not stopped:
+                self._launch(0)
+        if stopped:
+            self._close_source()
 
     def how(self):
         """How the picture is made: "copied", "converted (GPU)" or "converted (CPU)"; "" before the probe."""

@@ -320,5 +320,32 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(s["video"]["codec_name"], "h264")
 
 
+class PipeStartTest(unittest.TestCase):
+    def test_stop_during_the_first_read_closes_the_source(self):
+        # Stop arrives while start() is inside the source: close() cannot close a running generator, so start does.
+        inside, release, done = threading.Event(), threading.Event(), threading.Event()
+
+        def gen():
+            try:
+                inside.set()
+                release.wait(5)
+                yield b"\x47" * 188
+                yield b"\x47" * 188
+            finally:
+                done.set()
+
+        pipe = watch.Pipe(gen(), "mp4", "cpu")
+        starter = threading.Thread(target=pipe.start, daemon=True)
+        starter.start()
+        self.assertTrue(inside.wait(5))
+        pipe.close()
+        self.assertFalse(done.is_set())
+        release.set()
+        starter.join(5)
+        self.assertFalse(starter.is_alive())
+        self.assertIsNone(pipe.proc)
+        self.assertTrue(done.wait(1))
+
+
 if __name__ == "__main__":
     unittest.main()
