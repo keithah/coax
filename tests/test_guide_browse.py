@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import browse, dvrguide, index, match
+from app.guide import browse, dvrguide, index
 from app.guide.browse import Browser, Filters
 from app.providers import catalog
 from app.server import CatalogCache
