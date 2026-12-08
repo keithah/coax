@@ -285,7 +285,7 @@ S.info.groups = [{ key: "c:Sports ⚽", name: "Sports ⚽", provider: "", picked
 kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2"];
 kept.allGroups = true;
 return [query().groups, filtered()];""")
-        self.assertEqual(json.loads(got[0]), ["c", "p:p1:PPV: 1, 2"])
+        self.assertEqual(json.loads(got[0]), ["c:Sports ⚽", "p:p1:PPV: 1, 2"])
         self.assertTrue(got[1])
         self.assertEqual(self.run_js("return [query().groups, filtered()];"), ["", False])
 
@@ -328,7 +328,8 @@ const picked = JSON.parse(query().groups);
 kept.groups = ["p:p1:Kids"];
 kept.allGroups = true;
 return [all, picked, JSON.parse(query().groups)];""")
-        self.assertEqual(got, [["c", "p:p1", "p:p2"], ["c", "p:p1", "p:p2"], ["p:p1:Kids"]])
+        # Your channels' groups go one by one: "c" would also take in a group added later.
+        self.assertEqual(got, [["p:p1", "p:p2", "c:Sports ⚽"], ["p:p1", "p:p2", "c:Sports ⚽"], ["p:p1:Kids"]])
 
     def test_groups_follow_source(self):
         got = self.run_js(self.GROUPS + """

@@ -241,14 +241,15 @@ function filterValues() {
 }
 // Where a group is from: "c" for your channels, "p:<provider>".
 const placeOf = (g) => (g.provider ? `p:${g.provider}` : "c");
-// The groups sent. A place with every group it offers ticked goes as its place alone, so even ticking every group of a
-// large catalog keeps the address short.
+// The groups sent. A provider with every group it offers ticked goes as its place alone, so even ticking every group of
+// a large catalog keeps the address short. Your channels' groups always go one by one: the server reads "c" as every
+// group of your channels, one added later too.
 function groupsValue() {
   if (!S.info) return "";
   const sent = new Set(sentGroups());
   if (!sent.size) return "";
   const places = new Map();
-  for (const g of offeredGroups()) {
+  for (const g of offeredGroups().filter((g) => g.provider)) {
     const place = places.get(placeOf(g)) || places.set(placeOf(g), []).get(placeOf(g));
     place.push(g.key);
   }
