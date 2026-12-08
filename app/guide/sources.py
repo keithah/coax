@@ -19,23 +19,49 @@ def _wanted_by_channel(needs):
     return out
 
 
-def _kinds(config, wanted, extra, ch, usable):
-    """(best kind, {provider id of an own XMLTV id}) of one channel, from the plan xmltv.build_plan made (as
-    _wanted_by_channel lists it). Only a source in usable (known, switched on, with an XMLTV URL) can give the kind;
-    every own provider is still returned."""
-    kind, own = "none", set()
+def _kinds(config, wanted, extra, ch, carries):
+    """(best kind, {provider id of an own XMLTV id: whether it carries it}, {provider id of a FastChannels station
+    pair}) of one channel, from the plan xmltv.build_plan made (as _wanted_by_channel lists it). Only a pair
+    carries(pid, xmltv id) can give the kind; every source named is still returned."""
+    kind, own, station = "none", {}, set()
     own_id = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
     for pid, xid in wanted.get(int(ch["id"]), ()):
         if xid in extra.get(pid, ()) and xid != own_id:
             found = "fastchannels"
+            station.add(pid)
         else:
             found = "own"
-            own.add(pid)
-        if pid in usable and _RANK[found] > _RANK[kind]:
+            own[pid] = own.get(pid, False) or carries(pid, xid)
+        if _RANK[found] > _RANK[kind] and carries(pid, xid):
             kind = found
     if kind == "none" and xmltv._is_event_channel(config, ch):
         kind = "events"
-    return kind, own
+    return kind, own, station
+
+
+def _carrier(usable, now):
+    """carries(pid, xmltv id): the source is usable and its feed has programs for the id that have not ended. A
+    source with no usable index yet (never read, or damaged) may have them, as the Guide page counts it (browse.maybe)."""
+    covered = {}
+
+    def ids(pid):
+        if pid not in covered:
+            found = None
+            reader = index.open_reader("xmltv-" + pid, now=now)
+            if reader is not None:
+                with reader:
+                    found = reader.covered()
+                    if reader.damaged:
+                        found = None
+            covered[pid] = found
+        return covered[pid]
+
+    def carries(pid, xid):
+        if pid not in usable:
+            return False
+        found = ids(pid)
+        return found is None or xid in found
+    return carries
 
 
 def _sources(config):
@@ -72,21 +98,27 @@ def summary(config, now=None):
     known = _sources(config)
     usable = {pid for pid, (_name, _kind, off, url) in known.items() if not off and url}
     fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url in known.values())
-    counts = {"own": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
+    carries = _carrier(usable, now)
+    counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
     for key, ch in best.items():
         try:
-            kind, own = _kinds(config, wanted, extra, ch, usable)
+            kind, own, station = _kinds(config, wanted, extra, ch, carries)
         except (TypeError, ValueError):
-            kind, own = "none", set()       # a channel id that is no number is in no plan
-        for pid in own:         # a row for every source named, even one that cannot give the guide
+            kind, own, station = "none", {}, set()       # a channel id that is no number is in no plan
+        for pid, carried in own.items():    # a row for every source named, even one that cannot give the guide
             counts["own"][pid] = counts["own"].get(pid, 0) + 1
+            if not carried and pid in usable:     # its feed lacks the channel's id (or has no programs left for it)
+                counts["missing"][pid] = counts["missing"].get(pid, 0) + 1
+        for pid in station:     # and for a FastChannels source used only by station
+            counts["station"][pid] = counts["station"].get(pid, 0) + 1
         if kind != "own":
             counts[kind] += 1
         if kind == "none" and not (configured and key in sent):
             counts["no_guide"] += 1
     status = index.status()
     rows = []
-    for pid, n in counts["own"].items():
+    for pid in list(counts["own"]) + [p for p in counts["station"] if p not in counts["own"]]:
+        n = counts["own"].get(pid, 0)
         name, kind, off, url = known.get(pid, (pid, "provider", False, ""))
         if kind == "fastchannels" and not fc_on:
             continue
@@ -94,7 +126,8 @@ def summary(config, now=None):
         horizon = index.horizon("xmltv-" + pid)
         ahead = round((horizon - now) / 86400, 1) if horizon is not None and horizon > now else None
         rows.append({
-            "id": pid, "name": name, "kind": kind, "channels": n, "programs": info.get("programs", 0),
+            "id": pid, "name": name, "kind": kind, "channels": n, "missing": counts["missing"].get(pid, 0),
+            "by_station": counts["station"].get(pid, 0), "programs": info.get("programs", 0),
             "read_at": info.get("read_at"), "days_ahead": ahead,
             "error": ("unknown source" if pid not in known else "switched off" if off else "no XMLTV URL" if not url
                       else info.get("error", "")),

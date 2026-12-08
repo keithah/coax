@@ -64,10 +64,10 @@ class SourcesTest(unittest.TestCase):
         with open(os.path.join(self.cache, "catalog-%s.json" % pid), "w", encoding="utf-8") as f:
             json.dump({"groups": sorted({s["group"] for s in streams}), "streams": streams}, f)
 
-    def index(self, source, ends, now=NOW):
+    def index(self, source, ends, now=NOW, cid="c1"):
         w = index.Writer(source, now=now)
-        w.channel("c1", {"name": "Chan"})
-        w.program("c1", now, ends, "Show")
+        w.channel(cid, {"name": "Chan"})
+        w.program(cid, now, ends, "Show")
         w.commit()
 
     def row(self, out, pid):
@@ -151,6 +151,42 @@ class SourcesTest(unittest.TestCase):
         p1, p2 = self.row(out, "p1"), self.row(out, "p2")
         self.assertEqual((p1["days_ahead"], p1["programs"], p1["read_at"]), (2.5, 1, NOW))
         self.assertEqual((p2["days_ahead"], p2["read_at"], p2["programs"]), (None, None, 0))
+
+    def test_channel_missing_from_its_feed_has_no_guide(self):
+        self.index("xmltv-p1", NOW + DAY, cid="other.9")     # read, but without own.1
+        out = sources.summary(config(), now=NOW)
+        p1 = self.row(out, "p1")
+        self.assertEqual((p1["channels"], p1["missing"]), (1, 1))
+        self.assertEqual((out["xmltv_none"], out["no_guide"]), (2, 1))
+
+    def test_channel_in_its_feed_has_its_guide(self):
+        self.index("xmltv-p1", NOW + DAY, cid="own.1")
+        out = sources.summary(config(), now=NOW)
+        self.assertEqual(self.row(out, "p1")["missing"], 0)
+        self.assertEqual((out["xmltv_none"], out["no_guide"]), (1, 0))
+
+    def test_channel_whose_programs_ended_has_no_guide(self):
+        self.index("xmltv-p1", NOW - 3600, now=NOW - DAY, cid="own.1")
+        out = sources.summary(config(), now=NOW)
+        self.assertEqual((self.row(out, "p1")["missing"], out["xmltv_none"]), (1, 2))
+
+    def test_fastchannels_by_station_without_native_output(self):
+        # FastChannels' plain guide leaves out its station channels: they get nothing by station, and its row shows
+        # with the native-output note even though no channel names it for its own guide
+        self.index("xmltv-fc", NOW + DAY, cid="Other.7")
+        with mock.patch.object(fastchannels, "load_state", return_value={"plain_guide": True}):
+            out = sources.summary(config(), now=NOW)
+        self.assertEqual(out["fastchannels"], {"channels": 0})
+        self.assertEqual(out["xmltv_none"], 2)
+        fc = self.row(out, "fc")
+        self.assertEqual((fc["channels"], fc["by_station"], fc["native"]), (0, 1, False))
+
+    def test_fastchannels_by_station_in_its_feed(self):
+        self.index("xmltv-fc", NOW + DAY, cid="Src.42")
+        with mock.patch.object(fastchannels, "load_state", return_value={"plain_guide": False}):
+            out = sources.summary(config(), now=NOW)
+        self.assertEqual(out["fastchannels"], {"channels": 1})
+        self.assertEqual(self.row(out, "fc")["by_station"], 1)
 
     def test_no_lineups(self):
         out = sources.summary({}, now=NOW)
