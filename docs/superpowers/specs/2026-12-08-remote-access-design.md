@@ -153,3 +153,24 @@ A signed-in remote user has full access, backup downloads included (they hold pr
 - UI: sign-in, a 401 redirect, Settings > Access and the Audit tab in Node (jsdom) and rendered at phone and
   desktop size.
 - Live: one confirming run through a real tunnel (sign-in, a save, a remote Watch), only with the maintainer's go.
+
+## Addendum (approved Dec 8): coax runs the tunnel itself
+
+Supersedes the `cloudflared` compose service above. The token is a setting typed in the UI, and coax never starts or
+stops other containers, so cloudflared is bundled in the image (pinned by SHA-256 per arch, 2026.11.2) and run by coax.
+
+- Port 7781 listens on 127.0.0.1 only: cloudflared runs in coax's own network namespace.
+- Settings > Access, Tunnel card, mode `off` | `free` | `account` (config key `tunnel`: `mode`, `api_token`,
+  `hostname`, plus what Connect stores: `account_id`, `zone_id`, `tunnel_id`, `tunnel_token`, `dns_record_id`).
+  `api_token` and `tunnel_token` are masked in `GET` and in logs; a save that sends the mask keeps the saved value.
+  The tunnel token reaches cloudflared only as `TUNNEL_TOKEN` in its environment.
+- Free: `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:7781`; the `trycloudflare.com` address is read from
+  its output and shown. Cloudflare: "for testing and development", 200 requests in flight, no uptime guarantee.
+- Account: Test (read-only: token valid, the hostname's zone and account, whether tunnels and DNS can be read) and
+  Connect (create or reuse the tunnel, ingress hostname -> `http://127.0.0.1:7781` plus `http_status:404`, then a
+  proxied CNAME to `<tunnel id>.cfargotunnel.com` when the token may edit DNS, else the exact record to add by hand;
+  an existing record pointing elsewhere is never changed). Permissions: Account > Cloudflare Tunnel > Edit,
+  Zone > DNS > Edit.
+- The tunnel cannot be switched on while no account exists. cloudflared runs in its own process group, restarts with
+  backoff (5 s doubling to 60 s), and is stopped by PID when switched off or when coax stops.
+- Left out (not asked): a Disconnect that deletes the tunnel and record coax created; their ids are stored for it.
