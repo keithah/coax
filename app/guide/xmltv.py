@@ -153,9 +153,10 @@ def _channel_provider(channel):
 
 def fastchannels_stations(config, streams, keep=None):
     """{station: (provider id, XMLTV id)} of the FastChannels streams with a Gracenote station, the first provider's
-    first: FastChannels' native guide has their programs. streams(provider id) gives a provider's streams, None
-    without one; with keep(provider id, XMLTV id), only the streams it keeps count."""
-    out = {}
+    first: FastChannels' native guide has their programs. A stream FastChannels flags (fc_state: DRM, inactive and so
+    on) counts only for a station no other stream has. streams(provider id) gives a provider's streams, None without
+    one; with keep(provider id, XMLTV id), only the streams it keeps count."""
+    out, flagged = {}, {}
     for provider in config.get("providers") or []:
         if provider.get("type") != "fastchannels" or provider.get("enabled", True) is False:
             continue
@@ -163,13 +164,31 @@ def fastchannels_stations(config, streams, keep=None):
         for stream in streams(pid) or ():
             station, tvg_id = str(stream.get("station_id") or "").strip(), str(stream.get("tvg_id") or "").strip()
             if station and tvg_id and (keep is None or keep(pid, tvg_id)):
-                out.setdefault(station, (pid, tvg_id))
+                (flagged if stream.get("fc_state") else out).setdefault(station, (pid, tvg_id))
+    for station, pick in flagged.items():
+        out.setdefault(station, pick)
     return out
 
 
 def _catalog_streams(pid):
     from app.providers import catalog
     return (catalog.load(pid) or {}).get("streams")
+
+
+def _listed_ids():
+    """keep(provider id, XMLTV id) for fastchannels_stations: the id is among the channels the provider's guide listed
+    at its last download (xmltv-ids-<id>.json, the list the Guide page's index comes from), or that guide was never
+    read. A saved id the feed no longer has (a channel FastChannels dropped or disabled) would give no programs."""
+    listed = {}
+
+    def keep(pid, xmltv_id):
+        if pid not in listed:
+            data = load_ids(pid)
+            channels = data.get("channels") if isinstance(data, dict) else None
+            listed[pid] = None if not isinstance(channels, list) else {
+                c.get("id") for c in channels if isinstance(c, dict)}
+        return listed[pid] is None or xmltv_id in listed[pid]
+    return keep
 
 
 def build_plan(config, extra=None, routes=None):
@@ -214,7 +233,8 @@ def build_plan(config, extra=None, routes=None):
             if is_own:
                 pid = _channel_provider(ch)
             else:
-                fallback = fastchannels_stations(config, _catalog_streams) if fallback is None else fallback
+                if fallback is None:
+                    fallback = fastchannels_stations(config, _catalog_streams, _listed_ids())
                 pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs

@@ -232,6 +232,26 @@ class RefreshTests(XmltvTestBase):
         self.assertNotIn("Raccoon Hour", titles("x")[1])
         self.assertEqual(len(titles("x")[0]), 1)
 
+    def test_fastchannels_station_takes_a_stream_whose_id_its_guide_lists(self):
+        """Of FastChannels streams sharing a station, the plan takes one whose XMLTV id FastChannels' guide listed
+        last time, as the Guide page does, and one FastChannels still serves before one it flags (DRM, inactive)."""
+        config = self.fc_catalog([
+            {"stream_id": "5", "name": "BBC One Old", "group": "Fubo", "tvg_id": "gone.5", "station_id": "50000"},
+            {"stream_id": "6", "name": "BBC One DRM", "group": "Fubo", "tvg_id": "drm.6", "station_id": "50000",
+             "fc_state": "DRM, no bridge"},
+            {"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7", "station_id": "50000"}])
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": (
+            b'<tv><channel id="drm.6"><display-name>BBC One DRM</display-name></channel>'
+            b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+            b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Raccoon Hour</title></programme></tv>')})
+        self.run_refresh(mapping, config)       # the first refresh has no list yet: it learns FastChannels' ids
+        self.assertEqual(xmltv.build_plan(config)[0]["fc"], {"fubo.7": [4]})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+        self.assertEqual([p.findtext("title") for p in root.findall("programme[@channel='coax-4']")], ["Raccoon Hour"])
+
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
         order = []

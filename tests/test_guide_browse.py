@@ -553,6 +553,17 @@ class RowsTest(GuideCase):
         # FastChannels has no programs for 888, and a channel not in Channels DVR gets no guess by name.
         self.assertEqual(self.programs("c:8"), ("", "", ""))
 
+    def test_station_takes_a_fastchannels_stream_it_does_not_flag_first(self):
+        """Two FastChannels streams with programs share a station: the one FastChannels does not flag wins, as in the
+        lineup XMLTV (xmltv.fastchannels_stations is shared)."""
+        self.config["channels"] = [channel(7, "Comedy Central", guide={"mode": "gracenote", "station_id": "999"})]
+        self.fastchannels(stream("2", "Comedy Central DRM", "Fubo", tvg_id="fubo.2", station_id="999",
+                                 fc_state="DRM, no bridge"),
+                          stream("3", "Comedy Central", "Fubo", tvg_id="fubo.3", station_id="999"),
+                          covered=("fubo.2", "fubo.3"))
+        self.dvr({"A/1": dvr("1", "Antenna")})
+        self.assertEqual(self.programs("c:7"), ("xmltv-fc", "fubo.3", "fastchannels"))
+
     def test_station_channels_dvr_has_programs_for_keeps_them(self):
         self.config["channels"] = [channel(7, "Comedy Central", guide={"mode": "gracenote", "station_id": "999"})]
         self.fastchannels(stream("3", "Comedy Central", "Fubo", tvg_id="fubo.3", station_id="999"))
