@@ -14,6 +14,7 @@ import time
 import unittest
 import unittest.mock
 
+from app import hub as hubmod
 from app import watch as watchmod
 from tests.test_server_api import ApiTestCase
 
@@ -51,12 +52,12 @@ class StubWatchSession:
             if self.hub.release_delay:
                 threading.Timer(self.hub.release_delay, self._release).start()
                 return
-            self.hub.holding.discard(self)
+            self.hub.held.discard(self)
             self.hub.calls.append(("release", self.watch_id))
 
     def _release(self):
         with self.hub.lock:
-            self.hub.holding.discard(self)
+            self.hub.held.discard(self)
             self.hub.calls.append(("release", self.watch_id))
 
 
@@ -64,7 +65,7 @@ class StubWatchHub:
     def __init__(self):
         self.lock = threading.Lock()
         self.calls = []
-        self.holding = set()
+        self.held = set()
         self.refuse = False
         self.count = 0
         self.sent = 0
@@ -77,13 +78,13 @@ class StubWatchHub:
         with self.lock:
             if self.refuse:
                 return None
-            if self.one_line and any(x.provider_id == provider_id for x in self.holding):
+            if self.one_line and any(x.provider_id == provider_id for x in self.held):
                 self.calls.append(("busy", provider_id))
                 return None
             self.count += 1
             session = StubWatchSession(self, "w%d" % self.count, provider_id)
             self.calls.append(("open", session.watch_id, provider_id, stream_id, name))
-            self.holding.add(session)
+            self.held.add(session)
             self.sessions.append(session)
             return session
 
@@ -97,9 +98,11 @@ class StubWatchHub:
         s.stop()
         return "Watch: Cat Courtroom"
 
-    def _holding(self, session):
+    def holding(self, session):
         with self.lock:
-            return session in self.holding
+            return session in self.held
+
+    released_within = hubmod.Hub.released_within   # the real wait, over this stub's holding()
 
 
 class FakePipe:
@@ -451,7 +454,7 @@ class WatchApiTest(ApiTestCase):
         response.close()
         conn.close()
         self.assertTrue(self.wait_for(lambda: session.closed, 5.0), "the watch did not end after the client left")
-        self.assertFalse(self.hub._holding(session))
+        self.assertFalse(self.hub.holding(session))
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/gone-wid-001")[1]["state"] == "ended"))
 
     def test_errors_before_first_byte(self):

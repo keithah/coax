@@ -111,14 +111,14 @@ class HubWatchTests(unittest.TestCase):
                 wait_for(lambda: w.closed, 2)
             return real_info(msg, *args)
         gap = []
-        real_wait = h._released_within
+        real_wait = h.released_within
 
-        def released_within(hold, timeout):
-            ok = real_wait(hold, timeout)
+        def released_within(holds, timeout):
+            ok = real_wait(holds, timeout)
             if threading.current_thread().name == "tuneA":
                 gap.append(h.open_watch("p1", "s2", "Raccoon Network", "ip", "ua"))   # before A asks again
             return ok
-        h._released_within = released_within
+        h.released_within = released_within
         hubmod.log.info = info
         res = {}
         try:
@@ -146,7 +146,7 @@ class HubWatchTests(unittest.TestCase):
         stopper = threading.Thread(target=w.stop, args=("stopped",))
         stopper.start()
         self.assertTrue(wait_for(lambda: w.closed, 2))
-        self.assertTrue(h._holding(w))                 # closed, line still held
+        self.assertTrue(h.holding(w))                 # closed, line still held
         s = h.open("uuid-1", "ip", "ua")
         stopper.join(10)
         self.assertIsNotNone(s)
@@ -205,7 +205,7 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(s.line_id, w.line_id)
         self.assertEqual(w.reason, "taken")
         self.assertEqual(stop.calls, 0)          # the movie keeps its line
-        self.assertTrue(h._holding(stop.hold))
+        self.assertTrue(h.holding(stop.hold))
         s.close()
         h.vod_release(stop.hold)
 

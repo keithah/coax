@@ -1195,7 +1195,7 @@ class Hub:
                      watch.provider_name, watch.line_name)
             watch.stop("taken")
         # A stop already under way on another thread returns at once: wait until that one has killed and released.
-        if not self._released_within(watch, 2 * STOP_TIMEOUT + 1.0):
+        if not self.released_within([watch], 2 * STOP_TIMEOUT + 1.0):
             log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
             self._done_evicting(provider_ids, owner)
             return False
@@ -1261,7 +1261,7 @@ class Hub:
                 self.vod_release(hold)
             # The play gives its line back once its provider connection is gone, from whichever thread sees that
             # (a stop already under way elsewhere, or a connection still opening at a slow panel). Wait for it.
-            if not self._released_within(hold, VOD_STOP_WAIT):
+            if not self.released_within([hold], VOD_STOP_WAIT):
                 log.warning("[%s] VOD %s still has a provider connection open; its line stays busy", for_name,
                             hold.name)
                 self._done_evicting(provider_ids, owner)
@@ -1269,14 +1269,17 @@ class Hub:
             return True
         return False
 
-    def _released_within(self, hold, timeout):
-        """Wait up to `timeout` seconds for `hold` to give its line slot back. True once it has."""
+    def released_within(self, holds, timeout):
+        """Wait up to `timeout` seconds for every one of `holds` (sessions, watches, VOD holds) to give its line slot
+        back. True once all have."""
+        holds = list(holds)
         deadline = time.monotonic() + timeout
-        while self._holding(hold) and time.monotonic() < deadline:
+        while any(self.holding(h) for h in holds) and time.monotonic() < deadline:
             time.sleep(0.05)
-        return not self._holding(hold)
+        return not any(self.holding(h) for h in holds)
 
-    def _holding(self, hold):
+    def holding(self, hold):
+        """True while `hold` still has its line slot."""
         with self._lock:
             return any(h is hold for h in self._slots.get((hold.provider_id, hold.line_id), []))
 
