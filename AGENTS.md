@@ -86,7 +86,7 @@ changed server-side only through `App.edit_held` (bumps `rev`, so an open page t
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
@@ -698,6 +698,29 @@ at all). An index problem never stops or changes a lineup's guide.
 - **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
   `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series
   outside `keep` (the Channels DVR sync passes the provider's whole series list), so no caller drops another's.
+
+## Remote access (app/auth.py, app/audit.py, server.Handler._dispatch)
+
+- Two listeners on one `App`: 7780 (`server.port`) and `TUNNEL_PORT` 7781 (`make_server(..., tunnel=True)`, started
+  by `main`; a bind failure there is logged and the main port still serves). 7781 is for cloudflared only and never
+  published.
+- `Handler._identify` runs first in `_dispatch`. On 7780 a request is local when `auth.is_local_ip` of the socket
+  address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale); no header is
+  read. Local requests are user `local` and never see a cookie check. Every 7781 request is remote. A remote request
+  without a valid `coax_session` cookie gets 401 (API and app paths) or a 302 to `/login.html?next=` (page loads),
+  except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and brand, `/healthz`, `/api/auth/*`).
+- On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
+  so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
+- Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change or
+  account delete. `FailLimit`: 10 failed sign-ins per address in 15 minutes, then 429. Unknown names still run scrypt.
+- Audit (`audit.record`): `login`, `login_failed`, `logout`, `change` (every routed POST/PUT/DELETE except the two
+  auth routes, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
+  the first chunk). Never a body, query string, cookie or header. `GET /api/audit` adds `host` for local rows.
+- UI: `login.html`/`login.js` (plain fetch; `safeNext` keeps only same-site paths), `api.js` sends any non-auth
+  401 to the sign-in page, the sidebar shows the user and Sign out when remote, Settings > Access manages
+  accounts, Logs > Audit lists the log.
+- Compose: `cloudflared` (`deploy.replicas: ${TUNNEL:-0}`, `TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}`), target
+  `http://coax:7781`, or `http://127.0.0.1:7781` with `network_mode: service:gluetun` in the VPN file.
 
 ## Web UI (app/web)
 

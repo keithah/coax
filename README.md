@@ -22,9 +22,9 @@ guide.
 It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database
 server. Everything you set lives in one folder, `./data`.
 
-> **LAN only.** coax has no login and no authentication. Your provider passwords are in its config. Never
-> expose port 7780 to the internet (no port forwarding, no public reverse proxy). Use it on your home network,
-> or reach it remotely through a VPN such as Tailscale or WireGuard.
+> **Home network first.** On your LAN and over Tailscale coax asks for no login. From anywhere else it asks
+> for a user name and password, and the supported way in from outside is a Cloudflare Tunnel (see
+> [Remote access](#remote-access)). Your provider passwords are in its config. Never port-forward 7780.
 
 > [!IMPORTANT]
 > **coax is built for HLS. Use a source that offers HLS.** Most of what keeps playback smooth depends on it:
@@ -68,6 +68,7 @@ server. Everything you set lives in one folder, `./data`.
   - [AMD](#amd)
   - [NVIDIA](#nvidia)
   - [Unraid](#unraid)
+- [Remote access](#remote-access)
 - [Updating](#updating)
 - [Data folder](#data-folder)
   - [Automatic cleanup](#automatic-cleanup)
@@ -214,6 +215,25 @@ services:
     volumes:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
+    restart: unless-stopped
+
+  # Remote access only. Cloudflare Tunnel (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+  # reaches coax from anywhere without opening a port on your router. Everyone who comes in through it signs in with an
+  # account from coax Settings > Access; your LAN and Tailscale never do. See "Remote access" in the README.
+  # OFF by default: create a tunnel in the Cloudflare dashboard, put its token in CLOUDFLARE_TUNNEL_TOKEN, set TUNNEL=1
+  # in .env and run docker compose up -d. Nothing to uncomment here.
+  # In the dashboard, give the tunnel a public hostname whose service is http://coax:7781 (coax's tunnel port, which is
+  # never published to your LAN).
+  cloudflared:
+    image: cloudflare/cloudflared:latest # Not pinned on purpose: it is your door to the internet, so take its security fixes
+    container_name: ${TUNNEL_CONTAINER_NAME:-coax-cloudflared}
+    deploy:
+      replicas: ${TUNNEL:-0} # 0 = off (the default), 1 = on. Set TUNNEL=1 in .env for remote access
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-} # The token of your tunnel, from the Cloudflare dashboard (Networks > Tunnels > your tunnel > Docker). Keep it secret
+    depends_on:
+      - coax
     restart: unless-stopped
 
 networks:
@@ -395,6 +415,22 @@ JELLYFIN_FOLDER=
 EMBY_FOLDER=
 
 
+# ----- TUNNEL (remote access) ------------------------------------------------------------------------
+# Lets coax be reached from anywhere through a Cloudflare Tunnel, with no port opened on your router.
+# Everyone who comes in through it signs in with an account from coax Settings > Access; your LAN and
+# Tailscale never sign in. See "Remote access" in the README.
+#   1  = also start the coax-cloudflared container. Needs CLOUDFLARE_TUNNEL_TOKEN.
+#   0  = no tunnel.
+# Default: 0
+TUNNEL=0
+
+
+# ----- CLOUDFLARE_TUNNEL_TOKEN (remote access) -------------------------------------------------------
+# The token of the tunnel you created in the Cloudflare dashboard (Networks > Tunnels > your tunnel >
+# Docker: the long value after --token). Keep it secret. Only used with TUNNEL=1.
+CLOUDFLARE_TUNNEL_TOKEN=
+
+
 # ----- EGRESS_NETWORK (Settings > VPN and WARP) ------------------------------------------------------
 # The name of the network coax creates for the VPN and WARP endpoint containers of
 # docker-compose.endpoints.yml. It does nothing until those containers exist. Change it only if the name is
@@ -538,6 +574,27 @@ services:
     volumes:
       - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
+    restart: unless-stopped
+
+  # Remote access only. Cloudflare Tunnel (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+  # reaches coax from anywhere without opening a port on your router. Everyone who comes in through it signs in with an
+  # account from coax Settings > Access; your LAN and Tailscale never do. See "Remote access" in the README.
+  # OFF by default: create a tunnel in the Cloudflare dashboard, put its token in CLOUDFLARE_TUNNEL_TOKEN, set TUNNEL=1
+  # in .env and run docker compose up -d. Nothing to uncomment here.
+  # coax lives inside Gluetun's network, so this container does too: in the dashboard, give the tunnel a public hostname
+  # whose service is http://127.0.0.1:7781 (coax's tunnel port, never published to your LAN). Its own connection to
+  # Cloudflare goes through the VPN, so remote access is down while the VPN is.
+  cloudflared:
+    image: cloudflare/cloudflared:latest # Not pinned on purpose: it is your door to the internet, so take its security fixes
+    container_name: ${TUNNEL_CONTAINER_NAME:-coax-cloudflared}
+    network_mode: service:gluetun # Shares coax's network, so it reaches coax at 127.0.0.1:7781
+    depends_on:
+      - gluetun
+    deploy:
+      replicas: ${TUNNEL:-0} # 0 = off (the default), 1 = on. Set TUNNEL=1 in .env for remote access
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-} # The token of your tunnel, from the Cloudflare dashboard (Networks > Tunnels > your tunnel > Docker). Keep it secret
     restart: unless-stopped
 ```
 
@@ -721,6 +778,22 @@ JELLYFIN_FOLDER=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 EMBY_FOLDER=
+
+
+# ----- TUNNEL (remote access) ------------------------------------------------------------------------
+# Lets coax be reached from anywhere through a Cloudflare Tunnel, with no port opened on your router.
+# Everyone who comes in through it signs in with an account from coax Settings > Access; your LAN and
+# Tailscale never sign in. See "Remote access" in the README.
+#   1  = also start the coax-cloudflared container. Needs CLOUDFLARE_TUNNEL_TOKEN.
+#   0  = no tunnel.
+# Default: 0
+TUNNEL=0
+
+
+# ----- CLOUDFLARE_TUNNEL_TOKEN (remote access) -------------------------------------------------------
+# The token of the tunnel you created in the Cloudflare dashboard (Networks > Tunnels > your tunnel >
+# Docker: the long value after --token). Keep it secret. Only used with TUNNEL=1.
+CLOUDFLARE_TUNNEL_TOKEN=
 
 
 # #####################################################################################################
@@ -2692,6 +2765,51 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
   `NVIDIA_VISIBLE_DEVICES` with the GPU UUID shown in the plugin.
 - Map `/data` to a folder under `/mnt/user/appdata/coax`. Ownership is fixed automatically on start.
 
+## Remote access
+
+coax decides who has to sign in by the address a request comes from. Requests from your home network (the
+private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale
+(100.64.0.0/10) never sign in, exactly as before. Everything else signs in with a user name and password. No
+header a client sends can make a request count as local.
+
+**Accounts.** In Settings > Access, add an account for each person who will help from outside. Every account can
+do everything (there are no roles). Until there is at least one account, nobody can get in from outside. Changing
+an account's password or deleting it signs that person out everywhere. Accounts are kept in `users.json`, apart
+from your settings, so they are never in a backup and a restore never brings an old account or password back.
+A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
+minutes.
+
+**Cloudflare Tunnel.** A tunnel reaches coax from anywhere without opening a port on your router:
+
+1. In the Cloudflare dashboard (Zero Trust > Networks > Tunnels), create a tunnel of type Cloudflared and copy its
+   token (the long value after `--token` in the Docker command it shows).
+2. In `.env`, set `TUNNEL=1` and `CLOUDFLARE_TUNNEL_TOKEN=<the token>`, then run `docker compose up -d`.
+3. In the tunnel's Public Hostname tab, add a hostname (for example `coax.example.com`) with the service
+   `http://coax:7781` (without a VPN) or `http://127.0.0.1:7781` (with the Gluetun compose file).
+
+Port 7781 is coax's tunnel port: it is never published to your LAN, and every request on it signs in, wherever it
+comes from. coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
+Status page and the audit. With the Gluetun compose file the tunnel's own connection goes through the VPN, so
+remote access is down while the VPN is.
+
+**What works from outside.** The whole web UI, saving and Watch in the browser, once signed in. Channels DVR, the
+playlist and guide addresses, stream addresses, *Open in VLC* and on demand files are fetched by apps that cannot
+sign in, so they work on your LAN and over Tailscale only.
+
+**Watching through Cloudflare.** Cloudflare's terms let it limit or switch off a site that serves mostly video
+through its network without one of its paid video products. Watch through the tunnel is at your own risk; over
+Tailscale the video never touches Cloudflare.
+
+**Audit.** Logs > Audit lists every sign-in, failed sign-in, sign-out, change (anything that saves, switches or
+deletes, with the address that was used and its result) and Watch play, with the user and where they came from.
+Requests from your network show as `local`, with the device's name when it has one. Request contents (which can
+hold provider passwords) are never written. The log is `audit.jsonl` in the data folder; past 5 MB it starts over
+and keeps the previous file as `audit.jsonl.1`.
+
+**Do not port-forward 7780.** Docker usually keeps a visitor's public address, which coax would make sign in, but
+some setups show Docker's own private address instead, and then the whole internet would look like your home
+network. Use the tunnel or Tailscale.
+
 ## Updating
 
 coax is built to need as few updates as possible: it is meant to be set up once and left alone, so new
@@ -2721,6 +2839,9 @@ data/
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
+  users.json             sign-in accounts for remote access (mode 0600, password hashes only; not in backups)
+  sessions.json          who is signed in remotely (mode 0600; not in backups)
+  audit.jsonl            sign-ins, changes and Watch plays (audit.jsonl.1 is the one before; not in backups)
   cache/
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
