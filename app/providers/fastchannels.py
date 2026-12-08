@@ -7,7 +7,12 @@ coax already uses stays in the catalog with a short reason in "fc_state" so the 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
-   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes)}
+   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
+   "plain_guide": true when FC's native output is off (see GUIDE)}
+
+The guide is FC's native feed (GUIDE): every channel with its own programs, those with a Gracenote station included.
+FC's plain /m3u and /epg.xml leave those out (they go to its Gracenote M3U, which has no XMLTV), so coax reads the
+plain ones only when native output is switched off in FC.
 """
 
 import json
@@ -30,6 +35,7 @@ _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 # reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
 # alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
 TUNE_DEADLINE = 3.0
+GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
 
@@ -54,7 +60,7 @@ def state_lock(provider_id):
 
 
 def _empty_state():
-    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": ""}
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False}
 
 
 def load_state(provider_id):
@@ -155,20 +161,42 @@ def source_names(provider):
     return names
 
 
-def feed_ids(provider):
-    """{(number, name): XMLTV id} of the channels in FC's own feed (/m3u). FC's XMLTV (/epg.xml) covers exactly these,
-    under the feed's tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and
-    tvg-name, so the feed names the guide of a channel coax has not resolved yet."""
+def guide_url(provider):
+    """FC's XMLTV: the native feed's, or the plain one when the last catalog read found native output off."""
+    plain = load_state(provider.get("id"))["plain_guide"]
+    return base(provider) + ("/epg.xml" if plain else GUIDE + "/epg.xml")
+
+
+def _feed(provider, path):
     try:
-        resp = get(base(provider) + "/m3u", provider, label="FastChannels feed")
+        return get(base(provider) + path, provider, label="FastChannels feed")
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
         raise
+
+
+def feed_ids(provider):
+    """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
+    tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
+    feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
+    native output is off: then the plain /m3u, and the state says so for guide_url."""
+    plain = False
+    try:
+        resp = _feed(provider, GUIDE + "/m3u")
+    except ProviderError as exc:
+        if not str(exc).endswith("HTTP 404"):
+            raise
+        plain, resp = True, _feed(provider, "/m3u")
     try:
         entries = m3u.parse_bytes(resp.content)["entries"]
     finally:
         resp.close()
+    with state_lock(provider.get("id")):
+        state = load_state(provider.get("id"))
+        if state["plain_guide"] != plain:
+            state["plain_guide"] = plain
+            save_state(provider.get("id"), state)
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
 

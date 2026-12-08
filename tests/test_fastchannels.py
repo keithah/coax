@@ -190,7 +190,8 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(aetv["logo"].startswith(self.fake.url + "/logos/"))
 
     def serve_feed(self, numbers):
-        """FC's /m3u, with the channels named in `numbers` ({name: number}) given those numbers in the listing."""
+        """FC's native feed, with the channels named in `numbers` ({name: number}) given those numbers in the
+        listing."""
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         for page in pages:
             for ch in page["channels"]:
@@ -198,7 +199,8 @@ class CatalogTests(unittest.TestCase):
                     ch["number"] = numbers[ch["name"]]
         ok = {"Content-Type": "application/json"}
         self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, ok, json.dumps(p).encode()) for p in pages])
-        self.fake.set("/m3u", (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
+        self.fake.set(fastchannels.GUIDE + "/m3u",
+                      (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
 
     def test_xmltv_id_from_the_feed_before_any_resolve(self):
         # FC's XMLTV covers the channels in its feed; an unused channel has no resolved id, the feed has it by number.
@@ -218,8 +220,24 @@ class CatalogTests(unittest.TestCase):
                                                            "xmltv_id": "localnow.x"}}})
         self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"], "localnow.x")
 
+    def test_native_feed_and_guide(self):
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.streams()
+        self.assertFalse(fastchannels.load_state("p9")["plain_guide"])
+        self.assertEqual(providers.xmltv_url(self.provider), self.fake.url + "/feeds/default/native/epg.xml")
+
+    def test_plain_feed_and_guide_while_native_output_is_off(self):
+        # FC answers 404 for the native feed while its native output is switched off.
+        self.fake.set("/m3u", (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.fake.set(fastchannels.GUIDE + "/m3u", (404, {}, b"not found"))
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"],
+                         "localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3")
+        self.assertTrue(fastchannels.load_state("p9")["plain_guide"])
+        self.assertEqual(providers.xmltv_url(self.provider), self.fake.url + "/epg.xml")
+
     def test_feed_failure_keeps_the_catalog(self):
-        self.fake.set("/m3u", (500, {}, b"boom"))
+        self.fake.set(fastchannels.GUIDE + "/m3u", (500, {}, b"boom"))
         with self.assertLogs("coax.providers", "WARNING") as logs:
             streams = self.streams()
         self.assertIn("FastChannels feed", "\n".join(logs.output))
@@ -359,7 +377,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_xmltv_url(self):
         provider = dict(self.provider, server="http://fc/")
-        self.assertEqual(providers.xmltv_url(provider), "http://fc/epg.xml")
+        self.assertEqual(providers.xmltv_url(provider), "http://fc/feeds/default/native/epg.xml")
 
     def test_stream_format_is_hls(self):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
