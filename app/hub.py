@@ -59,6 +59,7 @@ DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
+WATCH_NO_VIDEO = 20.0      # a browser watch ends after this long without new video (no retunes)
 
 # One MPEG-TS null packet (PID 0x1FFF), the same one the engine sends as keepalive.
 NUL_PKT = b"G\x1f\xff\x10" + b"\xff" * 184
@@ -568,6 +569,105 @@ class Session:
                  self.provider_name, self.line_name)
 
 
+class WatchSession(Session):
+    """A browser watch of one provider stream: the engine on one free line, with no channel.
+
+    The engine gets a non-numeric channel id ("w1"), so it asks for no backups, extends no recording and checks no
+    DVR join. The hub never restarts it, never sends keepalive, and never charges Smart Standby or writes stream
+    history for it. It ends when its engine ends, after WATCH_NO_VIDEO without new video, or when it is stopped (by
+    its viewer, or by a tune, line move or hand switch that needs its line). `reason` says why: "" while playing,
+    then "no_video", "engine_ended", "taken" or "stopped"."""
+
+    def __init__(self, hub, watch_id, name, provider, line, stream, url, client_ip, user_agent):
+        super().__init__(hub, {"id": watch_id, "uuid": "", "name": "Watch: %s" % name}, provider, line, stream, url,
+                         client_ip, user_agent)
+        self.watch_id = watch_id
+        self.reason = ""
+
+    def _watch(self, line):
+        """Only the encoder and the provider's format, for the Status page: no timeline, no health, no history."""
+        m = re.search(r"provider format: (\{.*\})$", line)
+        if m:
+            try:
+                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in json.loads(m.group(1)).items()
+                                                               if k in ("video", "audio")})
+            except ValueError:
+                pass
+        m = re.search(r"transcoding with (.+)$", line)
+        if m:
+            self.encoder = m.group(1).strip()
+
+    def iter_bytes(self):
+        """Yield engine output until the engine ends or sends no video for WATCH_NO_VIDEO. Then the watch stops."""
+        why = "stopped"
+        try:
+            with self._lock:
+                if self.closed:
+                    return
+                try:
+                    self.proc = self._spawn()
+                except Exception as exc:  # noqa: BLE001
+                    log.error("[%s] cannot start the engine: %s", self.name, exc)
+                    why = "engine_ended"
+                    return
+                proc = self.proc
+                self.reading = True
+            started = time.monotonic()
+            last_video = None
+            try:
+                fd = proc.stdout.fileno()
+                while True:
+                    try:
+                        ready, _, _ = select.select([fd], [], [], min(1.0, WATCH_NO_VIDEO / 4))
+                    except (OSError, ValueError):
+                        why = "engine_ended"
+                        break
+                    now = time.monotonic()
+                    if ready:
+                        try:
+                            chunk = os.read(fd, READ_SIZE)
+                        except OSError:
+                            chunk = b""
+                        if not chunk:
+                            why = "engine_ended"
+                            break
+                        if _has_video(chunk, self._pos):
+                            last_video = now
+                            self.had_video = True
+                        self.bytes_out += len(chunk)
+                        self._pos = (self._pos + len(chunk)) % 188
+                        yield chunk
+                    if now - (last_video or started) >= WATCH_NO_VIDEO:
+                        why = "no_video"
+                        break
+            finally:
+                with self._lock:
+                    self.reading = False
+                try:
+                    proc.stdout.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if why == "no_video":
+                log.warning("[%s] no video for %.0fs; watch ended", self.name, WATCH_NO_VIDEO)
+            elif why == "engine_ended" and not self.closed:
+                log.warning("[%s] engine ended; watch ended", self.name)
+            self.stop(why)
+
+    def stop(self, reason="stopped"):
+        """End the watch: kill the engine, then release the line. The first reason given is kept."""
+        with self._lock:
+            if not self.reason:
+                self.reason = reason
+        self.close()
+
+    def close(self):
+        with self._lock:
+            if not self.reason:
+                self.reason = "stopped"
+        super().close()
+
+
 class VodHold:
     """A line slot held by a VOD play. It sits in Hub._slots beside the Sessions, so tunes, catalog calls and the
     Status page count it like any stream."""
@@ -600,6 +700,7 @@ class Hub:
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
         self._evicting = {}             # provider id -> monotonic deadline: a tune is taking a movie's line
+        self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
 
     def _config(self):
         try:
@@ -854,24 +955,37 @@ class Hub:
                       < LINE_COOLDOWN)
 
     def _move_line(self, session):
-        """Move a session to another free line of its provider (fresh login). False if there is none."""
+        """Move a session to another free line of its provider (fresh login). False if there is none.
+        A browser watch holding the other line gives it up."""
         provider = self._providers(self._config()).get(session.provider_id)
         if provider is None:
             return False
-        with self._lock:
-            if session.closed:
-                return False
-            old = (session.provider_id, session.line_id)
-            # This session's own slot must not count against the provider-wide limit when it changes lines.
-            self._drop_locked(session, old)
-            new = next((l for l in self._lines(provider)
-                        if l.get("id") != session.line_id and self._free_locked(provider, l)), None)
-            if new is None:
-                self._hold_locked(session, old)
-                return False
-            self._hold_locked(session, (session.provider_id, new.get("id")))
-            old_line = (session.line_id, session.line_name)
-            session.line_id, session.line_name = new.get("id"), new.get("name") or new.get("id")
+        pids = {session.provider_id}
+        evicted = False
+        try:
+            for attempt in (0, 1):
+                with self._lock:
+                    if session.closed:
+                        return False
+                    old = (session.provider_id, session.line_id)
+                    # This session's own slot must not count against the provider-wide limit when it changes lines.
+                    self._drop_locked(session, old)
+                    new = next((l for l in self._lines(provider)
+                                if l.get("id") != session.line_id and self._free_locked(provider, l)), None)
+                    if new is None:
+                        self._hold_locked(session, old)
+                    else:
+                        self._hold_locked(session, (session.provider_id, new.get("id")))
+                        old_line = (session.line_id, session.line_name)
+                        session.line_id, session.line_name = new.get("id"), new.get("name") or new.get("id")
+                if new is not None:
+                    break
+                if attempt or not self._evict_watch(pids, session.name):
+                    return False
+                evicted = True
+        finally:
+            if evicted:
+                self._done_evicting(pids)
         try:
             sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id else session.stream_id
             url = self._stream_url(provider, new, sid_)
@@ -934,13 +1048,16 @@ class Hub:
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
-        if session is None and self._evict_vod(pids, channel_cfg.get("name")):
+        if session is None:
             try:
-                session = self._open(channel_cfg, cands, client_ip, user_agent)
+                # A browser watch gives its line up first, then an on demand play.
+                for evict in (self._evict_watch, self._evict_vod):
+                    if evict(pids, channel_cfg.get("name")):
+                        session = self._open(channel_cfg, cands, client_ip, user_agent)
+                        if session is not None:
+                            break
             finally:
-                with self._lock:
-                    for pid in pids:
-                        self._evicting.pop(pid, None)
+                self._done_evicting(pids)
         if session is None:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session
@@ -956,30 +1073,9 @@ class Hub:
                         continue
                     # Reserve before building the URL so a concurrent tune cannot take it.
                     session = Session(self, channel_cfg, provider, line, stream, None, client_ip, user_agent)
-                    # The address this tune leaves by, decided per provider and then fixed for the session's
-                    # life (app/egress.py). Off or unanswered, this is direct, exactly as before.
-                    try:
-                        from app import egress as egressmod
-                        from app.providers.net import NO_LIVE
-                        # A provider already playing on this coax keeps that route: reaching it from a second
-                        # address at the same moment is exactly what the one-route-per-provider rule exists to
-                        # prevent, and a fresh tune has no reason to land on a different exit than the stream
-                        # beside it. `settings` stays the deciding authority; this only says "the same one".
-                        route = self._live_egress_locked(provider.get("id"))
-                        if route != NO_LIVE:
-                            session.egress_socks = route or None
-                            session.egress_name = "direct" if not route else "live"
-                        else:
-                            name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"),
-                                                                 kind=provider.get("type"))
-                            session.egress_name, session.egress_socks = name, socks
-                        session.home_socks = session.egress_socks
-                        # A probe of this provider on another exit stops now, so the panel is not reached from
-                        # two addresses while the stream starts.
-                        egressmod.yield_to(provider.get("id"), session.egress_socks)
-                    except Exception:  # noqa: BLE001 - egress is a preference, never a reason a tune fails
-                        log.exception("[%s] egress lookup failed; using direct", channel_cfg.get("name"))
-                    taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)}
+                    self._route_locked(session, provider, egress_settings)
+                    taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)
+                             and not isinstance(s, WatchSession)}
                     session.instance = next(i for i in range(len(taken) + 1) if i not in taken)
                     self._hold_locked(session, (provider.get("id"), line.get("id")))
                     self._sessions.append(session)
@@ -1002,6 +1098,103 @@ class Hub:
                          session.provider_name, session.line_name)
                 return session
         return None
+
+    def _route_locked(self, session, provider, egress_settings):
+        """Decide the address a new session leaves by, then fixed for its life (app/egress.py). Holds `_lock`.
+        Off or unanswered, this is direct."""
+        try:
+            from app import egress as egressmod
+            from app.providers.net import NO_LIVE
+            # A provider already playing on this coax keeps that route: reaching it from a second
+            # address at the same moment is exactly what the one-route-per-provider rule exists to
+            # prevent, and a fresh tune has no reason to land on a different exit than the stream
+            # beside it. `settings` stays the deciding authority; this only says "the same one".
+            route = self._live_egress_locked(provider.get("id"))
+            if route != NO_LIVE:
+                session.egress_socks = route or None
+                session.egress_name = "direct" if not route else "live"
+            else:
+                name, socks = egressmod.endpoint_for(egress_settings, provider.get("id"), kind=provider.get("type"))
+                session.egress_name, session.egress_socks = name, socks
+            session.home_socks = session.egress_socks
+            # A probe of this provider on another exit stops now, so the panel is not reached from
+            # two addresses while the stream starts.
+            egressmod.yield_to(provider.get("id"), session.egress_socks)
+        except Exception:  # noqa: BLE001 - egress is a preference, never a reason a tune fails
+            log.exception("[%s] egress lookup failed; using direct", session.name)
+
+    # -- browser watch (Guide page) ----------------------------------------------------------------------------------
+
+    def open_watch(self, provider_id, stream_id, name, client_ip, user_agent):
+        """Take a free line of this provider for a browser watch of one stream. None when the provider is unknown or
+        switched off, or no line is free: a watch never takes a line from anything."""
+        cfg = self._config()
+        provider = self._providers(cfg).get(provider_id)
+        if provider is None or not provider.get("enabled", True):
+            return None
+        stream = {"provider": provider_id, "stream_id": str(stream_id)}
+        egress_settings = cfg.get("egress") or {}
+        for line in self._lines(provider):
+            with self._lock:
+                if self._evicting.get(provider_id, 0) > time.monotonic():
+                    return None   # a tune is freeing a line of this provider: it is not for a watch
+                if not self._free_locked(provider, line):
+                    continue
+                self._watches += 1
+                watch = WatchSession(self, "w%d" % self._watches, name, provider, line, stream, None,
+                                     client_ip, user_agent)
+                self._route_locked(watch, provider, egress_settings)
+                self._hold_locked(watch, (provider.get("id"), line.get("id")))
+                self._sessions.append(watch)
+                watch.on_air = True
+            try:
+                watch.url = self._stream_url(provider, line, str(stream_id))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[%s] cannot build a URL for stream %s on %s/%s: %s", watch.name, stream_id,
+                            provider.get("id"), line.get("id"), exc)
+            if not watch.url:
+                watch.reason = "stopped"
+                self._release(watch)
+                continue
+            self._remember(watch.url, provider.get("id"), line.get("id"), stream_id)
+            try:
+                from app.providers import stream_format
+                watch.fmt = stream_format(provider, stream) or watch.fmt
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("[%s] %s watching stream %s on %s / %s", watch.name, client_ip, watch.stream_id,
+                     watch.provider_name, watch.line_name)
+            return watch
+        return None
+
+    def _evict_watch(self, provider_ids, for_name):
+        """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
+        released (WatchSession.stop kills, then releases)."""
+        with self._lock:
+            watch = next((s for (pid, _lid), holders in self._slots.items() if pid in provider_ids
+                          for s in holders if isinstance(s, WatchSession) and not s.closed), None)
+            if watch is None:
+                return False
+            # The freed line is for the tune: an on demand retry must not grab it meanwhile.
+            for pid in provider_ids:
+                self._evicting[pid] = time.monotonic() + 10.0
+        log.info("[%s] every line is busy: stopping %s on %s / %s to free its line", for_name, watch.name,
+                 watch.provider_name, watch.line_name)
+        watch.stop("taken")
+        # A stop already under way on another thread returns at once: wait until that one has killed and released.
+        deadline = time.monotonic() + 2 * STOP_TIMEOUT + 1.0
+        while self._holding(watch) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if self._holding(watch):
+            log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
+            self._done_evicting(provider_ids)
+            return False
+        return True
+
+    def _done_evicting(self, provider_ids):
+        with self._lock:
+            for pid in provider_ids:
+                self._evicting.pop(pid, None)
 
     # -- video on demand (app/vodproxy.py) --------------------------------------------------------------------------
 
@@ -1152,7 +1345,7 @@ class Hub:
         providers = self._providers(cfg)
         plan = []
         with self._lock:
-            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
+            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id) and not isinstance(s, WatchSession)]
             if len(mine) != 1:
                 # None: nothing streams this channel, so nothing may connect for it. More than
                 # one (two DVR connections on one channel): the request does not say which
@@ -1308,25 +1501,36 @@ class Hub:
         provider = self._providers(cfg).get(provider_id)
         if provider is None or not provider.get("enabled", True):
             raise ValueError("that stream's provider is not enabled")
-        with self._lock:
-            s = next((x for x in self._sessions
-                      if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
-            if s is None or s.closed:
-                raise LookupError("this channel is not playing")
-            same = provider_id == str(s.provider_id)
-            reuse = False
-            if same:
-                line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
-            else:
-                # A line this session already holds for a backup on that provider is free for it to use.
-                line = next((l for l in self._lines(provider) if (provider_id, l.get("id")) in s.extra_slots), None)
-                reuse = line is not None
-                if line is None:
-                    line = next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
-                    if line is not None:
-                        self._hold_locked(s, (provider_id, line.get("id")))
-            if line is None:
-                raise ValueError("no free line on that stream's provider")
+        evicted = False
+        try:
+            for attempt in (0, 1):
+                with self._lock:
+                    s = next((x for x in self._sessions if not isinstance(x, WatchSession)
+                              and str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
+                    if s is None or s.closed:
+                        raise LookupError("this channel is not playing")
+                    same = provider_id == str(s.provider_id)
+                    reuse = False
+                    if same:
+                        line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
+                    else:
+                        # A line this session already holds for a backup on that provider is free for it to use.
+                        line = next((l for l in self._lines(provider) if (provider_id, l.get("id")) in s.extra_slots),
+                                    None)
+                        reuse = line is not None
+                        if line is None:
+                            line = next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
+                            if line is not None:
+                                self._hold_locked(s, (provider_id, line.get("id")))
+                if line is not None:
+                    break
+                # A browser watch on that provider gives its line up, then the switch looks again.
+                if attempt or same or not self._evict_watch({provider_id}, s.name):
+                    raise ValueError("no free line on that stream's provider")
+                evicted = True
+        finally:
+            if evicted:
+                self._done_evicting({provider_id})
         new_key = (provider_id, line.get("id"))
         try:
             url = self._stream_url(provider, line, stream_id)
@@ -1466,6 +1670,8 @@ class Hub:
                 "clients": [{"ip": s.client_ip, "user_agent": s.user_agent,
                              "connected": round(now - s.started_at, 1), "bytes": s.bytes_out}],
             })
+            if isinstance(s, WatchSession):
+                out[-1].update({"kind": "watch", "name": s.name})
         out.sort(key=lambda item: str(item["channel"]))
         return out
 
