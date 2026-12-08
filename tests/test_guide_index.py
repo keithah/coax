@@ -27,6 +27,7 @@ class IndexTest(unittest.TestCase):
         guide.CACHE_DIR = self.dir.name
         self.addCleanup(setattr, guide, "CACHE_DIR", old)
         index._notes.clear()
+        index._bad.clear()
         index._logged.clear()
         self.now = 1796587200
 
@@ -506,6 +507,7 @@ class ProviderIndexTest(XmltvTestBase):
     def setUp(self):
         super().setUp()
         index._notes.clear()
+        index._bad.clear()
         index._last_url.clear()
         self.mapping = {"http://p1.test/xmltv": feed(), "http://p2.test/xmltv.gz": feed()}
 
@@ -997,6 +999,20 @@ class ProviderIndexTest(XmltvTestBase):
         self.run_refresh(self.mapping, config)
         self.assertNotEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
 
+    def test_a_fresh_index_that_failed_a_query_is_written_again(self):
+        self.refresh()
+        first = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        with index.open_reader("xmltv-p1") as r, mock.patch.object(r, "_db") as db:
+            db.execute.side_effect = sqlite3.DatabaseError("database disk image is malformed")
+            with self.assertLogs("coax.guide.index", "WARNING"):
+                self.assertEqual(r.search("news", {"c1"}, 0, 2 ** 40, 5), [])
+        self.refresh()
+        second = os.stat(index.path("xmltv-p1")).st_mtime_ns
+        self.assertNotEqual(second, first)
+        self.assertFalse(index.status()["xmltv-p1"]["error"])
+        self.refresh()                      # the new file is fresh and healthy: kept
+        self.assertEqual(os.stat(index.path("xmltv-p1")).st_mtime_ns, second)
+
     def test_fresh_whichever_line_asked(self):
         """Xtream's xmltv.php is asked with the login of whichever line is idle: the same guide."""
         provider = {"id": "p1", "type": "xtream", "server": "http://panel.example",
@@ -1089,6 +1105,7 @@ class EventIndexTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         index._notes.clear()
+        index._bad.clear()
         self.now = datetime.datetime(2026, 12, 6, 9, tzinfo=NY)
 
     def test_no_stream_url_or_login_stored(self):
