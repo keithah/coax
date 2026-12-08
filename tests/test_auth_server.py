@@ -197,6 +197,14 @@ class ReviewFixTests(AuthServerTests):
             for path in ("/brand/../index.html", "/brand/%2e%2e/pages/settings.js", "/vendor/fonts/../../api.js"):
                 self.assertIn(self.raw("GET", path)[0], (302, 401), path)
 
+    def test_padded_name_still_ends_sessions(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+        self.assertEqual(self.raw("PUT", "/api/users/%20Keith", {"password": "new-password"})[0], 200)
+        with remote():
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

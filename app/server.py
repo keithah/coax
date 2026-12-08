@@ -1131,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _users_call(self, fn, *args):
         try:
-            fn(*args)
+            return fn(*args)
         except ValueError as exc:
             raise (not_found if "no account" in str(exc) else bad_request)(str(exc))
 
@@ -1142,14 +1142,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
-        self._users_call(self.app.users.set_password, name, self._body_object().get("password"))
-        self.app.sessions.end_user(name)
+        self.app.sessions.end_user(self._users_call(self.app.users.set_password, name,
+                                                    self._body_object().get("password")))
         return {"users": self.app.users.list()}
 
     def h_users_delete(self, name):
         name = urllib.parse.unquote(name)
-        self._users_call(self.app.users.delete, name)
-        self.app.sessions.end_user(name)
+        self.app.sessions.end_user(self._users_call(self.app.users.delete, name))
         return {"users": self.app.users.list()}
 
     def h_audit(self):

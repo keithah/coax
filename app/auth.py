@@ -121,6 +121,7 @@ class Users:
                 raise ValueError("There is no account named %s." % name)
             user["hash"] = hash_password(password)
             _save(self.path, users)
+        return user["name"]
 
     def delete(self, name):
         with self.lock:
@@ -130,6 +131,7 @@ class Users:
                 raise ValueError("There is no account named %s." % name)
             users.remove(user)
             _save(self.path, users)
+        return user["name"]
 
     def check(self, name, password):
         """The account's stored name when the password is right, else None."""
