@@ -533,11 +533,12 @@ class Syncer:
                     _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id),
                           source_payload(cfg, lineup_id, opts))
                     result["source_updated"] = True
-                    if old_limit:
-                        def mark(c):
-                            _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
-                        self.store.update(mark)
                 refresh_source(cfg, lineup_id)
+                if old_limit:
+                    # Only once the source is reloaded: a failed sync rewrites it again on the next try.
+                    def mark(c):
+                        _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
+                    self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 if guide_changed:

@@ -317,6 +317,23 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])
 
+    def test_source_rewrite_with_a_failed_reload_is_tried_again(self):
+        """The count is stored as done only once the source was reloaded, so a failed reload is retried."""
+        self.syncer.stop()
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("reload failed")):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "3")
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls()[-2:], [("PUT", "/providers/m3u/sources/coaxcable"),
+                                                  ("POST", "/providers/m3u/sources/coaxcable/refresh")])
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+
     def test_source_from_before_the_fixed_count_is_rewritten_at_the_first_tick(self):
         # An upgrade: the stored count is old when coax starts, so no config change comes; the tick rewrites it.
         self.syncer.stop()
