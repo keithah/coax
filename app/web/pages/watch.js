@@ -284,10 +284,11 @@ export function createPlayer() {
     video.controls = false;
     setState("ended", text);
   }
-  async function describe(w) {
+  async function describe(w, wait = 0) {
     w.infoAt = Date.now();
     try {
-      const res = await fetch(routes.watchState(wid), { cache: "no-store" });
+      const signal = wait && typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(wait) : undefined;
+      const res = await fetch(routes.watchState(wid), { cache: "no-store", signal });
       const info = res.ok ? await res.json() : null;
       if (info && (cur === w || shown === w)) w.info = info;
       return info;
@@ -366,8 +367,8 @@ export function createPlayer() {
     }
     if (signal.aborted || cur !== w) return;
     feedIn?.end();
-    // coax ended it (or the connection dropped): ask why, and make sure coax lets go of the line.
-    const info = await describe(w);
+    // coax ended it (or the connection dropped): ask why, for a while, and make sure coax lets go of the line.
+    const info = await describe(w, STOP_MS);
     if (cur !== w) return;   // played again or stopped meanwhile: the wid is the new watch's now
     if (info?.state !== "ended") stopAtCoax(w);
     finish(w, reasonText(info?.reason || "engine_ended", { provider: w.provider }));

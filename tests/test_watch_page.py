@@ -143,6 +143,18 @@ const whole = new Uint8Array(INIT.length + 64); whole.set(INIT); whole.set([0, 0
 return [codecOf(INIT), mimeFor(INIT), mimeFor(whole), mimeFor(INIT.slice(0, 600)), mimeFor(chunk(1, 4000)), mimeFor(new Uint8Array(0))];""")
         self.assertEqual(got, ["avc1.64000d", MIME, MIME, DEFAULT, DEFAULT, DEFAULT])
 
+    def test_a_status_that_never_answers_does_not_hold_the_end(self):
+        got = self.run_js("""
+answer = (call) => /^\\/api\\/watch\\/[^/?]+$/.test(call.url)
+  ? new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(aborted()))) : undefined;
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+watches()[0].body.enqueue(INIT); await settle();
+watches()[0].body.close();
+await new Promise((r) => setTimeout(r, 3500)); await settle();
+return [p.state, stops().length];""")
+        self.assertEqual(got, ["ended", 1])
+
     # ---- the feeder
     def test_chunks_are_appended_in_order_one_at_a_time(self):
         got = self.run_js("""
