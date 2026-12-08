@@ -143,7 +143,8 @@ class WatchTest(unittest.TestCase):
         self.assertTrue(gone)
         self.assertTrue(closed)
         reader.join(2)
-        self.assertFalse(pipe.feeder.is_alive() if pipe.feeder else False)
+        pipe.feeder.join(2)
+        self.assertFalse(pipe.feeder.is_alive())
 
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
@@ -156,6 +157,27 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(cmd[at + 1], "0")
         self.assertLess(at, cmd.index("-i"))
         self.assertEqual(cmd[cmd.index("-i") + 1], "pipe:0")
+
+    def test_generator_source_is_closed_while_blocked(self):
+        make_ts(self.path(), ["libx264", "-preset", "ultrafast"], ["aac"], seconds=2)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        done = threading.Event()
+
+        def gen():
+            try:
+                while True:
+                    time.sleep(1)
+                    yield blob
+            finally:
+                done.set()
+
+        pipe = watch.Pipe(gen(), "mp4", "cpu")
+        pipe.start()
+        threading.Thread(target=lambda: [None for _ in pipe.chunks()], daemon=True).start()
+        time.sleep(1.2)   # the feeder is inside next(), asleep
+        pipe.close()
+        self.assertTrue(done.wait(3))
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ class Pipe:
         self.feeder = None
         self._it = None
         self._stop = threading.Event()
+        self._source_closed = False
         self._lock = threading.Lock()
 
     def start(self):
@@ -147,6 +148,8 @@ class Pipe:
                 proc.stdin.close()
             except (OSError, ValueError):
                 pass
+            if self._stop.is_set():
+                self._close_source()   # a generator can only be closed from the thread running it
 
     def chunks(self):
         proc = self.proc
@@ -182,12 +185,21 @@ class Pipe:
                     handle.close()
                 except (OSError, ValueError):
                     pass
+        self._close_source()
+
+    def _close_source(self):
+        with self._lock:
+            if self._source_closed:
+                return
         for obj in (self.source, self._it):
             closer = getattr(obj, "close", None)
             if closer:
                 try:
                     closer()
+                except ValueError:
+                    return   # the feeder is inside it: it closes the source when it comes back
                 except Exception as error:
                     log.debug("watch source close: %s", type(error).__name__)
-                else:
-                    break
+                with self._lock:
+                    self._source_closed = True
+                return
