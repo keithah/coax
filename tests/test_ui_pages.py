@@ -451,6 +451,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def guide_fn(self, name, call):
         js = source("settings.js")
         fn = re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
+        fn = re.search(r"^function plural\(.*?^}\n", js, re.S | re.M).group(0) + fn
         stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                  "const icon = () => '';"
                  "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml` };"
@@ -465,7 +466,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("Gracenote, for 120 channels with a station", out)
         self.assertIn("5 days ahead", out)
         self.assertIn("7 channels", out)
-        self.assertIn("9 in other players", out)
+        self.assertIn("9 without programs in other players", out)
 
     def test_guide_summary_hides_fastchannels_when_null(self):
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(dict(self.GUIDE, fastchannels=None)))
@@ -474,7 +475,40 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_guide_summary_not_connected(self):
         s = dict(self.GUIDE, dvr={"configured": False, "stations": 0})
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
-        self.assertIn("Not connected: other players get rows 2 to 4", out)
+        self.assertIn("Not connected. Channels without their own guide count as No guide.", out)
+        self.assertNotIn("Connected", out.replace("Not connected", ""))
+
+    def test_guide_summary_says_configured_and_other_players(self):
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(self.GUIDE))
+        self.assertIn("Configured", out)
+        self.assertNotIn(">Connected<", out)
+        self.assertIn("9 without programs in other players", out)
+
+    def test_guide_summary_plurals_and_null_days(self):
+        s = dict(self.GUIDE, dvr={"configured": True, "stations": 1}, fastchannels={"channels": 1}, events=1,
+                 no_guide=1, xmltv_none=1,
+                 own=[dict(self.GUIDE["own"][0], channels=1, days_ahead=1),
+                      dict(self.GUIDE["own"][0], id="p2", name="Beta", channels=2, days_ahead=None)])
+        out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
+        for text in ("1 channel with a station", "1 channel, 1 day ahead", "2 channels<", "1 channel<",
+                     "1 channel, airings"):
+            self.assertIn(text, out)
+        self.assertNotIn("1 channels", out)
+        self.assertNotIn("1 days", out)
+        self.assertNotIn("0 days", out)
+        self.assertNotIn("null", out)
+
+    def test_guide_sources_never_read_and_null_days(self):
+        s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], read_at=None, days_ahead=None, programs=1)])
+        out = self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("Not read yet", out)
+        self.assertNotIn("Read not read", out)
+        self.assertNotIn("days ahead", out)
+        self.assertIn("1 program<", out)
+        s["own"][0].update(read_at=1700000000, days_ahead=1, programs=2)
+        out = self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("Read AGO(", out)
+        self.assertIn("2 programs · 1 day ahead", out)
 
     def test_guide_sources_native_note(self):
         def src(native):

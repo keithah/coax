@@ -154,32 +154,34 @@ function drawGuide() {
   set("#gSources", guideSourcesHtml(guideStatus));
   set("#gPlayers", otherPlayersHtml(guideStatus, base));
 }
+// "1 channel", "2 channels".
+function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 function guideSummaryHtml(s) {
   // One row: a label, what it means, a trailing note; dimmed when it contributes nothing.
   const guideRow = (label, text, tail, dim) => `<div class="row${dim ? " faint" : ""}" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${label}</strong><span>${text}</span>${tail ? `<span class="small">${tail}</span>` : ""}</div>`;
   const dvr = s.dvr || {}, own = s.own || [];
   const rows = [];
   rows.push(dvr.configured
-    ? guideRow("Channels DVR", `Gracenote, for ${dvr.stations || 0} channels with a station`, "Connected", !dvr.stations)
-    : guideRow("Channels DVR", "Not connected: other players get rows 2 to 4", "", true));
-  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span style="min-width:0">${esc(o.name)}</span><span style="min-width:0;max-width:100%;text-align:right">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${o.channels || 0} channels, ${o.days_ahead || 0} days ahead`}</span></div>`).join("");
+    ? guideRow("Channels DVR", `Gracenote, for ${plural(dvr.stations || 0, "channel")} with a station`, "Configured", !dvr.stations)
+    : guideRow("Channels DVR", "Not connected. Channels without their own guide count as No guide.", "", true));
+  const subs = own.map((o) => `<div class="row small" style="gap:12px;justify-content:space-between;padding-left:16px"><span style="min-width:0">${esc(o.name)}</span><span style="min-width:0;max-width:100%;text-align:right">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural(o.channels || 0, "channel")}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
-  if (s.fastchannels) rows.push(guideRow("FastChannels by station", `${s.fastchannels.channels || 0} channels`, "", !s.fastchannels.channels));
-  if (s.events > 0) rows.push(guideRow("Event slots", `${s.events} channels, airings from their names`, "", false));
-  const other = s.xmltv_none !== s.no_guide ? `${s.xmltv_none || 0} in other players` : "";
-  rows.push(guideRow("No guide", `${s.no_guide || 0} channels`, other, !s.no_guide));
+  if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
+  if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
+  const other = s.xmltv_none !== s.no_guide ? `${s.xmltv_none || 0} without programs in other players` : "";
+  rows.push(guideRow("No guide", plural(s.no_guide || 0, "channel"), other, !s.no_guide));
   return `<div class="card-head"><div><h2>Where your guide comes from</h2><p class="faint small">In the order coax tries them for each channel.</p></div></div><div class="card-body stack" style="gap:10px">${rows.join("")}</div>`;
 }
 function guideSourcesHtml(s) {
   const GUIDE_KINDS = { provider: "Provider XMLTV", fastchannels: "FastChannels native guide", standalone: "Standalone" };
   const own = s.own || [];
   const rows = own.map((o) => {
-    const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : "not read yet";
+    const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : null;
     const note = o.kind === "fastchannels" && o.native === false
       ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
     const err = o.error ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
-      <div class="faint small">Read ${esc(read)} · ${o.programs || 0} programs · ${o.days_ahead || 0} days ahead</div>${err}${note}</div>`;
+      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${note}</div>`;
   }).join("");
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
