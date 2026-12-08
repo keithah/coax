@@ -179,6 +179,18 @@ class WatchTest(unittest.TestCase):
         pipe.close()
         self.assertTrue(done.wait(3))
 
+    def test_next_attempt_runs_when_the_first_fails(self):
+        make_ts(self.path(), ["mpeg2video", "-b:v", "1M"], ["mp2"], seconds=2)
+        real = watch.command
+
+        def fake(info, hw, fmt, n=0):
+            return ["/bin/sh", "-c", "exit 3"] if n == 0 else real(info, hw, fmt, n)
+
+        with mock.patch.object(watch, "command", fake), mock.patch.object(watch, "attempt_count", lambda i, h: 2):
+            pipe, data = run_pipe(self.path(), "mp4")
+        s, _ = streams(data, self.tmp.name)
+        self.assertEqual(s["video"]["codec_name"], "h264")
+
 
 if __name__ == "__main__":
     unittest.main()
