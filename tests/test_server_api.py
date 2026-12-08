@@ -1007,6 +1007,14 @@ class InternalAndStream(ApiTestCase):
         self.assertLess(took, 5)         # at the pace set here, not the default 10 s
         self.assertEqual(len(clip) % 188, 0)
 
+    def test_head_at_the_stream_limit_answers_200(self):
+        self.hub.at_limit = True
+        try:
+            status, body, headers = self.request("HEAD", "/stream/%s.ts" % self.channel["uuid"])
+        finally:
+            self.hub.at_limit = False
+        self.assertEqual((status, headers.getheader("Content-Type"), body), (200, "video/mp2t", b""))
+
     def test_stream_limit_is_decided_by_the_tune_attempt_itself(self):
         # Every line was taken when the tune tried, and one freed right after: still the stream limit message, not a
         # 503 from a second look at the lines (which used to be a separate walk).
