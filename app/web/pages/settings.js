@@ -1,6 +1,6 @@
 // Settings, in four sections picked from a side menu: General (addresses, region, XMLTV sources, backups), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
 import { api } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
 
 const PRESETS = [
@@ -21,6 +21,7 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
+  ["access", "Access", "Accounts for signing in from outside your home network"],
 ];
 let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
@@ -156,7 +157,7 @@ function drawRail() {
 
 function render() {
   const d = draft;
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. From outside your home network and Tailscale, coax asks for a sign-in (Access).</p></div></div>
   <div class="set-layout">
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
@@ -252,6 +253,9 @@ function render() {
           <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
+
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. Every account can change everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+      <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
 
     <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
       <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
@@ -1140,4 +1144,60 @@ function wireExtra() {
     }
   });
   loadBackups();
+  loadAccounts();
 }
+
+// ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+async function loadAccounts() {
+  const el = $("#acList", root);
+  if (!el) return;
+  try {
+    const { users } = await api.users();
+    el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
+      <div class="ac-name">${esc(u)}</div>
+      <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
+      : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
+  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function accountDialog(name) {
+  const m = openModal({
+    title: name ? `New password for ${name}` : "Add account",
+    body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
+      ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
+      <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
+      <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
+      <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
+    foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
+  });
+  const err = (t) => { const e = $("#acErr", m.el); e.textContent = t; e.hidden = !t; };
+  const save = async () => {
+    const pass = $("#acPass", m.el).value, again = $("#acPass2", m.el).value;
+    if (pass !== again) return err("The two passwords differ.");
+    if (pass.length < 8) return err("Passwords need at least 8 characters.");
+    try {
+      if (name) await api.setUserPassword(name, pass);
+      else await api.addUser($("#acName", m.el).value.trim(), pass);
+      m.close();
+      toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
+      loadAccounts();
+    } catch (e) { err(e.message); }
+  };
+  $("[data-acsave]", m.el).addEventListener("click", save);
+  $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+document.addEventListener("click", async (e) => {
+  if (!root || !root.isConnected) return;
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel]");
+  if (!t || !root.contains(t)) return;
+  if (t.dataset.acdel != null) {
+    const name = t.dataset.acdel;
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
+    if (!ok) return;
+    try { await api.deleteUser(name); loadAccounts(); } catch (err) { toastError("Delete failed", err); }
+    return;
+  }
+  accountDialog(t.dataset.acpass ?? null);
+});

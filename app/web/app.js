@@ -196,9 +196,9 @@ api.version().then((v) => {
 // Narrow screens: the sidebar shows icons only, so the IP pill and the version move to a bar above the page.
 const narrow = matchMedia("(max-width: 900px)");
 function placeMeta() {
-  const pill = $("#netPill"), ver = $("#buildVer"), foot = $(".sidebar-foot");
-  if (narrow.matches) $("#mobileBar").append(pill, ver);
-  else { foot.before(pill); foot.after(ver); }
+  const pill = $("#netPill"), ver = $("#buildVer"), foot = $(".sidebar-foot"), who = $("#who");
+  if (narrow.matches) { $("#mobileBar").append(pill, ver); if (who) foot.after(who); }
+  else { foot.before(pill); foot.after(ver); if (who) ver.before(who); }
 }
 narrow.addEventListener("change", placeMeta);
 placeMeta();
@@ -234,10 +234,12 @@ api.me().then((me) => {
   if (me.local || !me.user) return;
   const who = document.createElement("div");
   who.className = "who small";
-  who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button">Sign out</button>`;
+  who.id = "who";
+  who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button" aria-label="Sign out ${esc(me.user)}" title="Sign out ${esc(me.user)}">${icon("power")}<span class="who-label">Sign out</span></button>`;
   who.querySelector("button").addEventListener("click", async () => {
     try { await api.logout(); } catch {}
     location.href = "/login.html";
   });
-  $("#buildVer").before(who);
+  document.body.append(who);
+  placeMeta();
 }).catch(() => {});

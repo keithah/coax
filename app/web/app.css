@@ -1200,3 +1200,4 @@ body.watch-only .shell { padding-left: 0; }
 .line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
 .nowrap { white-space: nowrap; }
+@media (max-width: 900px) { .who { justify-content: center; padding: 0 0 6px; } .who-name, .who-label { display: none; } }
