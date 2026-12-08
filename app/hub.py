@@ -305,6 +305,20 @@ class Session:
     def event(self, kind, text, level="info"):
         self.events.append({"t": time.time(), "kind": kind, "text": text, "level": level})
 
+    def _note_format(self, line):
+        """The provider's format and the encoder, from the engine's "provider format:" and "transcoding with" lines."""
+        m = re.search(r"provider format: (\{.*\})$", line)
+        if m:
+            try:
+                # A later line may carry only the audio (the provider switched format, say a stereo ad): merge it.
+                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in json.loads(m.group(1)).items()
+                                                               if k in ("video", "audio")})
+            except ValueError:
+                pass
+        m = re.search(r"transcoding with (.+)$", line)
+        if m:
+            self.encoder = m.group(1).strip()
+
     def _watch(self, line):
         """Pick transcode and real-time state out of the engine's log lines (display only)."""
         for pattern, kind, level, fmt in EVENT_RULES:
@@ -346,17 +360,7 @@ class Session:
                 self.degraded = int(m.group(1)) >= 2 or int(m.group(2)) >= 30
                 if int(m.group(1)) == 0 and int(m.group(2)) < 10:
                     self.hub._health("good", self.channel_id, self.cur_key, 10)
-        m = re.search(r"provider format: (\{.*\})$", line)
-        if m:
-            try:
-                # A later line may carry only the audio (the provider switched format, say a stereo ad): merge it.
-                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in json.loads(m.group(1)).items()
-                                                               if k in ("video", "audio")})
-            except ValueError:
-                pass
-        m = re.search(r"transcoding with (.+)$", line)
-        if m:
-            self.encoder = m.group(1).strip()
+        self._note_format(line)
         if "percent slower" in line:
             self.slow, self.slow_since = True, time.time()
         elif "back to real speed" in line:
@@ -586,16 +590,7 @@ class WatchSession(Session):
 
     def _watch(self, line):
         """Only the encoder and the provider's format, for the Status page: no timeline, no health, no history."""
-        m = re.search(r"provider format: (\{.*\})$", line)
-        if m:
-            try:
-                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in json.loads(m.group(1)).items()
-                                                               if k in ("video", "audio")})
-            except ValueError:
-                pass
-        m = re.search(r"transcoding with (.+)$", line)
-        if m:
-            self.encoder = m.group(1).strip()
+        self._note_format(line)
 
     def iter_bytes(self):
         """Yield engine output until the engine ends or sends no video for WATCH_NO_VIDEO. Then the watch stops."""
