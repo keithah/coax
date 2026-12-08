@@ -1224,11 +1224,12 @@ def seen(provider_id, stream_id, name, zone):
         return found
 
 
-def record_names(config, provider_id):
+def record_names(config, provider_id, loaded=None):
     """After a catalog refresh, and before the "events" index reads the provider's slots: note the name of every stream
     in its selected slot groups, so the day a name first appeared is the refresh that brought it, and the same for all
     who read it later. The catalog is loaded with the lock held: an older one never puts back a name. One file read and at most one write. Returns the
-    names with the file's others, None without a slot group or after an error. Never raises."""
+    names with the file's others, None without a slot group or after an error. Never raises. A dict `loaded` gets the
+    streams it read under "streams", so the index is built from the same catalog as the names."""
     try:
         provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
         tags = (provider or {}).get("event_groups") or {}
@@ -1240,6 +1241,8 @@ def record_names(config, provider_id):
         from app.providers import catalog
         with _NAMES_LOCK:
             streams = (catalog.load(provider_id) or {}).get("streams") or []
+            if loaded is not None:
+                loaded["streams"] = streams
             names = _read_names()
             changed = False
             for stream in streams:
