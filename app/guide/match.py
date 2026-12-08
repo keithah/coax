@@ -865,20 +865,29 @@ def agree(a, b):
     return not mine or not theirs or any(not different(x, y) for x in mine for y in theirs)
 
 
+def other_episode(a, b):
+    """Two episode numbers ("season.episode", index.episode_number) of different episodes: a part both know differs.
+    Without a number, or with only the season, nothing is said."""
+    return bool(a and b) and any(x and y and x != y for x, y in zip(a.split("."), b.split(".")))
+
+
 def same_subtitle(a, b):
     """Two subtitles that say the same: the same words, or the same game."""
     return says(a) and says(b) and (_plain(a) == _plain(b) or _same_matchup(a, b))
 
 
 def same_airing(a, b):
-    """Two airings (start, title, subtitle, program_id, station, channel_key, countries) from different sources are one.
-    Different episodes or games never are, also on one station: one of the two guides is another station's."""
+    """Two airings (start, title, subtitle, program_id, station, channel_key, countries, and episode when known) from
+    different sources are one. Different episodes or games never are, also on one station: one of the two guides is
+    another station's."""
     if abs(a.start - b.start) > START_SLACK:
         return False
     if a.program_id and a.program_id == b.program_id:
         return True
     title = _plain(a.title or "")
     if not title or title != _plain(b.title or "") or different(a.subtitle, b.subtitle):
+        return False
+    if other_episode(getattr(a, "episode", ""), getattr(b, "episode", "")):
         return False
     if same_subtitle(a.subtitle, b.subtitle):
         return True

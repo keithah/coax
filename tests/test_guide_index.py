@@ -506,6 +506,40 @@ class ProviderIndexTest(XmltvTestBase):
             self.assertEqual({c: p.program_id for c, [p] in r.programs(["a", "b"], 0, 2 ** 40).items()},
                              {"a": "", "b": "EP000188250012"})
 
+    def test_episode_numbers_kept(self):
+        """xmltv_ns (zero-based) first, else onscreen, as a one-based "season.episode" with a part blank when unknown."""
+        sink = index.provider_sink("p1", "http://p1.test/xmltv")
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        for channel, nums in (("a", '<episode-num system="xmltv_ns">0.3.0/1</episode-num>'
+                                    '<episode-num system="onscreen">S09E09</episode-num>'),
+                              ("b", '<episode-num system="xmltv_ns"> . 4 . </episode-num>'),
+                              ("c", '<episode-num system="onscreen">S02E07</episode-num>'),
+                              ("d", '<episode-num system="xmltv_ns">1..</episode-num>'),
+                              ("e", '<episode-num system="dd_progid">EP00018825.0012</episode-num>'), ("f", "")):
+            sink.element(ET.fromstring('<programme channel="%s" start="%s"><title>Cats</title>%s</programme>'
+                                       % (channel, start, nums)))
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            got = r.programs(list("abcdef"), 0, 2 ** 40)
+        self.assertEqual({c: p.episode for c, [p] in got.items()},
+                         {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": ""})
+
+    def test_file_from_before_episode_numbers_is_read(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("xmltv-p1", now=1000)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, 2000, "Cats", "Pilot", episode="1.4")
+            w.commit()
+            db = sqlite3.connect(index.path("xmltv-p1"))
+            db.execute("ALTER TABLE program DROP COLUMN episode")
+            db.commit()
+            db.close()
+            with index.Reader("xmltv-p1") as r:
+                self.assertEqual(r.programs(["a"], 0, 9999),
+                                 {"a": [index.Program("a", 1000, 2000, "Cats", "Pilot", "", "", "", "")]})
+                self.assertEqual(len(r.search("cats", ["a"], 0, 9999, 10)), 1)
+                self.assertFalse(r.damaged)
+
     def test_provider_logins_never_stored(self):
         provider = {"id": "p1", "lines": [{"username": "someuser", "password": "somepass"}]}
         sink = index.provider_sink("p1", "http://p1.test/xmltv", provider)

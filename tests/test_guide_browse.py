@@ -1444,6 +1444,21 @@ class AiringsTest(GuideCase):
                 for key in entry[hit] if games or all_ else ():
                     self.assertEqual(through(hit, key, games or every(hit)), bool(games), (hit, key))
 
+    def test_episode_numbers_keep_two_episodes_apart(self):
+        """One title on one station with no subtitle: two feeds' different episode numbers are two entries, in any
+        order. A feed without a number still joins one of them, also when it is placed first."""
+        rows = [browse.Row(key="s:p1/%d" % i, kind="stream", name="Row %d" % i, source="xmltv-p%d" % i, channel="c",
+                           station="1") for i in (1, 2, 3)]
+        hits = [("xmltv-p%d" % i, index.Program("c", NOW + i, NOW + HOUR, "Cold Case", "", "", "", "", episode))
+                for i, episode in ((1, ""), (2, "1.4"), (3, "1.5"))]
+        for order in itertools.permutations(hits):
+            got = sorted(sorted(sum(e.values(), [])) for e in self.placed(rows, list(order)))
+            self.assertEqual(len(got), 2, (order, got))
+            self.assertFalse([e for e in got if {"s:p1/2", "s:p1/3"} <= set(e) or e == ["s:p1/1"]], (order, got))
+        hits[2] = ("xmltv-p3", hits[2][1]._replace(episode=".4"))       # the same episode, its season not known
+        self.assertEqual([sorted(sum(e.values(), [])) for e in self.placed(rows, hits)],
+                         [["s:p1/1", "s:p1/2", "s:p1/3"]])
+
     def test_random_shared_guides(self):
         random_ = random.Random(1)
 

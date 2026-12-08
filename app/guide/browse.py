@@ -447,7 +447,7 @@ def _matching(rows, words, start, stop):
 
 
 # What match.same_airing compares: a program as one row has it.
-_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries")
+_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries episode")
 
 
 def _carrier(position, row):
@@ -467,14 +467,16 @@ class _Entry:
         self.named = False      # one names an episode or a game
         self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
         self.ids = {}           # {program id: the subtitles with it that say something}
+        self.episodes = set()   # the episode numbers of the programs (index.episode_number)
         self.best = None        # the program it shows
         self.shown = None       # (source, program) of it, one of hits
         self.first = ()         # start and row position of the first program that may be shown
 
     def agrees(self, other):
         """No episode or game of two entries is another one. With one program id, two subtitles are one program. Two
-        program ids are two programs, unless their subtitles say the same (match.same_airing)."""
-        return all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
+        program ids are two programs, unless their subtitles say the same (match.same_airing). Two episode numbers that
+        differ are two episodes."""
+        return not any(match.other_episode(a, b) for a in self.episodes for b in other.episodes) and all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
                    for key, mine in self.said.items() for their_key, theirs in other.said.items()) and all(
             key == their_key or any(match.same_subtitle(a, b) for a in mine | other.ids.get(key, set())
                                     for b in theirs | self.ids.get(their_key, set()))
@@ -491,6 +493,8 @@ class _Entry:
             self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
         if program.program_id:
             self.ids.setdefault(program.program_id, set()).update([program.subtitle] * match.says(program.subtitle))
+        if program.episode:
+            self.episodes.add(program.episode)
         named = match.names(program.subtitle)
         self.named = self.named or named
         if named or not self.named:
@@ -552,7 +556,7 @@ class _Keys:
 
     def __init__(self, program, carriers):
         def member(*place):
-            return _Member(program.start, program.title, program.subtitle, program.program_id, *place)
+            return _Member(program.start, program.title, program.subtitle, program.program_id, *place, program.episode)
 
         self.text, self.places = {}, {}
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
