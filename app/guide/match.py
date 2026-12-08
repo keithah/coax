@@ -52,7 +52,9 @@ def _starts(keys):
 
 
 def is_filler_keys(title, keys, subtitle=""):
-    """is_filler with the channel's names already reduced by name_keys."""
+    """The title stands in for a program: a placeholder, or the channel's own name without an episode name. A channel
+    with a single show has its name as the title of every episode. `keys` are the channel's names reduced by
+    name_keys."""
     text = (title or "").strip()
     low = text.lower()
     if not low:
@@ -72,12 +74,6 @@ def is_filler_keys(title, keys, subtitle=""):
         return False
     subtitle = guide.no_url(subtitle or "").strip()
     return not says(subtitle) or _only_time(subtitle) or is_filler_keys(subtitle, keys)
-
-
-def is_filler(title, names, subtitle=""):
-    """The title stands in for a program: a placeholder, or the channel's own name without an episode name. A channel
-    with a single show has its name as the title of every episode."""
-    return is_filler_keys(title, name_keys(names), subtitle)
 
 
 # Countries

@@ -6,6 +6,10 @@ from unittest import mock
 from app.guide import match
 
 
+def is_filler(title, names, subtitle=""):
+    return match.is_filler_keys(title, match.name_keys(names), subtitle)
+
+
 class FillerTest(unittest.TestCase):
     def test_filler(self):
         for title, names in [
@@ -16,26 +20,26 @@ class FillerTest(unittest.TestCase):
             ("No game today", []),
             ("Up next: Late Show", []),
         ]:
-            self.assertTrue(match.is_filler(title, names), title)
+            self.assertTrue(is_filler(title, names), title)
 
     def test_episode_name_makes_it_a_program(self):
         names = ["US| Baywatch HD"]
         for subtitle in ("Rescue Bay", "S05E03", "Part 1", "24"):
-            self.assertFalse(match.is_filler("Baywatch", names, subtitle), subtitle)
+            self.assertFalse(is_filler("Baywatch", names, subtitle), subtitle)
         for subtitle in ("", None, "Baywatch", "Baywatch FHD @ 11PM", "11PM", "11:00 PM", "@ 11 PM", "23:00",
                          "11:00 PM - 12:00 AM", "11PM-12AM", "Live", "HD", "No event scheduled",
                          "http://host.example/live/someuser/somepass/5.ts"):
-            self.assertTrue(match.is_filler("Baywatch", names, subtitle), subtitle)
-        self.assertTrue(match.is_filler("No event scheduled", names, "Check back later"))
+            self.assertTrue(is_filler("Baywatch", names, subtitle), subtitle)
+        self.assertTrue(is_filler("No event scheduled", names, "Check back later"))
 
     def test_alternate_feed_filler(self):
-        self.assertTrue(match.is_filler("ESPN Alt @ 11PM", ["US| ESPN ALT HD"]))
-        self.assertTrue(match.is_filler("MTV Live", ["MTV Live HD"]))
+        self.assertTrue(is_filler("ESPN Alt @ 11PM", ["US| ESPN ALT HD"]))
+        self.assertTrue(is_filler("MTV Live", ["MTV Live HD"]))
 
     def test_dash_needs_a_clock(self):
-        self.assertFalse(match.is_filler("Survivor - 12", ["Survivor"]))
-        self.assertTrue(match.is_filler("Fox Sports 1 - 11:00 PM", ["Fox Sports 1"]))
-        self.assertTrue(match.is_filler("Fox Sports 1 @ 11", ["Fox Sports 1"]))
+        self.assertFalse(is_filler("Survivor - 12", ["Survivor"]))
+        self.assertTrue(is_filler("Fox Sports 1 - 11:00 PM", ["Fox Sports 1"]))
+        self.assertTrue(is_filler("Fox Sports 1 @ 11", ["Fox Sports 1"]))
 
     def test_real_programs(self):
         for title, names in [
@@ -44,7 +48,7 @@ class FillerTest(unittest.TestCase):
             ("Dateline", []),
             ("", ["CNN"]),
         ]:
-            self.assertFalse(match.is_filler(title, names), title)
+            self.assertFalse(is_filler(title, names), title)
 
 
 US = {"USA"}
