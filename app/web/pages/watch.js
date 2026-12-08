@@ -207,6 +207,9 @@ export function createPlayer() {
   let cur = null;        // the watch running: {ctrl, provider, url, info, infoAt, bytes, mime}
   let shown = null;      // the watch whose MediaSource the video shows (it can outlive cur after an end)
   let gen = 0;           // each play and stop takes a number; a play that was overtaken gives up
+  // coax's stops of this wid still on their way, one after another. The server stops by wid, so a new watch (same wid)
+  // starts only once every earlier stop has been answered; a late stop would end it.
+  let stopping = Promise.resolve();
 
   function setState(name, text = "") {
     state = { state: name, text };
@@ -230,6 +233,16 @@ export function createPlayer() {
   function postStop() {
     return fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store",
       headers: { "Content-Type": "application/json" }, body: "{}" }).then(() => {}, () => {});
+  }
+  function stopAtCoax() {
+    stopping = stopping.then(postStop);
+    return stopping;
+  }
+  async function settled() {
+    for (let s = stopping; ; s = stopping) {
+      await s;
+      if (s === stopping) return;
+    }
   }
   // The watch ended while it was the running one: say why.
   function finish(w, text) {
@@ -292,7 +305,7 @@ export function createPlayer() {
     const broken = () => {
       if (cur !== w) return;
       w.ctrl.abort();
-      postStop();
+      stopAtCoax();
       finish(w, "This browser could not play this video.");
     };
     let feedIn = null;
@@ -323,25 +336,27 @@ export function createPlayer() {
     // coax ended it (or the connection dropped): ask why, and make sure coax lets go of the line.
     const info = await describe(w);
     if (cur !== w) return;   // played again or stopped meanwhile: the wid is the new watch's now
-    if (info?.state !== "ended") postStop();
+    if (info?.state !== "ended") stopAtCoax();
     finish(w, reasonText(info?.reason || "engine_ended", { provider: w.provider }));
   }
 
   // Stop the running watch: the fetch is aborted at once, then coax is told (the line comes back right away).
-  async function halt(say) {
+  // Whether a watch was running.
+  function halt() {
     const w = cur;
     cur = null;
     detach();
-    if (!w) return;
+    if (!w) return false;
     w.ctrl.abort();
     w.ready();
-    await postStop();
-    if (say) setState("ended", "");
+    stopAtCoax();
+    return true;
   }
 
   async function play({ row, feed = 0, provider = "" } = {}) {
     const my = ++gen;
-    await halt(false);
+    halt();
+    await settled();
     if (my !== gen) return;
     detach();
     const Source = globalThis.MediaSource || globalThis.ManagedMediaSource;
@@ -361,9 +376,10 @@ export function createPlayer() {
     await started;
   }
 
-  function stop() {
+  async function stop() {
     gen++;
-    return halt(true);
+    if (halt()) setState("ended", "");
+    await settled();
   }
 
   function fullscreen() {

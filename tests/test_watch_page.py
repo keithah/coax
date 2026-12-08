@@ -273,6 +273,53 @@ return { whileStopping, order: calls.filter((c) => c.url.startsWith("/api/watch?
         self.assertEqual(got["order"], [["GET", "row=c%3A1", False], ["POST", "stop", True], ["GET", "row=c%3A2", False]])
         self.assertEqual(got["sources"], 2)
 
+    HELD_STOPS = """
+// Stop POSTs wait until the test releases them; each GET /api/watch records which stops had been released by then.
+const held = [];
+let released = 0;
+answer = (c) => {
+  if (/\\/stop$/.test(c.url)) return new Promise((r) => held.push(() => { released++; r(json(200, {})); }));
+  if (c.url.startsWith("/api/watch?")) c.releasedBefore = released;
+  return undefined;
+};
+const release = async () => { while (held.length) { held.shift()(); await settle(); } };
+"""
+
+    def test_stop_then_play_waits_for_the_stop(self):
+        got = self.run_js(self.HELD_STOPS + """
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+p.stop(); const second = p.play({ row: "c:2" }); await settle();
+const waiting = { stops: stops().length, watches: watches().length };
+await release();
+watches()[1].body.enqueue(INIT); await second;
+return { waiting, releasedBefore: watches()[1].releasedBefore, stops: stops().length };""")
+        self.assertEqual(got["waiting"], {"stops": 1, "watches": 1})
+        self.assertEqual(got["releasedBefore"], 1)
+
+    def test_quick_plays_never_overlap_a_stop(self):
+        got = self.run_js(self.HELD_STOPS + """
+const p = createPlayer();
+let open = 0, most = 0;
+const inner = globalThis.fetch;
+globalThis.fetch = (url, opts) => {
+  if (url.startsWith("/api/watch?")) { open++; most = Math.max(most, open); opts.signal?.addEventListener("abort", () => open--); }
+  return inner(url, opts);
+};
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+p.play({ row: "c:2" }); await settle();
+p.play({ row: "c:3" }); await settle();
+await release(); await settle();
+const last = watches().at(-1); last.body.enqueue(INIT); await settle();
+return { rows: watches().map((w) => w.url.split("&")[0]), before: watches().map((w) => w.releasedBefore), stops: stops().length, most, state: p.state };""")
+        # c:2 was overtaken before its fetch; c:3 starts only after every stop POST before it was answered.
+        self.assertEqual(got["rows"], ["/api/watch?row=c%3A1", "/api/watch?row=c%3A3"])
+        self.assertEqual(got["before"][-1], got["stops"])
+        self.assertEqual(got["most"], 1)
+        self.assertEqual(got["state"], "playing")
+
     def test_stop_aborts_and_posts_stop(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
