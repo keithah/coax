@@ -1083,6 +1083,8 @@ function startPlay(W, index) {
   if (playingFeed(W) !== index) {
     S.playing = { key: W.key, feed: index, name: W.info.name };
     S.player.play({ row: W.key, feed: index, provider: providerOf(feeds, feed) });
+    // On a phone the player sits below the row and its feeds: bring it on screen.
+    if (S.narrow.matches) $("[data-slot]", W.m.body)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }
   drawFeeds(W);
   $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, feed: index }));

@@ -344,7 +344,7 @@ function dvrModal(l) {
         ${radio("dl", "", logos !== "guide", "Use playlist logos", "The logos set in coax.")}</div></div>
       <div class="field"><label for="dName">Source name</label><input class="input" id="dName" value="${esc(def.name || "coax " + l.name)}"><span class="hint">Shown in the DVR's Sources list. The source key is ${esc(d.key || "")}.</span></div>
       <p class="faint small">coax reloads this source in the DVR automatically whenever you change its channels.</p>
-      <p class="faint small">Channels DVR may tune ${esc(def.limit || "6")} channels at once from this source. coax holds each provider to its own line limits, and a channel tuned with every line taken plays a short "We've reached our stream limit" message.</p></div>`,
+      <p class="faint small">Channels DVR may tune ${esc(def.limit)} channels at once from this source. coax holds each provider to its own line limits, and a channel tuned with every line taken plays a short "We've reached our stream limit" message.</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${icon("plug")}${d.in_dvr ? "Update source" : "Add to Channels DVR"}</button>`,
   });
   $$('input[name="dg"]', m.el).forEach((r) => (r.onchange = () => (guide = r.value)));

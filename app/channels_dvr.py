@@ -513,6 +513,19 @@ class Syncer:
                     # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
                     # the tick existed. The baseline stays, so that change still sees the difference.
                     return None
+                if old_limit and not settings_changed:
+                    there = status(cfg, lineup_id)
+                    if there["error"]:
+                        raise DvrError(there["error"])
+                    if not there["in_dvr"]:
+                        # Deleted in Channels DVR: a PUT would add it back. Only the stored count is brought up to date.
+                        def mark(c):
+                            _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
+                        self.store.update(mark)
+                        old_limit = False
+                        if not (playlist_changed or guide_changed):
+                            self.baseline[lineup_id] = new
+                            return None
                 if (settings_changed or old_limit) and lineup.get("dvr"):
                     # Guide mode, URLs or the tuner count changed: rewrite the source with the stored options.
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
@@ -521,9 +534,9 @@ class Syncer:
                           source_payload(cfg, lineup_id, opts))
                     result["source_updated"] = True
                     if old_limit:
-                        def fixed(c):
+                        def mark(c):
                             _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
-                        self.store.update(fixed)
+                        self.store.update(mark)
                 refresh_source(cfg, lineup_id)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))

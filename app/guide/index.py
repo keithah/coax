@@ -70,6 +70,7 @@ _numbers = itertools.count(1)      # of the downloads, for note()
 _noted_at = {}   # source -> the number its note was last set or cleared for
 _logged = set()
 _skipped = {}    # source without a sink in the download now being parsed -> the Sink that waits, None for a fresh file
+_bad = {}        # source -> stamp of its file that failed a query: written again at the next download, fresh or not
 _waiting = {}    # source -> its newest Sink that is read and not committed yet
 _commit_lock = threading.Lock()     # one index is built at a time
 _last_url = {}   # source -> which XMLTV guide was last indexed in this process (_guide_of); memory only
@@ -479,9 +480,12 @@ def _note(source, error, at=None):
 
 def _note_damaged(source, text):
     """The file in place cannot be read. That is about no download: the next index clears it, also one being built, and the
-    error of a download stays."""
+    error of a download stays. The file is never kept as fresh."""
+    at = stamp(source)
     with _lock:
         _notes.setdefault(source, _redact(f"damaged: {text}"))
+        if at is not None:
+            _bad[source] = at
 
 
 def status():
@@ -716,7 +720,9 @@ def provider_sink(provider_id, url, provider=None, others=()):
             if waiting is not None and waiting.url == url and waiting.has_programs():
                 _skipped[source] = waiting
                 return None
-        if same and waiting is None:    # one of another address would replace the file
+        with _lock:
+            bad = _bad.get(source)
+        if same and waiting is None and (bad is None or bad != stamp(source)):   # another address replaces the file
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again
                 with reader:

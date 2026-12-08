@@ -558,7 +558,7 @@ class Watches:
         hub = self.get_hub()
         if session is None or hub is None:
             return
-        if not self._wait_released(hub, [session], RELEASE_WAIT):
+        if not hub.released_within([session], RELEASE_WAIT):
             log.warning("watch: the replaced watch is still stopping; its line stays busy")
 
     def _stopping(self, hub, provider_id):
@@ -571,19 +571,11 @@ class Watches:
                      if w.session is not None and str(w.session.provider_id) == str(provider_id)]
         out = []
         for watch, session in found:
-            held = bool(hub._holding(session))
+            held = bool(hub.holding(session))
             ending = watch.ended is not None or session.closed or bool(session.reason)
             if (ending and held) or (watch.ended is not None and now - watch.ended <= STOPPING_WAIT):
                 out.append(session)
         return out
-
-    @staticmethod
-    def _wait_released(hub, sessions, timeout):
-        """Wait up to `timeout` seconds for these sessions to release their lines. True when every one did."""
-        deadline = time.monotonic() + timeout
-        while any(hub._holding(s) for s in sessions) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        return not any(hub._holding(s) for s in sessions)
 
     def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
         """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
@@ -615,7 +607,7 @@ class Watches:
                         # Another watch of this provider is stopping (its engine dies before its line is released):
                         # wait for the release, then ask once more. Never while its line is held.
                         stopping = self._stopping(hub, target["provider"])
-                        if stopping and self._wait_released(hub, stopping, STOPPING_WAIT):
+                        if stopping and hub.released_within(stopping, STOPPING_WAIT):
                             session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
                                                      user_agent)
                     if session is None:

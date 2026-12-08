@@ -174,6 +174,100 @@ class RefreshTests(XmltvTestBase):
         with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
             self.assertEqual(f.read(), before)
 
+    def fc_catalog(self, streams):
+        """Point the catalog at a temp folder holding FastChannels provider fc's streams; returns make_config plus fc."""
+        from app.providers import catalog
+        patcher = mock.patch.object(catalog, "DATA_DIR", self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.makedirs(os.path.join(self.tmp.name, "cache"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "cache", "catalog-fc.json"), "w", encoding="utf-8") as f:
+            json.dump({"groups": ["Fubo"], "streams": streams}, f)
+        config = make_config()
+        config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
+                                    "xmltv_url": "http://fc.test/native.xml"})
+        return config
+
+    def test_fastchannels_answer_that_is_not_xml_does_not_hold_lineups_back(self):
+        """A FastChannels guide answering 200 with an empty, plain-text or JSON body wrote nothing into any lineup: the
+        lineups are rebuilt from their own providers, and a new lineup gets its file."""
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": b"Bad Gateway"})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "xmltv-main.xml")))
+        with open(mapping["http://p1.test/xmltv"], "rb") as f:
+            mapping["http://p1.test/xmltv"] = f.read().replace(
+                b"</tv>", b'<programme channel="cnn.us" start="20991230000000 +0000" stop="20991230010000 +0000">'
+                          b'<title>NEW DAY</title></programme></tv>')
+        for body in (b"", b"Service Unavailable", b'{"error": "guide not ready"}'):
+            with self.subTest(body=body):
+                mapping["http://fc.test/native.xml"] = body
+                summary, _ = self.run_refresh(mapping, config)
+                self.assertFalse(summary["providers"]["fc"]["ok"])
+                self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+                with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
+                    self.assertIn(b"NEW DAY", f.read())
+
+    def test_each_guide_goes_only_to_the_lineups_that_asked_for_it(self):
+        """Channel 4 is p2's bbc1.uk in an xmltv lineup and takes FastChannels' programs for its station in main: each
+        lineup gets only its own guide for it, not both."""
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        config["lineups"].append({"id": "x", "name": "X", "guide": "xmltv", "channels": [4]})
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": (
+            b'<tv><channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+            b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Raccoon Hour</title></programme></tv>')})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertTrue(summary["lineups"]["x"]["ok"], summary)
+
+        def titles(lineup):
+            root = ET.parse(os.path.join(self.tmp.name, "xmltv-%s.xml" % lineup)).getroot()
+            return ([c.findtext("display-name") for c in root.findall("channel[@id='coax-4']")],
+                    [p.findtext("title") for p in root.findall("programme[@channel='coax-4']")])
+        self.assertEqual(titles("main"), (["BBC One"], ["Raccoon Hour"]))
+        self.assertNotIn("Raccoon Hour", titles("x")[1])
+        self.assertEqual(len(titles("x")[0]), 1)
+
+    def test_fastchannels_channel_new_to_its_guide_gets_programs_at_once(self):
+        # FastChannels turns the channel on and lists it: the refresh that first sees it routes its programs, though
+        # the id was not in the list the last download left.
+        off = b'<tv><channel id="other.1"><display-name>Other</display-name></channel></tv>'
+        on = (b'<tv><channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+              b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+              b'<title>Raccoon Hour</title></programme></tv>')
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        titles = lambda: [p.findtext("title") for p in ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml"))
+                          .getroot().findall("programme[@channel='coax-4']")]
+        self.run_refresh(dict(self.default_mapping(), **{"http://fc.test/native.xml": off}), config)
+        self.assertEqual(titles(), [])
+        self.run_refresh(dict(self.default_mapping(), **{"http://fc.test/native.xml": on}), config)
+        self.assertEqual(titles(), ["Raccoon Hour"])
+
+    def test_fastchannels_station_takes_a_stream_whose_id_its_guide_lists(self):
+        """Of FastChannels streams sharing a station, the plan takes one whose XMLTV id FastChannels' guide listed
+        last time, as the Guide page does, and one FastChannels still serves before one it flags (DRM, inactive)."""
+        config = self.fc_catalog([
+            {"stream_id": "5", "name": "BBC One Old", "group": "Fubo", "tvg_id": "gone.5", "station_id": "50000"},
+            {"stream_id": "6", "name": "BBC One DRM", "group": "Fubo", "tvg_id": "drm.6", "station_id": "50000",
+             "fc_state": "DRM, no bridge"},
+            {"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7", "station_id": "50000"}])
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": (
+            b'<tv><channel id="drm.6"><display-name>BBC One DRM</display-name></channel>'
+            b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+            b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+            b'<title>Raccoon Hour</title></programme></tv>')})
+        self.run_refresh(mapping, config)       # the first refresh has no list yet: it learns FastChannels' ids
+        self.assertEqual(xmltv.build_plan(config)[0]["fc"], {"fubo.7": [4]})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        root = ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml")).getroot()
+        self.assertEqual([p.findtext("title") for p in root.findall("programme[@channel='coax-4']")], ["Raccoon Hour"])
+
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
         order = []

@@ -143,6 +143,51 @@ const whole = new Uint8Array(INIT.length + 64); whole.set(INIT); whole.set([0, 0
 return [codecOf(INIT), mimeFor(INIT), mimeFor(whole), mimeFor(INIT.slice(0, 600)), mimeFor(chunk(1, 4000)), mimeFor(new Uint8Array(0))];""")
         self.assertEqual(got, ["avc1.64000d", MIME, MIME, DEFAULT, DEFAULT, DEFAULT])
 
+    def test_codec_waits_for_an_init_segment_split_across_reads(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+const early = sources[0].buffers.length;
+w.body.enqueue(INIT.slice(600)); w.body.enqueue(chunk(9)); await settle(20);
+return [early, sources[0].buffers[0].mime, p.state];""")
+        self.assertEqual(got, [0, MIME, "playing"])
+
+    def test_a_stream_that_ends_inside_its_init_segment_still_plays_what_came(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+w.body.close(); await settle(20);
+return [sources[0].buffers[0].mime, sources[0].buffers[0].appended.length, sources[0].ended];""")
+        self.assertEqual(got, [DEFAULT, 1, True])
+
+    def test_room_waits_while_the_queue_is_full(self):
+        got = self.run_js("""
+const ms = new FakeMediaSource(); await settle();
+const f = feeder(ms, "video/mp4", { video: { currentTime: 0, paused: false } });
+for (let i = 1; i <= 12; i++) f.push(chunk(i));
+let free = false; f.room().then(() => { free = true; });
+await new Promise(setImmediate);
+const before = free;
+await settle(40);
+return [before, free];""")
+        self.assertEqual(got, [False, True])
+
+    def test_a_status_that_never_answers_does_not_hold_the_end(self):
+        got = self.run_js("""
+answer = (call) => /^\\/api\\/watch\\/[^/?]+$/.test(call.url)
+  ? new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(aborted()))) : undefined;
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+watches()[0].body.enqueue(INIT); await settle();
+watches()[0].body.close();
+await new Promise((r) => setTimeout(r, 3500)); await settle();
+return [p.state, stops().length];""")
+        self.assertEqual(got, ["ended", 1])
+
     # ---- the feeder
     def test_chunks_are_appended_in_order_one_at_a_time(self):
         got = self.run_js("""
@@ -345,12 +390,13 @@ p.play({ row: "s:p1/77" }); await settle();
 watches()[0].body.enqueue(INIT); await settle();
 await p.stop(); await settle();
 const s = stops()[0];
-return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length };""")
+return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length, controls: video.controls };""")
         self.assertTrue(got["aborted"])
         self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, '{"seq":1}'])
         self.assertEqual(got["last"], {"state": "ended", "text": ""})
         self.assertEqual(got["src"], "")
         self.assertEqual(got["watches"], 1)
+        self.assertFalse(got["controls"])
 
     def test_each_play_sends_a_higher_seq_on_its_get_and_its_stop(self):
         # coax ignores a GET or a stop of this wid with a lower seq than the watch it has: a late request of an

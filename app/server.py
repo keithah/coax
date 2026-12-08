@@ -1068,9 +1068,10 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
-        session = hub.open(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        # One attempt says both: the session, or why there is none (every line taken is the stream limit).
+        session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
-            if hub.full(uuid):
+            if full:
                 return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         self.close_connection = True
@@ -1102,13 +1103,13 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
 
-    def _stream_limit(self, clip=STREAM_LIMIT_CLIP, seconds=STREAM_LIMIT_SECONDS):
+    def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""
-        with open(clip, "rb") as f:
+        with open(STREAM_LIMIT_CLIP, "rb") as f:     # read at call time, so a test can shorten the clip's pace
             data = f.read()
         self.close_connection = True
         self._stream_socket()
-        rate = len(data) / seconds
+        rate = len(data) / STREAM_LIMIT_SECONDS
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")

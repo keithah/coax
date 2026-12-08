@@ -12,6 +12,7 @@ const EDGE = 3;           // seconds before the newest video that a jump lands o
 const RATE_MS = 5000;     // the bitrate is averaged over this
 const INFO_MS = 5000;     // Stats asks coax how it plays at most this often
 const STOP_MS = 3000;     // a stop coax has not answered by then is given up on, so the next watch can start
+const ROOM = 8;           // chunks waiting for the SourceBuffer before the reader waits
 const VIDEO_CODEC = "avc1.640028";   // H.264 High 4.0, when the first chunk does not say
 const AUDIO_CODEC = "mp4a.40.2";     // coax always sends AAC LC stereo
 
@@ -51,6 +52,16 @@ export function codecOf(bytes) {
     return "";
   }
   return walk(0, b.length, "");
+}
+
+const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC in this many bytes plays as VIDEO_CODEC
+// One Uint8Array of the chunks, in order.
+export function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
 }
 
 // The SourceBuffer type for a stream whose first chunk is `first`.
@@ -117,11 +128,20 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
     const r = sb.buffered;
     return r && r.length ? [r.start(0), r.end(r.length - 1)] : null;
   };
+  // Room for more: a reader waits on this so the queue in front of the SourceBuffer stays short.
+  let waiting = [];
+  const freed = () => {
+    if (!dead && queue.length >= ROOM) return;
+    const ws = waiting;
+    waiting = [];
+    for (const fn of ws) fn();
+  };
   const fail = (e) => {
     if (dead) return;
     dead = true;
     queue.length = 0;
     onError?.(e);
+    freed();
   };
   function chase() {
     const r = range();
@@ -162,7 +182,7 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
       try { ms.endOfStream(); } catch {}
     }
   }
-  sb.addEventListener("updateend", () => { chase(); pump(); });
+  sb.addEventListener("updateend", () => { chase(); pump(); freed(); });
   sb.addEventListener("error", () => fail(new Error("The browser could not play this video.")));
   return {
     push(chunk) {
@@ -173,6 +193,9 @@ export function feeder(ms, mime, { video = null, onError = null } = {}) {
     end() {
       ended = true;
       pump();
+    },
+    room() {
+      return dead || queue.length < ROOM ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve));
     },
   };
 }
@@ -191,6 +214,14 @@ export function headHtml(head, tag = "h3") {
 // The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (browse._feeds).
 export function providerOf(feeds, feed) {
   return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
+}
+
+// A signal that aborts after `ms` (AbortSignal.timeout, or a timer where the browser lacks it: Safari before 16).
+function timeoutSignal(ms) {
+  if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(ms);
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), ms);
+  return ctrl.signal;
 }
 
 // ---------- The player
@@ -252,13 +283,7 @@ export function createPlayer() {
     try { URL.revokeObjectURL(w.url); } catch {}
   }
   function postStop(n) {
-    let signal;
-    if (typeof AbortSignal?.timeout === "function") signal = AbortSignal.timeout(STOP_MS);
-    else {
-      const ctrl = new AbortController();
-      setTimeout(() => ctrl.abort(), STOP_MS);
-      signal = ctrl.signal;
-    }
+    const signal = timeoutSignal(STOP_MS);
     const sent = fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store", signal,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seq: n }) });
     const late = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
@@ -274,17 +299,21 @@ export function createPlayer() {
       if (s === stopping) return;
     }
   }
-  // The watch ended while it was the running one: say why.
+  // The watch ended while it was the running one: say why. A watch that never played drops its video (the browser
+  // would spin under the message), and the controls go: their Play cannot start anything.
   function finish(w, text) {
     if (cur !== w) return;
     cur = null;
     w.ready();
+    if (state.state !== "playing") detach();
+    video.controls = false;
     setState("ended", text);
   }
-  async function describe(w) {
+  async function describe(w, wait = 0) {
     w.infoAt = Date.now();
     try {
-      const res = await fetch(routes.watchState(wid), { cache: "no-store" });
+      const signal = wait ? timeoutSignal(wait) : undefined;
+      const res = await fetch(routes.watchState(wid), { cache: "no-store", signal });
       const info = res.ok ? await res.json() : null;
       if (info && (cur === w || shown === w)) w.info = info;
       return info;
@@ -339,18 +368,34 @@ export function createPlayer() {
       finish(w, "This browser could not play this video.");
     };
     let feedIn = null;
+    // The SourceBuffer's type comes from the init segment's avcC box: chunks are held until it is all there.
+    let head = [];
+    const open = () => {
+      const first = joined(head);
+      head = null;
+      w.mime = mimeFor(first);
+      try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return false; }
+      feedIn.push(first);
+      return true;
+    };
     try {
       const reader = res.body.getReader();
       for (;;) {
         const { value, done } = await reader.read();
         if (done || signal.aborted) break;
         if (!value || !value.length) continue;
-        if (!feedIn) {
-          w.mime = mimeFor(value);
-          try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return; }
-        }
-        feedIn.push(value);
         count(w, value.length);
+        if (!feedIn) {
+          head.push(value);
+          const size = head.reduce((n, c) => n + c.length, 0);
+          if (size < HEAD_MAX && !codecOf(joined(head))) continue;
+          if (!open()) return;
+        } else {
+          // Read no further than the browser takes in.
+          await Promise.race([feedIn.room(), aborted]);
+          if (signal.aborted) break;
+          feedIn.push(value);
+        }
         if (cur === w && state.state === "loading") {
           startVideo();
           setState("playing");
@@ -362,9 +407,10 @@ export function createPlayer() {
       if (signal.aborted) return;
     }
     if (signal.aborted || cur !== w) return;
+    if (!feedIn && head?.length && !open()) return;
     feedIn?.end();
-    // coax ended it (or the connection dropped): ask why, and make sure coax lets go of the line.
-    const info = await describe(w);
+    // coax ended it (or the connection dropped): ask why, for a while, and make sure coax lets go of the line.
+    const info = await describe(w, STOP_MS);
     if (cur !== w) return;   // played again or stopped meanwhile: the wid is the new watch's now
     if (info?.state !== "ended") stopAtCoax(w);
     finish(w, reasonText(info?.reason || "engine_ended", { provider: w.provider }));
@@ -399,6 +445,7 @@ export function createPlayer() {
     const w = { ctrl: new AbortController(), seq: ++seq, provider, url: "", info: null, infoAt: 0, bytes: [], mime: "",
       ready };
     cur = w;
+    video.controls = true;
     setState("loading");
     run(w, Source, row, feed).catch((e) => {
       console.error(e);
@@ -409,7 +456,10 @@ export function createPlayer() {
 
   async function stop() {
     gen++;
-    if (halt()) setState("ended", "");
+    if (halt()) {
+      video.controls = false;   // nothing is left to play: a Play button would do nothing
+      setState("ended", "");
+    }
     await settled();
   }
 
@@ -425,7 +475,8 @@ export function createPlayer() {
   // which asks each second while it is open.
   function stats() {
     const w = cur || shown;
-    if (w && cur === w && Date.now() - w.infoAt > INFO_MS) describe(w);
+    // coax knows the watch only once its stream answered: asking while it loads is a 404.
+    if (w && cur === w && state.state === "playing" && Date.now() - w.infoAt > INFO_MS) describe(w);
     const info = w?.info || null;
     let buffer = 0;
     try {

@@ -1,6 +1,7 @@
 """Hub watch sessions: one stream played for the browser on a free line, giving way to a tune."""
 
 import os
+import threading
 import time
 import unittest
 
@@ -83,13 +84,116 @@ class HubWatchTests(unittest.TestCase):
         # A tune freeing a line of this provider (it stopped a watch or a movie there) keeps it: a waiting browser watch
         # asking again would otherwise take it first, and the tune would find no free line.
         h, _ = make(config([provider("p1", 1)], []))
-        h._evicting["p1"] = time.monotonic() + 10
+        owner = object()
+        with h._lock:
+            h._start_evicting_locked({"p1"}, owner)
         self.assertIsNone(h.open_watch("p1", "s1", "Cat Court", "ip", "ua"))
         self.assertEqual(h.line_status()[0]["used"], 0)
-        h._evicting.pop("p1")
+        h._done_evicting({"p1"}, owner)
         w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
         self.assertIsInstance(w, hubmod.WatchSession)
         w.stop()
+
+    def test_a_tune_freeing_nothing_never_lifts_another_tunes_guard(self):
+        # Tune A picks a watch to stop while its viewer stops it too. Tune B of the same provider meanwhile finds
+        # nothing to stop: when it gives up it must not lift A's guard, or a new browser watch takes the line A frees.
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])])
+        h, _ = make(cfg, "--ignore-term")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        r = Reader(w)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 50))
+        real_info = hubmod.log.info
+
+        def info(msg, *args):
+            if threading.current_thread().name == "tuneA" and "to free its line" in msg:
+                threading.Thread(target=w.stop, args=("stopped",)).start()
+                wait_for(lambda: w.closed, 2)
+            return real_info(msg, *args)
+        gap = []
+        real_wait = h.released_within
+
+        def released_within(holds, timeout):
+            ok = real_wait(holds, timeout)
+            if threading.current_thread().name == "tuneA":
+                gap.append(h.open_watch("p1", "s2", "Raccoon Network", "ip", "ua"))   # before A asks again
+            return ok
+        h.released_within = released_within
+        hubmod.log.info = info
+        res = {}
+        try:
+            a = threading.Thread(target=lambda: res.__setitem__("A", h.open("uuid-1", "ip", "ua")), name="tuneA")
+            a.start()
+            self.assertTrue(wait_for(lambda: w.closed, 5))
+            time.sleep(0.2)
+            res["B"] = h.open("uuid-2", "ip", "ua")
+            a.join(20)
+        finally:
+            hubmod.log.info = real_info
+        self.assertEqual(gap, [None])                  # the browser watch did not get the line A was freeing
+        tuned = [res[k] for k in ("A", "B") if res.get(k) is not None]
+        self.assertEqual(len(tuned), 1)                # a tune got it (B may wait for the stopping watch too)
+        tuned[0].close()
+
+    def test_tune_waits_for_a_watch_that_is_stopping(self):
+        # The viewer stopped the watch, but its engine takes a moment to die and the line is still held: a tune
+        # arriving then waits for it instead of getting no line (and the stream limit message).
+        h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]), "--ignore-term")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        r = Reader(w)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 50))
+        stopper = threading.Thread(target=w.stop, args=("stopped",))
+        stopper.start()
+        self.assertTrue(wait_for(lambda: w.closed, 2))
+        self.assertTrue(h.holding(w))                 # closed, line still held
+        s = h.open("uuid-1", "ip", "ua")
+        stopper.join(10)
+        self.assertIsNotNone(s)
+        self.assertEqual(w.reason, "stopped")          # the viewer's reason is kept
+        self.assertEqual(h.line_status()[0]["used"], 1)
+        s.close()
+
+    def test_tune_waits_for_a_stopping_watch_before_stopping_a_playing_one(self):
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")])]), "--ignore-term")
+        playing = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        stopping = h.open_watch("p1", "s2", "Raccoon Network", "ip", "ua")
+        readers = [Reader(playing), Reader(stopping)]
+        for r in readers:
+            r.start()
+        self.assertTrue(wait_for(lambda: all(r.bytes > 188 * 50 for r in readers)))
+        stopper = threading.Thread(target=stopping.stop, args=("stopped",))
+        stopper.start()
+        self.assertTrue(wait_for(lambda: stopping.closed, 2))
+        s = h.open("uuid-1", "ip", "ua")
+        stopper.join(10)
+        self.assertIsNotNone(s)
+        self.assertEqual(playing.reason, "")           # the playing watch keeps its line
+        self.assertFalse(playing.closed)
+        s.close()
+        playing.stop()
+
+    def test_two_tunes_never_wait_for_the_same_stopping_watch(self):
+        # Each tune frees its own line: the second stops the other watch instead of waiting for the first one's.
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]),
+                    "--ignore-term")
+        watches = [h.open_watch("p1", "s%d" % i, "W%d" % i, "ip", "ua") for i in (1, 2)]
+        readers = [Reader(w) for w in watches]
+        for r in readers:
+            r.start()
+        self.assertTrue(wait_for(lambda: all(r.bytes > 188 * 50 for r in readers)))
+        got = {}
+        first = threading.Thread(target=lambda: got.__setitem__("a", h.tune("uuid-1", "ip", "ua")))
+        first.start()
+        self.assertTrue(wait_for(lambda: any(w.closed for w in watches), 5))
+        time.sleep(0.3)                     # the first watch's engine is still dying
+        got["b"] = h.tune("uuid-2", "ip", "ua")
+        first.join(30)
+        self.assertIsNotNone(got["a"][0])
+        self.assertIsNotNone(got["b"][0])
+        self.assertEqual([w.reason for w in watches], ["taken", "taken"])
+        got["a"][0].close()
+        got["b"][0].close()
 
     def test_tune_stops_a_watch_holding_its_line(self):
         h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
@@ -123,7 +227,7 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(s.line_id, w.line_id)
         self.assertEqual(w.reason, "taken")
         self.assertEqual(stop.calls, 0)          # the movie keeps its line
-        self.assertTrue(h._holding(stop.hold))
+        self.assertTrue(h.holding(stop.hold))
         s.close()
         h.vod_release(stop.hold)
 
@@ -230,6 +334,20 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(w.reason, "taken")
         self.assertEqual(sorted(l["used"] for l in h.line_status()), [0, 1])
         s.close()
+
+    def test_line_move_never_stops_a_watch_on_its_own_line(self):
+        # One line with two connections, a tune and a watch on it, no other line: stopping the watch frees nothing
+        # the move can use, so the watch keeps playing.
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        self.assertEqual(s.line_id, w.line_id)
+        self.assertFalse(h._move_line(s))
+        self.assertEqual(w.reason, "")
+        self.assertFalse(w.closed)
+        self.assertEqual(h.line_status()[0]["used"], 2)
+        s.close()
+        w.stop()
 
     def test_switch_stops_a_watch_on_the_target_provider(self):
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])

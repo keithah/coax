@@ -307,7 +307,8 @@ class SyncerTests(DvrTestCase):
             cfg["lineups"][0]["dvr"]["limit"] = "3"
         self.store.update(old_source)
         self.wait_idle()
-        self.assertEqual(self.fake.calls(), [("PUT", "/providers/m3u/sources/coaxcable"),
+        self.assertEqual(self.fake.calls(), [("GET", "/providers/m3u/sources/coaxcable"),
+                                             ("PUT", "/providers/m3u/sources/coaxcable"),
                                              ("POST", "/providers/m3u/sources/coaxcable/refresh")])
         self.assertEqual(self.fake.sources["coaxcable"]["limit"], "6")
         self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
@@ -315,6 +316,31 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])
+
+    def test_source_from_before_the_fixed_count_is_rewritten_at_the_first_tick(self):
+        # An upgrade: the stored count is old when coax starts, so no config change comes; the tick rewrites it.
+        self.syncer.stop()
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.fake.sources["coaxcable"]["limit"] = "3"
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls())
+        self.assertEqual(self.fake.sources["coaxcable"]["limit"], "6")
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+
+    def test_source_deleted_in_channels_dvr_is_not_added_back_by_the_rewrite(self):
+        del self.fake.sources["coaxcable"]
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls(), [("GET", "/providers/m3u/sources/coaxcable")])
+        self.assertNotIn("coaxcable", self.fake.sources)
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
 
     def test_new_channel_refreshes_and_downloads_guide(self):
         def add_channel(cfg):
