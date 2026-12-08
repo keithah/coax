@@ -539,20 +539,20 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_guide_summary_counts_only_channels_in_the_feed(self):
         s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], channels=3, missing=1, days_ahead=None)])
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
-        self.assertIn("2 channels, 1 not in the feed", out)
+        self.assertIn("2 channels, 1 without real programs", out)
         s["own"][0]["missing"] = 0
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
         self.assertIn("3 channels<", out)
-        self.assertNotIn("not in the feed", out)
+        self.assertNotIn("without real programs", out)
 
     def test_guide_sources_names_channels_missing_from_the_feed(self):
         def src(missing, error=""):
             s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], missing=missing, error=error)])
             return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
-        self.assertIn("1 channel's XMLTV id has no programs in this feed", src(1))
-        self.assertIn("3 channels' XMLTV ids have no programs in this feed", src(3))
-        self.assertNotIn("no programs in this feed", src(0))
-        self.assertNotIn("no programs in this feed", src(2, error="HTTP 500"))
+        self.assertIn("1 channel's XMLTV id has no real programs left in this feed", src(1))
+        self.assertIn("3 channels' XMLTV ids have no real programs left in this feed", src(3))
+        self.assertNotIn("no real programs", src(0))
+        self.assertNotIn("no real programs", src(2, error="HTTP 500"))
 
     def test_guide_sources_warns_when_its_programs_have_ended(self):
         def src(**more):
