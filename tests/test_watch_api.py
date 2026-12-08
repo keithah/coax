@@ -259,6 +259,69 @@ class WatchApiTest(ApiTestCase):
         self.request("POST", "/api/watch/language-1/stop")
         conn.close()
 
+    def test_a_late_get_with_a_lower_seq_does_not_end_the_newer_watch(self):
+        # The page's aborted GET of play 1 reaches coax after the GET of play 2 (same wid): it opens nothing.
+        conn, response = self.open_stream("row=s:p1:9&wid=seq-late-1&seq=2")
+        self.assertEqual(response.status, 200)
+        got = []
+        reader = threading.Thread(target=self.drain, args=(response, got))
+        reader.start()
+        self.assertTrue(self.wait_for(lambda: got))
+        late, answer = self.open_stream("row=c:1&feed=0&wid=seq-late-1&seq=1")
+        status = answer.status
+        body = json.loads(answer.read()) if status != 200 else {}
+        late.close()
+        self.assertEqual((status, body.get("reason")), (409, "stopped"))
+        self.assertEqual([c for c in self.hub.calls if c[0] in ("open", "kill")], [("open", "w1", "p1", "9", "Cat Courtroom")])
+        self.assertEqual(self.dvr_calls, [])
+        status, info, _ = self.request("GET", "/api/watch/seq-late-1")
+        self.assertEqual(info["state"], "playing")
+        bad, answer = self.open_stream("row=s:p1:9&wid=seq-late-1&seq=x")
+        self.assertEqual(answer.status, 400)
+        bad.close()
+        self.request("POST", "/api/watch/seq-late-1/stop", {"seq": 2})
+        reader.join(5)
+        conn.close()
+
+    def test_a_late_stop_with_a_lower_seq_does_not_end_the_newer_watch(self):
+        conn, response = self.open_stream("row=s:p1:9&wid=seq-stop-1&seq=5")
+        self.assertEqual(response.status, 200)
+        got = []
+        reader = threading.Thread(target=self.drain, args=(response, got))
+        reader.start()
+        self.assertTrue(self.wait_for(lambda: got))
+        status, out, _ = self.request("POST", "/api/watch/seq-stop-1/stop", {"seq": 4})
+        self.assertEqual((status, out), (200, {}))
+        status, info, _ = self.request("GET", "/api/watch/seq-stop-1")
+        self.assertEqual(info["state"], "playing")
+        self.assertNotIn(("kill", "w1"), self.hub.calls)
+        status, out, _ = self.request("POST", "/api/watch/seq-stop-1/stop", {"seq": 5})
+        self.assertEqual((status, out), (200, {}))
+        status, info, _ = self.request("GET", "/api/watch/seq-stop-1")
+        self.assertEqual((info["state"], info["reason"]), ("ended", "stopped"))
+        reader.join(5)
+        conn.close()
+
+    def test_without_seq_a_get_and_a_stop_work_as_before(self):
+        # VLC (the .m3u) and older pages send no seq: a new GET replaces, a stop stops.
+        conn, response = self.open_stream("row=s:p1:9&wid=seq-none-1&seq=3")
+        self.assertEqual(response.status, 200)
+        got = []
+        reader = threading.Thread(target=self.drain, args=(response, got))
+        reader.start()
+        self.assertTrue(self.wait_for(lambda: got))
+        status, out, _ = self.request("POST", "/api/watch/seq-none-1/stop")
+        self.assertEqual((status, out), (200, {}))
+        status, info, _ = self.request("GET", "/api/watch/seq-none-1")
+        self.assertEqual(info["state"], "ended")
+        reader.join(5)
+        conn.close()
+        conn, response = self.open_stream("row=s:p1:9&wid=seq-none-1")
+        self.assertEqual(response.status, 200)
+        response.read1(100)
+        self.request("POST", "/api/watch/seq-none-1/stop")
+        conn.close()
+
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
         self.assertEqual(response.status, 200)

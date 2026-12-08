@@ -211,6 +211,9 @@ export function createPlayer() {
   // coax's stops of this wid still on their way, one after another. The server stops by wid, so a new watch (same wid)
   // starts only once every earlier stop has been answered; a late stop would end it.
   let stopping = Promise.resolve();
+  // Each play takes the next number, sent with its GET and its stop: coax ignores a request of this wid with a lower
+  // number than the watch it has, so a late GET or stop of an earlier play cannot end a newer one.
+  let seq = 0;
 
   function setState(name, text = "") {
     state = { state: name, text };
@@ -231,7 +234,7 @@ export function createPlayer() {
     } catch {}
     try { URL.revokeObjectURL(w.url); } catch {}
   }
-  function postStop() {
+  function postStop(n) {
     let signal;
     if (typeof AbortSignal?.timeout === "function") signal = AbortSignal.timeout(STOP_MS);
     else {
@@ -240,12 +243,12 @@ export function createPlayer() {
       signal = ctrl.signal;
     }
     const sent = fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store", signal,
-      headers: { "Content-Type": "application/json" }, body: "{}" });
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seq: n }) });
     const late = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
     return Promise.race([sent, late]).then(() => {}, () => {});
   }
-  function stopAtCoax() {
-    stopping = stopping.then(postStop);
+  function stopAtCoax(w) {
+    stopping = stopping.then(() => postStop(w.seq));
     return stopping;
   }
   async function settled() {
@@ -300,7 +303,7 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      res = await fetch(routes.watch({ row, feed, wid, format: "mp4" }), { signal, cache: "no-store" });
+      res = await fetch(routes.watch({ row, feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -315,7 +318,7 @@ export function createPlayer() {
     const broken = () => {
       if (cur !== w) return;
       w.ctrl.abort();
-      stopAtCoax();
+      stopAtCoax(w);
       finish(w, "This browser could not play this video.");
     };
     let feedIn = null;
@@ -346,7 +349,7 @@ export function createPlayer() {
     // coax ended it (or the connection dropped): ask why, and make sure coax lets go of the line.
     const info = await describe(w);
     if (cur !== w) return;   // played again or stopped meanwhile: the wid is the new watch's now
-    if (info?.state !== "ended") stopAtCoax();
+    if (info?.state !== "ended") stopAtCoax(w);
     finish(w, reasonText(info?.reason || "engine_ended", { provider: w.provider }));
   }
 
@@ -359,7 +362,7 @@ export function createPlayer() {
     if (!w) return false;
     w.ctrl.abort();
     w.ready();
-    stopAtCoax();
+    stopAtCoax(w);
     return true;
   }
 
@@ -376,7 +379,8 @@ export function createPlayer() {
     }
     let ready;
     const started = new Promise((resolve) => { ready = resolve; });
-    const w = { ctrl: new AbortController(), provider, url: "", info: null, infoAt: 0, bytes: [], mime: "", ready };
+    const w = { ctrl: new AbortController(), seq: ++seq, provider, url: "", info: null, infoAt: 0, bytes: [], mime: "",
+      ready };
     cur = w;
     setState("loading");
     run(w, Source, row, feed).catch((e) => {

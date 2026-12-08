@@ -241,7 +241,7 @@ w.body.enqueue(INIT); w.body.enqueue(chunk(9));
 await settle(); await playing;
 return { url: w.url, wid: p.wid, before, done, states, mime: sources[0].buffers[0].mime, appended: sources[0].buffers[0].appended.length,
   plays, src: video.src, video: p.el.children.includes(video), stats: p.stats() };""")
-        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&feed=2&wid=%s&format=mp4" % got["wid"])
+        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&feed=2&wid=%s&format=mp4&seq=1" % got["wid"])
         self.assertFalse(got["before"])
         self.assertTrue(got["done"])
         self.assertEqual([s["state"] for s in got["states"]], ["loading", "playing"])
@@ -347,10 +347,27 @@ await p.stop(); await settle();
 const s = stops()[0];
 return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length };""")
         self.assertTrue(got["aborted"])
-        self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, "{}"])
+        self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, '{"seq":1}'])
         self.assertEqual(got["last"], {"state": "ended", "text": ""})
         self.assertEqual(got["src"], "")
         self.assertEqual(got["watches"], 1)
+
+    def test_each_play_sends_a_higher_seq_on_its_get_and_its_stop(self):
+        # coax ignores a GET or a stop of this wid with a lower seq than the watch it has: a late request of an
+        # earlier play cannot end a newer one.
+        got = self.run_js("""
+const p = createPlayer();
+for (const row of ["c:1", "c:2", "c:3"]) {
+  const playing = p.play({ row }); await settle();
+  watches().at(-1).body.enqueue(INIT); await playing; await settle();
+}
+await p.stop(); await settle();
+const seqOf = (url) => new URLSearchParams(url.split("?")[1]).get("seq");
+return { gets: watches().map((c) => seqOf(c.url)), stops: stops().map((c) => JSON.parse(c.sent).seq),
+  order: calls.filter((c) => c.url.startsWith("/api/watch?") || /\\/stop$/.test(c.url)).map((c) => c.method) };""")
+        self.assertEqual(got["gets"], ["1", "2", "3"])
+        self.assertEqual(got["stops"], [1, 2, 3])
+        self.assertEqual(got["order"], ["GET", "POST", "GET", "POST", "GET", "POST"])
 
     def test_errors_before_the_first_byte(self):
         got = self.run_js("""
@@ -494,7 +511,7 @@ unmount();
 await settle();
 return { guide: calls[0].url, watch: w && w.url.replace(/wid=[^&]+/, "wid=W"), html, shown: root.slot.children.length, aborted: !!w.aborted, stops: stops().length };""")
         self.assertEqual(got["guide"], "/api/guide/watch?row=c%3A1%2F2")
-        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&feed=1&wid=W&format=mp4")
+        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&feed=1&wid=W&format=mp4&seq=1")
         self.assertIn("Raccoon &lt;b&gt;Network&lt;/b&gt;", got["html"])
         self.assertIn("Cats", got["html"])
         self.assertEqual(got["shown"], 1)

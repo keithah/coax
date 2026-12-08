@@ -2681,13 +2681,14 @@ class Handler(BaseHTTPRequestHandler):
         fmt = self.query.get("format") or "mp4"
         if fmt not in ("mp4", "ts"):
             raise bad_request("format must be mp4 or ts")
+        seq = self._watch_seq(self.query.get("seq"))
         _row, _feed, target, name = self._watch_target()
         ctype = "video/mp4" if fmt == "mp4" else "video/mp2t"
         if self.command == "HEAD":
             return self._send_bytes(200, b"", ctype, {"Cache-Control": "no-store"}, head_only=True)
         try:
             watch = self.app.watches.play(wid or watchmod.Watches.new_id(), target, name, fmt,
-                                          self.client_address[0], self.headers.get("User-Agent", ""))
+                                          self.client_address[0], self.headers.get("User-Agent", ""), seq=seq)
         except watchmod.Refused as exc:
             raise ApiError(exc.status, exc.message, {"reason": exc.reason})
         self.close_connection = True
@@ -2754,8 +2755,18 @@ class Handler(BaseHTTPRequestHandler):
         return info
 
     def h_watch_stop(self, wid):
-        self.app.watches.stop(wid)
+        body = self._body_object()
+        self.app.watches.stop(wid, seq=self._watch_seq(body.get("seq", self.query.get("seq"))))
         return {}
+
+    @staticmethod
+    def _watch_seq(value):
+        """The page's play number of a watch request (seq), None when it sent none (VLC, an older page)."""
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise bad_request("seq must be a whole number")
+        return parse_int(value, "seq", low=0)
 
     def _guide_stream(self, source):
         """The row of the provider stream that the query or body names."""

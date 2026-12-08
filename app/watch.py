@@ -405,9 +405,10 @@ class Refused(Exception):
 class Watch:
     """One watch: its pipe, its hub session (None for a Channels DVR watch) and its source, until it ends."""
 
-    def __init__(self, wid, kind):
+    def __init__(self, wid, kind, seq=None):
         self.wid = wid
         self.kind = kind
+        self.seq = seq              # the page's play number (None from VLC)
         self.pipe = None
         self.session = None
         self.source = None
@@ -487,7 +488,8 @@ class Watches:
         self.make_pipe = Pipe
         self.dvr_source = dvr_stream
         self._watches = {}
-        self._lock = threading.Lock()   # guards _watches
+        self._seqs = {}                 # wid: the highest play number a GET of it brought
+        self._lock = threading.Lock()   # guards _watches and _seqs
         self._opening = threading.Lock()  # one open at a time: stop the old, then take a line
 
     @staticmethod
@@ -508,6 +510,7 @@ class Watches:
             for wid in [w for w, watch in self._watches.items()
                         if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
                 del self._watches[wid]
+                self._seqs.pop(wid, None)
 
     def get(self, wid):
         self._prune()
@@ -518,9 +521,13 @@ class Watches:
         watch = self.get(wid)
         return watch.describe() if watch is not None else None
 
-    def stop(self, wid, reason="stopped"):
+    def stop(self, wid, reason="stopped", seq=None):
+        """Stop the watch with this id. A stop with a play number lower than the watch's is a late one of an earlier
+        play of the same player: it is ignored."""
         watch = self.get(wid)
         if watch is not None:
+            if seq is not None and watch.seq is not None and seq < watch.seq:
+                return watch
             watch.end(reason)
         return watch
 
@@ -565,8 +572,9 @@ class Watches:
             time.sleep(0.05)
         return not any(holding(s) for s in sessions)
 
-    def play(self, wid, target, name, fmt, client_ip, user_agent):
-        """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte."""
+    def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
+        """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
+        page's play number: a GET with a lower one than this wid already had arrived late, and opens nothing."""
         kind = target.get("kind")
         if kind == "stream" and not (target.get("provider") and target.get("stream_id") not in (None, "")):
             kind = None
@@ -575,8 +583,13 @@ class Watches:
         if kind not in ("stream", "dvr"):
             raise Refused(409, "this row has nothing coax can play", "cannot_play")
         with self._opening:
+            if seq is not None:
+                with self._lock:
+                    if seq < self._seqs.get(wid, seq):
+                        raise Refused(409, "this watch was stopped", "stopped")
+                    self._seqs[wid] = seq
             self._replace(wid)
-            watch = Watch(wid, kind)
+            watch = Watch(wid, kind, seq)
             if kind == "stream":
                 hub = self.get_hub()
                 if hub is None:
