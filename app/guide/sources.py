@@ -19,14 +19,15 @@ def _wanted_by_channel(needs):
     return out
 
 
-def _kinds(config, wanted, extra, ch, carries):
+def _kinds(config, wanted, ch, carries):
     """(best kind, {provider id of an own XMLTV id: whether it carries it}, {provider id of a FastChannels station
     pair}) of one channel, from the plan xmltv.build_plan made (as _wanted_by_channel lists it). Only a pair
     carries(pid, xmltv id) can give the kind; every source named is still returned."""
     kind, own, station = "none", {}, set()
-    own_id = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
+    # The channel's own pair. Any other is FastChannels' for its station, also with an id another channel has as its own.
+    own_pair = (str(xmltv._channel_provider(ch)), ((ch.get("guide") or {}).get("xmltv_id") or "").strip())
     for pid, xid in wanted.get(int(ch["id"]), ()):
-        if xid in extra.get(pid, ()) and xid != own_id:
+        if (str(pid), xid) != own_pair:
             found = "fastchannels"
             station.add(pid)
         else:
@@ -85,8 +86,7 @@ def summary(config, now=None):
     that carry them and what the other players get. See the Guide tab."""
     now = time.time() if now is None else now
     configured = bool(dvrguide._url(config))
-    extra = {}
-    needs, _ = xmltv.build_plan(config, extra)
+    needs, _ = xmltv.build_plan(config)
     wanted = _wanted_by_channel(needs)
     best, sent = {}, set()
     for lineup in config.get("lineups") or []:
@@ -102,7 +102,7 @@ def summary(config, now=None):
     counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
     for key, ch in best.items():
         try:
-            kind, own, station = _kinds(config, wanted, extra, ch, carries)
+            kind, own, station = _kinds(config, wanted, ch, carries)
         except (TypeError, ValueError):
             kind, own, station = "none", {}, set()       # a channel id that is no number is in no plan
         for pid, carried in own.items():    # a row for every source named, even one that cannot give the guide

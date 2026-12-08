@@ -110,6 +110,16 @@ class SourcesTest(unittest.TestCase):
             row = self.row(sources.summary(cfg, now=NOW), "fc")
         self.assertEqual((row["kind"], row["channels"], row["native"]), ("fastchannels", 1, False))
 
+    def test_shared_fastchannels_id_counts_by_each_channels_use(self):
+        """Channel 5 has Src.42 as its own XMLTV id, channel 2 gets it for its station: one of each."""
+        cfg = config()
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="Src.42", xmltv_provider="fc", pid="fc", stream="f1"))
+        cfg["lineups"][0]["channels"].append(5)
+        with mock.patch.object(fastchannels, "load_state", return_value={"plain_guide": True}):
+            out = sources.summary(cfg, now=NOW)
+        self.assertEqual(self.row(out, "fc")["channels"], 1)
+        self.assertEqual(out["fastchannels"], {"channels": 1})
+
     def test_switched_off_and_no_url_rows(self):
         cfg = config()
         cfg["providers"][0]["enabled"] = False
