@@ -1549,10 +1549,15 @@ class Hub:
         try:
             for attempt in (0, 1):
                 with self._lock:
-                    s = next((x for x in self._sessions
-                              if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
-                    if s is None or s.closed:
-                        raise LookupError("this channel is not playing")
+                    if attempt:
+                        # The DVR connection may have left during the wait and a new one taken its instance number.
+                        if s.closed or s not in self._sessions:
+                            raise LookupError("this channel is not playing")
+                    else:
+                        s = next((x for x in self._sessions
+                                  if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
+                        if s is None or s.closed:
+                            raise LookupError("this channel is not playing")
                     same = provider_id == str(s.provider_id)
                     reuse = False
                     if same:
