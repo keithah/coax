@@ -110,6 +110,7 @@ class TunnelTests(unittest.TestCase):
             t = self.start(mode="free")
             self.assertTrue(self.wait(lambda: len(self.runs()) >= 2), self.runs())
             self.assertEqual(t.status()["mode"], "free")
+            self.assertTrue(self.wait(lambda: "connIndex" in t.status()["error"]), t.status())   # its last words
 
     def test_account_token_in_env_not_argv(self):
         t = self.start(mode="account", hostname="coax.example.com", tunnel_token="tok-secret-123")

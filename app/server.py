@@ -724,6 +724,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/audit", "h_audit"),
         ("GET", r"/api/tunnel", "h_tunnel_get"),
         ("PUT", r"/api/tunnel", "h_tunnel_put"),
+        ("POST", r"/api/tunnel/test", "h_tunnel_test"),
+        ("POST", r"/api/tunnel/connect", "h_tunnel_connect"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
@@ -1183,9 +1185,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("mode must be off, free or account")
         if mode != "off" and self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
-        hostname = str(body.get("hostname") or "").strip().lower().rstrip(".")
-        if hostname and not configmod.HOSTNAME_RE.fullmatch(hostname):
-            raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
+        hostname = self._tunnel_host(body)
         token = body.get("api_token")
 
         def mutate(cfg):
@@ -1199,6 +1199,47 @@ class Handler(BaseHTTPRequestHandler):
                 t["api_token"] = token.strip()
         self.app.store.update(mutate)
         return self.h_tunnel_get()
+
+    @staticmethod
+    def _tunnel_host(body, required=False):
+        hostname = str(body.get("hostname") or "").strip().lower().rstrip(".")
+        if (hostname or required) and not configmod.HOSTNAME_RE.fullmatch(hostname):
+            raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
+        return hostname
+
+    def _tunnel_token(self, body):
+        token = str(body.get("api_token") or "").strip()
+        if token == configmod.MASK:
+            token = self.app.store.get()["tunnel"].get("api_token", "")
+        if not token:
+            raise bad_request("Paste a Cloudflare API token first")
+        return token
+
+    def h_tunnel_test(self):
+        """Check a token and hostname (unsaved values; the mask means the saved token). Changes nothing."""
+        body = self._body_object()
+        hostname = self._tunnel_host(body, required=True)
+        return lazy("app.cloudflare").test(self._tunnel_token(body), hostname)
+
+    def h_tunnel_connect(self):
+        """Create or reuse the tunnel and DNS record in the user's account, save it all and switch to account mode."""
+        body = self._body_object()
+        if self.app.users.empty():
+            raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
+        hostname = self._tunnel_host(body, required=True)
+        token = self._tunnel_token(body)
+        cf = lazy("app.cloudflare")
+        saved = self.app.store.get()["tunnel"]
+        try:
+            result = cf.connect(token, hostname, saved if saved.get("hostname") == hostname else {})
+        except cf.CloudflareError as exc:
+            raise bad_request(str(exc))
+
+        def mutate(cfg):
+            cfg["tunnel"].update(mode="account", api_token=token, hostname=hostname,
+                                 **{k: result[k] for k in configmod.TUNNEL_CONNECT})
+        self.app.store.update(mutate)
+        return dict(self.h_tunnel_get(), dns=result["dns"], record=result["record"], message=result["message"])
 
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})

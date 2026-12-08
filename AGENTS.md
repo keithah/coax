@@ -728,6 +728,12 @@ at all). An index problem never stops or changes a lineup's guide.
   group, killed by PID (whole group) before any restart or mode change, backoff 5 s doubling to 60 s, `HOME` a temp
   dir. `GET`/`PUT /api/tunnel` (refuses on while no account exists; a new hostname clears Connect's fields);
   `PUT /api/config` drops `tunnel`. `api_token` and `tunnel_token` are masked in GET and redacted from logs.
+- `app/cloudflare.py` (account mode, stdlib HTTP, `API` overridable for tests): `test(token, hostname)` only reads
+  (zone by longest suffix, token verify, tunnel and DNS read access, a record in the way); `connect(token, hostname,
+  saved)` reuses the saved tunnel, else one named `coax-<hostname dashes>`, else creates it; sets ingress hostname ->
+  `http://127.0.0.1:7781` plus `http_status:404`; adds a proxied CNAME to `<id>.cfargotunnel.com` (`dns`: created,
+  exists, conflict when another record is there (never changed), manual when DNS cannot be edited, with the record).
+  `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
 
 ## Web UI (app/web)
 

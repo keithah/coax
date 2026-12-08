@@ -21,7 +21,7 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
-  ["access", "Access", "Accounts for signing in from outside your home network"],
+  ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
 ];
 let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
@@ -867,6 +867,7 @@ function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
     const t = e.target;
+    if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
     if (t.dataset.k) {
       draft[t.dataset.k] = t.type === "range" || t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.xf) {
@@ -1213,8 +1214,16 @@ export function tunnelForm(d, mode = d.mode) {
   const noAccounts = !d.accounts && mode !== "off" ? `<p class="faint small">Add an account above first.</p>` : "";
   return `<div class="field"><label for="tnMode">Tunnel</label><select class="input" id="tnMode">${opt("off", "Off")}${opt("free", "Free (random address)")}${opt("account", "Your Cloudflare account")}</select></div>
     ${free}${account}${noAccounts}
-    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-tnsave ${!d.accounts && mode !== "off" ? "disabled" : ""}>Save</button></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-tnsave ${!d.accounts && mode !== "off" ? "disabled" : ""}>Save</button>${mode === "account" ? `
+      <button type="button" class="btn btn-sm" data-tntest>Test</button><button type="button" class="btn btn-sm" data-tnconnect ${d.accounts ? "" : "disabled"}>Connect</button>` : ""}</div>
+    <div id="tnResult" class="faint small" role="status"></div>
     <div id="tnStatus">${tunnelStatus(d)}</div>`;
+}
+
+export function tunnelResult(r) {   // what Test or Connect found, in a sentence; a record to add by hand in full
+  const rec = r.record && r.dns !== "created" && r.dns !== "exists"
+    ? `<div class="mono small" style="overflow-wrap:anywhere">CNAME ${esc(r.record.name)} &rarr; ${esc(r.record.content)} (proxied)</div>` : "";
+  return `<p>${esc(r.message || "")}</p>${rec}`;
 }
 
 async function loadTunnel() {
@@ -1246,6 +1255,18 @@ document.addEventListener("change", (e) => {
 
 document.addEventListener("click", async (e) => {
   if (!root || !root.isConnected) return;
+  const c = e.target.closest("[data-tntest], [data-tnconnect]");
+  if (c && root.contains(c)) {
+    const body = { api_token: $("#tnToken", root).value, hostname: $("#tnHost", root).value.trim() };
+    const out = $("#tnResult", root);
+    try {
+      if (c.dataset.tntest != null) { out.innerHTML = tunnelResult(await busy(c, () => api.testTunnel(body))); return; }
+      const r = await busy(c, () => api.connectTunnel(body));
+      await loadTunnel();
+      $("#tnResult", root).innerHTML = tunnelResult(r);
+    } catch (err) { out.innerHTML = `<p>${esc(err.message)}</p>`; }
+    return;
+  }
   const s = e.target.closest("[data-tnsave]");
   if (s && root.contains(s)) {
     const body = { mode: $("#tnMode", root).value };

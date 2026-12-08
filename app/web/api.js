@@ -166,6 +166,8 @@ export const api = {
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   tunnel: () => get("/api/tunnel"),
   saveTunnel: (body) => put("/api/tunnel", body),
+  testTunnel: (body) => post("/api/tunnel/test", body),
+  connectTunnel: (body) => post("/api/tunnel/connect", body),
   getConfig: () => get(routes.config()),
   eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),

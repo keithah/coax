@@ -114,6 +114,8 @@ class Tunnel:
                 if run["stop"].is_set():
                     continue
                 line = raw.decode("utf-8", "replace").rstrip()
+                if line and not line.startswith("See '"):   # why it stopped; "See '... --help'" follows the reason
+                    run["last"] = line[:300]
                 found = URL_RE.search(line)
                 if found:
                     self._set(url=found.group(0))
@@ -158,8 +160,10 @@ class Tunnel:
                 return
             if time.time() - started >= STEADY:
                 backoff = BACKOFF_FIRST
-            self._set(state="restarting", url="", error="cloudflared exited (%s)" % code)
-            log.warning("tunnel: cloudflared exited with %s; restarting in %d s", code, backoff)
+            last = run.pop("last", "")
+            self._set(state="restarting", url="", error="cloudflared exited (%s)%s" % (code, ": " + last if last else ""))
+            log.warning("tunnel: cloudflared exited with %s; restarting in %d s%s", code, backoff,
+                        " (" + last + ")" if last else "")
             if run["stop"].wait(backoff):
                 return
             backoff = min(backoff * 2, BACKOFF_MAX)
