@@ -140,8 +140,10 @@ class ReconcileTests(FcCase):
             sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
         self.assertEqual(self.patches(), [])
         self.assertEqual(fastchannels.load_state("p9")["owned"], [])
-        self.assertEqual((sync["error"], sync["drm"]), ("", 1))
-        self.assertIn("DRM", "\n".join(logs.output))
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
+        drm_lines = [line for line in logs.output if "no bridge for the DRM channel" in line]
+        self.assertEqual(len(drm_lines), 1)
+        self.assertIn("(%s)" % COOKING, drm_lines[0])
 
     def test_drm_with_a_bridge_is_turned_on(self):
         # FastChannels plays it through its bridge (requires_drm_bridge): an ordinary channel for coax.
@@ -154,7 +156,7 @@ class ReconcileTests(FcCase):
         sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
         self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
                                            "body": {"is_enabled": True}}])
-        self.assertEqual(sync["drm"], 0)
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 1))
 
     def test_turns_off_only_what_it_owns(self):
         fastchannels.save_state("p9", {"owned": [AETV]})

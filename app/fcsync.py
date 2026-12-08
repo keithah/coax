@@ -77,7 +77,7 @@ def reconcile(provider, cfg):
     """Bring FC in step with the channels using this provider. Returns the sync record; never raises."""
     pid = provider.get("id")
     wanted = desired(cfg, pid)
-    sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0, "drm": 0}
+    sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
     errors = []
     new_owned = None
     try:
@@ -90,7 +90,6 @@ def reconcile(provider, cfg):
         steps = plan(wanted, fc_enabled, owned, no_bridge)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & no_bridge)
-        sync["drm"] = len(drm_used)
         if drm_used:
             log.info("FastChannels has no bridge for the DRM channel(s) %s used by coax channels; not turning them on",
                      ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in drm_used))
