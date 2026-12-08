@@ -38,9 +38,11 @@ BATCH = 5000
 RESERVE = 500 * 1024 * 1024     # with fewer bytes free no index goes on: downloads and lineup files are written beside it
 MAX_GUESSED_STOP_GAP = 6 * 3600
 
-Program = namedtuple("Program", "channel start stop title subtitle desc image program_id")
+# episode: the season and episode number a guide gives beside the subtitle, "1.4" ("" or ".4" when not known).
+Program = namedtuple("Program", "channel start stop title subtitle desc image program_id episode", defaults=("",))
 
-_FIELDS = "p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id"
+_FIELDS = "p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id, p.episode"
+_OLD_FIELDS = _FIELDS.replace("p.episode", "'' AS episode")      # a file from before the episode column
 
 _SCHEMA = """
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
@@ -54,7 +56,8 @@ CREATE TABLE program (
     subtitle TEXT NOT NULL,
     desc TEXT NOT NULL,
     image TEXT NOT NULL,
-    program_id TEXT NOT NULL
+    program_id TEXT NOT NULL,
+    episode TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE ends (channel TEXT PRIMARY KEY, stop INTEGER NOT NULL);
 """
@@ -70,6 +73,7 @@ _numbers = itertools.count(1)      # of the downloads, for note()
 _noted_at = {}   # source -> the number its note was last set or cleared for
 _logged = set()
 _skipped = {}    # source without a sink in the download now being parsed -> the Sink that waits, None for a fresh file
+_bad = {}        # source -> stamp of its file that failed a query: written again at the next download, fresh or not
 _waiting = {}    # source -> its newest Sink that is read and not committed yet
 _commit_lock = threading.Lock()     # one index is built at a time
 _last_url = {}   # source -> which XMLTV guide was last indexed in this process (_guide_of); memory only
@@ -132,6 +136,25 @@ def one_program_id(value):
     as the SH id of "Paid Programming" on two stations."""
     value = _NOT_ALNUM.sub("", str(value or "")).upper()
     return value if _ONE_PROGRAM.fullmatch(value) else ""
+
+
+def episode_number(nums):
+    """The season and episode of a programme's <episode-num> elements, one-based, as "season.episode" with a part left
+    blank when not known, or "". xmltv_ns ("0.3.", zero-based) first, then onscreen ("S01E04")."""
+    found = {}
+    for num in nums:
+        found.setdefault((num.get("system") or "").lower(), (num.text or "").strip())
+    season = episode = None
+    if found.get("xmltv_ns"):
+        parts = [p.split("/")[0].strip() for p in found["xmltv_ns"].split(".")]
+        season, episode = (int(p) + 1 if p.isdecimal() and len(p) <= 4 else None for p in (parts + ["", ""])[:2])
+    elif found.get("onscreen"):
+        from app.guide import match
+        said = match._said(found["onscreen"])
+        season, episode = said.season, said.episode
+    if season is None and episode is None:
+        return ""
+    return "%s.%s" % ("" if season is None else season, "" if episode is None else episode)
 
 
 class NoRoom(Exception):
@@ -213,7 +236,7 @@ class Writer:
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
                          (str(channel), json.dumps(data, ensure_ascii=False)))
 
-    def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id=""):
+    def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
         if not self._stored(channel):
             return
         start = int(start)
@@ -228,7 +251,8 @@ class Writer:
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
         self._rows.append((str(channel), start, stop, title, self.logins.text(subtitle),
-                           self.logins.text(desc)[:DESC_MAX], self.logins.link(image), one_program_id(program_id)))
+                           self.logins.text(desc)[:DESC_MAX], self.logins.link(image), one_program_id(program_id),
+                           str(episode or "")[:16]))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -237,8 +261,8 @@ class Writer:
         _check_room(os.path.dirname(self.tmp))
         if self._rows:
             self._db.executemany(
-                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
+                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id, episode)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
             self._rows = []
 
     def commit(self, empty=False):
@@ -261,7 +285,7 @@ class Writer:
         db.execute("UPDATE program SET stop = start + 3600 WHERE stop IS NULL")
         db.execute("DELETE FROM program WHERE stop <= ?", (int(self.now) - KEEP_BEFORE,))
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
-        if count == 0 and not empty and self.source != "events" and _existing_programs(self.source) > 0:
+        if count == 0 and not empty and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
@@ -301,9 +325,7 @@ def _existing_programs(source):
     try:
         with Reader(source) as r:
             return r.meta["programs"]
-    except FileNotFoundError:
-        return 0
-    except (sqlite3.Error, ValueError, KeyError):
+    except (FileNotFoundError, sqlite3.Error, ValueError, KeyError):
         return 0
 
 
@@ -340,6 +362,8 @@ class Reader:
             rows = dict(self._db.execute("SELECT k, v FROM meta").fetchall())
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
             self.origin = rows.get("origin", "")
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
+            self._fields = _FIELDS if "episode" in columns else _OLD_FIELDS
         except BaseException:
             self._db.close()
             raise
@@ -387,7 +411,7 @@ class Reader:
         self._want(channels)
         out = {}
         for row in self._db.execute(
-                f"SELECT {_FIELDS} FROM program p JOIN want w ON w.channel = p.channel"
+                f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
                 " WHERE p.stop > ? AND p.start < ? ORDER BY p.channel, p.start, p.id", (start, stop)):
             out.setdefault(row[0], []).append(Program(*row))
         return out
@@ -401,7 +425,7 @@ class Reader:
         query = " ".join('"' + w.replace('"', '""') + '"*' for w in words)
         self._want(channels)
         rows = self._db.execute(
-            f"SELECT {_FIELDS} FROM search JOIN program p ON p.id = search.rowid"
+            f"SELECT {self._fields} FROM search JOIN program p ON p.id = search.rowid"
             " JOIN want w ON w.channel = p.channel"
             " WHERE search MATCH ? AND p.stop > ? AND p.start < ? ORDER BY p.start, p.id LIMIT ?",
             (query, start, stop, int(limit))).fetchall()
@@ -414,7 +438,7 @@ class Reader:
             return []
         self._want(channels)
         rows = self._db.execute(
-            f"SELECT {_FIELDS} FROM program p JOIN want w ON w.channel = p.channel"
+            f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
             " WHERE p.start BETWEEN ? AND ? ORDER BY p.start, p.id",
             (start - seconds, start + seconds)).fetchall()
         return [Program(*r) for r in rows]
@@ -429,7 +453,7 @@ class Reader:
         rows = []
         for first, last in spans:
             rows += self._db.execute(       # CROSS JOIN: by start, and only what fits is looked up in want
-                f"SELECT {_FIELDS} FROM program p CROSS JOIN want w ON w.channel = p.channel"
+                f"SELECT {self._fields} FROM program p CROSS JOIN want w ON w.channel = p.channel"
                 " WHERE p.start BETWEEN ? AND ? AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
         return [Program(*r) for r in rows]
 
@@ -481,9 +505,12 @@ def _note(source, error, at=None):
 
 def _note_damaged(source, text):
     """The file in place cannot be read. That is about no download: the next index clears it, also one being built, and the
-    error of a download stays."""
+    error of a download stays. The file is never kept as fresh."""
+    at = stamp(source)
     with _lock:
         _notes.setdefault(source, _redact(f"damaged: {text}"))
+        if at is not None:
+            _bad[source] = at
 
 
 def status():
@@ -513,6 +540,22 @@ def status():
             info["error"] = info["error"] or f"damaged: {_redact(e)}"
         out[src] = info
     return out
+
+
+def horizon(source, channels=None):
+    """The latest end of any program in the file, or of the channels given, None when the file is missing or damaged
+    (or has none of those channels)."""
+    try:
+        with Reader(source) as r:
+            if channels is None:
+                return r._db.execute("SELECT MAX(stop) FROM ends").fetchone()[0]
+            r._want(channels)
+            return r._db.execute("SELECT MAX(e.stop) FROM ends e JOIN want w ON w.channel = e.channel").fetchone()[0]
+    except FileNotFoundError:
+        return None
+    except (sqlite3.Error, ValueError, KeyError) as e:
+        log.warning("guide index %s unreadable: %s", source, _redact(e))
+        return None
 
 
 # ----------------------------------------------------------------------
@@ -618,13 +661,14 @@ class Sink:
             return
         icon = elem.find("icon")
         progid = ""
-        for num in elem.findall("episode-num"):
+        nums = elem.findall("episode-num")
+        for num in nums:
             if (num.get("system") or "").lower() == "dd_progid":
                 progid = (num.text or "").strip()
                 break
         self._writer.program(
             xid, start, parse_time(elem.get("stop")), title, subtitle, (elem.findtext("desc") or "").strip(),
-            icon.get("src", "") if icon is not None else "", progid)
+            icon.get("src", "") if icon is not None else "", progid, episode_number(nums))
 
     def commit(self):
         if self._closed:
@@ -706,11 +750,14 @@ def provider_sink(provider_id, url, provider=None, others=()):
             if waiting is not None and waiting.url == url and waiting.has_programs():
                 _skipped[source] = waiting
                 return None
-        if same and waiting is None:    # one of another address would replace the file
+        with _lock:
+            bad = _bad.get(source)
+        if same and waiting is None and (bad is None or bad != stamp(source)):   # another address replaces the file
             reader = open_reader(source)
             if reader is not None:      # None: the file was deleted or is damaged, so it is written again
                 with reader:
-                    fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS
+                    # An empty one is built again: its feed can have recovered.
+                    fresh = time.time() - reader.meta["read_at"] < FRESH_SECONDS and reader.meta["programs"] > 0
                 if fresh:
                     with _lock:
                         _skipped[source] = None
@@ -724,6 +771,15 @@ def provider_sink(provider_id, url, provider=None, others=()):
         if isinstance(e, NoRoom):
             _give_up(others, e)
         return None
+
+
+def built_from(source, url, provider):
+    """Whether the index in place was built from url (the provider's or standalone source's, as the refresh hands it to
+    provider_sink), None when not known: what was indexed is remembered in this process only, never on disk (a URL can
+    hold a login)."""
+    with _lock:
+        last = _last_url.get(source)
+    return None if last is None else _guide_of(url, provider) == last
 
 
 def _guide_of(url, provider):

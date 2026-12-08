@@ -7,7 +7,12 @@ coax already uses stays in the catalog with a short reason in "fc_state" so the 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
-   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes)}
+   "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
+   "plain_guide": true when FC's native output is off (see GUIDE)}
+
+The guide is FC's native feed (GUIDE): every channel with its own programs, those with a Gracenote station included.
+FC's plain /m3u and /epg.xml leave those out (they go to its Gracenote M3U, which has no XMLTV), so coax reads the
+plain ones only when native output is switched off in FC.
 """
 
 import json
@@ -18,7 +23,7 @@ import threading
 import time
 from urllib.parse import quote
 
-from . import catalog
+from . import catalog, m3u
 from .net import ProviderError, get
 
 log = logging.getLogger("coax.providers")
@@ -30,6 +35,7 @@ _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 # reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
 # alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
 TUNE_DEADLINE = 3.0
+GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
 
@@ -54,7 +60,7 @@ def state_lock(provider_id):
 
 
 def _empty_state():
-    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": ""}
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False}
 
 
 def load_state(provider_id):
@@ -108,13 +114,18 @@ class NoPlayUrl(ProviderError):
     """FC answered, but gave no play address for the channel."""
 
 
-def _get_json(provider, path, label, params=None, deadline=None):
+def _get(provider, path, label, params=None, deadline=None):
+    """GET from FC, with a 401 or 403 said as the sign-in coax cannot do."""
     try:
-        resp = get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
+        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
         raise
+
+
+def _get_json(provider, path, label, params=None, deadline=None):
+    resp = _get(provider, path, label, params=params, deadline=deadline)
     try:
         return resp.json()
     except ValueError:
@@ -155,10 +166,65 @@ def source_names(provider):
     return names
 
 
+def guide_url(provider):
+    """FC's XMLTV: the native feed's, or the plain one when the last catalog read found native output off."""
+    plain = load_state(provider.get("id"))["plain_guide"]
+    return base(provider) + ("/epg.xml" if plain else GUIDE + "/epg.xml")
+
+
+def plain_guide_after(provider, url, exc):
+    """The plain XMLTV to download when url, the native feed's, answered 404 (FC's native output was switched off
+    after the last catalog read), else "". The caller calls set_plain_guide once it has it."""
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) != 404 or url != base(provider) + GUIDE + "/epg.xml":
+        return ""
+    return base(provider) + "/epg.xml"
+
+
+def set_plain_guide(provider, plain):
+    """Record whether FC's native output is off, for guide_url."""
+    with state_lock(provider.get("id")):
+        state = load_state(provider.get("id"))
+        if state["plain_guide"] != plain:
+            state["plain_guide"] = plain
+            save_state(provider.get("id"), state)
+
+
+def feed_ids(provider):
+    """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
+    tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
+    feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
+    native output is off: then the plain /m3u, and the state says so for guide_url."""
+    plain = False
+    try:
+        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed")
+    except ProviderError as exc:
+        if not str(exc).endswith("HTTP 404"):
+            raise
+        plain, resp = True, _get(provider, "/m3u", "FastChannels feed")
+    try:
+        entries = m3u.parse_bytes(resp.content)["entries"]
+    finally:
+        resp.close()
+    set_plain_guide(provider, plain)
+    return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
+
+
+def drm(channel):
+    """"bridge" for a DRM channel FC plays through one of its bridges, "no bridge" for one FC has no bridge for, else
+    "". FC's audit decides it per source: with a bridge mode on that handles the source's license it keeps the channel
+    active and sets requires_drm_bridge, without one it turns the channel off with a "DRM" or "DRM:<type>" reason."""
+    if channel.get("requires_drm_bridge"):
+        return "bridge"
+    return "no bridge" if str(channel.get("disable_reason") or "").startswith("DRM") else ""
+
+
 def channel_state(channel):
     """"" for a channel coax can play, else a short reason it cannot."""
-    if channel.get("requires_drm_bridge"):
-        return "needs a bridge"
+    mark = drm(channel)
+    if mark:
+        # coax plays FC's plain route, which never goes through a bridge: a bridged channel does not play there either.
+        return "DRM via bridge" if mark == "bridge" else "DRM, no bridge"
     if (channel.get("stream_type") or "hls") != "hls":
         return "DASH"
     if channel.get("is_duplicate"):
@@ -180,6 +246,13 @@ def fetch_catalog(provider):
         # Display names only: the channels are what matters, so their own source names group them meanwhile.
         log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
         names = {}
+    try:
+        feed = feed_ids(provider)
+    except ProviderError as exc:
+        # Guide ids only: the channels still play, and those coax has resolved keep their own id.
+        log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
+                    provider.get("id"), exc)
+        feed = {}
     state = load_state(provider.get("id"))
     in_use = {str(i) for i in state["in_use"]}
     root = base(provider)
@@ -202,7 +275,9 @@ def fetch_catalog(provider):
             "group": group,
             "logo": root + logo if logo.startswith("/") else logo,
             "num": str(channel.get("number") or ""),
-            "tvg_id": resolved.get("xmltv_id") or "",
+            # Number and name both: a renumber between the two reads must not give a channel another one's guide.
+            "tvg_id": (resolved.get("xmltv_id")
+                       or feed.get((str(channel.get("number") or ""), channel.get("name") or ""), "")),
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": root + play if play.startswith("/") else play,
             "format": "hls",

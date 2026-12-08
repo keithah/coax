@@ -134,9 +134,26 @@ class CatalogTests(unittest.TestCase):
         fastchannels.save_state("p9", {"in_use": ids})
         streams = self.streams()
         self.assertEqual(streams["CBS Sports Champions League"]["fc_state"], "pending review")
-        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DASH")
-        self.assertEqual(streams["&TV"]["fc_state"], "needs a bridge")
+        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DRM, no bridge")   # DRM says more than DASH
+        self.assertEqual(streams["&TV"]["fc_state"], "DRM via bridge")
         self.assertEqual(streams["20/20"]["fc_state"], "duplicate")
+
+    def test_drm_channels_are_marked(self):
+        # FastChannels' audit: "DRM" or "DRM:<type>" without a bridge for the source, requires_drm_bridge with one.
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        marks = {"Bravo (East)": {"is_active": False, "disable_reason": "DRM:Widevine"},
+                 "Comics Unleashed": {"is_active": False, "disable_reason": "DRM"},
+                 "&TV": {"requires_drm_bridge": True}}
+        for page in pages:
+            for ch in page["channels"]:
+                ch.update(marks.get(ch["name"], {}))
+        self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, {"Content-Type": "application/json"},
+                                                                       json.dumps(p).encode()) for p in pages])
+        fastchannels.save_state("p9", {"in_use": [self.id_named(n) for n in marks]})
+        streams = self.streams()
+        self.assertEqual(streams["Bravo (East)"]["fc_state"], "DRM, no bridge")
+        self.assertEqual(streams["Comics Unleashed"]["fc_state"], "DRM, no bridge")
+        self.assertEqual(streams["&TV"]["fc_state"], "DRM via bridge")
 
     def test_not_approved_states_are_filtered(self):
         page = json.loads(fixture_bytes("fc_channels_p1.json"))
@@ -171,6 +188,60 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(aetv["url"], self.fake.url + "/play/aenetworks_tve/aetv.m3u8")
         self.assertEqual(aetv["tvg_id"], "aenetworks_tve.aetv")
         self.assertTrue(aetv["logo"].startswith(self.fake.url + "/logos/"))
+
+    def serve_feed(self, numbers):
+        """FC's native feed, with the channels named in `numbers` ({name: number}) given those numbers in the
+        listing."""
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if ch["name"] in numbers:
+                    ch["number"] = numbers[ch["name"]]
+        ok = {"Content-Type": "application/json"}
+        self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, ok, json.dumps(p).encode()) for p in pages])
+        self.fake.set(fastchannels.GUIDE + "/m3u",
+                      (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
+
+    def test_xmltv_id_from_the_feed_before_any_resolve(self):
+        # FC's XMLTV covers the channels in its feed; an unused channel has no resolved id, the feed has it by number.
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"],
+                         "localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3")
+
+    def test_feed_entry_with_another_name_is_not_taken(self):
+        # A renumber between the two reads must not give a channel another one's guide.
+        self.serve_feed({"12 News Beaumont TX": 5002})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"], "")
+
+    def test_resolved_xmltv_id_wins_over_the_feed(self):
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        sid = self.id_named("12 News Beaumont TX")
+        fastchannels.save_state("p9", {"resolved": {sid: {"play_url": "/play/localnow/x.m3u8",
+                                                           "xmltv_id": "localnow.x"}}})
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"], "localnow.x")
+
+    def test_native_feed_and_guide(self):
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.streams()
+        self.assertFalse(fastchannels.load_state("p9")["plain_guide"])
+        self.assertEqual(providers.xmltv_url(self.provider), self.fake.url + "/feeds/default/native/epg.xml")
+
+    def test_plain_feed_and_guide_while_native_output_is_off(self):
+        # FC answers 404 for the native feed while its native output is switched off.
+        self.fake.set("/m3u", (200, {"Content-Type": "application/x-mpegurl"}, fixture_bytes("fc_m3u.m3u")))
+        self.serve_feed({"12 News Beaumont TX": 5001})
+        self.fake.set(fastchannels.GUIDE + "/m3u", (404, {}, b"not found"))
+        self.assertEqual(self.streams()["12 News Beaumont TX"]["tvg_id"],
+                         "localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3")
+        self.assertTrue(fastchannels.load_state("p9")["plain_guide"])
+        self.assertEqual(providers.xmltv_url(self.provider), self.fake.url + "/epg.xml")
+
+    def test_feed_failure_keeps_the_catalog(self):
+        self.fake.set(fastchannels.GUIDE + "/m3u", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING") as logs:
+            streams = self.streams()
+        self.assertIn("FastChannels feed", "\n".join(logs.output))
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
 
     def test_state_roundtrip_and_default(self):
         self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
@@ -306,7 +377,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_xmltv_url(self):
         provider = dict(self.provider, server="http://fc/")
-        self.assertEqual(providers.xmltv_url(provider), "http://fc/epg.xml")
+        self.assertEqual(providers.xmltv_url(provider), "http://fc/feeds/default/native/epg.xml")
 
     def test_stream_format_is_hls(self):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),

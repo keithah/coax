@@ -1,6 +1,6 @@
 # Guide page: design
 
-Status: draft for approval. "Decided" means Keith said it. "Proposed" is a call made while writing this, open to change.
+Status: draft for approval. "Decided" means the maintainer said it. "Proposed" is a call made while writing this, open to change.
 
 ## Why
 
@@ -27,12 +27,12 @@ shows a guessed schedule as if it were certain.
 ## Approaches
 
 1. **Search first:** a list of airings, each with every place to watch it. Simplest, good on a phone, no browsing.
-2. **Search plus grid (picked):** the same list plus a channel by time grid. More UI work. Picked because Keith likes
+2. **Search plus grid (picked):** the same list plus a channel by time grid. More UI work. Picked because the maintainer likes
    how Channels DVR does it.
 3. **Small and in memory:** picked groups and 48 hours only, no index. Misses later airings, and its memory use grows
    with each provider.
 
-1 and 2 need a searchable index on disk. Keith was told that picking either one accepts SQLite here. The "No database"
+1 and 2 need a searchable index on disk. The maintainer was told that picking either one accepts SQLite here. The "No database"
 decision in CLAUDE.md is about On demand and still holds there.
 
 ## The page
@@ -92,7 +92,7 @@ Clicking a program opens its details (title, episode, time, description, picture
   its streams do not come back as rows of their own under All sources. A stream whose only coax channel is disabled
   stays a provider row, tagged "Added, turned off", with **Turn on** in place of Add channel, so no duplicate is made.
 - **Filler** (proposed): some guides carry no real programs, only the channel's name and an hour ("US: FOX Sports 1 FHD
-  @ 11PM", seen in Keith's screenshot). A program whose title, without a time and quality words, is the channel's own
+  @ 11PM", seen in the maintainer's screenshot). A program whose title, without a time and quality words, is the channel's own
   name counts as no program: not searchable, and the row may use a matched station instead. With an episode name it is a
   program, as on a channel with a single show, unless that is also the channel's name or only a time.
 - **Matched station** (proposed): looked up only for rows without programs of their own. The same Gracenote station

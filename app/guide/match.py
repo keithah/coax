@@ -52,7 +52,9 @@ def _starts(keys):
 
 
 def is_filler_keys(title, keys, subtitle=""):
-    """is_filler with the channel's names already reduced by name_keys."""
+    """The title stands in for a program: a placeholder, or the channel's own name without an episode name. A channel
+    with a single show has its name as the title of every episode. `keys` are the channel's names reduced by
+    name_keys."""
     text = (title or "").strip()
     low = text.lower()
     if not low:
@@ -72,12 +74,6 @@ def is_filler_keys(title, keys, subtitle=""):
         return False
     subtitle = guide.no_url(subtitle or "").strip()
     return not says(subtitle) or _only_time(subtitle) or is_filler_keys(subtitle, keys)
-
-
-def is_filler(title, names, subtitle=""):
-    """The title stands in for a program: a placeholder, or the channel's own name without an episode name. A channel
-    with a single show has its name as the title of every episode."""
-    return is_filler_keys(title, name_keys(names), subtitle)
 
 
 # Countries
@@ -471,9 +467,16 @@ def _group_marks(group):
                      if len(_words(text[:m.start()])) <= start < len(_words(text[:m.end()]))), None)
         sides = re.split("[/,|&+]", lead.group(1)) if lead else []
         return tuple(dict.fromkeys([first] + [m for side in sides[1:] for m in _group_marks(side)]))
-    found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
+    found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _side_marks(side)]
     parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
     return tuple(dict.fromkeys(found + (_end_marks(parts[-1]) if parts else [])))
+
+
+def _side_marks(side):
+    """The countries of one side of a trailing bracket. "&" or "+" joins countries only when every piece is one: "US & UK",
+    not "AT&T"."""
+    pieces = [_end_marks(piece, True) for piece in re.split("[&+]", side)]
+    return [m for marks in pieces for m in marks] if len(pieces) > 1 and all(pieces) else _end_marks(side, True)
 
 
 def _prefix_marks(prefix):
@@ -749,13 +752,19 @@ def _same_team_longer(a, b):
         _OTHER_AFTER.intersection(long[len(short):]) or _SCHOOL_WORDS.issuperset(short))
 
 
+# In a note these say whose game it is: "(Women)" and "(Men)" are two games of the same two teams.
+_SQUADS = {"women": "women", "womens": "women", "ladies": "women", "men": "men", "mens": "men",
+           "girls": "girls", "boys": "boys"}
+
+
 def _without_notes(sides):
-    """(two teams without what follows them, such as "(Live)" or ", Week 14", the numbers in that)"""
+    """(two teams without what follows them, such as "(Live)" or ", Week 14", the numbers in that, the squads in that)"""
     last = sides[1]
     while True:
         shorter = _NOTE.sub("", last)
         if shorter == last or not _plain(shorter):
-            return (sides[0], last), re.findall(r"\d+", sides[1][len(last):])
+            notes = sides[1][len(last):]
+            return (sides[0], last), re.findall(r"\d+", notes), {_SQUADS[w] for w in _plain(notes).split() if w in _SQUADS}
         last = shorter
 
 
@@ -841,9 +850,9 @@ def different(a, b):
     x, y = events._sides(a.name), events._sides(b.name)
     if a.part != b.part or not x or not y:
         return True
-    (x, numbers), (y, others) = _without_notes(x), _without_notes(y)
-    return bool(numbers and others and numbers != others) or not any(
-        _same_team_longer(x[0], first) and _same_team_longer(x[1], second) for first, second in (y, y[::-1]))
+    (x, numbers, squads), (y, others, their_squads) = _without_notes(x), _without_notes(y)
+    return (bool(numbers and others and numbers != others) or bool(squads and their_squads and squads != their_squads)
+            or not any(_same_team_longer(x[0], first) and _same_team_longer(x[1], second) for first, second in (y, y[::-1])))
 
 
 def agree(a, b):
@@ -856,20 +865,35 @@ def agree(a, b):
     return not mine or not theirs or any(not different(x, y) for x in mine for y in theirs)
 
 
+def other_episode(a, b):
+    """Two episode numbers ("season.episode", index.episode_number) of different episodes: a part both know differs.
+    Without a number, or with only the season, nothing is said. A season that is a year (daily shows in some guides)
+    and one that is a count are two ways of numbering one season: only their episodes are compared."""
+    if not (a and b):
+        return False
+    (x, x_episode), (y, y_episode) = ((n.split(".") + [""])[:2] for n in (a, b))
+    if x and y and (len(x) >= 4) != (len(y) >= 4):
+        x = y = ""
+    return any(m and n and m != n for m, n in ((x, y), (x_episode, y_episode)))
+
+
 def same_subtitle(a, b):
     """Two subtitles that say the same: the same words, or the same game."""
     return says(a) and says(b) and (_plain(a) == _plain(b) or _same_matchup(a, b))
 
 
 def same_airing(a, b):
-    """Two airings (start, title, subtitle, program_id, station, channel_key, countries) from different sources are one.
-    Different episodes or games never are, also on one station: one of the two guides is another station's."""
+    """Two airings (start, title, subtitle, program_id, station, channel_key, countries, and episode when known) from
+    different sources are one. Different episodes or games never are, also on one station: one of the two guides is
+    another station's."""
     if abs(a.start - b.start) > START_SLACK:
         return False
     if a.program_id and a.program_id == b.program_id:
         return True
     title = _plain(a.title or "")
     if not title or title != _plain(b.title or "") or different(a.subtitle, b.subtitle):
+        return False
+    if other_episode(getattr(a, "episode", ""), getattr(b, "episode", "")):
         return False
     if same_subtitle(a.subtitle, b.subtitle):
         return True

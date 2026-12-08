@@ -1,0 +1,7 @@
+#EXTM3U
+#EXTINF:-1 channel-id="fox_tve.fox_sports_fox" tvg-id="fox_tve.fox_sports_fox" tvg-name="FOX Sports" group-title="Sports" tvg-logo="http://fc.local:5523/logos/a.png" tvg-chno="5000" tvc-guide-categories="Sports event",FOX Sports
+http://fc.local:5523/play/fox_tve/fox_sports_fox.m3u8
+#EXTINF:-1 channel-id="localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3" tvg-id="localnow.4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3" tvg-name="12 News Beaumont TX" group-title="Local News" tvg-logo="http://fc.local:5523/logos/b.png" tvg-chno="5001" tvg-description="Local news.",12 News Beaumont TX
+http://fc.local:5523/play/localnow/4E1C5BF2-27C3-4D8F-A9B1-2D0E35C1A8F3.m3u8
+#EXTINF:-1 channel-id="fubo.88001" tvg-id="fubo.88001" tvg-name="Some Other Channel" group-title="Entertainment" tvg-chno="5002",Some Other Channel
+http://fc.local:5523/play/fubo/88001.m3u8

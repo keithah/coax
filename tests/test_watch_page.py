@@ -62,7 +62,7 @@ const plays = [];
 let refuse = 0;              // how many video.play() calls are refused (autoplay rules)
 const video = Object.assign(element("video"), { currentTime: 0, paused: true, muted: false, src: "", videoWidth: 1280, videoHeight: 720,
   play() { plays.push({ muted: this.muted }); if (refuse > 0) { refuse--; return Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })); }
-    this.paused = false; return Promise.resolve(); },
+    this.paused = false; setImmediate(() => this.fire("playing")); return Promise.resolve(); },
   load() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: 3, totalVideoFrames: 900 }) });
 globalThis.document = { createElement: (tag) => (tag === "video" ? video : element(tag)) };
 const windowOn = {};
@@ -142,6 +142,51 @@ const { routes } = (() => { %s; return { routes }; })();
 const whole = new Uint8Array(INIT.length + 64); whole.set(INIT); whole.set([0, 0, 0, 64, 109, 111, 111, 102], INIT.length);
 return [codecOf(INIT), mimeFor(INIT), mimeFor(whole), mimeFor(INIT.slice(0, 600)), mimeFor(chunk(1, 4000)), mimeFor(new Uint8Array(0))];""")
         self.assertEqual(got, ["avc1.64000d", MIME, MIME, DEFAULT, DEFAULT, DEFAULT])
+
+    def test_codec_waits_for_an_init_segment_split_across_reads(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+const early = sources[0].buffers.length;
+w.body.enqueue(INIT.slice(600)); w.body.enqueue(chunk(9)); await settle(20);
+return [early, sources[0].buffers[0].mime, p.state];""")
+        self.assertEqual(got, [0, MIME, "playing"])
+
+    def test_a_stream_that_ends_inside_its_init_segment_still_plays_what_came(self):
+        got = self.run_js("""
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+const w = watches()[0];
+w.body.enqueue(INIT.slice(0, 600)); await settle();
+w.body.close(); await settle(20);
+return [sources[0].buffers[0].mime, sources[0].buffers[0].appended.length, sources[0].ended];""")
+        self.assertEqual(got, [DEFAULT, 1, True])
+
+    def test_room_waits_while_the_queue_is_full(self):
+        got = self.run_js("""
+const ms = new FakeMediaSource(); await settle();
+const f = feeder(ms, "video/mp4", { video: { currentTime: 0, paused: false } });
+for (let i = 1; i <= 12; i++) f.push(chunk(i));
+let free = false; f.room().then(() => { free = true; });
+await new Promise(setImmediate);
+const before = free;
+await settle(40);
+return [before, free];""")
+        self.assertEqual(got, [False, True])
+
+    def test_a_status_that_never_answers_does_not_hold_the_end(self):
+        got = self.run_js("""
+answer = (call) => /^\\/api\\/watch\\/[^/?]+$/.test(call.url)
+  ? new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(aborted()))) : undefined;
+const p = createPlayer();
+await new Promise((r) => { p.play({ row: "c:1" }); settle().then(r); });
+watches()[0].body.enqueue(INIT); await settle();
+watches()[0].body.close();
+await new Promise((r) => setTimeout(r, 3500)); await settle();
+return [p.state, stops().length];""")
+        self.assertEqual(got, ["ended", 1])
 
     # ---- the feeder
     def test_chunks_are_appended_in_order_one_at_a_time(self):
@@ -233,7 +278,7 @@ return [a, b, c, d];""")
     def test_play_fetches_and_plays(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
-let done = false; const playing = p.play({ row: "c:1", feed: 2 }).then(() => { done = true; });
+let done = false; const playing = p.play({ row: "c:1", feed: { provider: "p 2", stream_id: "9/1" } }).then(() => { done = true; });
 await settle();
 const w = watches()[0];
 const before = done;
@@ -241,7 +286,7 @@ w.body.enqueue(INIT); w.body.enqueue(chunk(9));
 await settle(); await playing;
 return { url: w.url, wid: p.wid, before, done, states, mime: sources[0].buffers[0].mime, appended: sources[0].buffers[0].appended.length,
   plays, src: video.src, video: p.el.children.includes(video), stats: p.stats() };""")
-        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&feed=2&wid=%s&format=mp4&seq=1" % got["wid"])
+        self.assertEqual(got["url"], "/api/watch?row=c%%3A1&provider=p%%202&stream_id=9%%2F1&wid=%s&format=mp4&seq=1" % got["wid"])
         self.assertFalse(got["before"])
         self.assertTrue(got["done"])
         self.assertEqual([s["state"] for s in got["states"]], ["loading", "playing"])
@@ -338,6 +383,35 @@ return { waits, watches: watches().length, state: p.state, stopSignal: !!stops()
         self.assertTrue(all(0 < ms <= 5000 for ms in got["waits"]))
         self.assertTrue(got["stopSignal"])
 
+    def test_playing_is_published_when_the_video_plays_not_when_bytes_are_fed(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = [];
+p.onState((s) => states.push(s.state));
+video.play = function () { plays.push({ muted: this.muted }); return Promise.resolve(); };   // plays, but says nothing yet
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+const before = [...states];
+video.fire("playing"); await settle();
+return { before, after: states };""")
+        self.assertEqual(got["before"], ["loading"])
+        self.assertEqual(got["after"], ["loading", "playing"])
+
+    def test_stop_during_a_pending_replacement_ends_the_state(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = [];
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+let release; answer = (c) => (/\\/stop$/.test(c.url) ? new Promise((r) => { release = () => r(json(200, {})); }) : undefined);
+p.onState((s) => states.push(s.state));
+p.play({ row: "c:2" }); await settle();     // waits for the first watch's stop
+const stopped = p.stop(); await settle();
+const during = [p.state, video.controls, [...states]];
+release(); await stopped; await settle();
+return { during, watches: watches().length, state: p.state };""")
+        self.assertEqual(got["during"], ["ended", False, ["ended"]])
+        self.assertEqual(got["watches"], 1)
+        self.assertEqual(got["state"], "ended")
+
     def test_stop_aborts_and_posts_stop(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
@@ -345,12 +419,13 @@ p.play({ row: "s:p1/77" }); await settle();
 watches()[0].body.enqueue(INIT); await settle();
 await p.stop(); await settle();
 const s = stops()[0];
-return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length };""")
+return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length, controls: video.controls };""")
         self.assertTrue(got["aborted"])
         self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, '{"seq":1}'])
         self.assertEqual(got["last"], {"state": "ended", "text": ""})
         self.assertEqual(got["src"], "")
         self.assertEqual(got["watches"], 1)
+        self.assertFalse(got["controls"])
 
     def test_each_play_sends_a_higher_seq_on_its_get_and_its_stop(self):
         # coax ignores a GET or a stop of this wid with a lower seq than the watch it has: a late request of an
@@ -472,7 +547,7 @@ return seen;""")
 
 @unittest.skipUnless(NODE, "node is not installed")
 class WatchTabTests(unittest.TestCase):
-    """The own-tab page (app/web/pages/watchpage.js): #/watch/<row>?feed=<n>."""
+    """The own-tab page (app/web/pages/watchpage.js): #/watch/<row>?provider=<p>&stream_id=<s> (or device, number)."""
 
     def run_js(self, body):
         script = FAKES % {"init": json.dumps(INIT)} + """
@@ -482,7 +557,8 @@ const { routes, api } = (() => { %s; return { routes, api }; })();
 %s
 const makeRoot = () => { const slot = element("div"); const root = element("div"); root.innerHTML = ""; root.slot = slot;
   root.querySelector = (q) => (q === ".wp-slot" ? slot : null); return root; };
-const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", feeds: [{ index: 0, kind: "stream", label: "Main Provider" }, { index: 1, kind: "stream", label: "Backup" }] };
+const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", feeds: [{ index: 0, kind: "stream", label: "Main Provider", provider: "p1", stream_id: "5" },
+  { index: 1, kind: "stream", label: "Backup", provider: "p 2", stream_id: "9/1" }] };
 (async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("api.js")), plain(read("pages", "watch.js")), plain(read("pages", "watchpage.js")), body)
         out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
@@ -493,14 +569,20 @@ const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", 
     def test_hash_parsing(self):
         got = self.run_js("""
 return [parseHash("#/watch/" + encodeURIComponent("dvr:1/x:2") + "?feed=3"), parseHash("#/watch/abc"), parseHash("#/watch/abc?feed=zz"),
-  parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4")];""")
-        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3}, {"row": "abc", "feed": 0}, {"row": "abc", "feed": 0},
-                               {"row": "abc", "feed": 0}, {"row": "%E0%A4%A", "feed": 0}, {"row": "", "feed": 0},
-                               {"row": "a?b", "feed": 4}])
+  parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4"),
+  parseHash("#/watch/abc?provider=p%202&stream_id=9%2F1"), parseHash("#/watch/abc?device=HDHR&number=5.1"),
+  parseHash("#/watch/abc?provider=p1"), parseHash("#/watch/abc?device=HDHR&stream_id=1")];""")
+        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3, "ident": None}, {"row": "abc", "feed": None, "ident": None},
+                               {"row": "abc", "feed": None, "ident": None}, {"row": "abc", "feed": None, "ident": None},
+                               {"row": "%E0%A4%A", "feed": None, "ident": None}, {"row": "", "feed": None, "ident": None},
+                               {"row": "a?b", "feed": 4, "ident": None},
+                               {"row": "abc", "feed": None, "ident": {"provider": "p 2", "stream_id": "9/1"}},
+                               {"row": "abc", "feed": None, "ident": {"device": "HDHR", "number": "5.1"}},
+                               {"row": "abc", "feed": None, "ident": None}, {"row": "abc", "feed": None, "ident": None}])
 
     def test_plays_on_mount_and_stops_on_unmount(self):
         got = self.run_js("""
-globalThis.location = { hash: "#/watch/" + encodeURIComponent("c:1/2") + "?feed=1" };
+globalThis.location = { hash: "#/watch/" + encodeURIComponent("c:1/2") + "?provider=p%202&stream_id=9%2F1" };
 answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(200, info) : undefined);
 const root = makeRoot();
 await mount(root);
@@ -511,12 +593,31 @@ unmount();
 await settle();
 return { guide: calls[0].url, watch: w && w.url.replace(/wid=[^&]+/, "wid=W"), html, shown: root.slot.children.length, aborted: !!w.aborted, stops: stops().length };""")
         self.assertEqual(got["guide"], "/api/guide/watch?row=c%3A1%2F2")
-        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&feed=1&wid=W&format=mp4&seq=1")
+        self.assertEqual(got["watch"], "/api/watch?row=c%3A1%2F2&provider=p%202&stream_id=9%2F1&wid=W&format=mp4&seq=1")
         self.assertIn("Raccoon &lt;b&gt;Network&lt;/b&gt;", got["html"])
         self.assertIn("Cats", got["html"])
         self.assertEqual(got["shown"], 1)
         self.assertTrue(got["aborted"])
         self.assertEqual(got["stops"], 1)
+
+    def test_a_feed_that_is_gone_plays_nothing_else(self):
+        got = self.run_js("""
+const out = [];
+for (const hash of ["?provider=p3&stream_id=1", "?feed=5", "?device=HDHR&number=5", ""]) {
+  globalThis.location = { hash: "#/watch/c%3A1" + hash };
+  answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(200, info) : undefined);
+  const before = watches().length, root = makeRoot();
+  await mount(root);
+  await settle();
+  out.push([watches().length - before, root.slot.innerHTML]);
+  unmount();
+  await settle();
+}
+return out;""")
+        for started, html in got[:3]:
+            self.assertEqual(started, 0)
+            self.assertIn("This feed is no longer available.", html)
+        self.assertEqual(got[3][0], 1)        # no feed named: the first one plays
 
     def test_unknown_row_shows_the_message(self):
         got = self.run_js("""
@@ -554,8 +655,8 @@ return { watches: watches().length };""")
     def test_the_dialog_buttons(self):
         guide = read("pages", "guide.js")
         self.assertIn("stopPlayer();", guide)
-        self.assertIn("`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`", guide)
-        self.assertIn("routes.watchM3u({ row: W.key, feed: W.feed })", guide)
+        self.assertIn("`#/watch/${encodeURIComponent(W.key)}?${Object.entries(feedIdent(feed))", guide)
+        self.assertIn("routes.watchM3u({ row: W.key, ...feedIdent(W.info.feeds[W.feed]) })", guide)
 
 
 if __name__ == "__main__":

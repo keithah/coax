@@ -12,7 +12,10 @@ import urllib.parse
 # Where guide caches live. Tests point this at a temporary directory.
 CACHE_DIR = "/data/cache"
 
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://.*", re.I)      # to the end of the line: a URL in an M3U can have spaces
+# To the end of the line: a URL in an M3U can have spaces. The scheme starts at the first letter of a run of scheme
+# characters (group 1 keeps what is before it). Tried only where a run starts, so a long run without "://" is scanned
+# once, not once per letter.
+_URL = re.compile(r"(?<![a-z0-9+.-])([0-9+.-]*)[a-z][a-z0-9+.-]*://.*", re.I)
 _LOGIN = re.compile(r"://[^/?#]*@|[?&](?:username|password)=[^&]", re.I)
 _QUERY_LOGIN = re.compile(r"[?&](username|password)=([^&#]*)", re.I)
 _USERINFO = re.compile(r"[^/?#]*://([^/?#]*)@")
@@ -33,7 +36,7 @@ def check_id(value, what="id"):
 
 def no_url(text):
     """The text without URLs. A stream without a name in its M3U is named by its URL, login included."""
-    return _URL.sub("", text).strip() if "://" in text else text
+    return _URL.sub(r"\1", text).strip() if "://" in text else text
 
 
 def _url_logins(url):

@@ -5,7 +5,7 @@
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
-import { createPlayer, codecName } from "./watch.js";
+import { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } from "./watch.js";
 
 const HOURS = 3;          // of the grid, and what the arrows move by
 const LIST_HOURS = 6;     // of the now and next list: what comes after a long program too. The most the server gives
@@ -36,12 +36,12 @@ function saveGroups() {
     else localStorage.removeItem(GROUPS_KEY);
   } catch {}
 }
-// The groups the dialog offers: your channels' groups, and the providers' that the source and "Include groups I
-// haven't picked" allow.
+// The groups the dialog offers: your channels' groups (not with a provider as the source: it shows none of your
+// channels), and the providers' that the source and "Include groups I haven't picked" allow.
 function offeredGroups() {
   const [kind, id] = kept.source.split(/:(.*)/s);
-  return (S.info.groups || []).filter((g) => (g.provider === ""
-    || ((!kind || (kind === "provider" && id === g.provider)) && (g.picked || kept.allGroups))));
+  return (S.info.groups || []).filter((g) => (g.provider === "" ? kind !== "provider"
+    : (!kind || (kind === "provider" && id === g.provider)) && (g.picked || kept.allGroups)));
 }
 // The ticked groups that are sent: one not offered now stays ticked for later.
 function sentGroups() {
@@ -110,7 +110,7 @@ function mergeGroups(all, shown, ticked) {
   return [...all.filter((k) => !seen.has(k)), ...ticked];
 }
 function resetFilters() {
-  Object.assign(kept, { source: "", collection: "", favorites: false, quality: "", groups: [] });
+  Object.assign(kept, { source: "", collection: "", favorites: false, quality: "", allGroups: false, groups: [] });
   saveGroups();
 }
 
@@ -241,14 +241,15 @@ function filterValues() {
 }
 // Where a group is from: "c" for your channels, "p:<provider>".
 const placeOf = (g) => (g.provider ? `p:${g.provider}` : "c");
-// The groups sent. A place with every group it offers ticked goes as its place alone, so even ticking every group of a
-// large catalog keeps the address short.
+// The groups sent. A provider with every group it offers ticked goes as its place alone, so even ticking every group of
+// a large catalog keeps the address short. Your channels' groups always go one by one: the server reads "c" as every
+// group of your channels, one added later too.
 function groupsValue() {
   if (!S.info) return "";
   const sent = new Set(sentGroups());
   if (!sent.size) return "";
   const places = new Map();
-  for (const g of offeredGroups()) {
+  for (const g of offeredGroups().filter((g) => g.provider)) {
     const place = places.get(placeOf(g)) || places.set(placeOf(g), []).get(placeOf(g));
     place.push(g.key);
   }
@@ -589,7 +590,8 @@ function groupsLabel() {
   const n = sentGroups().length;
   return n ? `Groups (${fmtInt(n)})` : "Groups";
 }
-const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.quality || (S.info && sentGroups().length));
+const filtered = () => !!(kept.source || kept.collection || kept.favorites || kept.quality || kept.allGroups
+  || (S.info && sentGroups().length));
 
 // What the controls show of the state, in place: the focus stays on them.
 function renderControls() {
@@ -640,12 +642,6 @@ function move(by) {
 }
 
 // ---------- Channels and programs ----------
-// An empty place when there is no logo, or when it does not load (ui.js puts data-fb in its place): names stay in line.
-function logoHtml(src) {
-  const img = /^(https?:\/\/|\/)/i.test(src || "")
-    ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="">` : "";
-  return `<span class="logo gd-logo" aria-hidden="true">${img}</span>`;
-}
 const channelText = (row) => [row.number, row.name].filter(Boolean).join(" ");
 const titleText = (p) => [p.title, p.subtitle].filter(Boolean).join(": ");
 // What can be done with a provider's stream, {action: [label, icon]}.
@@ -674,7 +670,7 @@ function channelHtml(row, inGrid = false) {
     added: on ? `Added to ${on}` : "Added", off: on ? `Added, turned off: ${on}` : "Added, turned off" }[row.state];
   return `${logoHtml(row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
     <div class="gd-ch-name ellip">${row.number ? `<span class="num gd-num">${esc(row.number)}</span> ` : ""}${esc(row.name)}</div>
-    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${playHtml(row, inGrid)}${actionsHtml(row, inGrid)}`;
+    <div class="gd-ch-meta"><span class="ellip">${esc(row.source_name)}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : row.how === "fastchannels" ? `<span class="gd-tag">guide from FastChannels</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${playHtml(row, inGrid)}${actionsHtml(row, inGrid)}`;
 }
 // What the details need, on everything that opens them.
 const programAttrs = (key, p) => `data-program data-row="${esc(key)}" data-start="${esc(p.start)}" data-title="${esc(p.title)}" data-subtitle="${esc(p.subtitle)}"`;
@@ -738,7 +734,7 @@ function nowNextHtml(row, at) {
 const PLACES = [["yours", "On your channels"], ["dvr", "In Channels DVR"], ["providers", "Available from providers"]];
 function airingHtml(a) {
   const open = programAttrs(a.row, a), when = `${dayText(a.start)}, ${spanText(a)}`;
-  return `<li class="gd-airing"><div class="gd-when"><b>${esc(dayText(a.start))}</b><span>${esc(spanText(a))}</span>${a.start <= nowSec() ? `<span class="badge badge-accent">On now</span>` : ""}</div>
+  return `<li class="gd-airing"><div class="gd-when"><b>${esc(dayText(a.start))}</b><span>${esc(spanText(a))}</span>${a.start <= nowSec() && nowSec() < a.stop ? `<span class="badge badge-accent">On now</span>` : ""}</div>
     <div class="gd-what"><h3><button class="gd-link" ${open} aria-label="${esc(`${titleText(a)}, ${when}`)}">${esc(a.title)}</button></h3>
       ${a.subtitle ? `<p class="gd-episode">${esc(a.subtitle)}</p>` : ""}${a.desc ? `<p class="gd-desc">${esc(a.desc)}</p>` : ""}
       ${placesHtml(a)}</div></li>`;
@@ -912,10 +908,6 @@ function redraw(el, html, name) {
   el.innerHTML = html;
   if (at !== undefined) ($(`[data-${name}="${at}"]`, el) || $(`[data-${name}]:not([disabled])`, el))?.focus();
 }
-// The row's name and where it is from.
-function headHtml(head) {
-  return `${logoHtml(head.logo)}<div class="gd-w-id"><h3 class="gd-w-name">${esc(head.name)}</h3>${head.line ? `<p class="gd-w-line small">${esc(head.line)}</p>` : ""}</div>`;
-}
 const rowHead = (row) => ({ name: row.name, logo: row.logo, line: [row.source_name, row.group].filter(Boolean).join(" · ") });
 // What is on: the program the dialog was opened for, with "Live now" while it airs. A row with no guide says so.
 function cardHtml(p, row) {
@@ -925,10 +917,6 @@ function cardHtml(p, row) {
   return `<div class="gd-about">${picture}<div>${p.start <= now && p.stop > now ? `<span class="badge badge-accent gd-live">Live now</span>` : ""}
     <h3 class="gd-w-title">${esc(p.title)}</h3><p class="gd-at"><b>${esc(dayText(p.start))}</b> <span>${esc(spanText(p))}</span></p>
     ${p.subtitle ? `<p class="gd-episode">${esc(p.subtitle)}</p>` : ""}${p.desc ? `<p class="gd-text">${esc(p.desc)}</p>` : ""}</div></div>`;
-}
-// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (Browser.feeds).
-function providerOf(feeds, feed) {
-  return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 function feedsHtml(W) {
   const { feeds } = W.info, on = playingFeed(W);
@@ -942,7 +930,7 @@ function feedsHtml(W) {
 function buttonsHtml(W) {
   const close = `<button class="btn btn-sm" data-close>Close</button>`;
   if (W.info && !W.info.feeds.length) return close;
-  const off = W.info ? "" : " disabled", vlc = W.info ? `href="${esc(routes.watchM3u({ row: W.key, feed: W.feed }))}" download` : `aria-disabled="true"`;
+  const off = W.info ? "" : " disabled", vlc = W.info ? `href="${esc(routes.watchM3u({ row: W.key, ...feedIdent(W.info.feeds[W.feed]) }))}" download` : `aria-disabled="true"`;
   return `<button class="btn btn-primary btn-sm" data-do="play"${off}>${icon("play")}Play here</button>
     <button class="btn btn-sm" data-do="full"${off}>Full screen</button>
     <button class="btn btn-sm" data-do="dock"${off}>Dock</button>
@@ -991,7 +979,8 @@ function onWatchClick(W, e) {
     } else if (what === "dock") toDock(W);
     else if (what === "tab") {
       stopPlayer();                   // one stream per viewer: the tab takes over
-      window.open(`#/watch/${encodeURIComponent(W.key)}?feed=${W.feed}`, "_blank");
+      const feed = W.info?.feeds[W.feed];
+      if (feed) window.open(`#/watch/${encodeURIComponent(W.key)}?${Object.entries(feedIdent(feed)).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`, "_blank");
     }
   }
 }
@@ -1096,10 +1085,12 @@ function startPlay(W, index) {
   placePlayer(W);
   if (playingFeed(W) !== index) {
     S.playing = { key: W.key, feed: index, name: W.info.name };
-    S.player.play({ row: W.key, feed: index, provider: providerOf(feeds, feed) });
+    S.player.play({ row: W.key, feed: feedIdent(feed), provider: providerOf(feeds, feed) });
+    // On a phone the player sits below the row and its feeds: bring it on screen.
+    if (S.narrow.matches) $("[data-slot]", W.m.body)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }
   drawFeeds(W);
-  $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, feed: index }));
+  $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, ...feedIdent(feed) }));
   watchClock();
 }
 function placePlayer(to) {

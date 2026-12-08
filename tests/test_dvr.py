@@ -169,17 +169,14 @@ class AddTests(DvrTestCase):
     def add(self, **opts):
         return dvr.add_or_update(self.store, "cable", opts)
 
-    def test_source_key_and_default_limit(self):
+    def test_source_key(self):
         self.assertEqual(dvr.source_key("my-cable_1"), "coaxmycable1")
-        # Lines allow 4, the provider caps it at 3.
-        self.assertEqual(dvr.default_limit(self.store.get(), "cable"), "3")
 
-    def test_unlimited_provider_gives_empty_limit(self):
-        def mutate(cfg):
-            cfg["providers"][0]["max_streams"] = 0
-            cfg["providers"][0]["lines"][0]["max_streams"] = 0
-        self.store.update(mutate)
-        self.assertEqual(dvr.default_limit(self.store.get(), "cable"), "")
+    def test_tuner_count_is_always_six(self):
+        # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.
+        self.add(guide="gracenote", limit="2")
+        self.assertEqual(self.fake.sources["coaxcable"]["limit"], "6")
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
 
     def test_gracenote_only_payload(self):
         result = self.add(guide="gracenote")
@@ -189,7 +186,7 @@ class AddTests(DvrTestCase):
         self.assertEqual(body["url"], "http://coax.test:7780/output/m3u/cable.m3u")
         self.assertEqual(body["type"], "MPEG-TS")
         self.assertEqual(body["source"], "URL")
-        self.assertEqual(body["limit"], "3")
+        self.assertEqual(body["limit"], "6")
         self.assertEqual(body["name"], "coax Cable")
         self.assertEqual(body["logos"], "guide")
         self.assertTrue(all(isinstance(v, str) for v in body.values()))
@@ -212,7 +209,7 @@ class AddTests(DvrTestCase):
         self.assertEqual(body["guide_preference"], "gracenote")
         self.assertEqual(body["xmltv_url"], "http://coax.test:7780/output/xmltv/cable.xml")
         self.assertEqual((body["numbering"], body["start_number"], body["logos"], body["name"], body["limit"]),
-                         ("ignore", "5000", "", "My cable", ""))
+                         ("ignore", "5000", "", "My cable", "6"))
         lineup = self.store.get()["lineups"][0]
         self.assertEqual(lineup["guide"], "both")
         self.assertEqual(lineup["dvr"]["key"], "coaxcable")
@@ -304,6 +301,63 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls(), [("POST", "/providers/m3u/sources/coaxcable/refresh")])
         self.assertEqual(self.xmltv_calls, [])
         self.assertTrue(self.syncer.last_result("cable")["ok"])
+
+    def test_source_from_before_the_fixed_count_is_rewritten_once(self):
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls(), [("GET", "/providers/m3u/sources/coaxcable"),
+                                             ("PUT", "/providers/m3u/sources/coaxcable"),
+                                             ("POST", "/providers/m3u/sources/coaxcable/refresh")])
+        self.assertEqual(self.fake.sources["coaxcable"]["limit"], "6")
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+        self.assertEqual(self.xmltv_calls, [])
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_source_rewrite_with_a_failed_reload_is_tried_again(self):
+        """The count is stored as done only once the source was reloaded, so a failed reload is retried."""
+        self.syncer.stop()
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("reload failed")):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "3")
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls()[-2:], [("PUT", "/providers/m3u/sources/coaxcable"),
+                                                  ("POST", "/providers/m3u/sources/coaxcable/refresh")])
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+
+    def test_source_from_before_the_fixed_count_is_rewritten_at_the_first_tick(self):
+        # An upgrade: the stored count is old when coax starts, so no config change comes; the tick rewrites it.
+        self.syncer.stop()
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.fake.sources["coaxcable"]["limit"] = "3"
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls())
+        self.assertEqual(self.fake.sources["coaxcable"]["limit"], "6")
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+
+    def test_source_deleted_in_channels_dvr_is_not_added_back_by_the_rewrite(self):
+        del self.fake.sources["coaxcable"]
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls(), [("GET", "/providers/m3u/sources/coaxcable")])
+        self.assertNotIn("coaxcable", self.fake.sources)
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
 
     def test_new_channel_refreshes_and_downloads_guide(self):
         def add_channel(cfg):
@@ -674,7 +728,7 @@ class RouteTests(DvrTestCase):
         self.assertEqual(status, 200)
         self.assertFalse(st["in_dvr"])
         self.assertEqual(st["defaults"]["guide"], "gracenote_xmltv")
-        self.assertEqual(st["defaults"]["limit"], "3")
+        self.assertEqual(st["defaults"]["limit"], "6")
         status, result = self.call("POST", "/api/lineups/cable/dvr", {"guide": "xmltv"})
         self.assertEqual(status, 200, result)
         self.assertTrue(result["created"])

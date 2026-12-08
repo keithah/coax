@@ -61,6 +61,7 @@ export const routes = {
   embyCheck: () => "/api/emby/check",
   embyRemove: () => "/api/emby/remove",
   guide: () => "/api/guide",
+  guideSources: () => "/api/guide/sources",
   // Both take the filters {q, source, collection, favorites, hd, all_groups} and {offset, limit}; on/off ones are 1 or "".
   // The grid also {start} or {day, time}, and {hours}.
   guideGrid: (p) => `/api/guide/grid${qs(p)}`,
@@ -69,11 +70,12 @@ export const routes = {
   guideAdd: (p) => `/api/guide/add${qs(p)}`,
   guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
-  // The browser player (pages/watch.js): {row, feed, wid, format} for the stream; a watch's state and its stop by wid.
+  // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
+  // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
   watchState: (wid) => `/api/watch/${enc(wid)}`,
   watchStop: (wid) => `/api/watch/${enc(wid)}/stop`,
-  // {row, feed}: a one-entry .m3u for VLC
+  // {row, provider and stream_id or device and number}: a one-entry .m3u for VLC
   watchM3u: (p) => `/api/watch.m3u${qs(p)}`,
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
@@ -244,6 +246,8 @@ export const api = {
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 
   guide: () => get(routes.guide()),
+  // {dvr, own: [source rows], fastchannels, events, no_guide, xmltv_none, lineups}: where each listed channel's guide comes from
+  guideSources: () => get(routes.guideSources()),
   guideGrid: (p) => get(routes.guideGrid(p)),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
@@ -257,8 +261,6 @@ export const api = {
   guideBackupTargets: (p) => get(routes.guideBackupTargets(p)),
   // The Watch dialog's header and what the row can play; 404 when the row is gone
   guideWatch: (row) => get(routes.guideWatch(row)),
-  // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
-  watchState: (wid) => get(routes.watchState(wid), { timeout: 10000 }),
 
   gracenoteSearch: async (q, local = false, deep = false) => list(await get(routes.gracenoteSearch(q, local, deep), { timeout: local ? 15000 : deep ? 90000 : 30000 }), "results"),
   gracenoteSuggest: (p) => get(routes.gracenoteSuggest(p), { timeout: 60000 }),

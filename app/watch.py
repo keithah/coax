@@ -133,15 +133,17 @@ def _plan(info):
             "fps": info.get("fps") or 25.0, "tonemap": False, "source_video": video}
 
 
-def attempt_count(info, hw):
-    """How many ways there are to run this stream (a GPU way can fail; the CPU is the last)."""
-    return len(transcode.attempts(_plan(info), hw))
+def attempts(info, hw):
+    """The ways to run this stream, in order (a GPU way can fail; the CPU is the last)."""
+    return transcode.attempts(_plan(info), hw)
 
 
-def command(info, hw, fmt, n=0):
-    """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC). n picks the way to try."""
+def command(info, hw, fmt, n=0, ways=None):
+    """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC). n picks the way to try, from
+    `ways` (attempts(info, hw) when not given)."""
     plan = _plan(info)
-    ways = transcode.attempts(plan, hw)
+    if ways is None:
+        ways = transcode.attempts(plan, hw)
     way, tonemap = ways[min(n, len(ways) - 1)]
     pre, out = transcode.video_args(plan, way, tonemap)
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
@@ -178,6 +180,7 @@ class Pipe:
         self._got_output = False
         self._sent = []
         self._way = 0
+        self._attempts = []
         self._ways = 1
         self._off = threading.Event()
         self._lock = threading.Lock()
@@ -202,21 +205,28 @@ class Pipe:
         except Exception:
             self.close()
             raise
+        if self._stop.is_set():
+            self._close_source()   # close() could not while this thread was inside the source
+            return
         blob = b"".join(head)
-        self.info = probe(blob)
-        self.info["audio_index"] = audio_track(self.info.get("audio_tracks") or [], self.language)
+        info = probe(blob)
+        info["audio_index"] = audio_track(info.get("audio_tracks") or [], self.language)
+        self._attempts = attempts(info, self.hw)   # before info: how() reads both once info is set
+        self.info = info
         self._sent = [blob]
-        self._ways = attempt_count(self.info, self.hw)
+        self._ways = len(self._attempts)
         with self._lock:
-            if self._stop.is_set():
-                return
-            self._launch(0)
+            stopped = self._stop.is_set()
+            if not stopped:
+                self._launch(0)
+        if stopped:
+            self._close_source()
 
     def how(self):
         """How the picture is made: "copied", "converted (GPU)" or "converted (CPU)"; "" before the probe."""
         if not self.info:
             return ""
-        ways = transcode.attempts(_plan(self.info), self.hw)
+        ways = self._attempts
         way = ways[min(self._way, len(ways) - 1)][0]
         if way == "copy":
             return "copied"
@@ -224,7 +234,7 @@ class Pipe:
 
     def _launch(self, n):
         self._way = n
-        self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt, n), stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt, n, self._attempts), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self._off = threading.Event()
         self.feeder = threading.Thread(target=self._feed, args=(self.proc, self._off, list(self._sent)), daemon=True)
@@ -280,7 +290,10 @@ class Pipe:
                 return
             log.warning("watch ffmpeg way %d exited with %s before any output; trying the next", self._way, code)
             self._off.set()
-            self.feeder.join(5)
+            # The feeder may be inside a slow read of the source: the next way waits for it rather than give up. The
+            # read ends on its own (the hub's and Channels DVR's no-video limits) or on a stop.
+            while self.feeder.is_alive() and not self._stop.is_set():
+                self.feeder.join(0.5)
             with self._lock:
                 if self._stop.is_set() or self.feeder.is_alive():
                     return
@@ -313,18 +326,17 @@ class Pipe:
         with self._lock:
             if self._source_closed:
                 return
-        for obj in (self.source, self._it):
-            closer = getattr(obj, "close", None)
-            if closer:
-                try:
-                    closer()
-                except ValueError:
-                    return   # the feeder is inside it: it closes the source when it comes back
-                except Exception as error:
-                    log.debug("watch source close: %s", type(error).__name__)
-                with self._lock:
-                    self._source_closed = True
-                return
+        # Every source is its own iterator (a generator, DvrStream), so closing it closes the one the feeder reads.
+        closer = getattr(self.source, "close", None)
+        if closer:
+            try:
+                closer()
+            except ValueError:
+                return   # the feeder is inside it: it closes the source when it comes back
+            except Exception as error:
+                log.debug("watch source close: %s", type(error).__name__)
+            with self._lock:
+                self._source_closed = True
 
 
 class DvrUnavailable(Exception):
@@ -430,6 +442,9 @@ class Watch:
         self.started = time.time()
         self.ended = None           # time.monotonic() when it ended
         self.done = threading.Event()
+        # Clear while its Channels DVR request is out and not yet in the watch's hands: nothing can close it then.
+        self.settled = threading.Event()
+        self.settled.set()
         self._reason = ""
         self._lock = threading.Lock()
 
@@ -527,7 +542,7 @@ class Watches:
                         if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
                 del self._watches[wid]
                 self._seqs.pop(wid, None)
-                self._stopped.pop(wid, None)
+                # Its stops stay (STOPPED_KEEP bounds them): one may be for the next play of the wid, not yet here.
 
     def get(self, wid):
         self._prune()
@@ -557,43 +572,31 @@ class Watches:
     def _replace(self, wid):
         """Stop the running watch with this id and wait until its line is back."""
         old = self.stop(wid)
+        # Its Channels DVR request may still wait for an answer: never send a second one beside it.
+        if old is not None and not old.settled.wait(DVR_CONNECT_TIMEOUT + DVR_READ_TIMEOUT):
+            log.warning("watch: the replaced watch's Channels DVR request has not ended")
         session = old.session if old is not None else None
         hub = self.get_hub()
-        holding = getattr(hub, "_holding", None)
-        if session is None or holding is None:
+        if session is None or hub is None:
             return
-        deadline = time.monotonic() + RELEASE_WAIT
-        while holding(session) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if holding(session):
+        if not hub.released_within([session], RELEASE_WAIT):
             log.warning("watch: the replaced watch is still stopping; its line stays busy")
 
-    def _stopping(self, provider_id):
+    def _stopping(self, hub, provider_id):
         """Sessions of this provider's watches that are stopping: ended (or ending) with the line still held, or
         ended in the last STOPPING_WAIT seconds. A new tab of the same player has another wid, so _replace misses
         them."""
         now = time.monotonic()
         with self._lock:
             found = [(w, w.session) for w in self._watches.values()
-                     if w.session is not None and str(getattr(w.session, "provider_id", "")) == str(provider_id)]
-        holding = getattr(self.get_hub(), "_holding", None)
+                     if w.session is not None and str(w.session.provider_id) == str(provider_id)]
         out = []
         for watch, session in found:
-            held = bool(holding(session)) if holding is not None else False
-            ending = watch.ended is not None or getattr(session, "closed", False) or bool(getattr(session, "reason", ""))
+            held = bool(hub.holding(session))
+            ending = watch.ended is not None or session.closed or bool(session.reason)
             if (ending and held) or (watch.ended is not None and now - watch.ended <= STOPPING_WAIT):
                 out.append(session)
         return out
-
-    def _wait_released(self, sessions):
-        """Wait up to STOPPING_WAIT for these sessions to release their lines. True when every one did."""
-        holding = getattr(self.get_hub(), "_holding", None)
-        if holding is None:
-            return True
-        deadline = time.monotonic() + STOPPING_WAIT
-        while any(holding(s) for s in sessions) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        return not any(holding(s) for s in sessions)
 
     def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
         """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
@@ -615,6 +618,8 @@ class Watches:
             try:
                 self._replace(wid)
                 watch = Watch(wid, kind, seq)
+                if kind == "dvr":
+                    watch.settled.clear()     # before it is listed: a replacement waits for its request
                 if kind == "stream":
                     hub = self.get_hub()
                     if hub is None:
@@ -624,8 +629,8 @@ class Watches:
                     if session is None:
                         # Another watch of this provider is stopping (its engine dies before its line is released):
                         # wait for the release, then ask once more. Never while its line is held.
-                        stopping = self._stopping(target["provider"])
-                        if stopping and self._wait_released(stopping):
+                        stopping = self._stopping(hub, target["provider"])
+                        if stopping and hub.released_within(stopping, STOPPING_WAIT):
                             session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
                                                      user_agent)
                     if session is None:
@@ -639,14 +644,25 @@ class Watches:
             self._prune()
             with self._lock:
                 self._watches[wid] = watch
+                # Its stop can come while it waits for a line above: that stop found only the old watch.
+                stopped = seq is not None and seq <= self._stopped.get(wid, -1)
+            if stopped:
+                watch.settled.set()       # its Channels DVR request is never sent
+                watch.end("stopped")
+                raise Refused(409, "this watch was stopped", "stopped")
         try:
             if kind == "dvr":
                 try:
                     source = self.dvr_source(self.get_config(), target["device"], str(target["number"]))
+                    attached = watch.attach(source=source)    # an ended watch closes it here
                 except DvrUnavailable as exc:
                     log.warning("watch: Channels DVR did not answer (%s)", exc)
                     watch.end("dvr")
                     raise Refused(503, "Channels DVR did not answer", "dvr") from None
+                finally:
+                    watch.settled.set()
+                if not attached:
+                    raise Refused(409, "this watch was stopped", "stopped")
             else:
                 source = watch.session.iter_bytes()
             language = str((self.get_config() or {}).get("audio_language") or "")

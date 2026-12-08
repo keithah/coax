@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import eventindex, events
+from app.guide import eventindex, events, index
 from app.providers import catalog
 
 CATALOG = {("p1", "10"): "NHL Slot", ("p1", "11"): "Movies One", ("p1", "12"): "Renamed"}
@@ -178,21 +178,21 @@ class RecordNamesTests(unittest.TestCase):
         self.run_record(cfg, day=3)
         self.assertEqual(self.stored()["p1/10"]["day"], "2026-12-02")
 
-    def test_a_rebuild_with_an_older_catalog_keeps_the_newer_name(self):
-        """It loaded the catalog, then a refresh brought a new name and recorded it."""
-        cfg, new = make_config(), [{**self.STREAMS[0], "name": "Slot 1: Cats at Dogs 7pm"}]
+    def test_a_rebuild_indexes_the_catalog_it_recorded_names_from(self):
+        """A refresh between two reads of the catalog gave the index one matchup and the names file another. The
+        catalog is read once, with the names lock held, so a refresh's newer name is never put back either."""
+        cfg = make_config()
+        old, new = ([{**self.STREAMS[0], "name": "Slot 1: %s 7pm" % game}] for game in ("Bears at Lions", "Cats at Dogs"))
         loads = []
 
         def load(pid):
             loads.append(pid)
-            if len(loads) > 1:
-                return {"streams": new}
-            with at(2), mock.patch.object(catalog, "load", return_value={"streams": new}):
-                events.record_names(cfg, "p1")
-            return {"streams": self.STREAMS}
+            return {"streams": old if len(loads) == 1 else new}
         with at(3), mock.patch.object(catalog, "load", load):
             eventindex.rebuild(cfg)
-        self.assertEqual((self.stored()["p1/10"]["name"], self.stored()["p1/10"]["day"]), (new[0]["name"], "2026-12-02"))
+        self.assertEqual(self.stored()["p1/10"]["name"], old[0]["name"])
+        with index.open_reader("events") as r:
+            self.assertEqual(r.channels()["p1/10"]["name"], old[0]["name"])
 
     def test_never_raises(self):
         with mock.patch.object(catalog, "load", side_effect=RuntimeError("boom")), \

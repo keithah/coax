@@ -29,7 +29,7 @@ def base_config():
                        channel(4, "News", provider="p2"), channel(5, "News")]
     cfg["channels"][4]["uuid"] = ""
     cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "per-channel", "channels": [1, 2, 3, 4, 5],
-                       "dvr": {"added_at": "x"}}]
+                       "dvr": {"added_at": "x", "limit": "6"}}]
     return cfg
 
 

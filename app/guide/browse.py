@@ -57,7 +57,8 @@ class Row:
     picked: bool = False            # streams: its group is selected
     source: str = ""                # the index source and channel of its programs
     channel: str = ""
-    how: str = ""                   # "own" programs, or a station's by "id" or "name"; "" without a guide
+    how: str = ""                   # "own" programs, or a station's by "id" or "name", or FastChannels' for the
+                                    # station ("fastchannels"); "" without a guide
     station: str = ""               # station, channel_key and countries are for match.same_airing
     channel_key: tuple | None = None
     countries: tuple = ()
@@ -248,16 +249,10 @@ class Browser:
             "ages": [{"id": source, "name": name, "read_at": status.get(source, {}).get("read_at"),
                       "error": status.get(source, {}).get("error", "")} for source, name in guides]}
 
-    def stream(self, provider, stream_id):
-        """The row of one provider stream, whatever its group and whether it is added. None for an unknown one, or
-        when its provider is switched off."""
-        key = "s:%s/%s" % (provider, stream_id)
-        return next((row for row in self._all_rows() if row.key == key), None)
-
     def watch_info(self, row_key):
         """The Watch dialog's header and feeds of a row: {"name", "logo", "line", "feeds"}, None for an unknown row.
         "line" is where it is from: the source and the group, with no login."""
-        row = self._row(row_key)
+        row = self.row(row_key)
         if row is None:
             return None
         config = self._get_config()
@@ -265,28 +260,27 @@ class Browser:
         line = " \u00b7 ".join(part for part in (row.source_name, logins.text(row.group)) if part)
         return {"name": row.name, "logo": logins.link(row.logo), "line": line, "feeds": _feeds(config, row, logins)}
 
-    def feeds(self, row_key):
-        """What a row can play, [{"index", "label", "detail", "kind", "provider", "stream_id", "device", "number",
-        "one_line"}], None for an unknown row. A Channels DVR channel plays through Channels DVR, a provider stream
-        through coax. A coax channel plays first as Channels DVR has it, through its first copy in a lineup switched on
-        ("dvr", "one_line" when its main stream's provider has one line in all), then on each of its enabled streams on
-        a provider switched on; without a copy its main stream comes first. Empty when nothing is left to play."""
-        row = self._row(row_key)
-        if row is None:
-            return None
-        config = self._get_config()
-        return _feeds(config, row, guide.Logins(config))
-
-    def watch_target(self, row_key, index):
-        """A feed of a row with the row's "name", None for an unknown row or feed."""
-        row = self._row(row_key)
+    def watch_target(self, row_key, index=0, ident=None):
+        """A feed of a row with the row's "name", None for an unknown row or feed. `ident` names the feed by what it
+        is ({"provider", "stream_id"} or {"device", "number"}), found among the row's feeds as they are now: a feed
+        moved to another place still plays, one disabled or gone is None. Without it the feed at `index` (an older
+        playlist's address)."""
+        row = self.row(row_key)
         if row is None or isinstance(index, bool) or not isinstance(index, int) or index < 0:
             return None
         config = self._get_config()
         feeds = _feeds(config, row, guide.Logins(config))
+        if ident:
+            fields = ("provider", "stream_id") if "provider" in ident else ("device", "number")
+            want = tuple(str(ident.get(k) or "") for k in fields)
+            kind = "stream" if fields[0] == "provider" else "dvr"
+            found = next((f for f in feeds if f["kind"] == kind and tuple(str(f[k]) for k in fields) == want), None)
+            return {**found, "name": row.name} if found else None
         return {**feeds[index], "name": row.name} if index < len(feeds) else None
 
-    def _row(self, key):
+    def row(self, key):
+        """The row with this key, None for an unknown one. A provider stream ("s:<provider>/<stream id>") has a row
+        whatever its group and whether it is added, unless its provider is switched off."""
         if not isinstance(key, str) or not key:
             return None
         return next((row for row in self._all_rows() if row.key == key), None)
@@ -462,7 +456,7 @@ def _matching(rows, words, start, stop):
 
 
 # What match.same_airing compares: a program as one row has it.
-_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries")
+_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries episode")
 
 
 def _carrier(position, row):
@@ -482,14 +476,16 @@ class _Entry:
         self.named = False      # one names an episode or a game
         self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
         self.ids = {}           # {program id: the subtitles with it that say something}
+        self.episodes = set()   # the episode numbers of the programs (index.episode_number)
         self.best = None        # the program it shows
         self.shown = None       # (source, program) of it, one of hits
         self.first = ()         # start and row position of the first program that may be shown
 
     def agrees(self, other):
         """No episode or game of two entries is another one. With one program id, two subtitles are one program. Two
-        program ids are two programs, unless their subtitles say the same (match.same_airing)."""
-        return all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
+        program ids are two programs, unless their subtitles say the same (match.same_airing). Two episode numbers that
+        differ are two episodes."""
+        return not any(match.other_episode(a, b) for a in self.episodes for b in other.episodes) and all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
                    for key, mine in self.said.items() for their_key, theirs in other.said.items()) and all(
             key == their_key or any(match.same_subtitle(a, b) for a in mine | other.ids.get(key, set())
                                     for b in theirs | self.ids.get(their_key, set()))
@@ -506,6 +502,8 @@ class _Entry:
             self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
         if program.program_id:
             self.ids.setdefault(program.program_id, set()).update([program.subtitle] * match.says(program.subtitle))
+        if program.episode:
+            self.episodes.add(program.episode)
         named = match.names(program.subtitle)
         self.named = self.named or named
         if named or not self.named:
@@ -567,7 +565,7 @@ class _Keys:
 
     def __init__(self, program, carriers):
         def member(*place):
-            return _Member(program.start, program.title, program.subtitle, program.program_id, *place)
+            return _Member(program.start, program.title, program.subtitle, program.program_id, *place, program.episode)
 
         self.text, self.places = {}, {}
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
@@ -917,6 +915,7 @@ class _Views:
         self._config = config
         self._logins = guide.Logins(config)
         self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
+        self._on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
 
     def row(self, row):
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
@@ -925,7 +924,17 @@ class _Views:
                 "source_name": row.source_name, "provider": row.provider, "stream_id": row.stream_id,
                 "channel_id": row.channel_id,
                 "channel_name": channel_name(channel, self._logins) if channel else "",
-                "state": row.state, "how": row.how, "plays": _plays(self._config, row, self._logins)}
+                "state": row.state, "how": row.how, "plays": self._plays(row)}
+
+    def _plays(self, row):
+        """Whether _feeds gives the row a feed to play, without building them: a page asks it of every place."""
+        if row.kind == "dvr":
+            return bool(row.dvr_sources)
+        if row.kind == "stream":
+            return row.provider in self._on
+        ch = self._channels.get(row.channel_id) or {}
+        return any(not r.get("disabled") and str(r.get("provider")) in self._on and r.get("stream_id") not in (None, "")
+                   for r in ch.get("streams") or [])
 
     def program(self, program):
         return {"start": program.start, "stop": program.stop, "title": self._logins.text(program.title),
@@ -968,7 +977,11 @@ def _feed(index, label, detail, kind, **more):
 
 
 def _feeds(config, row, logins):
-    """Browser.feeds of a row."""
+    """What a row can play, [{"index", "label", "detail", "kind", "provider", "stream_id", "device", "number",
+    "one_line"}]. A Channels DVR channel plays through Channels DVR, a provider stream through coax. A coax channel
+    plays first as Channels DVR has it, through its first copy in a lineup switched on ("dvr", "one_line" when its
+    main stream's provider has one line in all), then on each of its enabled streams on a provider switched on;
+    without a copy its main stream comes first. Empty when nothing is left to play."""
     if row.kind == "dvr":
         device = row.dvr_sources[0] if row.dvr_sources else ""
         return [_feed(0, "Default", "Ch %s" % row.number, "dvr", device=device or "", number=row.number)]
@@ -1001,11 +1014,6 @@ def _feeds(config, row, logins):
         one = _one_line(providers[refs[0][0]])
         out.append(_feed(0, "Default", detail, "dvr", device=device, number=number, one_line=one))
     return out + [stream_feed(len(out) + i, pid, sid) for i, (pid, sid) in enumerate(refs)]
-
-
-def _plays(config, row, logins):
-    """Whether a row has a feed to play: a stream feed, or one through a Channels DVR device that is there."""
-    return any(f["kind"] == "stream" or f["device"] for f in _feeds(config, row, logins))
 
 
 def _one_line(provider):
@@ -1107,11 +1115,14 @@ class _Dvr:
         self.copies = collections.defaultdict(list)       # "coax-<channel id>": [(key, data, lineup)], enabled ones
         self.hidden = set()                               # "coax-<channel id>" with a hidden copy
         self._suppliers = {}                              # station: the first enabled channel with programs for it
+        self.fallback = {}                                # station: FastChannels' programs for it (_build)
         enabled = []
         for key, data in sorted(channels.items(), key=lambda kv: (output._num_key(kv[1].get("number")), kv[0])):
             lineup = lineups.get(data.get("device"))
             cid = str(data.get("id"))
             ours = lineup is not None and cid.startswith("coax-")
+            if ours and lineup.get("enabled", True) is False:
+                continue    # a switched-off lineup's copy, until Channels DVR drops it
             if not data.get("enabled", True):
                 if ours:
                     self.hidden.add(cid)
@@ -1131,6 +1142,21 @@ class _Dvr:
         """(source, channel, how) of a station Stations.find gave, None when no channel has programs for it."""
         key = self._suppliers.get(found[0]) if found else None
         return ("dvr", key, found[1]) if key else None
+
+    def fastchannels(self, station):
+        """(source, channel, "fastchannels") of FastChannels' programs for a station, None without: the guide of a
+        station Channels DVR has no programs for."""
+        found = self.fallback.get(str(station or "").strip())
+        return (found[0], found[1], "fastchannels") if found else None
+
+
+def _fastchannels_stations(config, entries, covered):
+    """{station: ("xmltv-<provider id>", XMLTV id)} of the FastChannels streams whose programs coax has, the first
+    provider's first. FastChannels' native guide has programs for its channels with a Gracenote station too."""
+    found = xmltv.fastchannels_stations(
+        config, lambda pid: entries[pid]["by_id"].values() if entries.get(pid) else None,
+        lambda pid, tvg_id: tvg_id in covered["xmltv-" + pid])
+    return {station: ("xmltv-" + pid, tvg_id) for station, (pid, tvg_id) in found.items()}
 
 
 def _in_groups(row, groups):
@@ -1171,6 +1197,7 @@ def _quality(name, flags=()):
 
 def _build(config, entries, covered):
     dvr = _Dvr(config, _dvr_channels(config), covered["dvr"])
+    dvr.fallback = _fastchannels_stations(config, entries, covered)
     allowed, logins = match.regions(config), guide.Logins(config)
     rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
@@ -1243,9 +1270,9 @@ def _coax_rows(config, dvr, covered, allowed, logins):
 
 def _coax_programs(config, ch, copies, name, event, found, dvr, covered):
     """(source, channel, how) of a coax channel's programs, or None: its guide in Channels DVR, then its own in coax
-    (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. copies are its
-    enabled ones in Channels DVR, name and event its main stream's name and key in the "events" index, found what
-    Stations.find gave."""
+    (station, XMLTV id, event entry), then FastChannels' programs for its station, then a station matched by name if
+    Channels DVR has the channel. copies are its enabled ones in Channels DVR, name and event its main stream's name
+    and key in the "events" index, found what Stations.find gave."""
     from_events = ("events", event, "own") if event in covered["events"] else None
     tag = events.event_group(config, ch)
     if tag and tag.get("kind") == "teams":     # its own name says the team, not its stream's
@@ -1270,7 +1297,8 @@ def _coax_programs(config, ch, copies, name, event, found, dvr, covered):
                    if key in covered["dvr"] and _placed(config, name, key, covered.now)), None)
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None
-    return by_id or from_xmltv or from_events or placed or (station if copies else None)
+    return (by_id or from_xmltv or from_events or placed or dvr.fastchannels(g.get("station_id"))
+            or (station if copies else None))
 
 
 def _placed(config, name, key, now):
@@ -1328,7 +1356,11 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
         elif key in in_events:
             source, channel, how = "events", key, "own"
         else:
-            source, channel, how = (group not in event_groups and dvr.programs(found)) or ("", "", "")
+            # FastChannels' programs for the stream's own station go ahead of a station matched by name.
+            by_station = dvr.programs(found) if group not in event_groups else None
+            if group not in event_groups and not (by_station and by_station[2] == "id"):
+                by_station = dvr.fastchannels(station) or by_station
+            source, channel, how = by_station or ("", "", "")
         state, channel_id = on_channel.get((pid, sid), ("", None))
         groups[group].append(Row(
             key="s:" + key, kind="stream", name=name or "Stream " + sid, logo=stream.get("logo") or "", group=group,

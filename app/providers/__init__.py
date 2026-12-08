@@ -89,7 +89,7 @@ def xmltv_url(provider):
         return explicit
     if _kind(provider) == "fastchannels":
         from . import fastchannels
-        return fastchannels.base(provider) + "/epg.xml"
+        return fastchannels.guide_url(provider)
     if _kind(provider) == "xtream" and provider.get("lines"):
         return xtream.xmltv_url(provider)
     return ""
