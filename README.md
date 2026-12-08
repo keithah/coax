@@ -1858,6 +1858,52 @@ A stream whose channel is turned off has **Turn on** instead of Add channel. The
 automatic sync sends the change to Channels DVR like any other. Adding a stream from a group you did not pick does not
 pick the group.
 
+### Watching in the browser
+
+A channel or stream that can play has a play button beside its name. It opens the *Watch* dialog and plays; clicking
+a program opens the same dialog without playing. The dialog shows the channel, what is on now and the channel's
+*Feeds*, then the player. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
+
+| Row | Feeds | Where it plays from |
+| --- | --- | --- |
+| A Channels DVR channel | one | Channels DVR, as a TV gets it. It uses a Channels DVR tuner, not a provider line |
+| A coax channel | *Default*, when Channels DVR has the channel | Channels DVR, as a TV gets it, so it shares the tuner with a TV already on that channel |
+| | then each of its enabled streams | coax, on a free line of that stream's provider |
+| A provider's stream | that stream | coax, on a free line of its provider |
+
+A stream through coax only ever takes a free line: never a second connection on a line in use, and never a line
+from a TV or a recording. When every line of the provider is busy, the player says so. When a TV or a recording needs
+the line (a tune, a line move, a *Switch*), coax stops the watch and gives the line to it, and the player says the
+line was needed. A watch through coax is not a channel: Smart Standby, the stream history and recording extensions
+never see it. The Status page lists it as *Watch:* and the channel's name, with its line. When the stream sends no
+video for 20 seconds, the watch ends instead of retuning.
+
+The *Default* feed is the exception. To coax it is a Channels DVR tune like any other, so coax cannot stop it for a TV.
+While it plays, a TV or a recording on another channel of the same provider can find no free line. When that provider
+has one line, the dialog says so under *Default*. Play one of the channel's own streams instead and it gives way.
+
+The buttons under the feeds:
+
+- **Play here** plays in the dialog. **Full screen** plays and fills the screen.
+- **Dock** moves the player to a corner of the page (the bottom of the screen on a phone), where it keeps playing while
+  you scroll, search and filter. *Open* brings it back into the dialog.
+- **Open in new tab** plays in a tab of its own with nothing but the player; the dialog's player stops.
+- **Open in VLC** downloads a small playlist (*channel name.m3u*) with coax's own address for this feed, in
+  MPEG-TS. VLC, or any player that opens `.m3u` files, plays it. It has no provider login in it, it uses the *Base
+  URL* from Settings, and it holds a line like any watch while it plays.
+
+One player per tab: Watch on another row replaces what plays. Closing the player, leaving the page or closing the tab
+ends the stream and gives the line back at once.
+
+coax hands the browser H.264 video and AAC stereo sound. An H.264 picture is passed through as it is; anything else
+(MPEG-2 from an antenna, HEVC) is converted, at most 1080p, on the GPU when coax has one, else on the CPU. Surround
+sound is mixed down to stereo, and a stream without sound gets silence. The line under the player says how it plays,
+and *Stats* shows the resolution, the frame rate, the source's video codec, the bitrate, the buffer and dropped frames.
+
+The player uses the browser's Media Source Extensions, with no plug-in: current Chrome, Edge, Firefox and Safari on a
+computer, and iPhone and iPad with iOS 17.1 or later (Managed Media Source). A browser without them says it cannot
+play video here.
+
 ### How fresh it is
 
 A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
@@ -1875,7 +1921,7 @@ provider that is switched off stays on disk until the provider is deleted. To ke
 your lineups' own guide, coax stops writing a new file when less than 500 MB of the volume is free: the page then says
 "not enough disk space" and keeps showing the last copy. The last step of a new file can still use some of those 500 MB.
 
-Nothing on this page opens a stream or uses a provider line.
+Apart from *Watch*, nothing on this page opens a stream or uses a provider line.
 
 ## Event channels
 
