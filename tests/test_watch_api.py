@@ -347,6 +347,22 @@ class WatchApiTest(ApiTestCase):
         self.request("POST", "/api/watch/seq-overtake-1/stop", {"seq": 3})
         conn.close()
 
+    def test_a_stop_while_its_get_waits_for_a_line_ends_it(self):
+        # The stop of play 5 comes while its GET waits for a line: the line is opened, then given back at once.
+        real = self.hub.open_watch
+
+        def stopped_meanwhile(*args):
+            self.request("POST", "/api/watch/seq-wait-1/stop", {"seq": 5})
+            return real(*args)
+        self.hub.open_watch = stopped_meanwhile
+        conn, answer = self.open_stream("row=s:p1:9&wid=seq-wait-1&seq=5")    # the old code streamed on
+        status = answer.status
+        body = json.loads(answer.read()) if status != 200 else {}
+        conn.close()
+        self.assertEqual((status, body.get("reason")), (409, "stopped"))
+        self.assertTrue(all(s.closed for s in self.hub.sessions))
+        self.assertIsNotNone(self.app.watches._watches["seq-wait-1"].ended)
+
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
         self.assertEqual(response.status, 200)
