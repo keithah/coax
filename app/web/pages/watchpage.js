@@ -6,14 +6,14 @@ import { createPlayer, headHtml, providerOf, feedIdent } from "./watch.js";
 
 // {row, feed, ident} from the address. A row key holds ":" and "/", so it is encoded; a key that does not decode is used
 // as it stands. ident is the feed by what it is ({provider, stream_id} or {device, number}), null without one; feed is
-// an older address's position, 0 when missing or bad.
+// an older address's position, null when missing or bad. Without either it plays the first feed.
 export function parseHash(hash) {
   const rest = String(hash || "").replace(/^#\/?watch\/?/i, "");
   const q = rest.indexOf("?");
   const raw = q < 0 ? rest : rest.slice(0, q);
   let row = raw;
   try { row = decodeURIComponent(raw); } catch {}
-  let feed = 0;
+  let feed = null;
   const said = {};
   for (const part of (q < 0 ? "" : rest.slice(q + 1)).split("&")) {
     const [k, v = ""] = part.split("=");
@@ -44,13 +44,15 @@ export async function mount(root) {
   if (mine !== turn) return;
   const feeds = info.feeds || [];
   const same = (f) => Object.entries(ident).every(([k, v]) => String(f[k]) === v);
-  const picked = (ident ? feeds.find((f) => f.kind === ("provider" in ident ? "stream" : "dvr") && same(f))
-    : feeds.find((f) => f.index === feed)) || feeds[0];
+  // A feed the address names that is gone plays nothing else in its place: another feed can take a line not asked for.
+  const picked = ident ? feeds.find((f) => f.kind === ("provider" in ident ? "stream" : "dvr") && same(f))
+    : feed !== null ? feeds.find((f) => f.index === feed) : feeds[0];
   root.className = `${root.className || ""} wp`.trim();
   root.innerHTML = `<div class="gd-w-head wp-head">${headHtml(info, "h1")}</div><div class="wp-slot"></div>`;
   try { document.title = `${info.name} · coax`; } catch {}
   if (!picked) {
-    root.querySelector(".wp-slot").innerHTML = `<p class="muted wp-msg">There is nothing to play here.</p>`;
+    root.querySelector(".wp-slot").innerHTML = `<p class="muted wp-msg">${feeds.length && (ident || feed !== null)
+      ? "This feed is no longer available. Open the channel again from the Guide." : "There is nothing to play here."}</p>`;
     return;
   }
   player = createPlayer();

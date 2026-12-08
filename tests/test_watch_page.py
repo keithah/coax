@@ -543,13 +543,13 @@ return [parseHash("#/watch/" + encodeURIComponent("dvr:1/x:2") + "?feed=3"), par
   parseHash("#/watch/abc?feed=-2"), parseHash("#/watch/%E0%A4%A"), parseHash("#/watch/"), parseHash("#/watch/a%3Fb?x=1&feed=4"),
   parseHash("#/watch/abc?provider=p%202&stream_id=9%2F1"), parseHash("#/watch/abc?device=HDHR&number=5.1"),
   parseHash("#/watch/abc?provider=p1"), parseHash("#/watch/abc?device=HDHR&stream_id=1")];""")
-        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3, "ident": None}, {"row": "abc", "feed": 0, "ident": None},
-                               {"row": "abc", "feed": 0, "ident": None}, {"row": "abc", "feed": 0, "ident": None},
-                               {"row": "%E0%A4%A", "feed": 0, "ident": None}, {"row": "", "feed": 0, "ident": None},
+        self.assertEqual(got, [{"row": "dvr:1/x:2", "feed": 3, "ident": None}, {"row": "abc", "feed": None, "ident": None},
+                               {"row": "abc", "feed": None, "ident": None}, {"row": "abc", "feed": None, "ident": None},
+                               {"row": "%E0%A4%A", "feed": None, "ident": None}, {"row": "", "feed": None, "ident": None},
                                {"row": "a?b", "feed": 4, "ident": None},
-                               {"row": "abc", "feed": 0, "ident": {"provider": "p 2", "stream_id": "9/1"}},
-                               {"row": "abc", "feed": 0, "ident": {"device": "HDHR", "number": "5.1"}},
-                               {"row": "abc", "feed": 0, "ident": None}, {"row": "abc", "feed": 0, "ident": None}])
+                               {"row": "abc", "feed": None, "ident": {"provider": "p 2", "stream_id": "9/1"}},
+                               {"row": "abc", "feed": None, "ident": {"device": "HDHR", "number": "5.1"}},
+                               {"row": "abc", "feed": None, "ident": None}, {"row": "abc", "feed": None, "ident": None}])
 
     def test_plays_on_mount_and_stops_on_unmount(self):
         got = self.run_js("""
@@ -570,6 +570,25 @@ return { guide: calls[0].url, watch: w && w.url.replace(/wid=[^&]+/, "wid=W"), h
         self.assertEqual(got["shown"], 1)
         self.assertTrue(got["aborted"])
         self.assertEqual(got["stops"], 1)
+
+    def test_a_feed_that_is_gone_plays_nothing_else(self):
+        got = self.run_js("""
+const out = [];
+for (const hash of ["?provider=p3&stream_id=1", "?feed=5", "?device=HDHR&number=5", ""]) {
+  globalThis.location = { hash: "#/watch/c%3A1" + hash };
+  answer = (c) => (c.url.startsWith("/api/guide/watch") ? json(200, info) : undefined);
+  const before = watches().length, root = makeRoot();
+  await mount(root);
+  await settle();
+  out.push([watches().length - before, root.slot.innerHTML]);
+  unmount();
+  await settle();
+}
+return out;""")
+        for started, html in got[:3]:
+            self.assertEqual(started, 0)
+            self.assertIn("This feed is no longer available.", html)
+        self.assertEqual(got[3][0], 1)        # no feed named: the first one plays
 
     def test_unknown_row_shows_the_message(self):
         got = self.run_js("""
