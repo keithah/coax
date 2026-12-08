@@ -78,8 +78,6 @@ SIDECAR_HINT = "Start the Plex container: set PLEX=1 in .env and run docker comp
 PLEX_IMAGE_HOSTS = ("metadata-static.plex.tv", "image.tmdb.org", "assets.fanart.tv", "artworks.thetvdb.com")
 MAX_BODY = 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
-PAUSE_GRACE = 30.0                # a direct play is closed after this long paused (not for a moment's pause)
-PAUSE_STALE = 60.0                # seconds without a paused report after which a client's pause is over
 IMAGE_FETCHES = 8                 # pictures fetched at once: a grid asks for hundreds, each holding a thread
 IMAGE_WAIT = 15.0                 # seconds a picture waits for its turn, then the app is told to ask again (503)
 CONVERSION_OWNERS = 1024          # conversions remembered with the token that started them
@@ -1085,6 +1083,11 @@ class PlexHandler(BaseHTTPRequestHandler):
                  item.get("title") or key, media0.get("container") or "?", media0.get("videoCodec") or "?",
                  media0.get("audioCodec") or "?", ", directPlay=0" if str(self.query.get("directPlay", "1")) == "0"
                  else "", "direct play" if direct else "convert")
+        plays = getattr(self.service, "plays", None)
+        if plays is not None and hasattr(plays, "opened_title"):
+            # The viewer is on this title again: its reads are not the stray reads of a title left (a stop report
+            # for it may be seconds old, when the viewer backed out and went back in).
+            plays.opened_title(self.client_address[0], self._timeline_files(str(key)))
         if not direct:
             facts = self.service.facts.get(part.get("id")) or {}
             the_plan = transcodemod.plan(facts, self._plan_query(self._protocol()), fields)
@@ -1527,26 +1530,18 @@ class PlexHandler(BaseHTTPRequestHandler):
         if self.query.get("state") in ("playing", "buffering"):
             self.service.transcoder.resume_viewer(ip, client)   # a paused HLS conversion goes on
         if self.query.get("state") == "paused":
-            # Paused holds no provider line: the conversion stops (its pieces stay), a direct play's connection
-            # closes. Playing on asks again from where the player is, which opens the line again.
+            # Paused holds no provider line: the conversion stops (its pieces stay), and a direct play gives its line
+            # back soon after its reads stop (app_paused). The player's own requests are never ended for a pause,
+            # however long: a server with the file on its disk leaves them open, and the player reads on from them, or
+            # asks elsewhere in the file (it was scrubbed while paused), when it plays on. Ending the play here cut
+            # those answers part way, again on every paused report, so a fast-forward made while paused was cut too.
             self.service.transcoder.pause_viewer(ip, client)
-            # A direct play's connection closes only after a real pause (PAUSE_GRACE seconds of paused reports): an
-            # app pauses for a moment to change subtitles or audio, and a cut connection then can end its playback.
-            now = time.monotonic()
-            who = client or ip
-            since, last = self.service._paused.get(who, (now, now))
-            if now - last > PAUSE_STALE:   # an app that vanished while paused: this is a new pause, with its grace
-                since = now
-            self.service._paused[who] = (since, now)
+            self.service._paused[client or ip] = time.monotonic()
             while len(self.service._paused) > 256:
                 self.service._paused.pop(next(iter(self.service._paused)))
             plays = getattr(self.service, "plays", None)
             if plays is not None and hasattr(plays, "app_paused"):   # its line goes back soon after the reads stop
                 plays.app_paused(self.client_address[0], self._timeline_files(key))
-            if time.monotonic() - since >= PAUSE_GRACE and plays is not None and hasattr(plays, "stop_viewer"):
-                # Only the title it paused: another title at this address may be another app's. A timeline that
-                # names no known title stops them all, since a paused player must not hold a line.
-                plays.stop_viewer(self.client_address[0], self._timeline_files(key))
         else:
             if self.service._paused.pop(client or ip, None) is not None:
                 plays = getattr(self.service, "plays", None)
@@ -1728,7 +1723,7 @@ class PlexService:
         self._owners = collections.OrderedDict()   # conversion session id -> hash of the token that started it
         self._owners_lock = threading.Lock()
         self.detail_gate = DetailGate()
-        self._paused = {}   # client (or address) -> (when its paused reports began, the latest one)
+        self._paused = {}   # client (or address) -> when it last reported paused
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)

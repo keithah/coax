@@ -202,6 +202,8 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - live TV works without video on demand
         log.exception("video on demand failed to start")
     app.plex = start_plex(store, app.vod_plays) if configmod.plex_available() else None
+    if app.plex is not None and app.vod_plays is not None:
+        app.vod_plays.duration_of = app.plex.facts.seconds   # each title's bitrate sizes its read-ahead
     vod_lib = app.vod
     for dest, module, cls in (("jellyfin", "app.jellyfin", "Jellyfin"), ("emby", "app.emby", "Emby")):
         try:

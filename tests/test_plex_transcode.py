@@ -16,6 +16,7 @@ import time
 import unittest
 import urllib.parse
 from types import SimpleNamespace
+from unittest import mock
 
 from app import vodproxy
 from app.plexserver import playback
@@ -662,22 +663,38 @@ class TranscodeFacadeTest(unittest.TestCase):
         tx.stop("cb")
         time.sleep(0.3)
 
-    def test_a_pause_stops_only_the_plays_of_the_title_it_names(self):
-        stopped, plays, library = [], self.service.plays, self.service.library
+    def test_a_pause_however_long_never_ends_the_direct_play_and_names_only_its_title(self):
+        stopped, paused, plays, library = [], [], self.service.plays, self.service.library
         plays.stop_viewer = lambda viewer, files=None: stopped.append((viewer, files))
         self.addCleanup(delattr, plays, "stop_viewer")
-        saved = plexserver.PAUSE_GRACE
-        plexserver.PAUSE_GRACE = 0   # the direct play closes once the pause outlasts the grace; here at once
-        self.addCleanup(setattr, plexserver, "PAUSE_GRACE", saved)
-        self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")
-        self.assertEqual(stopped.pop(), ("127.0.0.1", [("p1", "e", "77")]))
+        saved = plays.app_paused
+        plays.app_paused = lambda viewer, files, paused=True: paused_reports.append((viewer, files, paused))
+        self.addCleanup(setattr, plays, "app_paused", saved)
+        paused_reports = paused
+        self.service._paused.clear()
+
+        class Clock:   # the Plex server's clock, a minute further on at every look: a long pause
+            at = time.monotonic()
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                Clock.at += 60.0
+                return Clock.at
+        with mock.patch.object(plexserver, "time", Clock()):
+            for _ in range(3):   # report after report, as an app does for as long as it stays paused
+                self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")
+        self.assertEqual(stopped, [])
+        self.assertEqual(paused.pop(), ("127.0.0.1", [("p1", "e", "77")], True))
         one = library._media
         library._media = lambda _part: one(201) + one(401)   # two versions: a timeline does not say which one plays
         self.addCleanup(delattr, library, "_media")
         self.request("/:/timeline?ratingKey=303&state=paused&time=1000&duration=9000")
-        self.assertEqual(stopped.pop(), ("127.0.0.1", [("p1", "m", "42"), ("p1", "e", "77")]))
-        self.request("/:/timeline?state=paused&time=1000&duration=9000")   # names no title: all of this address's
-        self.assertEqual(stopped.pop(), ("127.0.0.1", None))
+        self.assertEqual(paused.pop(), ("127.0.0.1", [("p1", "m", "42"), ("p1", "e", "77")], True))
+        self.request("/:/timeline?ratingKey=303&state=playing&time=2000&duration=9000")
+        self.assertEqual(paused.pop()[2], False)
+        self.assertEqual(stopped, [])
 
     def test_a_moment_s_pause_keeps_the_direct_play_connection(self):
         stopped, plays = [], self.service.plays

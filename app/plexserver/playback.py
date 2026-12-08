@@ -250,6 +250,13 @@ class Facts:
         except (TypeError, ValueError):
             return None
 
+    def seconds(self, provider_id, kind, item_id):
+        """A title's length in seconds from its probed facts ("m" or "e" for kind), or None when not probed yet."""
+        with self._lock:
+            known = self._data.get("%s:%s:%s" % (provider_id, kind, item_id)) or {}
+        duration = known.get("duration")
+        return duration / 1000.0 if isinstance(duration, (int, float)) and duration > 0 else None
+
     def get(self, part):
         info = self._info(part)
         if info is None:

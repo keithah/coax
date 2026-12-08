@@ -209,9 +209,11 @@ def get(port, path, rng=None, read=None):
 
 class ProxyTests(unittest.TestCase):
     def setUp(self):
+        saved = {name: value for name, value in vars(vodproxy).items() if name.isupper()}
+        self.addCleanup(lambda: [setattr(vodproxy, name, value) for name, value in saved.items()])
         vodproxy.LINGER = 0.5
         vodproxy.HEAD = 64 * 1024        # small reaches, so a seek of a few MB in this 12 MB file is a real seek
-        vodproxy.AHEAD = 256 * 1024
+        vodproxy.AHEAD_MIN = vodproxy.AHEAD_MAX = 256 * 1024
         vodproxy.JOIN = 256 * 1024
         vodproxy.BEHIND = 64 * 1024
         vodproxy.KEEP = 4 * 1024 * 1024
@@ -221,7 +223,6 @@ class ProxyTests(unittest.TestCase):
         vodproxy.SMALL_SLICE, vodproxy.BIG_SLICE = 1.0, 4.0
         vodproxy.PIECE_HOLD = 48 * 1024 * 1024
         vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 128 * 1024 * 1024, 5.0
-        vodproxy.STALL_READ = 5.0
         vodproxy.PROBE = 32 * 1024 * 1024
         vodproxy.LINGER_READING = 2.0
         self.panel = FakePanel()
@@ -285,7 +286,8 @@ class ProxyTests(unittest.TestCase):
     def test_native_player_reading_two_pieces_side_by_side_shares_one_provider_connection(self):
         # Native Player: the beginning, the index at the end, then the file in fixed pieces, two requests open at
         # once, each next piece asked for as soon as one finishes. Each piece must not cut off the other.
-        vodproxy.HEAD, vodproxy.AHEAD, vodproxy.JOIN = 256 * 1024, 2 * 1024 * 1024, 1024 * 1024
+        vodproxy.HEAD, vodproxy.JOIN = 256 * 1024, 1024 * 1024
+        vodproxy.AHEAD_MIN = vodproxy.AHEAD_MAX = 2 * 1024 * 1024
         path = "/vod/p1/m/42.mkv"
         piece = 700_000
         status, body, conn, _ = get(self.port, path, "bytes=0-262143")
@@ -395,7 +397,7 @@ class ProxyTests(unittest.TestCase):
     def test_a_small_read_during_playback_is_served_at_once_and_playback_goes_on_unbroken(self):
         # Native Player scrubs (small reads all over the file) while a playback piece is still coming from the
         # provider. Each small read is served at once; the playback piece is never cut off and comes back whole.
-        vodproxy.AHEAD = 512 * 1024
+        vodproxy.AHEAD_MIN = vodproxy.AHEAD_MAX = 512 * 1024
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # a piece: Native Player
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
         conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=1000000-5999999",
@@ -502,6 +504,8 @@ class ProxyTests(unittest.TestCase):
 
     def test_past_the_plays_memory_limit_the_read_its_player_stopped_taking_is_given_up(self):
         vodproxy.PLAY_HOLD, vodproxy.STALE_READ = 1000, 0.1
+        vodproxy.AHEAD_MIN = vodproxy.AHEAD_MAX = 200   # the play's limit is its read-ahead plus two pieces, PLAY_HOLD
+        vodproxy.PIECE_HOLD = 300                       # at least: 1000 here
         play = vodproxy.Play(self.plays, "10.0.0.5", "p1", ("movie", "7", "mkv"), "x")
         stale, reading, waiting = [vodproxy.Want(a, a + 9999999, False) for a in (0, 20_000_000, 40_000_000)]
         stale.buf += b"x" * 900
@@ -529,16 +533,14 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
 
-    def test_a_provider_connection_that_stops_sending_is_opened_again_at_once(self):
-        # The owner's 22:16 open: bytes stopped coming in the middle of the file's first reads, and the player waited
-        # 30 s, three times. The connection is cut after STALL_READ and the read comes whole.
-        vodproxy.STALL_READ = 0.5
+    def test_a_provider_connection_that_goes_quiet_is_left_alone_and_the_read_comes_whole(self):
+        # Storage servers send in bursts with silences between them. Cutting a quiet connection after a few seconds
+        # threw its progress away and asked the same server again; the player buffers through a silence instead.
         self.panel.strict = False
-        self.panel.stall_for, self.panel.stall_count = 10.0, 1
-        began = time.monotonic()
+        self.panel.stall_for, self.panel.stall_count = 3.0, 1
         status, body = self._viewer_read("42", "bytes=0-999999")
         self.assertEqual((status, body == DATA[:1000000]), (206, True))
-        self.assertLess(time.monotonic() - began, 4.0)
+        self.assertEqual(self.panel.requests, ["bytes=0-"])   # one connection: not opened again for the silence
         self.plays.stop_viewer("192.168.1.9")
         self.panel.stall_for = 0
 
@@ -560,16 +562,6 @@ class ProxyTests(unittest.TestCase):
         self.plays.stop_viewer("192.168.1.9")
         self.wait_idle()
         self.assertEqual(self.hub.line_status()[0]["used"], 0)
-
-    def test_silence_that_outlasts_a_few_reconnects_is_not_a_failed_read(self):
-        # The owner's provider has gone silent for 13 s and more: not 502 after three cuts, while bytes may yet come.
-        vodproxy.STALL_READ = 0.3
-        self.panel.strict = False
-        self.panel.stall_for, self.panel.stall_count = 10.0, 5
-        status, body = self._viewer_read("42", "bytes=0-999999")
-        self.assertEqual((status, body == DATA[:1000000]), (206, True))
-        self.plays.stop_viewer("192.168.1.9")
-        self.panel.stall_for = 0
 
     def test_a_title_taken_over_by_the_same_players_next_is_never_a_refill(self):
         self._as_a_player_not_the_converter()
@@ -962,7 +954,7 @@ class ProxyTests(unittest.TestCase):
         # A rewind: Native Player reads its playback piece slowly (as it plays) while it asks for small pieces
         # elsewhere. The provider sent the whole playback piece long ago: the connection moves to the small piece
         # at once, and the playback piece finishes from memory.
-        vodproxy.AHEAD = 4 * 1024 * 1024
+        vodproxy.AHEAD_MIN = vodproxy.AHEAD_MAX = 4 * 1024 * 1024
         self.assertEqual(self._viewer_read("42", "bytes=0-999999")[0], 206)   # a piece: Native Player
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
         conn.request("GET", "/vod/p1/m/42.mkv", headers={"Range": "bytes=1000000-2999999",
