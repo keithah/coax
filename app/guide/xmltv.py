@@ -234,7 +234,10 @@ def build_plan(config, extra=None, routes=None):
                 pid = _channel_provider(ch)
             else:
                 if fallback is None:
-                    fallback = fastchannels_stations(config, _catalog_streams, _listed_ids())
+                    # An id FastChannels' guide listed last time first; for a station with none (a channel new to its
+                    # guide is not in the last list yet), any of its ids, or it waits a refresh for its programs.
+                    fallback = fastchannels_stations(config, _catalog_streams)
+                    fallback.update(fastchannels_stations(config, _catalog_streams, _listed_ids()))
                 pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs

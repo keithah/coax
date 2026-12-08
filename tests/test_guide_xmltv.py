@@ -232,6 +232,22 @@ class RefreshTests(XmltvTestBase):
         self.assertNotIn("Raccoon Hour", titles("x")[1])
         self.assertEqual(len(titles("x")[0]), 1)
 
+    def test_fastchannels_channel_new_to_its_guide_gets_programs_at_once(self):
+        # FastChannels turns the channel on and lists it: the refresh that first sees it routes its programs, though
+        # the id was not in the list the last download left.
+        off = b'<tv><channel id="other.1"><display-name>Other</display-name></channel></tv>'
+        on = (b'<tv><channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+              b'<programme channel="fubo.7" start="20991231000000 +0000" stop="20991231010000 +0000">'
+              b'<title>Raccoon Hour</title></programme></tv>')
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        titles = lambda: [p.findtext("title") for p in ET.parse(os.path.join(self.tmp.name, "xmltv-main.xml"))
+                          .getroot().findall("programme[@channel='coax-4']")]
+        self.run_refresh(dict(self.default_mapping(), **{"http://fc.test/native.xml": off}), config)
+        self.assertEqual(titles(), [])
+        self.run_refresh(dict(self.default_mapping(), **{"http://fc.test/native.xml": on}), config)
+        self.assertEqual(titles(), ["Raccoon Hour"])
+
     def test_fastchannels_station_takes_a_stream_whose_id_its_guide_lists(self):
         """Of FastChannels streams sharing a station, the plan takes one whose XMLTV id FastChannels' guide listed
         last time, as the Guide page does, and one FastChannels still serves before one it flags (DRM, inactive)."""
