@@ -576,6 +576,17 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("http://h:7780/output/xmltv/l2.xml", out)
         self.assertIn("http://h:7780/output/m3u/l2.m3u", out)
 
+    def test_other_players_offer_no_playlist_before_base_url(self):
+        out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', false)" % json.dumps(self.GUIDE))
+        self.assertNotIn("/output/m3u/", out)
+        self.assertIn("http://h:7780/output/xmltv/l1.xml", out)
+        self.assertIn('Set the Base URL in <a href="#/settings/general">General</a>', out)
+        out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', true)" % json.dumps(self.GUIDE))
+        self.assertIn("http://h:7780/output/m3u/l1.m3u", out)
+        self.assertNotIn("Set the Base URL", out)
+        js = source("settings.js")
+        self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)
+
     def test_standalone_card_is_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'<section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources')

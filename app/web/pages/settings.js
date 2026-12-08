@@ -147,7 +147,8 @@ async function loadGuide() {
 }
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
-  const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
+  // The saved Base URL: the M3U answers only once one is saved (the XMLTV does not need it).
+  const saved = (cfg?.server?.base_url || "").replace(/\/+$/, ""), base = saved || location.origin.replace(/\/+$/, "");
   if (!guideStatus) {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
     set("#gSummary", `<div class="card-head"><h2>Where your guide comes from</h2></div><div class="card-body"><p class="faint small">${msg}</p></div>`);
@@ -156,7 +157,7 @@ function drawGuide() {
   }
   set("#gSummary", guideSummaryHtml(guideStatus));
   set("#gSources", guideSourcesHtml(guideStatus));
-  set("#gPlayers", otherPlayersHtml(guideStatus, base));
+  set("#gPlayers", otherPlayersHtml(guideStatus, base, !!saved));
 }
 // "1 channel", "2 channels".
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
@@ -194,13 +195,14 @@ function guideSourcesHtml(s) {
   }).join("");
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
-function otherPlayersHtml(s, base) {
+function otherPlayersHtml(s, base, baseSet = true) {
   const rows = (s.lineups || []).map((l) => {
     const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id);
     const field = (tag, url) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${tag} URL">${icon("copy")}</button></div>`;
-    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${field("M3U", m3u)}${field("XMLTV", xml)}</div>`;
+    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}</div>`;
   }).join("");
-  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No lineups yet.</p>`}</div>`;
+  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist addresses.`;
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No lineups yet.</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
