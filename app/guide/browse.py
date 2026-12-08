@@ -57,7 +57,8 @@ class Row:
     picked: bool = False            # streams: its group is selected
     source: str = ""                # the index source and channel of its programs
     channel: str = ""
-    how: str = ""                   # "own" programs, or a station's by "id" or "name"; "" without a guide
+    how: str = ""                   # "own" programs, or a station's by "id" or "name", or FastChannels' for the
+                                    # station ("fastchannels"); "" without a guide
     station: str = ""               # station, channel_key and countries are for match.same_airing
     channel_key: tuple | None = None
     countries: tuple = ()
@@ -1107,6 +1108,7 @@ class _Dvr:
         self.copies = collections.defaultdict(list)       # "coax-<channel id>": [(key, data, lineup)], enabled ones
         self.hidden = set()                               # "coax-<channel id>" with a hidden copy
         self._suppliers = {}                              # station: the first enabled channel with programs for it
+        self.fallback = {}                                # station: FastChannels' programs for it (_build)
         enabled = []
         for key, data in sorted(channels.items(), key=lambda kv: (output._num_key(kv[1].get("number")), kv[0])):
             lineup = lineups.get(data.get("device"))
@@ -1131,6 +1133,28 @@ class _Dvr:
         """(source, channel, how) of a station Stations.find gave, None when no channel has programs for it."""
         key = self._suppliers.get(found[0]) if found else None
         return ("dvr", key, found[1]) if key else None
+
+    def fastchannels(self, station):
+        """(source, channel, "fastchannels") of FastChannels' programs for a station, None without: the guide of a
+        station Channels DVR has no programs for."""
+        found = self.fallback.get(str(station or "").strip())
+        return (found[0], found[1], "fastchannels") if found else None
+
+
+def _fastchannels_stations(config, entries, covered):
+    """{station: ("xmltv-<provider id>", XMLTV id)} of the FastChannels streams whose programs coax has, the first
+    provider's first. FastChannels' native guide has programs for its channels with a Gracenote station too."""
+    out = {}
+    for provider in config.get("providers") or []:
+        entry = entries.get(str(provider.get("id")))
+        if provider.get("type") != "fastchannels" or not entry:
+            continue
+        source = "xmltv-%s" % provider.get("id")
+        for stream in entry["by_id"].values():
+            station, tvg_id = str(stream.get("station_id") or "").strip(), stream.get("tvg_id") or ""
+            if station and tvg_id and tvg_id in covered[source]:
+                out.setdefault(station, (source, tvg_id))
+    return out
 
 
 def _in_groups(row, groups):
@@ -1171,6 +1195,7 @@ def _quality(name, flags=()):
 
 def _build(config, entries, covered):
     dvr = _Dvr(config, _dvr_channels(config), covered["dvr"])
+    dvr.fallback = _fastchannels_stations(config, entries, covered)
     allowed, logins = match.regions(config), guide.Logins(config)
     rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
@@ -1243,9 +1268,9 @@ def _coax_rows(config, dvr, covered, allowed, logins):
 
 def _coax_programs(config, ch, copies, name, event, found, dvr, covered):
     """(source, channel, how) of a coax channel's programs, or None: its guide in Channels DVR, then its own in coax
-    (station, XMLTV id, event entry), then a station matched by name if Channels DVR has the channel. copies are its
-    enabled ones in Channels DVR, name and event its main stream's name and key in the "events" index, found what
-    Stations.find gave."""
+    (station, XMLTV id, event entry), then FastChannels' programs for its station, then a station matched by name if
+    Channels DVR has the channel. copies are its enabled ones in Channels DVR, name and event its main stream's name
+    and key in the "events" index, found what Stations.find gave."""
     from_events = ("events", event, "own") if event in covered["events"] else None
     tag = events.event_group(config, ch)
     if tag and tag.get("kind") == "teams":     # its own name says the team, not its stream's
@@ -1270,7 +1295,8 @@ def _coax_programs(config, ch, copies, name, event, found, dvr, covered):
                    if key in covered["dvr"] and _placed(config, name, key, covered.now)), None)
     station = dvr.programs(found)
     by_id = station if station and station[2] == "id" else None
-    return by_id or from_xmltv or from_events or placed or (station if copies else None)
+    return (by_id or from_xmltv or from_events or placed or dvr.fastchannels(g.get("station_id"))
+            or (station if copies else None))
 
 
 def _placed(config, name, key, now):
@@ -1328,7 +1354,11 @@ def _stream_rows(provider, entry, on_channel, dvr, covered, allowed, logins):
         elif key in in_events:
             source, channel, how = "events", key, "own"
         else:
-            source, channel, how = (group not in event_groups and dvr.programs(found)) or ("", "", "")
+            # FastChannels' programs for the stream's own station go ahead of a station matched by name.
+            by_station = dvr.programs(found) if group not in event_groups else None
+            if group not in event_groups and not (by_station and by_station[2] == "id"):
+                by_station = dvr.fastchannels(station) or by_station
+            source, channel, how = by_station or ("", "", "")
         state, channel_id = on_channel.get((pid, sid), ("", None))
         groups[group].append(Row(
             key="s:" + key, kind="stream", name=name or "Stream " + sid, logo=stream.get("logo") or "", group=group,

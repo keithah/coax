@@ -514,6 +514,35 @@ class RowsTest(GuideCase):
             self.assertEqual(self.programs("s:p1/" + sid), ("dvr", "A/1", "name"))
             self.assertEqual(self.row("s:p1/" + sid).station, station)
 
+    def fastchannels(self, *streams, covered=("fubo.3",)):
+        """A FastChannels provider "fc" with `streams`, and FastChannels' programs for the XMLTV ids in `covered`."""
+        self.config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
+                                         "groups": ["Fubo"], "event_groups": {},
+                                         "lines": [{"username": "", "password": ""}]})
+        self.catalog("fc", *streams)
+        self.index("xmltv-fc", covered)
+
+    def test_station_channels_dvr_has_no_programs_for_takes_fastchannels(self):
+        """FastChannels' native guide has programs for its channels with a Gracenote station; a channel or stream with
+        that station takes them when Channels DVR has none, ahead of a station matched by name."""
+        self.config["channels"] = [channel(7, "Comedy Central", guide={"mode": "gracenote", "station_id": "999"}),
+                                   channel(8, "Comedy Central", guide={"mode": "gracenote", "station_id": "888"})]
+        self.catalog("p1", stream("1", "Comedy Central", station_id="999"))
+        self.fastchannels(stream("3", "Comedy Central", "Fubo", tvg_id="fubo.3", station_id="999"),
+                          stream("4", "Cat Court", "Fubo", tvg_id="fubo.4", station_id="888"))
+        self.dvr({"A/1": dvr("1", "Comedy Central", "111"), MAIN + "/coax-7": dvr("2", "Comedy Central")}, ["A/1"])
+        for key in ("c:7", "s:p1/1", "s:fc/3"):
+            self.assertEqual(self.programs(key), ("xmltv-fc", "fubo.3", "fastchannels" if key != "s:fc/3" else "own"))
+        self.assertEqual(self.row("c:7").station, "999")
+        # FastChannels has no programs for 888, and a channel not in Channels DVR gets no guess by name.
+        self.assertEqual(self.programs("c:8"), ("", "", ""))
+
+    def test_station_channels_dvr_has_programs_for_keeps_them(self):
+        self.config["channels"] = [channel(7, "Comedy Central", guide={"mode": "gracenote", "station_id": "999"})]
+        self.fastchannels(stream("3", "Comedy Central", "Fubo", tvg_id="fubo.3", station_id="999"))
+        self.dvr({"A/1": dvr("1", "Comedy Central", "999"), MAIN + "/coax-7": dvr("2", "Comedy Central")}, ["A/1"])
+        self.assertEqual(self.programs("c:7"), ("dvr", "A/1", "id"))
+
     def test_no_guide_row_stays(self):
         self.catalog("p1", stream("1", "Raccoon News", tvg_id="rn"))
         self.config["channels"] = [channel(7, "Cat Court")]

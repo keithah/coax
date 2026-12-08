@@ -1834,6 +1834,13 @@ not, you see two entries rather than one that sends you to the wrong channel.
 
 Channels and streams in a group you marked as an event group only use their event guide.
 
+**Guide from FastChannels.** With a [FastChannels](#fastchannels) provider added, a Gracenote station that no Channels
+DVR channel has programs for (one on a hidden channel, or not in your Channels DVR lineups at all) takes FastChannels'
+programs when FastChannels carries a channel with that station, whichever provider the channel or stream is on. The page
+says *guide from FastChannels*. Channels DVR's programs for the station always come first, and FastChannels' come ahead
+of a station matched by name. FastChannels carries about 150 such stations (A&E, AMC, Discovery, HGTV, Food Network,
+FS1 and others), not ESPN, CNN or local stations.
+
 **Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
 the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels
 DVR channel without programs is treated the same way. It is a good guess, not a fact, so check it before you record
