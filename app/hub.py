@@ -958,6 +958,7 @@ class Hub:
         pids = {session.provider_id}
         owner = object()
         evicted = False
+        before = None       # (provider, line, address) at the first attempt
         try:
             for attempt in (0, 1):
                 with self._lock:
@@ -1546,6 +1547,7 @@ class Hub:
             raise ValueError("that stream's provider is not enabled")
         owner = object()
         evicted = False
+        s = None        # the session found at the first attempt
         try:
             for attempt in (0, 1):
                 with self._lock:
