@@ -1,0 +1,193 @@
+"""Watching a live stream in a browser: MPEG-TS bytes in, one long fragmented MP4 (or MPEG-TS for VLC) out.
+
+ffmpeg reads pipe:0 and writes pipe:1, so no address, and no login, ever reaches its command line or the output.
+The picture is copied when it is H.264 and converted otherwise (at most 1080p, the frame rate kept); the sound is
+AAC stereo, or silence when the stream has none."""
+import json
+import logging
+import shutil
+import subprocess
+import threading
+import time
+
+from app.plexserver import transcode
+
+log = logging.getLogger("coax.watch")
+
+PROBE_BYTES = 2_000_000
+PROBE_SECONDS = 3.0
+CHUNK = 65536
+
+
+def _ffmpeg():
+    return shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
+
+
+def _ffprobe():
+    return shutil.which("ffprobe") or "/usr/local/bin/ffprobe"
+
+
+def _rate(text):
+    try:
+        top, _, bottom = (text or "").partition("/")
+        value = float(top) / float(bottom or 1)
+        return value if 1 <= value <= 120 else 0.0
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def probe(head):
+    """What the first bytes of a stream hold: {"video": codec or None, "height": int, "fps": float, "audio": bool}."""
+    info = {"video": None, "height": 0, "fps": 0.0, "audio": False}
+    try:
+        result = subprocess.run([_ffprobe(), "-v", "error", "-probesize", str(PROBE_BYTES), "-analyzeduration",
+                                 "3000000", "-show_streams", "-of", "json", "-i", "pipe:0"],
+                                input=head[:PROBE_BYTES], capture_output=True, timeout=20)
+        found = json.loads(result.stdout or b"{}").get("streams", [])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return info
+    for stream in found:
+        kind = stream.get("codec_type")
+        if kind == "video" and info["video"] is None:
+            info["video"] = stream.get("codec_name")
+            info["height"] = int(stream.get("height") or 0)
+            info["fps"] = _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
+        elif kind == "audio":
+            info["audio"] = True
+    return info
+
+
+def command(info, hw, fmt):
+    """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC)."""
+    video = info.get("video")
+    height = int(info.get("height") or 0) or 720
+    fps = info.get("fps") or 25.0
+    if (video or "").lower() == "h264":
+        plan = {"video": "copy", "tonemap": False, "source_video": video}
+    else:
+        plan = {"video": "convert", "height": min(height, 1080), "bitrate": 6000 if height > 720 else 4000,
+                "fps": fps, "tonemap": False, "source_video": video}
+    way, tonemap = transcode.attempts(plan, hw)[0]
+    pre, out = transcode.video_args(plan, way, tonemap)
+    cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
+    cmd += ["-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
+            "-i", "pipe:0"]
+    if info.get("audio"):
+        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+    cmd += ["-sn", "-dn", "-map_metadata", "-1"] + out
+    cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000"]
+    if fmt == "ts":
+        cmd += ["-f", "mpegts", "pipe:1"]
+    else:
+        cmd += ["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000",
+                "-f", "mp4", "pipe:1"]
+    return cmd
+
+
+class Pipe:
+    """One watch: a byte source in, a browser-ready stream out."""
+
+    def __init__(self, source, fmt, hw):
+        self.source = source
+        self.fmt = fmt
+        self.hw = hw
+        self.info = {}
+        self.proc = None
+        self.feeder = None
+        self._it = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def start(self):
+        self._it = iter(self.source)
+        head, begun = [], time.monotonic()
+        size = 0
+        try:
+            while size < PROBE_BYTES and time.monotonic() - begun < PROBE_SECONDS and not self._stop.is_set():
+                try:
+                    data = next(self._it)
+                except StopIteration:
+                    break
+                head.append(data)
+                size += len(data)
+        except Exception:
+            self.close()
+            raise
+        blob = b"".join(head)
+        self.info = probe(blob)
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt), stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.feeder = threading.Thread(target=self._feed, args=(self.proc, blob), daemon=True)
+            self.feeder.start()
+
+    def _feed(self, proc, blob):
+        try:
+            proc.stdin.write(blob)
+            proc.stdin.flush()
+            while not self._stop.is_set():
+                try:
+                    data = next(self._it)
+                except StopIteration:
+                    break
+                if self._stop.is_set():
+                    break
+                proc.stdin.write(data)
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        except Exception as error:
+            log.warning("watch source ended: %s", type(error).__name__)
+        finally:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
+    def chunks(self):
+        proc = self.proc
+        if proc is None:
+            return
+        while True:
+            try:
+                data = proc.stdout.read1(CHUNK)
+            except (OSError, ValueError):
+                return
+            if not data:
+                return
+            yield data
+
+    def close(self):
+        with self._lock:
+            already = self._stop.is_set()
+            self._stop.set()
+            proc = self.proc
+        if already:
+            return
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            for handle in (proc.stdin, proc.stdout):
+                try:
+                    handle.close()
+                except (OSError, ValueError):
+                    pass
+        for obj in (self.source, self._it):
+            closer = getattr(obj, "close", None)
+            if closer:
+                try:
+                    closer()
+                except Exception as error:
+                    log.debug("watch source close: %s", type(error).__name__)
+                else:
+                    break
