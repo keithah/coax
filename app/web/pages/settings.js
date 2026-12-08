@@ -27,7 +27,7 @@ let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); 
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
-let guideStatus = null, guideFailed = false;   // GET /api/guide/sources: the Guide tab's read-only cards
+let guideStatus = null, guideFailed = false, guideTurn = 0;   // GET /api/guide/sources: the Guide tab's read-only cards
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -136,9 +136,11 @@ function goTab(id) {
 }
 // Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {
-  const mine = root;
-  try { guideStatus = await api.guideSources(); guideFailed = false; }
-  catch { guideStatus = null; guideFailed = true; }
+  const mine = root, turn = ++guideTurn;   // an answer to an older read is dropped: it may come after a newer one
+  let status = null;
+  try { status = await api.guideSources(); } catch {}
+  if (turn !== guideTurn) return;
+  guideStatus = status; guideFailed = !status;
   if (root === mine) drawGuide();
 }
 function drawGuide() {
