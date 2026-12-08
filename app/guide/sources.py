@@ -9,23 +9,30 @@ from app.guide import dvrguide, index, output, xmltv
 _RANK = {"own": 3, "fastchannels": 2, "events": 1, "none": 0}
 
 
-def _kinds(config, needs, extra, ch, usable):
-    """(best kind, {provider id of an own XMLTV id}) of one channel, from the plan xmltv.build_plan made. Only a source
-    in usable (known, switched on, with an XMLTV URL) can give the kind; every own provider is still returned."""
-    kind, own = "none", set()
-    own_id = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
-    cid = int(ch["id"])
+def _wanted_by_channel(needs):
+    """{coax channel id: [(provider id, xmltv id)]} from the plan's {provider id: {xmltv id: [coax channel ids]}}."""
+    out = {}
     for pid, wanted in needs.items():
         for xid, coax_ids in wanted.items():
-            if cid not in coax_ids:
-                continue
-            if xid in extra.get(pid, ()) and xid != own_id:
-                found = "fastchannels"
-            else:
-                found = "own"
-                own.add(pid)
-            if pid in usable and _RANK[found] > _RANK[kind]:
-                kind = found
+            for cid in coax_ids:
+                out.setdefault(cid, []).append((pid, xid))
+    return out
+
+
+def _kinds(config, wanted, extra, ch, usable):
+    """(best kind, {provider id of an own XMLTV id}) of one channel, from the plan xmltv.build_plan made (as
+    _wanted_by_channel lists it). Only a source in usable (known, switched on, with an XMLTV URL) can give the kind;
+    every own provider is still returned."""
+    kind, own = "none", set()
+    own_id = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
+    for pid, xid in wanted.get(int(ch["id"]), ()):
+        if xid in extra.get(pid, ()) and xid != own_id:
+            found = "fastchannels"
+        else:
+            found = "own"
+            own.add(pid)
+        if pid in usable and _RANK[found] > _RANK[kind]:
+            kind = found
     if kind == "none" and xmltv._is_event_channel(config, ch):
         kind = "events"
     return kind, own
@@ -54,6 +61,7 @@ def summary(config, now=None):
     configured = bool(dvrguide._url(config))
     extra = {}
     needs, _ = xmltv.build_plan(config, extra)
+    wanted = _wanted_by_channel(needs)
     best, sent = {}, set()
     for lineup in config.get("lineups") or []:
         for ch, _position, _name in output._entries(config, lineup.get("id")):
@@ -67,7 +75,7 @@ def summary(config, now=None):
     counts = {"own": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
     for key, ch in best.items():
         try:
-            kind, own = _kinds(config, needs, extra, ch, usable)
+            kind, own = _kinds(config, wanted, extra, ch, usable)
         except (TypeError, ValueError):
             kind, own = "none", set()       # a channel id that is no number is in no plan
         for pid in own:         # a row for every source named, even one that cannot give the guide
