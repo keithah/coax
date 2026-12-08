@@ -581,6 +581,11 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertRegex(js, r'<section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources')
         self.assertIn('["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"]', js)
 
+    def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
+        js = source("settings.js")
+        self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
+        self.assertNotRegex(js, r'warnAt\("general", "Check XMLTV sources"')
+
 
 if __name__ == "__main__":
     unittest.main()

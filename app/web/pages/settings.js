@@ -1048,7 +1048,7 @@ async function save() {
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("general", "DVR server URL looks wrong", "Use http://IP:8089");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
+  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
