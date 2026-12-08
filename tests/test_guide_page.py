@@ -1223,7 +1223,8 @@ createPlayer = () => { made++; return { el: fake(), play(p) { plays.push(p); sta
   fullscreen() {}, onState() {}, stats: () => ({ how: "Repackaged for the browser by coax", width: 1280, height: 720, fps: 59.94, video: "h264", audio: true, kbps: 5200, buffer: 8.2, dropped: 3 }),
   get state() { return state; } }; };
 const click = (m, sel, data) => m.el.on.click({ target: { closest: (s) => (s === sel ? fake({ dataset: data }) : null) } });
-const parts = {}; root = fake({ querySelector: (s) => parts[s] ??= fake({ style: { setProperty() {} } }) });
+const parts = {}, rootClasses = new Set(); root = fake({ querySelector: (s) => parts[s] ??= fake({ style: { setProperty() {} } }),
+  classList: { add: (c) => rootClasses.add(c), remove: (c) => rootClasses.delete(c), toggle: (c, on) => (on ? rootClasses.add(c) : rootClasses.delete(c)), contains: (c) => rootClasses.has(c) } });
 const part = (m, name) => m.body.els[`[data-part="${name}"]`].innerHTML;
 const answer = (name, value) => asked.find((a) => a.name === name && !a.done && (a.done = true)).resolve(value);
 """
@@ -1384,6 +1385,25 @@ return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(s
         self.assertEqual(got[2], [2, None, True])
         self.assertEqual(got[3], [3, [["#/watch/c%3A1?feed=0", "_blank"]]])
         self.assertEqual(got[4], [1, 1, None])
+
+    def test_watch_a_program_of_the_docked_row_leaves_the_dock_alone(self):
+        # Reading the details of what plays in the dock does not take the player, and closing them does not stop it.
+        got = self.run_js(self.FAKE_PLAYER + """
+const r = %s; S.grid = { values: {}, rows: [r, { ...r, key: "c:2" }], total: 2, end: true };
+watchDialog("c:1", null, { play: true }); let m = modals.at(-1); answer("guideWatch", %s); await settle();
+click(m, "[data-do]", { do: "dock" });
+const el = S.player.el, out = [];
+for (const how of ["close", "next"]) {
+  watchDialog("c:1", r.programs[0]); m = modals.at(-1); answer("guideWatch", %s); await settle();
+  out.push([S.playerAt, (m.body.els["[data-slot]"]?.kids || []).length]);
+  if (how === "close") m.close(); else { click(m, "[data-step]", { step: "1" }); answer("guideWatch", %s); await settle(); m.close(); }
+  out.push([S.playerAt, stops.length, plays.length, parts["#gdDock"].hidden, parts["#gdDock"].els["[data-slot]"].kids.includes(el)]);
+}
+// The dock's Open takes it back into the dialog.
+onClick({ target: { closest: () => ({ dataset: { dock: "open" } }) } }); answer("guideWatch", %s); await settle();
+out.push([S.playerAt === S.watch, stops.length, plays.length]);
+return out;""" % ((json.dumps(row(program(THREE, SIX), plays=True)),) + (json.dumps(self.INFO),) * 4))
+        self.assertEqual(got, [["dock", 0], ["dock", 0, 1, False, True], ["dock", 0], ["dock", 0, 1, False, True], [True, 0, 1]])
 
     def test_watch_stats(self):
         got = self.run_js(self.FAKE_PLAYER + """

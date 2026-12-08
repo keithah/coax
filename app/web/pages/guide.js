@@ -955,15 +955,16 @@ function statsHtml(s) {
 }
 
 // Open the Watch dialog for a row, about `program` (null: what is on now) and playing at once with `play`. `from` is
-// the row whose airing the program is, when that is another one (a place of an airing).
-function watchDialog(key, program = null, { play = false, from = key } = {}) {
+// the row whose airing the program is, when that is another one (a place of an airing). `fromDock`: the dock's Open,
+// which takes the player back into the dialog; anything else leaves a docked player where it is.
+function watchDialog(key, program = null, { play = false, from = key, fromDock = false } = {}) {
   S.watch?.m.close();
   const W = { key: null, from, program: null, info: null, feed: 0, stats: false, infoTurn: 0, detailTurn: 0, also: [] };
   W.m = openDialog({ title: "Watch", wide: true, body: watchBody(), onClose: () => closedWatch(W) });
   S.watch = W;
   $("[data-close]", W.m.el).setAttribute("autofocus", "");       // not an action, however soon they come
   W.m.el.addEventListener("click", (e) => onWatchClick(W, e));
-  showRow(W, key, program, { play, from });
+  showRow(W, key, program, { play, from, fromDock });
   return W;
 }
 function onWatchClick(W, e) {
@@ -993,7 +994,7 @@ function onWatchClick(W, e) {
   }
 }
 // Show another row, or another program of the row, in the open dialog.
-function showRow(W, key, program, { play = false, from = key } = {}) {
+function showRow(W, key, program, { play = false, from = key, fromDock = false } = {}) {
   const same = W.key === key, row = rowOf(key);
   Object.assign(W, { key, from, program: program || (from === key ? onNow(row) : null) });
   W.also = W.program && kept.view === "grid" ? alsoAt(S.grid?.rows.find((r) => r.key === from), W.program) : [];
@@ -1005,7 +1006,7 @@ function showRow(W, key, program, { play = false, from = key } = {}) {
     part(W, "head").innerHTML = row ? headHtml(rowHead(row)) : "";
     part(W, "buttons").innerHTML = buttonsHtml(W);
   }
-  if (S.playerAt === "dock" && S.playing?.key === key) placePlayer(W);        // back from the dock: it plays on
+  if (fromDock && S.playerAt === "dock" && S.playing?.key === key) placePlayer(W);        // back from the dock: it plays on
   if (!same) loadWatch(W);
   else if (play && W.info) startPlay(W, W.feed);
   loadDetails(W);
@@ -1129,7 +1130,7 @@ function dockAction(what) {
   if (!S.player) return;
   if (what === "full") S.player.fullscreen();
   else if (what === "close") stopPlayer();
-  else if (what === "open" && S.playing) watchDialog(S.playing.key);
+  else if (what === "open" && S.playing) watchDialog(S.playing.key, null, { fromDock: true });
 }
 // Stop what plays. The dock goes; in the dialog the player stays, with nothing in it.
 function stopPlayer() {
