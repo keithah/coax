@@ -867,8 +867,14 @@ def agree(a, b):
 
 def other_episode(a, b):
     """Two episode numbers ("season.episode", index.episode_number) of different episodes: a part both know differs.
-    Without a number, or with only the season, nothing is said."""
-    return bool(a and b) and any(x and y and x != y for x, y in zip(a.split("."), b.split(".")))
+    Without a number, or with only the season, nothing is said. A season that is a year (daily shows in some guides)
+    and one that is a count are two ways of numbering one season: only their episodes are compared."""
+    if not (a and b):
+        return False
+    (x, x_episode), (y, y_episode) = ((n.split(".") + [""])[:2] for n in (a, b))
+    if x and y and (len(x) >= 4) != (len(y) >= 4):
+        x = y = ""
+    return any(m and n and m != n for m, n in ((x, y), (x_episode, y_episode)))
 
 
 def same_subtitle(a, b):

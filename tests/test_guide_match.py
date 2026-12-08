@@ -516,7 +516,9 @@ class SameAiringTest(unittest.TestCase):
     def test_two_episode_numbers_are_two_episodes(self):
         """Numbers from the guides' episode-num, not the subtitle: a part both know that differs is another episode."""
         for want, x, y in ((False, "1.4", "1.5"), (False, ".4", "2.5"), (False, "1.", "2.4"), (True, "1.4", "1.4"),
-                           (True, "1.4", ""), (True, "1.", ".4"), (True, ".4", "1.4")):
+                           (True, "1.4", ""), (True, "1.", ".4"), (True, ".4", "1.4"),
+                           # one feed counts seasons, the other numbers them by year: only the episode tells
+                           (True, "42.180", "2026.180"), (False, "42.180", "2026.181"), (False, "2025.4", "2026.4")):
             a, b = airing(title="Cold Case", station="1"), airing(title="Cold Case", station="1")
             a.episode, b.episode = x, y
             with self.subTest(a=x, b=y):
