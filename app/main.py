@@ -228,7 +228,7 @@ def main(argv=None):
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
     try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
-        tunnel = servermod.make_server(app, "", servermod.TUNNEL_PORT, tunnel=True)
+        tunnel = servermod.make_server(app, "127.0.0.1", servermod.TUNNEL_PORT, tunnel=True)  # cloudflared runs beside coax
         threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
                          name="tunnel-port").start()
     except OSError as exc:

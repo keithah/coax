@@ -52,25 +52,6 @@ services:
       - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
 
-  # Remote access only. Cloudflare Tunnel (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-  # reaches coax from anywhere without opening a port on your router. Everyone who comes in through it signs in with an
-  # account from coax Settings > Access; your LAN and Tailscale never do. See "Remote access" in the README.
-  # OFF by default: create a tunnel in the Cloudflare dashboard, put its token in CLOUDFLARE_TUNNEL_TOKEN, set TUNNEL=1
-  # in .env and run docker compose up -d. Nothing to uncomment here.
-  # In the dashboard, give the tunnel a public hostname whose service is http://coax:7781 (coax's tunnel port, which is
-  # never published to your LAN).
-  cloudflared:
-    image: cloudflare/cloudflared:latest # Not pinned on purpose: it is your door to the internet, so take its security fixes
-    container_name: ${TUNNEL_CONTAINER_NAME:-coax-cloudflared}
-    deploy:
-      replicas: ${TUNNEL:-0} # 0 = off (the default), 1 = on. Set TUNNEL=1 in .env for remote access
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-} # The token of your tunnel, from the Cloudflare dashboard (Networks > Tunnels > your tunnel > Docker). Keep it secret
-    depends_on:
-      - coax
-    restart: unless-stopped
-
 networks:
   # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
   # reaches them by name (gluetun-a:1080) and nothing is published to the LAN. Created here, so there is nothing to

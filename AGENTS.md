@@ -702,8 +702,8 @@ at all). An index problem never stops or changes a lineup's guide.
 ## Remote access (app/auth.py, app/audit.py, server.Handler._dispatch)
 
 - Two listeners on one `App`: 7780 (`server.port`) and `TUNNEL_PORT` 7781 (`make_server(..., tunnel=True)`, started
-  by `main`; a bind failure there is logged and the main port still serves). 7781 is for cloudflared only and never
-  published.
+  by `main` on 127.0.0.1; a bind failure there is logged and the main port still serves). 7781 is for the built-in
+  cloudflared only and never published.
 - `Handler._identify` runs first in `_dispatch`. On 7780 a request is local when `auth.is_local_ip` of the socket
   address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale); no header is
   read. Local requests are user `local` and never see a cookie check. Every 7781 request is remote. A remote request
@@ -719,8 +719,8 @@ at all). An index problem never stops or changes a lineup's guide.
 - UI: `login.html`/`login.js` (plain fetch; `safeNext` keeps only same-site paths), `api.js` sends any non-auth
   401 to the sign-in page, the sidebar shows the user and Sign out when remote, Settings > Access manages
   accounts, Logs > Audit lists the log.
-- Compose: `cloudflared` (`deploy.replicas: ${TUNNEL:-0}`, `TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}`), target
-  `http://coax:7781`, or `http://127.0.0.1:7781` with `network_mode: service:gluetun` in the VPN file.
+- cloudflared is in the image (Dockerfile, pinned by version and SHA-256 per architecture, `cloudflared --version`
+  in the smoke run); no compose service. coax starts it itself (Settings > Access > Tunnel).
 
 ## Web UI (app/web)
 
