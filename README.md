@@ -1489,8 +1489,8 @@ and tends to stay that way. Disable it and coax will not use it again.
 
 ## Settings reference
 
-The *Settings* page, in four sections picked from the menu beside it (above it on narrower screens): **General**,
-**Transcode**, **VOD** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
+The *Settings* page, in five sections picked from the menu beside it (above it on narrower screens): **General**,
+**Guide**, **Transcode**, **VOD** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
 servers are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
 section. Everything is saved in `data/config.json`.
 
@@ -1501,7 +1501,7 @@ section. Everything is saved in `data/config.json`.
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
-| General | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
+| Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
@@ -1510,6 +1510,18 @@ section. Everything is saved in `data/config.json`.
 | VOD | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | VOD | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
+
+The **Guide** section shows where each channel's guide comes from. *Where your guide comes from* lists the sources in
+the order coax tries them: Channels DVR's Gracenote stations, each channel's own XMLTV guide, FastChannels by station,
+event slots, and the channels that have no guide at all, each with a count. *Guide sources* lists every XMLTV feed coax
+reads for a channel's own guide (a provider's, a FastChannels native guide or a standalone source), with when it was last
+read, how many programs it holds and how many days ahead it goes, and any error it reported. *Standalone XMLTV sources*
+is on the same section.
+
+**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
+with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
+same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
+FastChannels has programs for its station.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
