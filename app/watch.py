@@ -126,15 +126,17 @@ def _plan(info):
             "fps": info.get("fps") or 25.0, "tonemap": False, "source_video": video}
 
 
-def attempt_count(info, hw):
-    """How many ways there are to run this stream (a GPU way can fail; the CPU is the last)."""
-    return len(transcode.attempts(_plan(info), hw))
+def attempts(info, hw):
+    """The ways to run this stream, in order (a GPU way can fail; the CPU is the last)."""
+    return transcode.attempts(_plan(info), hw)
 
 
-def command(info, hw, fmt, n=0):
-    """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC). n picks the way to try."""
+def command(info, hw, fmt, n=0, ways=None):
+    """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC). n picks the way to try, from
+    `ways` (attempts(info, hw) when not given)."""
     plan = _plan(info)
-    ways = transcode.attempts(plan, hw)
+    if ways is None:
+        ways = transcode.attempts(plan, hw)
     way, tonemap = ways[min(n, len(ways) - 1)]
     pre, out = transcode.video_args(plan, way, tonemap)
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
@@ -171,6 +173,7 @@ class Pipe:
         self._got_output = False
         self._sent = []
         self._way = 0
+        self._attempts = []
         self._ways = 1
         self._off = threading.Event()
         self._lock = threading.Lock()
@@ -196,10 +199,12 @@ class Pipe:
             self.close()
             raise
         blob = b"".join(head)
-        self.info = probe(blob)
-        self.info["audio_index"] = audio_track(self.info.get("audio_tracks") or [], self.language)
+        info = probe(blob)
+        info["audio_index"] = audio_track(info.get("audio_tracks") or [], self.language)
+        self._attempts = attempts(info, self.hw)   # before info: how() reads both once info is set
+        self.info = info
         self._sent = [blob]
-        self._ways = attempt_count(self.info, self.hw)
+        self._ways = len(self._attempts)
         with self._lock:
             if self._stop.is_set():
                 return
@@ -209,7 +214,7 @@ class Pipe:
         """How the picture is made: "copied", "converted (GPU)" or "converted (CPU)"; "" before the probe."""
         if not self.info:
             return ""
-        ways = transcode.attempts(_plan(self.info), self.hw)
+        ways = self._attempts
         way = ways[min(self._way, len(ways) - 1)][0]
         if way == "copy":
             return "copied"
@@ -217,7 +222,7 @@ class Pipe:
 
     def _launch(self, n):
         self._way = n
-        self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt, n), stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(command(self.info, self.hw, self.fmt, n, self._attempts), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self._off = threading.Event()
         self.feeder = threading.Thread(target=self._feed, args=(self.proc, self._off, list(self._sent)), daemon=True)
@@ -306,18 +311,17 @@ class Pipe:
         with self._lock:
             if self._source_closed:
                 return
-        for obj in (self.source, self._it):
-            closer = getattr(obj, "close", None)
-            if closer:
-                try:
-                    closer()
-                except ValueError:
-                    return   # the feeder is inside it: it closes the source when it comes back
-                except Exception as error:
-                    log.debug("watch source close: %s", type(error).__name__)
-                with self._lock:
-                    self._source_closed = True
-                return
+        # Every source is its own iterator (a generator, DvrStream), so closing it closes the one the feeder reads.
+        closer = getattr(self.source, "close", None)
+        if closer:
+            try:
+                closer()
+            except ValueError:
+                return   # the feeder is inside it: it closes the source when it comes back
+            except Exception as error:
+                log.debug("watch source close: %s", type(error).__name__)
+            with self._lock:
+                self._source_closed = True
 
 
 class DvrUnavailable(Exception):

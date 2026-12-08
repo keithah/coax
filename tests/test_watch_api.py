@@ -539,13 +539,17 @@ class PipeHowTest(unittest.TestCase):
     def test_how_names_the_way(self):
         pipe = watchmod.Pipe(iter(()), "mp4", "vaapi")
         self.assertEqual(pipe.how(), "")
-        pipe.info = {"video": "h264", "height": 1080, "fps": 30.0, "audio": True}
+
+        def probed(info, hw):   # what start() sets once it has probed the stream
+            pipe.hw, pipe._attempts, pipe.info = hw, watchmod.attempts(info, hw), info
+
+        probed({"video": "h264", "height": 1080, "fps": 30.0, "audio": True}, "vaapi")
         self.assertEqual(pipe.how(), "copied")
-        pipe.info = {"video": "mpeg2video", "height": 1080, "fps": 29.97, "audio": True}
+        probed({"video": "mpeg2video", "height": 1080, "fps": 29.97, "audio": True}, "vaapi")
         self.assertEqual(pipe.how(), "converted (GPU)")
         pipe._way = 2   # the upload way, the GPU way, then the CPU
         self.assertEqual(pipe.how(), "converted (CPU)")
-        pipe.hw = "cpu"
+        probed(pipe.info, "cpu")
         pipe._way = 0
         self.assertEqual(pipe.how(), "converted (CPU)")
 
