@@ -1068,8 +1068,7 @@ class Hub:
                     # Reserve before building the URL so a concurrent tune cannot take it.
                     session = Session(self, channel_cfg, provider, line, stream, None, client_ip, user_agent)
                     self._route_locked(session, provider, egress_settings)
-                    taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)
-                             and not isinstance(s, WatchSession)}
+                    taken = {s.instance for s in self._sessions if str(s.channel_id) == str(session.channel_id)}
                     session.instance = next(i for i in range(len(taken) + 1) if i not in taken)
                     self._hold_locked(session, (provider.get("id"), line.get("id")))
                     self._sessions.append(session)
@@ -1338,7 +1337,7 @@ class Hub:
         providers = self._providers(cfg)
         plan = []
         with self._lock:
-            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id) and not isinstance(s, WatchSession)]
+            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
             if len(mine) != 1:
                 # None: nothing streams this channel, so nothing may connect for it. More than
                 # one (two DVR connections on one channel): the request does not say which
@@ -1498,8 +1497,8 @@ class Hub:
         try:
             for attempt in (0, 1):
                 with self._lock:
-                    s = next((x for x in self._sessions if not isinstance(x, WatchSession)
-                              and str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
+                    s = next((x for x in self._sessions
+                              if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
                     if s is None or s.closed:
                         raise LookupError("this channel is not playing")
                     same = provider_id == str(s.provider_id)
