@@ -18,6 +18,8 @@ import unittest.mock
 
 from app import config as configmod
 from app import server as servermod
+# Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
+from app.guide import schedule
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
               "app.guide.xmltv", "app.providers", "app.backups")
@@ -421,7 +423,6 @@ class EgressSaveRoutes(ApiTestCase):
 
 class EventLeagueRoutes(ApiTestCase):
     def test_event_leagues_lists_tsdb_with_key(self):
-        from app.guide import schedule
         status, leagues, _ = self.request("GET", "/api/event-leagues")
         self.assertEqual(status, 200)
         self.assertIn({"id": "soccer/eng.1", "name": "Premier League", "source": "espn"}, leagues)
