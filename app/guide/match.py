@@ -752,13 +752,19 @@ def _same_team_longer(a, b):
         _OTHER_AFTER.intersection(long[len(short):]) or _SCHOOL_WORDS.issuperset(short))
 
 
+# In a note these say whose game it is: "(Women)" and "(Men)" are two games of the same two teams.
+_SQUADS = {"women": "women", "womens": "women", "ladies": "women", "men": "men", "mens": "men",
+           "girls": "girls", "boys": "boys"}
+
+
 def _without_notes(sides):
-    """(two teams without what follows them, such as "(Live)" or ", Week 14", the numbers in that)"""
+    """(two teams without what follows them, such as "(Live)" or ", Week 14", the numbers in that, the squads in that)"""
     last = sides[1]
     while True:
         shorter = _NOTE.sub("", last)
         if shorter == last or not _plain(shorter):
-            return (sides[0], last), re.findall(r"\d+", sides[1][len(last):])
+            notes = sides[1][len(last):]
+            return (sides[0], last), re.findall(r"\d+", notes), {_SQUADS[w] for w in _plain(notes).split() if w in _SQUADS}
         last = shorter
 
 
@@ -844,9 +850,9 @@ def different(a, b):
     x, y = events._sides(a.name), events._sides(b.name)
     if a.part != b.part or not x or not y:
         return True
-    (x, numbers), (y, others) = _without_notes(x), _without_notes(y)
-    return bool(numbers and others and numbers != others) or not any(
-        _same_team_longer(x[0], first) and _same_team_longer(x[1], second) for first, second in (y, y[::-1]))
+    (x, numbers, squads), (y, others, their_squads) = _without_notes(x), _without_notes(y)
+    return (bool(numbers and others and numbers != others) or bool(squads and their_squads and squads != their_squads)
+            or not any(_same_team_longer(x[0], first) and _same_team_longer(x[1], second) for first, second in (y, y[::-1])))
 
 
 def agree(a, b):

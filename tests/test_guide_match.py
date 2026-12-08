@@ -594,7 +594,11 @@ class SameAiringTest(unittest.TestCase):
                 (False, "Michigan at Ohio", "Michigan at Ohio State Buckeyes"),
                 (False, "New York Jets at Bills", "New York Giants at Bills"),
                 (False, "Ravens at Bills (Live)", "Jets at Bills (Live)"), (False, "Ravens at Bills", "BAL at BUF"),
-                (False, "Ravens at (Live)", "Jets at (Live)"))
+                (False, "Ravens at (Live)", "Jets at (Live)"),
+                (False, "Arsenal at Chelsea (Women)", "Arsenal at Chelsea (Men)"),
+                (False, "Arsenal at Chelsea (Women's) (Live)", "Arsenal at Chelsea, Men"),
+                (True, "Arsenal at Chelsea (Women)", "Arsenal at Chelsea (Women) (Live)"),
+                (True, "Arsenal at Chelsea", "Arsenal at Chelsea (Women)"))
         for want, a, b in ways:
             a, b = dict(title="Football", subtitle=a), dict(title="Football", subtitle=b)
             for same in (dict(station="1"), dict(name="ESPN")):
