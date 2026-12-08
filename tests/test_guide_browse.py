@@ -2145,6 +2145,16 @@ class WatchFeedsTest(GuideCase):
             "provider": "p2", "stream_id": "9"}])
         self.assertEqual(self.browser.watch_target("s:p2/9", 0)["name"], "Raccoon News West")
 
+    def test_watch_stream_feed_detail_has_its_quality(self):
+        self.catalog("p1", stream("1", "Raccoon News 4K"), stream("2", "Raccoon News FHD"),
+                     stream("3", "Raccoon News SD"), stream("4", "Raccoon News"),
+                     stream("5", "Raccoon someuser/somepass HD"))
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p1/2", "p1/3", "p1/4", "p1/5")]
+        self.assertEqual([f["detail"] for f in self.browser.feeds("c:7")], [
+            "Raccoon News 4K \u00b7 4K", "Raccoon News FHD \u00b7 FHD", "Raccoon News SD \u00b7 SD",
+            "Raccoon News", "Stream 5 \u00b7 HD"])
+        self.assertEqual(self.browser.feeds("s:p1/2")[0]["detail"], "Raccoon News FHD \u00b7 FHD")
+
     def test_watch_unknown_row_is_none(self):
         for key in ("c:99", "d:HDHR/1", "s:p1/99", "x", ""):
             self.assertIsNone(self.browser.feeds(key))

@@ -977,8 +977,10 @@ def _feeds(config, row, logins):
         found = catalog.find_stream(pid, sid) or {}
         sid = str(found.get("stream_id") or sid)
         label = logins.text(providers[pid].get("name")) or pid
-        return _feed(index, label, logins.text(found.get("name")) or "Stream " + sid, "stream",
-                     provider=pid, stream_id=sid)
+        # The quality the page shows for the name ("" when it says none); a fixed word, so one under a login counts.
+        quality = _QUALITY_LABELS.get(_quality(str(found.get("name") or "")), "")
+        detail = " \u00b7 ".join(part for part in (logins.text(found.get("name")) or "Stream " + sid, quality) if part)
+        return _feed(index, label, detail, "stream", provider=pid, stream_id=sid)
     if row.kind == "stream":
         return [stream_feed(0, row.provider, row.stream_id)] if row.provider in providers else []
     ch = next((c for c in config.get("channels") or [] if c.get("id") == row.channel_id), None)
@@ -1146,6 +1148,7 @@ def _groups(rows):
 
 QUALITIES = ("4k", "fhd", "hd", "sd")
 _AT_LEAST = {"4k": ("4k",), "fhd": ("fhd", "4k"), "hd": ("hd", "fhd", "4k"), "sd": ("sd",)}
+_QUALITY_LABELS = {"4k": "4K", "fhd": "FHD", "hd": "HD", "sd": "SD"}
 _BY_NAME = {2: "4k", 0: "fhd", 1: "hd", 5: "sd"}      # backups.describe's q
 
 
