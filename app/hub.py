@@ -963,6 +963,12 @@ class Hub:
                 with self._lock:
                     if session.closed:
                         return False
+                    if attempt:
+                        # A Switch during the wait for the watch owns the session's slot and address now: leave them.
+                        if (session.provider_id, session.line_id, session.url) != before:
+                            return False
+                    else:
+                        before = (session.provider_id, session.line_id, session.url)
                     old = (session.provider_id, session.line_id)
                     # This session's own slot must not count against the provider-wide limit when it changes lines.
                     self._drop_locked(session, old)
@@ -980,6 +986,10 @@ class Hub:
                 if attempt or not self._evict_watch(pids, session.name, owner, skip=old):
                     return False
                 evicted = True
+                # The provider's lines may have changed during the wait.
+                provider = self._providers(self._config()).get(session.provider_id)
+                if provider is None:
+                    return False
         finally:
             if evicted:
                 self._done_evicting(pids, owner)

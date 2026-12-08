@@ -349,6 +349,28 @@ class HubWatchTests(unittest.TestCase):
         s.close()
         w.stop()
 
+    def test_line_move_leaves_a_switch_made_during_its_wait_alone(self):
+        # The move stops a watch on the provider's other line; while it waits for that watch, a hand Switch moves the
+        # session to another provider. The move must not take a line of the old provider under the new one's id.
+        cfg = config([provider("p1", 1, 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        real_wait = h.released_within
+
+        def released_within(holds, timeout):
+            ok = real_wait(holds, timeout)
+            h.switch(1, 0, "p2", "b")
+            return ok
+        h.released_within = released_within
+        self.assertFalse(h._move_line(s))
+        self.assertEqual(w.reason, "taken")
+        self.assertEqual((s.provider_id, s.line_id), ("p2", "l1"))
+        self.assertEqual(s.url, "fake://p2/l1/b")
+        held = {k for k, holders in h._slots.items() if s in holders}
+        self.assertEqual(held, {("p2", "l1")})
+        s.close()
+
     def test_switch_stops_a_watch_on_the_target_provider(self):
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
         h, _ = make(cfg)
