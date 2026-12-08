@@ -659,7 +659,16 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
-        download(url, tmp, __import__("app").USER_AGENT, provider)
+        try:
+            download(url, tmp, __import__("app").USER_AGENT, provider)
+        except Exception as exc:
+            plain = _fastchannels_plain(provider, url, exc)
+            if not plain:
+                raise
+            download(plain, tmp, __import__("app").USER_AGENT, provider)
+            from app.providers import fastchannels
+            fastchannels.set_plain_guide(provider, True)
+            url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
@@ -675,6 +684,15 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
         return result
     finally:
         _unlink(tmp)
+
+
+def _fastchannels_plain(provider, url, exc):
+    """FastChannels' plain guide when its native one answered 404 (native output switched off since the catalog was
+    last read), else ""."""
+    if (provider.get("type") or "").lower() != "fastchannels":
+        return ""
+    from app.providers import fastchannels
+    return fastchannels.plain_guide_after(provider, url, exc)
 
 
 def _now():

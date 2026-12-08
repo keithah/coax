@@ -172,6 +172,24 @@ def guide_url(provider):
     return base(provider) + ("/epg.xml" if plain else GUIDE + "/epg.xml")
 
 
+def plain_guide_after(provider, url, exc):
+    """The plain XMLTV to download when url, the native feed's, answered 404 (FC's native output was switched off
+    after the last catalog read), else "". The caller calls set_plain_guide once it has it."""
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) != 404 or url != base(provider) + GUIDE + "/epg.xml":
+        return ""
+    return base(provider) + "/epg.xml"
+
+
+def set_plain_guide(provider, plain):
+    """Record whether FC's native output is off, for guide_url."""
+    with state_lock(provider.get("id")):
+        state = load_state(provider.get("id"))
+        if state["plain_guide"] != plain:
+            state["plain_guide"] = plain
+            save_state(provider.get("id"), state)
+
+
 def feed_ids(provider):
     """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
     tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
@@ -188,11 +206,7 @@ def feed_ids(provider):
         entries = m3u.parse_bytes(resp.content)["entries"]
     finally:
         resp.close()
-    with state_lock(provider.get("id")):
-        state = load_state(provider.get("id"))
-        if state["plain_guide"] != plain:
-            state["plain_guide"] = plain
-            save_state(provider.get("id"), state)
+    set_plain_guide(provider, plain)
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
 
