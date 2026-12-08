@@ -620,6 +620,12 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
 .lchip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--info-soft); color: var(--info); }
 .result.picked { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-soft); }
 .client-list { display: flex; gap: 6px; flex-wrap: wrap; }
+/* A viewer: its address and time, then its host name and place in full, one line each (wrapped, never cut). */
+.viewer-chip { max-width: 100%; min-width: 0; align-items: flex-start; border-radius: 12px; }
+.viewer-chip > svg { margin-top: 2px; flex: none; }
+.viewer-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.viewer-about { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.viewer-about > span { overflow-wrap: anywhere; }
 
 /* ---------- Public IP pill ---------- */
 .netpill { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; width: 100%; margin-top: 10px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); font-size: 12px; cursor: pointer; text-align: left; transition: border-color var(--t-fast), background var(--t-fast); }

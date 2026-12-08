@@ -59,15 +59,22 @@ EXTRA = ("visual_impaired", "hearing_impaired", "comment", "descriptions")
 
 def _canon(code):
     """A language tag as the engines read it (aslots.canon: "spa" for "es" or "esp", "" for "und"). The engine modules
-    import each other by bare name (they run as scripts from app/engine), so that folder goes at the end of the path."""
+    import each other by bare name (they run as scripts from app/engine), so that folder goes at the end of the path.
+    If the module cannot load, the tag is compared as written (lowercased, "und" as untagged): a watch still plays."""
     try:
-        aslots = importlib.import_module("aslots")
-    except ImportError:
-        engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
-        if engine not in sys.path:
-            sys.path.append(engine)
-        aslots = importlib.import_module("aslots")
-    return aslots.canon(code)
+        try:
+            aslots = importlib.import_module("aslots")
+        except ImportError:
+            engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+            if engine not in sys.path:
+                sys.path.append(engine)
+            aslots = importlib.import_module("aslots")
+        return aslots.canon(code)
+    except Exception as e:
+        log.warning("watch: the engine's language codes could not load (%s); tags are compared as written",
+                    type(e).__name__)
+        text = (code or "").strip().lower()
+        return "" if text == "und" else text
 
 
 def audio_track(tracks, language):

@@ -267,6 +267,17 @@ class WatchTest(unittest.TestCase):
             with self.subTest(tag=tag, setting=setting):
                 self.assertEqual(watch.audio_track([t("eng"), t(tag)], setting), 1)
 
+    def test_audio_track_without_the_engine_module(self):
+        # If the engine's language module cannot load, a watch still plays: tags are compared as written
+        # (lowercased, "und" as untagged), not a failed watch.
+        t = lambda lang: {"lang": lang, "main": True}   # noqa: E731
+        with mock.patch.object(watch.importlib, "import_module", side_effect=ImportError("no aslots")), \
+                self.assertLogs("coax.watch", level="WARNING"):
+            self.assertEqual(watch.audio_track([t("eng"), t("spa")], "SPA"), 1)
+            self.assertEqual(watch.audio_track([t("und"), t("eng")], "fra"), 0)   # untagged main track
+            self.assertEqual(watch.audio_track([t("eng"), t("und")], "fra"), 0)
+            self.assertEqual(watch.audio_track([t("eng"), t("spa")], ""), 0)
+
     def test_command_maps_the_chosen_audio_track(self):
         info = {"video": "h264", "height": 720, "fps": 25.0, "audio": True, "audio_index": 2}
         cmd = watch.command(info, "cpu", "mp4")
