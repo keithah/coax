@@ -1112,6 +1112,8 @@ class _Dvr:
             lineup = lineups.get(data.get("device"))
             cid = str(data.get("id"))
             ours = lineup is not None and cid.startswith("coax-")
+            if ours and lineup.get("enabled", True) is False:
+                continue    # a switched-off lineup's copy, until Channels DVR drops it
             if not data.get("enabled", True):
                 if ours:
                     self.hidden.add(cid)

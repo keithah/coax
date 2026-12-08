@@ -190,6 +190,20 @@ class RowsTest(GuideCase):
         self.assertEqual(row.channel, OTHER + "/coax-7")
         self.assertEqual(self.keys(source="dvr:" + MAIN), [])
 
+    def test_copy_in_a_switched_off_lineup_is_not_used(self):
+        """Channels DVR keeps a switched-off lineup's channels until its next refresh: the row takes the number,
+        programs and sources of the copy in the lineup that is on."""
+        self.config["lineups"][0]["enabled"] = False
+        for lu in self.config["lineups"]:
+            lu["channels"] = [7]
+        self.config["channels"] = [channel(7, "Raccoon News", guide={"mode": "gracenote", "station_id": "111"})]
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News", favorite=True, collections=["A"]),
+                  OTHER + "/coax-7": dvr("40", "Raccoon News")}, [MAIN + "/coax-7", OTHER + "/coax-7"])
+        row = self.row("c:7")
+        self.assertEqual((row.number, row.dvr_sources, row.favorite, row.collections), ("40", (OTHER,), False, ()))
+        self.assertEqual(row.channel, OTHER + "/coax-7")
+        self.assertEqual(self.keys(source="dvr:" + MAIN), [])
+
     def test_disabled_channel_stream_is_off_with_channel_id(self):
         self.catalog("p1", stream("1", "Raccoon News"))
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", enabled=False)]
