@@ -266,18 +266,6 @@ class Browser:
         line = " \u00b7 ".join(part for part in (row.source_name, logins.text(row.group)) if part)
         return {"name": row.name, "logo": logins.link(row.logo), "line": line, "feeds": _feeds(config, row, logins)}
 
-    def feeds(self, row_key):
-        """What a row can play, [{"index", "label", "detail", "kind", "provider", "stream_id", "device", "number",
-        "one_line"}], None for an unknown row. A Channels DVR channel plays through Channels DVR, a provider stream
-        through coax. A coax channel plays first as Channels DVR has it, through its first copy in a lineup switched on
-        ("dvr", "one_line" when its main stream's provider has one line in all), then on each of its enabled streams on
-        a provider switched on; without a copy its main stream comes first. Empty when nothing is left to play."""
-        row = self._row(row_key)
-        if row is None:
-            return None
-        config = self._get_config()
-        return _feeds(config, row, guide.Logins(config))
-
     def watch_target(self, row_key, index):
         """A feed of a row with the row's "name", None for an unknown row or feed."""
         row = self._row(row_key)
@@ -980,7 +968,11 @@ def _feed(index, label, detail, kind, **more):
 
 
 def _feeds(config, row, logins):
-    """Browser.feeds of a row."""
+    """What a row can play, [{"index", "label", "detail", "kind", "provider", "stream_id", "device", "number",
+    "one_line"}]. A Channels DVR channel plays through Channels DVR, a provider stream through coax. A coax channel
+    plays first as Channels DVR has it, through its first copy in a lineup switched on ("dvr", "one_line" when its
+    main stream's provider has one line in all), then on each of its enabled streams on a provider switched on;
+    without a copy its main stream comes first. Empty when nothing is left to play."""
     if row.kind == "dvr":
         device = row.dvr_sources[0] if row.dvr_sources else ""
         return [_feed(0, "Default", "Ch %s" % row.number, "dvr", device=device or "", number=row.number)]
