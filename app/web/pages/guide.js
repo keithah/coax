@@ -1016,8 +1016,8 @@ function showRow(W, key, program, { play = false, from = key, fromDock = false }
 function step(W, by) {
   const items = stepItems(), item = items[positionOf(W) + by];
   if (!item) return;
-  const playing = S.playerAt === W && isLive();
-  if (playing) stopPlayer();
+  const playing = (S.playerAt === W && isLive()) || W.wantPlay;      // a row stepped to while playing, its feeds not in yet
+  if (S.playerAt === W && isLive()) stopPlayer();
   if (positionOf(W) + by + 2 >= items.length) loadMore(kept.view);
   if (kept.view === "grid") showRow(W, item.key, null, { play: playing });
   else showRow(W, item.row, item, { play: playing });

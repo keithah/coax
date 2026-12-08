@@ -1405,6 +1405,17 @@ out.push([S.playerAt === S.watch, stops.length, plays.length]);
 return out;""" % ((json.dumps(row(program(THREE, SIX), plays=True)),) + (json.dumps(self.INFO),) * 4))
         self.assertEqual(got, [["dock", 0], ["dock", 0, 1, False, True], ["dock", 0], ["dock", 0, 1, False, True], [True, 0, 1]])
 
+    def test_watch_two_quick_nexts_while_playing_play_the_last_row(self):
+        got = self.run_js(self.FAKE_PLAYER + """
+const rows = ["c:1", "c:2", "c:3"].map((key) => ({ ...%s, key }));
+S.grid = { values: {}, rows, total: 3, end: true };
+watchDialog("c:1", null, { play: true }); const m = modals.at(-1); answer("guideWatch", %s); await settle();
+click(m, "[data-step]", { step: "1" }); click(m, "[data-step]", { step: "1" });
+for (const a of asked.filter((x) => x.name === "guideWatch" && !x.done)) { a.done = true; a.resolve(%s); }
+await settle();
+return [S.watch.key, plays.map((p) => p.row)];""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(self.INFO), json.dumps(self.INFO)))
+        self.assertEqual(got, ["c:3", ["c:1", "c:3"]])
+
     def test_watch_stats(self):
         got = self.run_js(self.FAKE_PLAYER + """
 const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
