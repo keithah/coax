@@ -227,6 +227,12 @@ def main(argv=None):
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
+        tunnel = servermod.make_server(app, "", servermod.TUNNEL_PORT, tunnel=True)
+        threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
+                         name="tunnel-port").start()
+    except OSError as exc:
+        log.error("cannot listen on the tunnel port %d: %s", servermod.TUNNEL_PORT, exc)
 
     stopping = threading.Event()
 
