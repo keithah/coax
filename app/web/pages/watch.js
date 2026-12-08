@@ -10,6 +10,7 @@ const BEHIND = 10;        // seconds behind the newest video before playback jum
 const EDGE = 3;           // seconds before the newest video that a jump lands on
 const RATE_MS = 5000;     // the bitrate is averaged over this
 const INFO_MS = 5000;     // Stats asks coax how it plays at most this often
+const STOP_MS = 3000;     // a stop coax has not answered by then is given up on, so the next watch can start
 const VIDEO_CODEC = "avc1.640028";   // H.264 High 4.0, when the first chunk does not say
 const AUDIO_CODEC = "mp4a.40.2";     // coax always sends AAC LC stereo
 
@@ -231,8 +232,17 @@ export function createPlayer() {
     try { URL.revokeObjectURL(w.url); } catch {}
   }
   function postStop() {
-    return fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store",
-      headers: { "Content-Type": "application/json" }, body: "{}" }).then(() => {}, () => {});
+    let signal;
+    if (typeof AbortSignal?.timeout === "function") signal = AbortSignal.timeout(STOP_MS);
+    else {
+      const ctrl = new AbortController();
+      setTimeout(() => ctrl.abort(), STOP_MS);
+      signal = ctrl.signal;
+    }
+    const sent = fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store", signal,
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    const late = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return Promise.race([sent, late]).then(() => {}, () => {});
   }
   function stopAtCoax() {
     stopping = stopping.then(postStop);

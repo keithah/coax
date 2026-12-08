@@ -320,6 +320,24 @@ return { rows: watches().map((w) => w.url.split("&")[0]), before: watches().map(
         self.assertEqual(got["most"], 1)
         self.assertEqual(got["state"], "playing")
 
+    def test_a_stop_that_never_answers_does_not_block_the_next_play(self):
+        got = self.run_js("""
+const waits = [];
+AbortSignal.timeout = (ms) => { waits.push(ms); const c = new AbortController(); setTimeout(() => c.abort(), 5); return c.signal; };
+answer = (c) => (/\\/stop$/.test(c.url) ? new Promise(() => {}) : undefined);
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+const second = p.play({ row: "c:2" });
+await new Promise((r) => setTimeout(r, 30)); await settle();
+watches()[1]?.body.enqueue(INIT); await settle();
+return { waits, watches: watches().length, state: p.state, stopSignal: !!stops()[0].signal };""")
+        self.assertEqual(got["watches"], 2)
+        self.assertEqual(got["state"], "playing")
+        self.assertTrue(got["waits"])
+        self.assertTrue(all(0 < ms <= 5000 for ms in got["waits"]))
+        self.assertTrue(got["stopSignal"])
+
     def test_stop_aborts_and_posts_stop(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
