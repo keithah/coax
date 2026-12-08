@@ -106,5 +106,12 @@ class FailLimitTests(unittest.TestCase):
         self.assertFalse(limit.blocked("9.9.9.9"))
 
 
+class FailKeyTests(unittest.TestCase):
+    def test_ipv6_keyed_on_64(self):
+        self.assertEqual(auth.FailLimit.key("2001:db8:1:2::5"), auth.FailLimit.key("2001:db8:1:2:ffff::9"))
+        self.assertNotEqual(auth.FailLimit.key("2001:db8:1:3::5"), auth.FailLimit.key("2001:db8:1:2::5"))
+        self.assertEqual(auth.FailLimit.key("203.0.113.9"), "203.0.113.9")
+
+
 if __name__ == "__main__":
     unittest.main()

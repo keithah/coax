@@ -1103,9 +1103,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         if self.app.users.empty():
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        self.app.fails.failed(ip)   # counted before the slow check, so parallel guesses count too
         name = self.app.users.check(body.get("name"), body.get("password"))
         if not name:
-            self.app.fails.failed(ip)
             self._audit("login_failed", name=str(body.get("name") or ""))
             raise ApiError(401, "Wrong user name or password.")
         self.app.fails.clear(ip)

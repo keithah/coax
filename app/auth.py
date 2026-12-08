@@ -205,11 +205,26 @@ class FailLimit:
             self.fails.pop(ip, None)
         return times
 
+    @staticmethod
+    def key(ip):
+        """One IPv6 client owns a whole /64, so its addresses count as one."""
+        try:
+            addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return str(ip)
+        if addr.version == 6:
+            if addr.ipv4_mapped:
+                return str(addr.ipv4_mapped)
+            return str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return str(addr)
+
     def blocked(self, ip):
+        ip = self.key(ip)
         with self.lock:
             return len(self._recent(ip, time.monotonic())) >= FAIL_LIMIT
 
     def failed(self, ip):
+        ip = self.key(ip)
         now = time.monotonic()
         with self.lock:
             if len(self.fails) > 4096:   # many addresses: forget the stale ones so memory stays bounded
@@ -217,5 +232,6 @@ class FailLimit:
             self.fails[ip] = self._recent(ip, now) + [now]
 
     def clear(self, ip):
+        ip = self.key(ip)
         with self.lock:
             self.fails.pop(ip, None)
