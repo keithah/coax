@@ -429,7 +429,8 @@ export function createPlayer() {
   // which asks each second while it is open.
   function stats() {
     const w = cur || shown;
-    if (w && cur === w && Date.now() - w.infoAt > INFO_MS) describe(w);
+    // coax knows the watch only once its stream answered: asking while it loads is a 404.
+    if (w && cur === w && state.state === "playing" && Date.now() - w.infoAt > INFO_MS) describe(w);
     const info = w?.info || null;
     let buffer = 0;
     try {
