@@ -114,13 +114,18 @@ class NoPlayUrl(ProviderError):
     """FC answered, but gave no play address for the channel."""
 
 
-def _get_json(provider, path, label, params=None, deadline=None):
+def _get(provider, path, label, params=None, deadline=None):
+    """GET from FC, with a 401 or 403 said as the sign-in coax cannot do."""
     try:
-        resp = get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
+        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
         raise
+
+
+def _get_json(provider, path, label, params=None, deadline=None):
+    resp = _get(provider, path, label, params=params, deadline=deadline)
     try:
         return resp.json()
     except ValueError:
@@ -167,15 +172,6 @@ def guide_url(provider):
     return base(provider) + ("/epg.xml" if plain else GUIDE + "/epg.xml")
 
 
-def _feed(provider, path):
-    try:
-        return get(base(provider) + path, provider, label="FastChannels feed")
-    except ProviderError as exc:
-        if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
-            raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
-        raise
-
-
 def feed_ids(provider):
     """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
     tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
@@ -183,11 +179,11 @@ def feed_ids(provider):
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
     try:
-        resp = _feed(provider, GUIDE + "/m3u")
+        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed")
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
-        plain, resp = True, _feed(provider, "/m3u")
+        plain, resp = True, _get(provider, "/m3u", "FastChannels feed")
     try:
         entries = m3u.parse_bytes(resp.content)["entries"]
     finally:
