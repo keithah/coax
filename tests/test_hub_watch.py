@@ -313,6 +313,20 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(sorted(l["used"] for l in h.line_status()), [0, 1])
         s.close()
 
+    def test_line_move_never_stops_a_watch_on_its_own_line(self):
+        # One line with two connections, a tune and a watch on it, no other line: stopping the watch frees nothing
+        # the move can use, so the watch keeps playing.
+        h, _ = make(config([provider("p1", 2)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        self.assertEqual(s.line_id, w.line_id)
+        self.assertFalse(h._move_line(s))
+        self.assertEqual(w.reason, "")
+        self.assertFalse(w.closed)
+        self.assertEqual(h.line_status()[0]["used"], 2)
+        s.close()
+        w.stop()
+
     def test_switch_stops_a_watch_on_the_target_provider(self):
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
         h, _ = make(cfg)

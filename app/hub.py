@@ -975,7 +975,8 @@ class Hub:
                         session.line_id, session.line_name = new.get("id"), new.get("name") or new.get("id")
                 if new is not None:
                     break
-                if attempt or not self._evict_watch(pids, session.name, owner):
+                # Only a watch on another line: one sharing this line frees nothing the move can use.
+                if attempt or not self._evict_watch(pids, session.name, owner, skip=old):
                     return False
                 evicted = True
         finally:
@@ -1173,12 +1174,13 @@ class Hub:
             return watch
         return None
 
-    def _evict_watch(self, provider_ids, for_name, owner):
+    def _evict_watch(self, provider_ids, for_name, owner, skip=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
         released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
-        is waited for first: its line frees by itself, and no playing watch is stopped for nothing."""
+        is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch on the
+        line `skip` ((provider id, line id)) is left alone."""
         with self._lock:
-            watches = [s for (pid, _lid), holders in self._slots.items() if pid in provider_ids
+            watches = [s for key, holders in self._slots.items() if key[0] in provider_ids and key != skip
                        for s in holders if isinstance(s, WatchSession)]
             watch = next((s for s in watches if s.closed), None) or next(iter(watches), None)
             if watch is None:
