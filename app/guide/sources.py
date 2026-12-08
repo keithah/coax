@@ -9,8 +9,9 @@ from app.guide import dvrguide, index, output, xmltv
 _RANK = {"own": 3, "fastchannels": 2, "events": 1, "none": 0}
 
 
-def _kinds(config, needs, extra, ch):
-    """(best kind, {provider id of an own XMLTV id}) of one channel, from the plan xmltv.build_plan made."""
+def _kinds(config, needs, extra, ch, usable):
+    """(best kind, {provider id of an own XMLTV id}) of one channel, from the plan xmltv.build_plan made. Only a source
+    in usable (known, switched on, with an XMLTV URL) can give the kind; every own provider is still returned."""
     kind, own = "none", set()
     own_id = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
     cid = int(ch["id"])
@@ -23,7 +24,7 @@ def _kinds(config, needs, extra, ch):
             else:
                 found = "own"
                 own.add(pid)
-            if _RANK[found] > _RANK[kind]:
+            if pid in usable and _RANK[found] > _RANK[kind]:
                 kind = found
     if kind == "none" and xmltv._is_event_channel(config, ch):
         kind = "events"
@@ -61,24 +62,24 @@ def summary(config, now=None):
             if output.sends_station(lineup, ch):
                 sent.add(key)
     known = _sources(config)
+    usable = {pid for pid, (_name, _kind, off, url) in known.items() if not off and url}
     fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url in known.values())
     counts = {"own": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
     for key, ch in best.items():
         try:
-            kind, own = _kinds(config, needs, extra, ch)
+            kind, own = _kinds(config, needs, extra, ch, usable)
         except (TypeError, ValueError):
             kind, own = "none", set()       # a channel id that is no number is in no plan
-        if kind == "own":
-            for pid in own:
-                counts["own"][pid] = counts["own"].get(pid, 0) + 1
-        else:
+        for pid in own:         # a row for every source named, even one that cannot give the guide
+            counts["own"][pid] = counts["own"].get(pid, 0) + 1
+        if kind != "own":
             counts[kind] += 1
         if kind == "none" and not (configured and key in sent):
             counts["no_guide"] += 1
     status = index.status()
     rows = []
     for pid, n in counts["own"].items():
-        name, kind, off, url = known.get(pid, (pid, "provider", False, "x"))
+        name, kind, off, url = known.get(pid, (pid, "provider", False, ""))
         if kind == "fastchannels" and not fc_on:
             continue
         info = status.get("xmltv-" + pid) or {}
@@ -87,7 +88,8 @@ def summary(config, now=None):
         rows.append({
             "id": pid, "name": name, "kind": kind, "channels": n, "programs": info.get("programs", 0),
             "read_at": info.get("read_at"), "days_ahead": ahead,
-            "error": "switched off" if off else "no XMLTV URL" if not url else info.get("error", ""),
+            "error": ("unknown source" if pid not in known else "switched off" if off else "no XMLTV URL" if not url
+                      else info.get("error", "")),
             "native": None if kind != "fastchannels" else not _plain_guide(pid)})
     rows.sort(key=lambda r: (output._name_key(r["name"]), r["id"]))
     return {

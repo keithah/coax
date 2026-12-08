@@ -120,6 +120,27 @@ class SourcesTest(unittest.TestCase):
         out = sources.summary(cfg, now=NOW)
         self.assertEqual(self.row(out, "p1")["error"], "switched off")
         self.assertEqual(self.row(out, "p2")["error"], "no XMLTV URL")
+        # their channels have no working guide: counted as none, and as no guide (no station is sent for them)
+        self.assertEqual((out["xmltv_none"], out["no_guide"]), (2, 2))
+        self.assertEqual((self.row(out, "p1")["channels"], self.row(out, "p2")["channels"]), (1, 1))
+
+    def test_unknown_source_counts_as_none(self):
+        cfg = config()
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="gone.1", xmltv_provider="gone", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual(self.row(out, "gone")["error"], "unknown source")
+        self.assertEqual((out["xmltv_none"], out["no_guide"]), (2, 1))
+
+    def test_fastchannels_off_channel_counts_as_none(self):
+        cfg = config()
+        cfg["providers"][2]["enabled"] = False
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="Other.7", xmltv_provider="fc", pid="fc", stream="f1"))
+        cfg["channels"][-1]["streams"].append({"provider": "p2", "stream_id": "9"})    # listed through p2
+        cfg["lineups"][0]["channels"].append(5)
+        out = sources.summary(cfg, now=NOW)
+        self.assertEqual((out["xmltv_none"], out["no_guide"]), (3, 1))
+        self.assertFalse([r for r in out["own"] if r["kind"] == "fastchannels"])
 
     def test_days_ahead_and_missing_index(self):
         cfg = config()
