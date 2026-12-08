@@ -430,6 +430,38 @@ class AddTest(GuideApiCase):
             status, answer = self.add("1", options["choices"][0]["guide"])
         self.assertEqual((status, self.store.get()["channels"]), (404, []), answer)
 
+    def test_a_refresh_during_the_add_is_read_outside_the_config_lock(self):
+        """The catalog is parsed before the update, never while the config lock is held: a refresh in between is read
+        once more outside it."""
+        real, real_update, real_load = servermod.Handler._guide_new_channel, self.store.update, catalog.load
+        inside, loads_inside, calls = [False], [], []
+
+        def prepared(handler, cfg, row):
+            found = real(handler, cfg, row)
+            calls.append(1)
+            if len(calls) == 1:
+                time.sleep(0.01)
+                self.catalog("p1", stream("1", "US| Raccoon News HD", tvg_id="raccoon.us"), stream("6", "Owl TV"))
+            return found
+
+        def update(mutate):
+            inside[0] = True
+            try:
+                return real_update(mutate)
+            finally:
+                inside[0] = False
+
+        def load(*args, **kwargs):
+            loads_inside.append(inside[0])
+            return real_load(*args, **kwargs)
+        options = self.options("1")
+        with mock.patch.object(servermod.Handler, "_guide_new_channel", prepared), \
+                mock.patch.object(self.store, "update", update), mock.patch.object(catalog, "load", load):
+            status, answer = self.add("1", options["choices"][0]["guide"])
+        self.assertEqual(status, 200, answer)
+        self.assertEqual((len(calls), len(self.store.get()["channels"])), (2, 1))
+        self.assertNotIn(True, loads_inside)       # the old code parsed the new catalog under the lock
+
     def test_add_unknown_guide_is_400(self):
         for guide_ in (STATION, {**XMLTV, "xmltv_id": "cc.us"}, {**XMLTV, "station_id": "111"}, {}, None, "xmltv"):
             with self.subTest(guide=guide_):

@@ -92,6 +92,12 @@ def not_found(message="not found"):
     return ApiError(404, message)
 
 
+class CatalogChanged(ApiError):
+    """A provider's catalog was refreshed while a change that read it waited for the config lock."""
+    def __init__(self):
+        super().__init__(409, "the provider's catalog was just refreshed: try again")
+
+
 def lazy(module_name):
     """Import a coax module on first use. Raises ApiError 503 when it is missing or broken."""
     try:
@@ -180,12 +186,16 @@ class CatalogCache:
             else:
                 self._entries.pop(provider_id, None)
 
+    def stamp(self, provider_id):
+        """The catalog file's stamp, kept in an entry as "stamp": a cheap check that a loaded entry is still current."""
+        try:
+            return os.stat(self._path(provider_id)).st_mtime_ns
+        except OSError:
+            return None
+
     def get(self, provider_id):
         """Return an entry dict {catalog, by_id, group_counts} or None when there is no catalog yet."""
-        try:
-            stamp = os.stat(self._path(provider_id)).st_mtime_ns
-        except OSError:
-            stamp = None
+        stamp = self.stamp(provider_id)
         with self._lock:
             entry = self._entries.get(provider_id)
             if entry and (entry["stamp"] == stamp if stamp is not None else time.time() - entry["at"] < 5):
@@ -2866,16 +2876,16 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or not isinstance(lineup, str):
             raise bad_request("name and lineup must be text")
         row = self._guide_stream(body)
-        # Before the update: the rows are built from the config, so never while its lock is held.
-        _entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
+        # Before the update: the rows are built from the config and the catalog is parsed, so never while its lock is
+        # held. Inside, only the catalog file's stamp is checked.
+        entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
         browse = lazy("app.guide.browse")
 
         def mutate(cfg):
             if find_provider(cfg, row.provider).get("enabled", True) is False:
                 raise not_found("the provider is switched off")
-            entry = self.app.catalogs.get(row.provider)     # again: a refresh can have dropped the stream since
-            if not entry or row.stream_id not in entry["by_id"]:
-                raise not_found("unknown stream")
+            if self.app.catalogs.stamp(row.provider) != entry["stamp"]:
+                raise CatalogChanged()
             state, channel_id = browse.streams_on_channels(cfg, {row.provider: entry}).get(
                 (row.provider, row.stream_id), ("", None))
             if channel_id is not None:
@@ -2893,7 +2903,11 @@ class Handler(BaseHTTPRequestHandler):
             cfg["channels"].append(channel)
             self._apply_lineups(cfg, channel["id"], [lineup] if lineup else self._default_lineups(cfg, {}))
             return channel
-        channel = self.app.store.update(mutate)
+        try:
+            channel = self.app.store.update(mutate)
+        except CatalogChanged:      # a refresh since it was read: read it again outside the lock, once
+            entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
+            channel = self.app.store.update(mutate)
         log.info("added channel %s from the Guide page", channel["id"])
         cfg = self.app.store.get()
         view = self._channel_view(channel, cfg, self._lineup_map(cfg))
