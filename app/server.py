@@ -2620,11 +2620,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guide_page(self):
         return (parse_int(self.query.get("offset"), "offset", 0, 0),
-                parse_int(self.query.get("limit"), "limit", 50, 1, 200))
+                parse_int(self.query.get("limit"), "limit", 50, 1, lazy("app.guide.browse").MAX_LIMIT))
 
     def h_guide_grid(self):
         q = self.query
-        hours = parse_int(q.get("hours"), "hours", 3, 1, 6)
+        hours = parse_int(q.get("hours"), "hours", 3, 1, lazy("app.guide.browse").MAX_HOURS)
         offset, limit = self._guide_page()
         if q.get("start"):
             start = parse_int(q["start"], "start", low=0)
