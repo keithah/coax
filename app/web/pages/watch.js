@@ -188,7 +188,7 @@ export function logoHtml(src) {
 export function headHtml(head, tag = "h3") {
   return `${logoHtml(head.logo)}<div class="gd-w-id"><${tag} class="gd-w-name">${esc(head.name)}</${tag}>${head.line ? `<p class="gd-w-line small">${esc(head.line)}</p>` : ""}</div>`;
 }
-// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (Browser.feeds).
+// The provider whose line a feed takes. The Default feed of a coax channel plays its first stream (browse._feeds).
 export function providerOf(feeds, feed) {
   return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
