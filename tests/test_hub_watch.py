@@ -1,6 +1,7 @@
 """Hub watch sessions: one stream played for the browser on a free line, giving way to a tune."""
 
 import os
+import time
 import unittest
 
 from app import hub as hubmod
@@ -77,6 +78,18 @@ class HubWatchTests(unittest.TestCase):
         self.assertIsNone(h.open_watch("nope", "s1", "Cat Court", "ip", "ua"))
         self.assertIsNone(h.open_watch("p2", "s1", "Cat Court", "ip", "ua"))
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
+
+    def test_watch_never_takes_a_line_a_tune_is_freeing(self):
+        # A tune freeing a line of this provider (it stopped a watch or a movie there) keeps it: a waiting browser watch
+        # asking again would otherwise take it first, and the tune would find no free line.
+        h, _ = make(config([provider("p1", 1)], []))
+        h._evicting["p1"] = time.monotonic() + 10
+        self.assertIsNone(h.open_watch("p1", "s1", "Cat Court", "ip", "ua"))
+        self.assertEqual(h.line_status()[0]["used"], 0)
+        h._evicting.pop("p1")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        self.assertIsInstance(w, hubmod.WatchSession)
+        w.stop()
 
     def test_tune_stops_a_watch_holding_its_line(self):
         h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
