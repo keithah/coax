@@ -330,6 +330,23 @@ class WatchApiTest(ApiTestCase):
         self.assertNotIn("seq-refused-1", self.app.watches._seqs)
         self.assertNotIn("seq-refused-1", self.app.watches._watches)
 
+    def test_a_stop_that_overtakes_its_get_keeps_that_get_from_opening(self):
+        # Play 2 is stopped at once: its stop reaches coax before its GET. The GET opens nothing; play 3 plays.
+        status, out, _ = self.request("POST", "/api/watch/seq-overtake-1/stop", {"seq": 2})
+        self.assertEqual((status, out), (200, {}))
+        late, answer = self.open_stream("row=s:p1:9&wid=seq-overtake-1&seq=2")
+        status = answer.status
+        body = json.loads(answer.read()) if status != 200 else {}
+        late.close()
+        self.assertEqual((status, body.get("reason")), (409, "stopped"))
+        self.assertEqual([c for c in self.hub.calls if c[0] == "open"], [])
+        conn, response = self.open_stream("row=s:p1:9&wid=seq-overtake-1&seq=3")
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.read1(100))
+        self.assertEqual([c[0] for c in self.hub.calls if c[0] == "open"], ["open"])
+        self.request("POST", "/api/watch/seq-overtake-1/stop", {"seq": 3})
+        conn.close()
+
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
         self.assertEqual(response.status, 200)

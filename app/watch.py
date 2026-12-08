@@ -30,6 +30,7 @@ ENDED_KEEP = 60.0           # an ended watch is still described this long, then 
 DVR_CONNECT_TIMEOUT = 10.0
 DVR_READ_TIMEOUT = 20.0     # the hub's WATCH_NO_VIDEO: a Channels DVR stream that stalls this long ends the watch
 RELEASE_WAIT = 7.0          # how long a replaced watch may take to kill its engine and release its line
+STOPPED_KEEP = 256          # play numbers of stops kept, the oldest dropped first
 STOPPING_WAIT = 3.0         # how long a new watch waits for another watch of its provider that is stopping
 WID = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 
@@ -496,7 +497,8 @@ class Watches:
         self.dvr_source = dvr_stream
         self._watches = {}
         self._seqs = {}                 # wid: the highest play number a GET of it brought
-        self._lock = threading.Lock()   # guards _watches and _seqs
+        self._stopped = {}              # wid: the highest play number a stop of it brought (at most STOPPED_KEEP)
+        self._lock = threading.Lock()   # guards _watches, _seqs and _stopped
         self._opening = threading.Lock()  # one open at a time: stop the old, then take a line
 
     @staticmethod
@@ -518,6 +520,7 @@ class Watches:
                         if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
                 del self._watches[wid]
                 self._seqs.pop(wid, None)
+                self._stopped.pop(wid, None)
 
     def get(self, wid):
         self._prune()
@@ -531,6 +534,12 @@ class Watches:
     def stop(self, wid, reason="stopped", seq=None):
         """Stop the watch with this id. A stop with a play number lower than the watch's is a late one of an earlier
         play of the same player: it is ignored."""
+        if seq is not None:
+            # Kept even before its GET came: a stop can overtake the GET of its own play, which then opens nothing.
+            with self._lock:
+                self._stopped[wid] = max(seq, self._stopped.pop(wid, seq))
+                while len(self._stopped) > STOPPED_KEEP:
+                    del self._stopped[next(iter(self._stopped))]
         watch = self.get(wid)
         if watch is not None:
             if seq is not None and watch.seq is not None and seq < watch.seq:
@@ -581,7 +590,8 @@ class Watches:
 
     def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
         """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
-        page's play number: a GET with a lower one than this wid already had arrived late, and opens nothing."""
+        page's play number: a GET with a lower one than this wid already had, or with one already stopped, arrived
+        late and opens nothing."""
         kind = target.get("kind")
         if kind == "stream" and not (target.get("provider") and target.get("stream_id") not in (None, "")):
             kind = None
@@ -592,7 +602,7 @@ class Watches:
         with self._opening:
             if seq is not None:
                 with self._lock:
-                    if seq < self._seqs.get(wid, seq):
+                    if seq < self._seqs.get(wid, seq) or seq <= self._stopped.get(wid, -1):
                         raise Refused(409, "this watch was stopped", "stopped")
                     self._seqs[wid] = seq
             try:
