@@ -285,6 +285,22 @@ class RowsTest(GuideCase):
         self.assertEqual(self.programs("c:8"), ("", "", ""))
         self.assertEqual(self.programs("s:p1/2", source="provider:p1"), ("events", "p1/2", "own"))   # the stream's own
 
+    def test_plays_is_what_the_feeds_say(self):
+        """A row plays when _feeds gives it a stream, or a Channels DVR device: checked for every kind of row."""
+        self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Cat Court"))
+        self.config["channels"] = [channel(7, "Plays", "p1/1"),
+                                   channel(9, "Disabled", streams=[{"provider": "p1", "stream_id": "1",
+                                                                    "disabled": True}]), channel(10, "None")]
+        self.dvr({"A/1": dvr("1", "Dog Den")})
+        rows = {r["key"]: r["plays"] for r in self.browser.grid(Filters(), "", NOW, 3, 0, 50)["rows"]}
+        config = self.config
+        for row in self.rows():
+            if row.key in rows:
+                feeds = browse._feeds(config, row, guide.Logins(config))
+                self.assertEqual(rows[row.key], any(f["kind"] == "stream" or f["device"] for f in feeds), row.key)
+        self.assertEqual({k: rows.get(k) for k in ("c:7", "c:9", "c:10", "s:p1/2", "d:A/1")},
+                         {"c:7": True, "c:9": False, "c:10": False, "s:p1/2": True, "d:A/1": True})
+
     def test_program_source_order(self):
         guide_both = {"mode": "gracenote", "station_id": "111", "xmltv_id": "cc"}
         self.catalog("p1", stream("1", "Comedy Central", tvg_id="cc"), stream("2", "Comedy Central", tvg_id="cc"))
