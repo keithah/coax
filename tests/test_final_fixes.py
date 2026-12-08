@@ -77,7 +77,7 @@ class FinalFixTests(unittest.TestCase):
         orig_url, orig_fetch = xmltv.provider_xmltv_url, xmltv._fetch_and_parse
         try:
             xmltv.provider_xmltv_url = lambda p: p.get("xmltv_url") or ""
-            xmltv._fetch_and_parse = lambda url, prov, wanted, route, folder: (seen.append(url) or ([], set(wanted)))
+            xmltv._fetch_and_parse = lambda url, prov, wanted, route, folder, sinks: (seen.append(url) or ([], set(wanted)))
             cfg = {"providers": [], "xmltv_sources": [{"id": "x1", "name": "Extra", "url": "http://g/x.xml"}],
                    "channels": [{"id": 1, "uuid": "u", "name": "A", "enabled": True, "streams": [],
                                  "guide": {"mode": "xmltv", "xmltv_id": "a.us", "xmltv_provider": "x1"}}],

@@ -1,0 +1,202 @@
+{
+ "M3U-coaxmain": [
+  {
+   "Channel": {
+    "DeviceID": "M3U-coaxmain",
+    "ChannelID": "coax-1",
+    "Number": "101",
+    "Name": "Raccoon Network HD",
+    "Hidden": false,
+    "CallSign": "RACNHD",
+    "Station": "990001",
+    "Image": "http://logos.example/raccoon.png",
+    "HD": true
+   },
+   "Airings": [
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796585400,
+     "Duration": 3600,
+     "Title": "Raccoon Rescue",
+     "ProgramID": "EP990000010003",
+     "SeriesID": "990000",
+     "EpisodeTitle": "The Attic",
+     "Summary": "A family in the attic.",
+     "FullSummary": "A family of raccoons is found in the attic.",
+     "Image": "http://images.example/rescue.jpg",
+     "SeasonNumber": 1,
+     "EpisodeNumber": 3,
+     "Categories": [
+      "Episode",
+      "Series"
+     ],
+     "Genres": [
+      "Reality"
+     ],
+     "Tags": [
+      "HDTV",
+      "New"
+     ],
+     "Raw": {
+      "program": {
+       "tmsId": "EP990000010003"
+      }
+     }
+    },
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796589000,
+     "Duration": 3600,
+     "Title": "Raccoon Network",
+     "ProgramID": "SH990001000000",
+     "Summary": "A look behind the scenes."
+    },
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796592600,
+     "Duration": 1800,
+     "Title": "Paid Programming",
+     "ProgramID": "SH000000010000"
+    },
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796594400,
+     "Duration": 7200,
+     "Title": "The Great Trash Heist",
+     "ProgramID": "MV990002000000",
+     "Summary": "Three raccoons, one lid.",
+     "Categories": [
+      "Movie"
+     ]
+    },
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796601600,
+     "Duration": 10800,
+     "Title": "Critter Football",
+     "ProgramID": "EP990003000042",
+     "EpisodeTitle": "Badgers vs. Otters",
+     "EventTitle": "Badgers at Otters",
+     "Categories": [
+      "Episode",
+      "Sports event"
+     ],
+     "Tags": [
+      "Live"
+     ]
+    },
+    {
+     "Source": "tms",
+     "Channel": "101",
+     "Time": 1796661000,
+     "Duration": 3600,
+     "Title": "Raccoon Midnight",
+     "ProgramID": "EP990004000007",
+     "EpisodeTitle": "Across the Line"
+    }
+   ]
+  },
+  {
+   "Channel": {
+    "DeviceID": "M3U-coaxmain",
+    "ChannelID": "coax-2",
+    "Number": "102",
+    "Name": "Cat Courtroom",
+    "Hidden": false
+   },
+   "Airings": [
+    {
+     "Source": "xmltv:coax",
+     "Channel": "102",
+     "Time": 1796587200,
+     "Duration": 3600,
+     "Title": "Cat Courtroom @ 3PM",
+     "ProgramID": "coax-filler-1"
+    },
+    {
+     "Source": "xmltv:coax",
+     "Channel": "102",
+     "Time": 1796590800,
+     "Duration": 3600,
+     "Title": "Judge Whiskers",
+     "ProgramID": "EP990005000001",
+     "EpisodeTitle": "The Stolen Tuna",
+     "Summary": "The tuna was here a minute ago."
+    }
+   ]
+  },
+  {
+   "Channel": {
+    "Number": "105"
+   },
+   "Airings": [
+    {
+     "Source": "placeholder",
+     "Channel": "105",
+     "Time": 1796587200,
+     "Duration": 3600,
+     "Title": "Channel 105 3:00 PM",
+     "ProgramID": "placeholder-105"
+    }
+   ]
+  }
+ ],
+ "0000ABCD": [
+  {
+   "Channel": {
+    "DeviceID": "0000ABCD",
+    "ChannelID": "7.1",
+    "Number": "7.1",
+    "Name": "RACC-DT",
+    "Hidden": false,
+    "CallSign": "RACCDT",
+    "Station": "990071",
+    "HD": true
+   },
+   "Airings": [
+    {
+     "Source": "tms",
+     "Channel": "7.1",
+     "Time": 1796587200,
+     "Duration": 3600,
+     "Title": "Paid Programming",
+     "ProgramID": "SH000000010000"
+    },
+    {
+     "Source": "tms",
+     "Channel": "7.1",
+     "Time": 1796695200,
+     "Duration": 3600,
+     "Title": "Raccoon Rescue",
+     "ProgramID": "EP990000010003",
+     "EpisodeTitle": "The Attic"
+    }
+   ]
+  },
+  {
+   "Channel": {
+    "DeviceID": "0000ABCD",
+    "ChannelID": "7.2",
+    "Number": "7.2",
+    "Name": "Badger Classics",
+    "Hidden": false,
+    "Station": "990072"
+   },
+   "Airings": [
+    {
+     "Source": "placeholder",
+     "Channel": "7.2",
+     "Time": 1796587200,
+     "Duration": 3600,
+     "Title": "Badger Classics 3:00 PM",
+     "ProgramID": "placeholder-7.2"
+    }
+   ]
+  }
+ ]
+}

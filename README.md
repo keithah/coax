@@ -19,8 +19,8 @@ self-hosted IPTV appliance: you give it your IPTV playlists (Xtream Codes logins
 your DVR a steady tuner stream for each channel, an M3U with Gracenote station IDs, and an optional XMLTV
 guide.
 
-It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database.
-Everything you set lives in one folder, `./data`.
+It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database
+server. Everything you set lives in one folder, `./data`.
 
 > **LAN only.** coax has no login and no authentication. Your provider passwords are in its config. Never
 > expose port 7780 to the internet (no port forwarding, no public reverse proxy). Use it on your home network,
@@ -54,6 +54,7 @@ Everything you set lives in one folder, `./data`.
 - [FastChannels](#fastchannels)
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
+- [Guide](#guide)
 - [Event channels](#event-channels)
 - [Video on demand](#video-on-demand)
 - [On demand in Plex](#on-demand-in-plex)
@@ -120,6 +121,8 @@ Channel names, providers and logos below are made up for the demo.
   to it.
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
+- **A Guide page** to find where something is on: one grid and one search across your channels, Channels DVR and
+  your providers, with a stream you find there added as a channel or a backup on the spot. See [Guide](#guide).
 - **Guide data for event channels**: the numbered sports and PPV channels whose name changes with each game
   ("NHL 01: Devils vs. Golden Knights @ 30 Oct 06:00 PM ET") get a real, recordable airing, matched to the
   game's Gracenote listing in Channels DVR when your guide has it. Built on ideas from
@@ -1362,7 +1365,8 @@ with the same commands; everything coax keeps is in `data`.
 1. **Settings.** Set the *Base URL* to the address your DVR uses to reach coax, for example
    `http://192.168.1.50:7780` (use the host's LAN IP, not `localhost`). Set the *DVR server URL* to your
    Channels DVR, for example `http://192.168.1.60:8089`. coax needs it for Gracenote search, tuner sharing,
-   recordings, event channel guide data, video on demand and the one-click Add to Channels DVR.
+   recordings, event channel guide data, its channels on the Guide page, video on demand and the one-click Add to
+   Channels DVR.
 2. **Providers.** Add a provider:
    - *Xtream Codes*: the server URL (`http://host:port`) and a username and password.
    - *M3U*: the playlist URL, and optionally an XMLTV URL.
@@ -1490,10 +1494,10 @@ section. Everything is saved in `data/config.json`.
 | Section | Setting | What it does |
 | --- | --- | --- |
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
-| General | DVR server URL | Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, video on demand and Add to Channels DVR. |
-| General | Time zone | For the backup schedule and log times. Empty means the `TZ` variable, else UTC. |
+| General | DVR server URL | Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
+| General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
-| General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. |
+| General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | General | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
@@ -1781,6 +1785,143 @@ recording stops, and the ending would be cut off. coax handles this:
 The log line is `recording: <show> on ch N extended by Ns on top of its own padding (...)`, and Channels DVR
 shows the later end time. This needs the *DVR server URL* in Settings. If your provider runs more than
 about 45 seconds behind the broadcast, add a little end padding for those channels yourself.
+
+## Guide
+
+The *Guide* page answers "where is this on?" in one place. It shows three kinds of channels together:
+
+- your coax channels that are turned on
+- every enabled channel of Channels DVR, whatever its source (an antenna, TV Everywhere, another playlist)
+- the streams of the provider groups you picked, whether or not you added them. *Include groups I haven't picked*
+  shows the rest.
+
+A channel that is both in coax and in Channels DVR is listed once, and so is a stream that is already on one of your
+channels. Pick its provider under *All sources* to see the stream itself, marked with the channel it is on. What you
+hid in Channels DVR stays hidden here, and so do a provider that is switched off and a channel that is only in
+lineups switched off.
+
+**Grid** lists the channels with three hours of programs. The menus at the top go to another day or time, up to two
+weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. Drag the right
+edge of the channel column to make it wider; this browser remembers the width.
+
+You can filter by source, by what Channels DVR knows (its collections and favorites), by quality and by group.
+*Quality* (4K, FHD or better, HD or better, SD) goes by Channels DVR's HD flag where it has one, else by the name
+("FHD", "4K" and the like), so a provider's "4K" stream that is really 1080p still counts as 4K. *Groups* shows only
+the channels and streams in the groups you tick: your coax channel groups and the providers' groups. Channels DVR
+channels have no group, so they are left out while one is ticked. This browser remembers the groups you tick, also
+after a reload; a group that is gone is dropped.
+
+**Search** starts at two characters, ignores case and accents and looks for every word you type, in channel names and
+numbers and in the titles and episode names of programs. A program without an episode name is also searched by its
+description, so a result can have the word only there. The grid keeps the channels that match, by name or by a program
+in the hours shown. **Airings** lists the programs that match, from now to as far as the guides go, soonest first, each
+with the places to watch it: *On your channels*, *In Channels DVR* and *Available from providers*. So a search for
+"raccoon bowl" finds next Sunday's game too. A broad search is read as you scroll: its count ends in a plus (*300+*) and
+grows. When it matches too many programs to list, the page says there are more. Click a program for its details and every place.
+
+The same airing on several channels is one entry only when the guides make it clear that it is the same. When they do
+not, you see two entries rather than one that sends you to the wrong channel.
+
+### Where the programs come from
+
+| Channel | Its programs |
+| --- | --- |
+| In Channels DVR | Channels DVR's own guide, Gracenote data included. A coax channel without programs there uses its own guide, as in the next row |
+| In coax, not in Channels DVR | the guide set on the channel: its Gracenote station when a Channels DVR channel has the same one, else its XMLTV id. Without either, the event in its stream's name |
+| A provider's stream | the provider's XMLTV guide, else the event in its name (see [Event channels](#event-channels)), else the Channels DVR channel with the same Gracenote station |
+
+Channels and streams in a group you marked as an event group only use their event guide.
+
+**Matched by name.** Many streams come without a guide. If exactly one station among your Channels DVR channels has
+the same name or call sign, coax shows that station's programs for the stream and says *matched by name*. A Channels
+DVR channel without programs is treated the same way. It is a good guess, not a fact, so check it before you record
+something. coax does not guess when the name could be more than one station. East and West feeds are kept apart, and
+so are alternate feeds (*Alt*) and channels with *Live* in the name. A broadcast network's name alone matches nothing,
+because its stations differ by city. Neither does a stream marked with a country, in its name or group, that is not in
+your *Auto-match region* (the United States when none is set).
+
+**No guide.** The channel has no programs: the provider sends none for it, or only the channel's own name every hour, and
+no station fits. It is still listed, and you can find it by name and add it. *Nothing listed at this time* means it has
+a guide, with nothing in these hours.
+
+### Adding what you find
+
+A provider's stream that is not on a channel yet has two buttons, in the grid (there as icons, a plus and a stack), in
+Airings and in a program's details:
+
+- **Add channel** asks for a name, a lineup and the guide. The guide that supplied the programs on the page is already
+  picked. If the lineup does not use that kind of guide, the dialog says so.
+- **Add as backup** lists your channels, the likely ones first, and puts the stream last among the streams of the one you
+  pick. What is playing does not change.
+
+A stream whose channel is turned off has **Turn on** instead of Add channel. The row changes in place, and the
+automatic sync sends the change to Channels DVR like any other. Adding a stream from a group you did not pick does not
+pick the group.
+
+### Watching in the browser
+
+A channel or stream that can play has a play button beside its name. It opens the *Watch* dialog and plays; clicking
+a program opens the same dialog without playing. The dialog shows the channel, what is on now and the channel's
+*Feeds*, then the player. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
+
+| Row | Feeds | Where it plays from |
+| --- | --- | --- |
+| A Channels DVR channel | one | Channels DVR, as a TV gets it. It uses a Channels DVR tuner, not a provider line |
+| A coax channel | *Default*, when Channels DVR has the channel | Channels DVR, as a TV gets it, so it shares the tuner with a TV already on that channel |
+| | then each of its enabled streams | coax, on a free line of that stream's provider |
+| A provider's stream | that stream | coax, on a free line of its provider |
+
+A stream through coax only ever takes a free line: never a second connection on a line in use, and never a line
+from a TV or a recording. When every line of the provider is busy, the player says so. When a TV or a recording needs
+the line (a tune, a line move, a *Switch*), coax stops the watch and gives the line to it, and the player says the
+line was needed. A watch through coax is not a channel: Smart Standby, the stream history and recording extensions
+never see it. The Status page lists it as *Watch:* and the channel's name, with its line. When the stream sends no
+video for 20 seconds, the watch ends instead of retuning.
+
+The *Default* feed is the exception. To coax it is a Channels DVR tune like any other, so coax cannot stop it for a TV.
+While it plays, a TV or a recording on another channel of the same provider can find no free line. When that provider
+has one line, the dialog says so under *Default*. Play one of the channel's own streams instead and it gives way.
+
+The buttons under the feeds:
+
+- **Play here** plays in the dialog. **Full screen** plays and fills the screen.
+- **Dock** moves the player to a corner of the page (the bottom of the screen on a phone), where it keeps playing while
+  you scroll, search and filter. *Open* brings it back into the dialog.
+- **Open in new tab** plays in a tab of its own with nothing but the player; the dialog's player stops.
+- **Open in VLC** downloads a small playlist (*channel name.m3u*) with coax's own address for this feed, in
+  MPEG-TS. VLC, or any player that opens `.m3u` files, plays it. It has no provider login in it, it uses the *Base
+  URL* from Settings, and it holds a line like any watch while it plays.
+
+One player per tab: Watch on another row replaces what plays. Closing the player, leaving the page or closing the tab
+ends the stream and gives the line back at once.
+
+coax hands the browser H.264 video and AAC stereo sound. An H.264 picture is passed through as it is; anything else
+(MPEG-2 from an antenna, HEVC) is converted, at most 1080p, on the GPU when coax has one, else on the CPU. Surround
+sound is mixed down to stereo, and a stream without sound gets silence. The line under the player says how it plays,
+and *Stats* shows the resolution, the frame rate, the source's video codec, the bitrate, the buffer and dropped frames.
+
+The player uses the browser's Media Source Extensions, with no plug-in: current Chrome, Edge, Firefox and Safari on a
+computer, and iPhone and iPad with iOS 17.1 or later (Managed Media Source). A browser without them says it cannot
+play video here.
+
+### How fresh it is
+
+A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
+hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV
+sources change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does
+not download the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
+a change there can take that long to show; after a read that failed or gave no programs, coax tries again in 15
+minutes. Events in stream names are read again every hour, after each channel list refresh and when coax downloads
+new schedules. The page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which
+one could not be read; coax then keeps showing the last copy.
+
+The files the page searches can be hundreds of megabytes for a very large guide (see `guide-<source>.db` under
+`cache/`): a new one is written beside the old one, so a refresh needs that space twice for a moment, and the file of a
+provider that is switched off stays on disk until the provider is deleted. To keep room for
+your lineups' own guide, coax stops writing a new file when less than 500 MB of the volume is free: the page then says
+"not enough disk space" and keeps showing the last copy. The last step of a new file can still use some of those 500 MB.
+
+Apart from *Watch*, nothing on this page opens a stream or uses a provider line.
 
 ## Event channels
 
@@ -2584,6 +2725,8 @@ data/
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
     xmltv-ids-<provider>.json XMLTV channel ids offered in the Guide picker
+    guide-<source>.db         what the Guide page searches, one file for each guide (hundreds of megabytes
+                              for a very large one); coax makes them again when they are gone
     gracenote-index-*.json    Gracenote stations for each Auto-match region
     feedhealth.json           Smart Standby history and blocks
     espn-teams-<league>.json  ESPN's team names and logos, for event channels; read again after a week
@@ -2613,6 +2756,7 @@ coax starts and then every 24 hours. It only ever touches the files listed here,
 | Half-written temporary files (`.tmp*`, `*.tmp`) | `cache/` | older than 24 hours |
 | Recording jobs (`hlsloop-jobs-*`, `tsloop-jobs-*`) | `cache/` | older than 24 hours |
 | Provider catalog and XMLTV id lists (`catalog-<id>.json`, `xmltv-ids-<id>.json`) | `cache/` | the provider or XMLTV source was deleted, and the file is older than 24 hours |
+| Provider guides for the Guide page (`guide-xmltv-<id>.db`) | `cache/` | the provider or XMLTV source was deleted, and the file is older than 24 hours |
 | Lineup guides (`xmltv-<lineup>.xml`) | `cache/` | the lineup was deleted, and the file is older than 24 hours |
 | Channel health history (`history/<channel>.jsonl`) | `cache/history/` | the channel was deleted (after 24 hours), or the file was not written for 30 days |
 | Gracenote region index (`gracenote-index-*.json`) | `cache/` | not updated for 30 days; it is rebuilt the next time it is needed |

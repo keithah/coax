@@ -254,13 +254,14 @@ def _serialize(elem, coax_id, attribute):
     return "  " + ET.tostring(elem, encoding="unicode")
 
 
-def parse_source(stream, wanted, route):
+def parse_source(stream, wanted, route, sink=None):
     """Stream one XMLTV document.
 
     wanted: {xmltv_id: [coax channel id, ...]}
     route:  {coax channel id: [_LineupWriter, ...]}
     Returns (available, found) where available is the picker list
     [{"id", "names", "icon"}] and found is the set of wanted xmltv ids seen.
+    sink: an optional app.guide.index.Sink; it sees every top-level element before _serialize renames it.
     """
     available, seen_ids, found = [], {}, set()
     depth = 0
@@ -274,6 +275,8 @@ def parse_source(stream, wanted, route):
         depth -= 1
         if depth != 1:
             continue   # only top-level <channel> and <programme> matter
+        if sink is not None and elem.tag in ("channel", "programme"):
+            sink.element(elem)
         if elem.tag == "channel":
             xid = elem.get("id") or ""
             if xid:
@@ -317,19 +320,39 @@ def parse_source(stream, wanted, route):
 # Refresh
 # ----------------------------------------------------------------------
 
-def refresh(config):
+def refresh(config, wait=True):
     """Refresh every lineup's XMLTV file and the per-provider picker caches.
 
     Never raises for provider problems. Returns a summary:
       {"providers": {pid: {"ok": bool, "error": str, "channels": n, "missing": [ids]}},
        "lineups": {lineup_id: {"ok": bool, "error": str, "channels": n, "programmes": n}},
        "finished_at": iso}
+    Without wait it returns when the lineup files are in place, and the search indexes are built in a thread.
     """
-    with _refresh_lock:
-        return _refresh(config)
+    from app.guide import index
+    sinks, good = [], []        # sinks: (provider id, search index) of each source read to its end
+    try:
+        with _refresh_lock:
+            summary, failed = _refresh(config, sinks)
+            good = [sink for pid, sink in sinks if pid not in failed]
+            index.hand_over(good)
+    finally:
+        for _, sink in sinks:
+            if sink not in good:
+                sink.discard()
+    # After the lineup files and without the lock: refresh_events and the next refresh do not wait for the search.
+    if good and not wait:
+        try:
+            threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
+            return summary
+        except RuntimeError as e:
+            log.warning("no thread for the search index, the refresh waits for it: %s", e)
+    index.commit_all(good)
+    return summary
 
 
-def _refresh(config):
+def _refresh(config, sinks):
+    """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     needs, lineup_providers = build_plan(config)
@@ -378,7 +401,7 @@ def _refresh(config):
                         for coax_id in xid_coax:
                             if coax_id in lineup_members.get(lineup_id, ()):
                                 route.setdefault(coax_id, []).append(writer)
-                available, found = _fetch_and_parse(url, provider, wanted, route, folder)
+                available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
@@ -390,8 +413,10 @@ def _refresh(config):
                     log.warning("XMLTV for provider %s lacks %d channel ids: %s", pid,
                                 len(result["missing"]), ", ".join(result["missing"][:10]))
             except Exception as e:   # one provider never stops the others
-                log.warning("XMLTV refresh failed for provider %s: %s", pid, e)
-                result["error"] = str(e)
+                from app.guide import index
+                result["error"] = index.error_text(e)
+                log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
+                index.note(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
 
         # A provider a lineup needs but that is not configured counts as failed too.
@@ -424,7 +449,7 @@ def _refresh(config):
         for writer in writers.values():
             writer.discard()
     summary["finished_at"] = _now()
-    return summary
+    return summary, failed
 
 
 def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):
@@ -536,18 +561,32 @@ def _coax_id(xid):
         return None
 
 
-def _fetch_and_parse(url, provider, wanted, route, folder):
+def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the provider is marked failed, so those lineups are discarded.
+    harmless: the provider is marked failed, so those lineups are discarded. The provider's search index is
+    fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
+    failure there never reaches the guide.
     """
+    from app.guide import index
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT, provider)
-        with open_source(tmp) as stream:
-            return parse_source(stream, wanted, route)
+        sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
+        try:
+            with open_source(tmp) as stream:
+                result = parse_source(stream, wanted, route, sink)
+        except BaseException:
+            if sink is not None:
+                sink.discard()
+            raise
+        if sink is not None:
+            sinks.append((str(provider.get("id")), sink))
+        else:
+            index.parsed_ok(provider.get("id"))
+        return result
     finally:
         _unlink(tmp)
 

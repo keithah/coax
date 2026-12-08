@@ -18,6 +18,8 @@ import unittest.mock
 
 from app import config as configmod
 from app import server as servermod
+# Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
+from app.guide import schedule
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
               "app.guide.xmltv", "app.providers", "app.backups")
@@ -312,6 +314,17 @@ class BasicRoutes(ApiTestCase):
         status, body, _ = self.request("DELETE", "/api/config")
         self.assertEqual(status, 405)
 
+    def test_unexpected_error_answers_without_its_text(self):
+        leak = "http://host/live/someuser/somepass/1.ts"
+
+        def boom(handler):
+            raise RuntimeError("failed to open " + leak)
+        with unittest.mock.patch.object(servermod.Handler, "h_version", boom), \
+                self.assertLogs("coax.server", "ERROR") as logged:
+            status, body, _ = self.request("GET", "/api/version")
+        self.assertEqual((status, body), (500, {"error": "internal error"}))
+        self.assertIn("failed to open", "\n".join(logged.output))
+
     def test_version_is_the_stamped_one(self):
         import app
         status, body, _ = self.request("GET", "/api/version")
@@ -410,7 +423,6 @@ class EgressSaveRoutes(ApiTestCase):
 
 class EventLeagueRoutes(ApiTestCase):
     def test_event_leagues_lists_tsdb_with_key(self):
-        from app.guide import schedule
         status, leagues, _ = self.request("GET", "/api/event-leagues")
         self.assertEqual(status, 200)
         self.assertIn({"id": "soccer/eng.1", "name": "Premier League", "source": "espn"}, leagues)
@@ -875,6 +887,29 @@ class XmltvSourcesAndLineupGuide(ApiTestCase):
 
 
 class StatusAndLog(ApiTestCase):
+    def test_status_names_and_places_each_viewer(self):
+        known = {"192.168.1.20": {"host": "appletv.lan", "location": None},
+                 "8.8.8.8": {"host": "dns.google", "location": {"city": "Mountain View", "region": "California",
+                                                                "country": "US"}}}
+
+        class Plays:
+            def status(self):
+                return [{"provider_id": "p1", "client_ip": "8.8.8.8", "name": "Heat", "kind": "movie",
+                         "item_id": "1", "started": servermod.time.time(), "sent": 0, "streaming": True}]
+        self.hub.status = lambda: [{"channel_id": 1, "channel": "One",
+                                    "clients": [{"ip": "192.168.1.20", "connected": 5}, {"ip": "10.9.9.9"}]}]
+        self.app.vod_plays = Plays()
+        with unittest.mock.patch.object(servermod.viewers, "describe", side_effect=lambda ip: dict(known.get(ip, {}))):
+            status, st, _ = self.request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        clients = st["sessions"][0]["clients"]
+        self.assertEqual((clients[0]["host"], clients[0]["location"]), ("appletv.lan", None))
+        self.assertEqual(clients[0]["connected"], 5)
+        self.assertNotIn("host", clients[1])                  # not looked up yet: shown bare
+        play = st["vod_plays"][0]
+        self.assertEqual(play["client_host"], "dns.google")
+        self.assertEqual(play["client_location"]["city"], "Mountain View")
+
     def test_status_lines_and_log(self):
         self.add_provider()
         status, st, _ = self.request("GET", "/api/status")

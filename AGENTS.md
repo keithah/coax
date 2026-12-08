@@ -19,7 +19,8 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 
 ```
 app/
-  main.py            entry: load config, start hub, feed health, DVR sync, backups, cleanup, scheduler, HTTP
+  main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, backups, cleanup,
+                     scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
@@ -28,7 +29,7 @@ app/
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups)
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
-  cleanup.py         daily removal of stale engine files and orphaned caches
+  cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
   vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
@@ -44,10 +45,15 @@ app/
     xmltv.py         download, parse and merge XMLTV sources; picker ids (every display name kept)
     events.py        airings read from event channel names ("NHL 01: A vs. B @ 30 Oct 06:00 PM ET"), from epg3r
     output.py        M3U per lineup
+    index.py         Guide page: one SQLite file per guide source (Writer, Reader), and the Sink the XMLTV parse feeds
+    dvrguide.py      Guide page: reads the Channels DVR guide; Timer, the thread that keeps its indexes and rows fresh
+    eventindex.py    Guide page: the "events" index, the airings in the names of every provider stream
+    match.py         Guide page: filler titles, the station a stream may borrow, whether two airings are one (pure)
+    browse.py        Guide page: the rows, the grid, the airings and the choices when a stream is added
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
-                     popover.js, app.css, pages/{channels,status,lineups,providers,settings,logs}.js
+                     popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
 scripts/make_logo.py brand asset generator
@@ -82,7 +88,7 @@ listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
-Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
+`guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
 ## Request flow
@@ -346,7 +352,9 @@ women's/men's or game N do.
 
 `Guide` (one per `xmltv.refresh`, shared by every lineup) reads Channels DVR's own Gracenote guide:
 `GET /dvr/guide/airings/<series id>` for the `SERIES` ids (checked against Channels DVR; NHL is 191278), only when
-an event channel with two sides is matched, and never `/devices/ANY/guide` (12 to 45 MB). Only `Source == "tms"`
+an event channel with two sides is matched, and never `/devices/ANY/guide` (12 to 45 MB). Nothing here reads
+`/devices/<device id>/guide` either: `dvrguide.read` is its one reader, in the background every 4 hours for the Guide
+page, one device and one day at a time. Only `Source == "tms"`
 airings (coax's own XMLTV comes back as `xmltv:coax`), no alt casts. `match`: same two teams (`_same_team` levels, tried in turn by
 `_hits`: the same words, then every word of one in the other with initials such as NY or KC, then a word of 5+
 letters at least 90% alike), at the name's time within 2 h, or for an `undated` name (a time of day, no date: "1pm Ravens at
@@ -412,6 +420,93 @@ for `FAIL_SECONDS`. TheSportsDB fills a league/day ESPN cannot answer and suppli
 provider refresh), reaches the network. The M3U, the 5 minute sync tick and `xmltv.refresh_events` use
 `schedule.cached_games` / `cached_teams` only. The key is never logged. Not done: asking TheSportsDB when ESPN
 answers but lacks a team.
+
+## Guide page (app/guide/browse.py, index.py, match.py, dvrguide.py, eventindex.py)
+
+Design: `docs/superpowers/specs/2026-12-06-guide-page-design.md`. It reads the config, the cached catalogs and the index
+files, and makes no request of its own. Only `dvrguide.read` does, to Channels DVR.
+
+**Indexes.** One SQLite file per source, `cache/guide-<source>.db`: `dvr`, `events`, `xmltv-<provider or XMLTV source id>`.
+A `Writer` builds a temporary file and renames it over the old one; a `Reader` opens it read-only and immutable, one per
+request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 3 h ago to 14 days ahead
+(`KEEP_BEFORE`, `KEEP_AHEAD`), descriptions to 400 characters. `search` (FTS5) has title and subtitle, and the description only
+without a subtitle; it is contentless (`content=''`): only its rowid can be read, the text is in `program`. `ends` has the
+last stop of each channel, so `covered()` never reads the programs. A write without any program keeps the old file, except
+for `events` when no stream failed and for `dvr` when no channel is enabled. The files are not in backups; `cleanup.py` removes `guide-xmltv-*` of deleted sources.
+
+| Source | Filled | When |
+| --- | --- | --- |
+| `xmltv-<id>` | `index.Sink`, from the parse of `xmltv._fetch_and_parse`: the same download, every id in it | each `xmltv.refresh`, unless the file is under 4 h old (`FRESH_SECONDS`) and this process indexed the same guide last (`_guide_of`: the address, without the query of one made from the lines, which has the idle line's login; a restart indexes again) |
+| `dvr` | `dvrguide.read`: `/devices`, `/dvr/collections/channels`, then `/devices/<id>/guide`, one device and one day at a time | `Timer`, every 4 h; 15 min after a failure or while the copy has no program; at once for another DVR address (the file has a hash of it, `Reader.origin`; a copy of another server is never shown, `dvrguide.stamp`) |
+| `events` | `eventindex.rebuild`: `events.stream_airing` for every stream of the providers switched on, and `events.channel_airing` for each team channel (`c:<channel id>`: its own name says the team, as in the lineup XMLTV), cached files only | `Timer`, at startup, every hour, after a provider refresh (`wake_events`), after a config change it reads (`eventindex.inputs`) and when a guide refresh cached a new schedule (`eventindex.schedules`); `wake_events` and a config change also between two days of a `dvr` read |
+
+A sink never raises: its first error is logged and noted (`index.note`, shown on the page) and the lineup's guide goes on as
+if there were no index. `xmltv.refresh` commits the sinks (which builds the SQL and search indexes) only after the lineup
+files are in place and `_refresh_lock` is free, so event updates and the next refresh do not wait for it, and not for a source
+that failed. `index.commit_all` builds one at a time; a refresh meanwhile reads no guide again that is being built with programs (`_waiting`),
+and of two guides of one source the newer stays. If that build fails, the old index stays until the next refresh. Until then
+each source's temporary file stays open. The Channels DVR sync does not wait for the builds (`refresh(wait=False)`, a thread).
+An index is given up when less than 500 MB of the volume is free (`RESERVE`), with every other sink of that refresh ("not
+enough disk space"), to keep room for the downloads and lineup files. That is checked at the start and at each batch of
+programs, not while the SQL and search indexes are built: a finished index can leave less than that free.
+
+**Rows.** `Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
+(`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls
+`Browser.prepare` at every check (60 s): once a request has built rows in this process, it builds them again when an index
+file is new (at least hourly, after the `events` rebuild), so the next request does not wait. Before that it does nothing:
+the first request after a start builds them. A config change is built by the next request, unless it switches on a source
+that already has an index. Keys:
+`c:<channel id>`, `d:<device>/<id>`, `s:<provider>/<stream id>`. Order: coax and DVR channels by number, then streams by
+provider, group and name.
+
+- A coax channel in Channels DVR is one row (`channels_dvr.device_id` tells coax's own sources). Hidden there: no row, and its
+  streams do not come back as rows.
+- A channel that is only in lineups switched off (`config.lineups_off`, also for Status; the Channels page has the same
+  rule) is the same: no row, no backup target, and its streams stay `added`.
+- A stream on an enabled channel (`state` `added`) is a row only with its provider as the source. On disabled channels only
+  it is `off`, with Turn on.
+- Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
+  station by id, its XMLTV id, its event entry, then (only when it is in the DVR) a station matched by name. Stream: XMLTV by
+  tvg-id, event entry, matched station. In an event group: the event entry only, a team channel's own.
+- coax's own event entry read back from Channels DVR is never shown as the DVR's guide (`_coax_programs`), except for
+  an undated name ("1pm Ravens at Bills"), which has no event entry: in the place of one, the copy's one program that
+  has not ended, while it is still the game Gracenote places for the name (`events.placed`, as `Guide.match`).
+
+**Matching a station** (`match.Stations.find`): the same station id (`how` `id`), else exactly one station with the same call
+sign or name (`how` `name`, labeled "matched by name" everywhere). Never a similar name, a shared guide id, a bare network
+name, another feed (East, West), or a name or group marked with a country outside the Auto-match regions. ALT, ALTERNATE and
+LIVE are part of the name here (`_OWN_FEED`), unlike in `backups.describe`. A group's country is read at its start (all
+in a bracket there, "[US/UK] Sports"), else at its end and in brackets (`_group_marks`). Filler never enters
+an index, except Gracenote's own titles: "No event scheduled", or a title that is the channel's own name without an episode
+name (`match.is_filler`; the channel's name or a time is none, so a channel with a single show keeps its guide).
+
+**Airings pages.** `Browser.airings` reads `FIRST_HITS` programs of each source, then three times as many (at most `MAX_HITS`)
+until the page is full of entries that start at least four `START_SLACK` (ten with several regions) before the first program left out: those are the
+same, in the same place, however much is read. So "total" grows while one scrolls, and "more" says it is not all. After an
+action the list can have changed anywhere, so the page asks for the next airings from three times `START_SLACK` before the
+start of its last one (`since`): the programs of one entry are within that. It knows what it has by each place's own program (`start`, `said`), not by the one shown,
+and leaves out an airing only when every place is on screen (`isThere`): a place can go from one entry to another.
+A place that only `_Airings.fill` added has no `said`: entries of two pages can share it.
+
+**Merging airings** (`match.same_airing`, `browse._Airings`). Two programs are one entry only when they start within 5 minutes
+and have the same Gracenote program id (`EP`, `MV` only), or the same title and the same episode or matchup, or the same
+title on the same station or channel key with nothing that says they differ (two program ids do, also through a third
+program without one, and with several Auto-match regions the countries two names are marked with; a name without a mark
+goes with a marked one, unless it can be that of two countries). Different episodes, parts or games never share an entry, also on one station. Rows that share a guide id can be different stations: another program brings in only the rows
+of its own station, unless the two programs say the same. The result never depends on the order of rows, sources or starts.
+This holds for all content, not only games: a duplicate entry is acceptable, a wrong place is not.
+
+**Routes** (`server.py`, "the Guide page"): `GET /api/guide` (filters, ages), `/api/guide/grid`, `/api/guide/airings`,
+`/api/guide/airing` (`row`, `start`, `title`, `subtitle`: one entry with every place), `/api/guide/add` and
+`/api/guide/backup-targets` (`provider`, `stream_id`); `POST /api/guide/add` makes the channel, only with a guide from
+the GET's `choices`, and answers 409 with the channel when the stream is on one. Add as backup and Turn
+on use the channel routes. At most 200 rows or airings, 6 hours and 20 places per heading in one answer; Airings reads at
+most 5,000 programs of a source for a search (`more`: the list ends early), the grid search has no limit.
+
+Invariants: no stream, probe or provider line from this page, and no new provider request. The DVR guide is read on its own
+timer only, never for a search, a page view, an added channel or a guide refresh. Stream URLs and logins never reach an
+index, a log or an answer (`guide.Logins` in every Writer, which leaves out a channel key with one and its programs, and `_Views`; `index.error_text` for errors, which have no address
+at all). An index problem never stops or changes a lineup's guide.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 
@@ -627,6 +722,12 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `plex.enabled`, else Channels) decide where Add and Remove act; Undo clears both. A row is locked only when Add
   all carries it to both. Each group has two Add all switches (`data-dest`); the Plex confirm gives counts, no time
   estimate. A Channels Add all or selection of `LARGE` (5,000) titles or more shows the slows-down-badly warning.
+- Guide page (`pages/guide.js`): grid and Airings from the same filters, 50 at a time while scrolling. An answer to an older
+  request is dropped (`turns`), and a failed request keeps the old list, marked. At 900 px or less (`S.narrow`) the grid is a now
+  and next list and the page scrolls instead of the box. Times are in coax's zone, never the browser's. After an action only
+  the stream's own row is drawn again, wherever it shows (`updateRow`), and no list is asked for; a list asked for before
+  the action is asked for again when it comes (`S.acted`). The grid is one Tab stop with
+  arrow keys. Search and filters stay while the browser page is open (`kept`).
 - Settings page Plex card: `plex.enabled`, `identity_url` (required when on), `identity_dir`, `port` (not coax's
   own), and a status line from `GET /api/plex/status` (`running`, `cert_ok`, `claimed`, `sections_ok`, `message`;
   a 404 reads "not available in this build").

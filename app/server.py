@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import config as configmod
 from app import ondemand
+from app import viewers
 
 log = logging.getLogger("coax.server")
 
@@ -228,6 +229,10 @@ class App:
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
+        self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
+        self._browser = None        # see browser
+        self._browser_lock = threading.Lock()
+        self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
@@ -248,6 +253,22 @@ class App:
         job = self._read_json(self.automatch_path, "auto-match result")
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
+
+    @property
+    def browser(self):
+        """app.guide.browse.Browser, what the Guide page shows. Made on first use."""
+        with self._browser_lock:
+            if self._browser is None:
+                self._browser = lazy("app.guide.browse").Browser(self.store.get, self.catalogs)
+            return self._browser
+
+    @property
+    def watches(self):
+        """app.watch.Watches, the Guide page's browser watches. Made on first use."""
+        with self._browser_lock:
+            if self._watches is None:
+                self._watches = lazy("app.watch").Watches(lambda: self.hub, self.store.get)
+            return self._watches
 
     @staticmethod
     def _read_json(path, what):
@@ -345,6 +366,8 @@ class App:
                 auto = self.on_refresh(provider, report)
                 if auto:
                     result["auto_added"] = auto
+            elif self.guide is not None:
+                self.guide.wake_events()
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -403,6 +426,8 @@ class App:
             lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not record slot names for provider %s", provider.get("id"))
+        if self.guide is not None:
+            self.guide.wake_events()      # reads the names just recorded
         try:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
@@ -725,6 +750,18 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
         ("GET", r"/api/egress", "h_egress_get"),
+        ("GET", r"/api/guide", "h_guide"),
+        ("GET", r"/api/guide/grid", "h_guide_grid"),
+        ("GET", r"/api/guide/airings", "h_guide_airings"),
+        ("GET", r"/api/guide/airing", "h_guide_airing"),
+        ("GET", r"/api/guide/watch", "h_guide_watch"),
+        ("GET", r"/api/guide/add", "h_guide_add_options"),
+        ("POST", r"/api/guide/add", "h_guide_add"),
+        ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
+        ("GET", r"/api/watch", "h_watch"),
+        ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
+        ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
+        ("POST", r"/api/watch/([A-Za-z0-9-]{8,40})/stop", "h_watch_stop"),
         ("GET", r"/api/gracenote/search", "h_gracenote_search"),
         ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
         ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
@@ -852,10 +889,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(400, str(exc), is_api)
         except DISCONNECT_ERRORS:
             self.close_connection = True
-        except Exception as exc:  # noqa: BLE001 - one bad request never takes the server down
+        except Exception:  # noqa: BLE001 - one bad request never takes the server down
+            # The details go to the log, which masks logins; the answer never carries them (an error's text can
+            # hold a provider URL with a login in it).
             log.exception("error handling %s %s", method, path)
             try:
-                self._send_error(500, "internal error: %s" % exc, is_api)
+                self._send_error(500, "internal error", is_api)
             except DISCONNECT_ERRORS:
                 pass
 
@@ -2486,9 +2525,18 @@ class Handler(BaseHTTPRequestHandler):
             hub = self.app.hub
             if hub is None:
                 raise bad_request("nothing is playing")
+            # A live channel's id is a number; a browser watch's is its own ("w1"), which hub.stop matches as text.
+            cid, inst = body.get("channel_id"), body.get("instance") or 0
+            if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
+                raise bad_request("channel_id is required")
+            cid = str(cid).strip()
+            if cid.isdigit():
+                cid = int(cid)
+            if isinstance(inst, bool) or not str(inst).isdigit():
+                raise bad_request("instance must be a number")
             try:
-                name = hub.stop(int(body.get("channel_id")), int(body.get("instance") or 0))
-            except (LookupError, ValueError, TypeError) as exc:
+                name = hub.stop(cid, int(inst))
+            except LookupError as exc:
                 raise bad_request(str(exc))
             return {"ok": True, "text": "%s stopped." % name}
         if what == "vod":
@@ -2547,6 +2595,255 @@ class Handler(BaseHTTPRequestHandler):
         channel = self.app.store.update(mutate)
         cfg = self.app.store.get()
         return self._channel_view(channel, cfg, self._lineup_map(cfg))
+
+    # ------------------------------------------------------------ the Guide page
+    # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.
+    def h_guide(self):
+        return self.app.browser.info()
+
+    def _guide_filters(self):
+        q = self.query
+        groups = []
+        if q.get("groups"):
+            try:
+                groups = json.loads(q["groups"])
+            except ValueError:
+                groups = None
+            if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+                raise bad_request("groups must be a JSON list of group keys")
+        browse = lazy("app.guide.browse")
+        quality = q.get("quality") or ""
+        if quality and quality not in browse.QUALITIES:
+            raise bad_request("quality must be one of %s" % ", ".join(browse.QUALITIES))
+        return browse.Filters(
+            source=q.get("source") or "", collection=q.get("collection") or "", groups=frozenset(groups),
+            quality=quality, **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
+
+    def _guide_page(self):
+        return (parse_int(self.query.get("offset"), "offset", 0, 0),
+                parse_int(self.query.get("limit"), "limit", 50, 1, 200))
+
+    def h_guide_grid(self):
+        q = self.query
+        hours = parse_int(q.get("hours"), "hours", 3, 1, 6)
+        offset, limit = self._guide_page()
+        if q.get("start"):
+            start = parse_int(q["start"], "start", low=0)
+        else:
+            try:
+                start = self.app.browser.start_of(q.get("day") or "", q.get("time") or "")
+            except ValueError:
+                raise bad_request("day must look like 2026-12-06 and time like 15:00")
+        return self.app.browser.grid(self._guide_filters(), q.get("q"), start, hours, offset, limit)
+
+    def h_guide_airings(self):
+        return self.app.browser.airings(self._guide_filters(), self.query.get("q"), *self._guide_page(),
+                                        parse_int(self.query.get("since"), "since", 0, 0))
+
+    def h_guide_airing(self):
+        start = parse_int(self.query.get("start"), "start", low=0)
+        if not self.query.get("row"):
+            raise bad_request("row is required")
+        airing = self.app.browser.airing(self._guide_filters(), self.query["row"], start, self.query.get("q"),
+                                         self.query.get("title"), self.query.get("subtitle"))
+        if airing is None:
+            raise not_found("this program is no longer in the guide")
+        return airing
+
+    def h_guide_watch(self):
+        """The Watch dialog's header and what the row can play."""
+        if not self.query.get("row"):
+            raise bad_request("row is required")
+        info = self.app.browser.watch_info(self.query["row"])
+        if info is None:
+            raise not_found("this row is no longer in the guide")
+        return info
+
+    # -- browser watches (the Guide page's player, and VLC through the .m3u)
+    def _watch_target(self):
+        row = self.query.get("row") or ""
+        if not row:
+            raise bad_request("row is required")
+        feed = parse_int(self.query.get("feed"), "feed", default=0, low=0)
+        target = self.app.browser.watch_target(row, feed)
+        if target is None:
+            raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
+        name = " ".join(str(target.get("name") or target.get("label") or "Watch").split())
+        return row, feed, target, name
+
+    def h_watch(self):
+        """One long video/mp4 (or video/mp2t with format=ts) response of one feed of a Guide row. Errors before the
+        first byte are JSON with a reason code. However it ends, ffmpeg and the source are stopped and the line is
+        released (the hub kills the engine first)."""
+        watchmod = lazy("app.watch")
+        wid = self.query.get("wid") or ""
+        if wid and not watchmod.WID.match(wid):
+            raise bad_request("wid must be 8 to 40 letters, digits or dashes")
+        fmt = self.query.get("format") or "mp4"
+        if fmt not in ("mp4", "ts"):
+            raise bad_request("format must be mp4 or ts")
+        seq = self._watch_seq(self.query.get("seq"))
+        _row, _feed, target, name = self._watch_target()
+        ctype = "video/mp4" if fmt == "mp4" else "video/mp2t"
+        if self.command == "HEAD":
+            return self._send_bytes(200, b"", ctype, {"Cache-Control": "no-store"}, head_only=True)
+        try:
+            watch = self.app.watches.play(wid or watchmod.Watches.new_id(), target, name, fmt,
+                                          self.client_address[0], self.headers.get("User-Agent", ""), seq=seq)
+        except watchmod.Refused as exc:
+            raise ApiError(exc.status, exc.message, {"reason": exc.reason})
+        self.close_connection = True
+        left = False
+        try:
+            chunks = watch.pipe.chunks()
+            first = next(chunks, None)
+            if first is None:
+                watch.end()
+                raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
+            try:
+                self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                    if hasattr(socket, opt):
+                        self.connection.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+            except OSError:
+                pass
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            # A closed tab sends no stop: notice the closed socket even while nothing is being written.
+            threading.Thread(target=self._watch_client, args=(watch,), daemon=True).start()
+            self.wfile.write(first)
+            self.wfile.flush()
+            for chunk in chunks:
+                if chunk:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except DISCONNECT_ERRORS:
+            left = True
+        except OSError as exc:
+            left = True
+            log.debug("watch client %s went away: %s", self.client_address[0], exc)
+        finally:
+            watch.end("stopped" if left else None)
+
+    def _watch_client(self, watch):
+        while not watch.done.wait(1.0):
+            if self._client_gone():
+                watch.end("stopped")
+                return
+
+    def h_watch_m3u(self):
+        """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
+        row, feed, _target, name = self._watch_target()
+        base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
+        url = "%s/api/watch?%s" % (base, urllib.parse.urlencode({"row": row, "feed": feed, "format": "ts"}))
+        body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
+        plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
+        disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (
+            plain, urllib.parse.quote(name + ".m3u", safe=""))
+        self._send_bytes(200, body.encode("utf-8"), "audio/x-mpegurl; charset=utf-8",
+                         {"Cache-Control": "no-store", "Content-Disposition": disposition})
+
+    def h_watch_status(self, wid):
+        info = self.app.watches.status(wid)
+        if info is None:
+            raise ApiError(404, "no such watch", {"reason": "stopped"})
+        return info
+
+    def h_watch_stop(self, wid):
+        body = self._body_object()
+        self.app.watches.stop(wid, seq=self._watch_seq(body.get("seq", self.query.get("seq"))))
+        return {}
+
+    @staticmethod
+    def _watch_seq(value):
+        """The page's play number of a watch request (seq), None when it sent none (VLC, an older page)."""
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise bad_request("seq must be a whole number")
+        return parse_int(value, "seq", low=0)
+
+    def _guide_stream(self, source):
+        """The row of the provider stream that the query or body names."""
+        row = self.app.browser.stream(source.get("provider"), source.get("stream_id"))
+        if row is None:
+            raise not_found("unknown stream, or its provider is switched off")
+        return row
+
+    def _guide_new_channel(self, cfg, row):
+        """(its catalog entry, the fields of a new channel, whether it is in an event group, the guide choices)"""
+        entry = self.app.catalogs.get(row.provider)
+        stream = entry["by_id"].get(row.stream_id) if entry else None
+        if stream is None:      # a refresh since the row was built
+            raise not_found("unknown stream")
+        event = in_event_group(find_provider(cfg, row.provider), stream)
+        # The row's name: a stream without a name in its M3U is named by its URL, login included. A group can have one too.
+        group = lazy("app.guide").Logins(cfg).text(stream.get("group"))
+        fields = channel_fields_from_stream(row.provider, dict(stream, name=row.name, group=group), event=event)
+        return entry, fields, event, self.app.browser.guides(row, fields["guide"], event)
+
+    @staticmethod
+    def _guide_lineups(cfg):
+        """The lineups that take new channels. The first is where they go by default (default_lineup)."""
+        return [l for l in cfg["lineups"] if l.get("enabled", True) is not False]
+
+    def h_guide_add_options(self):
+        cfg, row = self.app.store.get(), self._guide_stream(self.query)
+        _entry, fields, event, choices = self._guide_new_channel(cfg, row)
+        # coax also writes an event guide for a channel without one whose stream's name is an event.
+        event = event or (row.source == "events" and not fields["guide"]["station_id"])
+        return {"name": fields["name"], "event": event, "choices": choices, "lineups": [
+            {"id": l["id"], "name": l["name"], "guide": l["guide"], "default": i == 0}
+            for i, l in enumerate(self._guide_lineups(cfg))]}
+
+    def h_guide_add(self):
+        body = self._body_object()
+        name, lineup = body.get("name") or "", body.get("lineup") or ""
+        if not isinstance(name, str) or not isinstance(lineup, str):
+            raise bad_request("name and lineup must be text")
+        row = self._guide_stream(body)
+        # Before the update: the rows are built from the config, so never while its lock is held.
+        entry, fields, event, choices = self._guide_new_channel(self.app.store.get(), row)
+        browse = lazy("app.guide.browse")
+
+        def mutate(cfg):
+            if find_provider(cfg, row.provider).get("enabled", True) is False:
+                raise not_found("the provider is switched off")
+            state, channel_id = browse.streams_on_channels(cfg, {row.provider: entry}).get(
+                (row.provider, row.stream_id), ("", None))
+            if channel_id is not None:
+                raise ApiError(409, "this stream is already on a channel", {
+                    "channel_id": channel_id, "state": state,
+                    "channel_name": browse.channel_name(find_channel(cfg, channel_id), lazy("app.guide").Logins(cfg))})
+            if in_event_group(find_provider(cfg, row.provider), entry["by_id"][row.stream_id]) != event:
+                raise bad_request("the event groups changed, and with them the guide of this stream")
+            if body.get("guide") not in [c["guide"] for c in choices]:
+                raise bad_request("this guide is not one of the stream's choices (any more)")
+            if lineup and lineup not in [l["id"] for l in self._guide_lineups(cfg)]:
+                raise bad_request("unknown lineup, or it is switched off")
+            channel = configmod.new_channel(cfg, dict(fields, name=name.strip() or fields["name"], guide=body["guide"]))
+            channel["number"] = next_free_number(cfg)
+            cfg["channels"].append(channel)
+            self._apply_lineups(cfg, channel["id"], [lineup] if lineup else self._default_lineups(cfg, {}))
+            return channel
+        channel = self.app.store.update(mutate)
+        log.info("added channel %s from the Guide page", channel["id"])
+        cfg = self.app.store.get()
+        view = self._channel_view(channel, cfg, self._lineup_map(cfg))
+        logins = lazy("app.guide").Logins(cfg)
+        view["logo"] = logins.link(view["logo"])
+        for ref in view["streams"]:
+            ref["name"], ref["group"] = logins.text(ref["name"]), logins.text(ref["group"])
+        return view
+
+    def h_guide_backup_targets(self):
+        return {"channels": self.app.browser.backup_targets(self._guide_stream(self.query))}
 
     # ------------------------------------------------------------ guide
     def _cdvr_url(self):
@@ -3431,6 +3728,14 @@ class Handler(BaseHTTPRequestHandler):
                             p["provider_id"], "e" if p["kind"] == "episode" else "m", p["item_id"]))
             except Exception as exc:  # noqa: BLE001
                 log.warning("video on demand status failed: %s", exc)
+        # Each viewer's host name and place, once a background lookup has answered (never waited for here).
+        for s in sessions:
+            for c in s.get("clients") or []:
+                c.update(viewers.describe(c.get("ip")))
+        for p in plays:
+            seen = viewers.describe(p.get("client_ip"))
+            if seen:
+                p.update(client_host=seen.get("host"), client_location=seen.get("location"))
         return {
             "vod_plays": plays,
             "uptime": round(time.time() - self.app.started, 1),
@@ -3489,8 +3794,7 @@ def switched_off(cfg, channel, off):
     refs = channel.get("streams") or []
     if refs and all(str(r.get("provider")) in off for r in refs):
         return True
-    mine = [l for l in cfg["lineups"] if channel["id"] in l["channels"]]
-    return bool(mine) and all(l.get("enabled", True) is False for l in mine)
+    return configmod.lineups_off(cfg, channel)
 
 
 def line_usage(cfg, hub, sessions):

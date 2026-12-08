@@ -1,0 +1,56 @@
+[
+ {
+  "DeviceID": "M3U-coaxmain",
+  "FriendlyName": "coax Main",
+  "Provider": "m3u",
+  "Lineup": "X-M3U",
+  "Channels": [
+   {
+    "ID": "coax-1",
+    "GuideNumber": "101",
+    "GuideName": "Raccoon Network HD",
+    "Station": "990001",
+    "Logo": "http://logos.example/raccoon.png",
+    "HD": 1,
+    "Favorite": 1
+   },
+   {
+    "ID": "coax-2",
+    "GuideNumber": "102",
+    "GuideName": "Cat Courtroom"
+   },
+   {
+    "ID": "coax-3",
+    "GuideNumber": "103",
+    "GuideName": "Possum Shopping",
+    "Hidden": 1
+   },
+   {
+    "ID": "coax-4",
+    "GuideNumber": "104",
+    "GuideName": "Squirrel Weather",
+    "Station": "990004",
+    "Hidden": 1,
+    "Enabled": 0
+   }
+  ]
+ },
+ {
+  "DeviceID": "0000ABCD",
+  "FriendlyName": "Attic Tuner",
+  "Lineup": "USA-OTA00000",
+  "Channels": [
+   {
+    "GuideNumber": "7.1",
+    "GuideName": "RACC-DT",
+    "Station": "990071",
+    "HD": 1
+   },
+   {
+    "GuideNumber": "7.2",
+    "GuideName": "Badger Classics",
+    "Station": "990072"
+   }
+  ]
+ }
+]

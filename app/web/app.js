@@ -5,12 +5,18 @@ import { $, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
 
 const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
+  { id: "guide", label: "Guide", icon: "guide", load: () => import("./pages/guide.js") },
   { id: "ondemand", label: "On demand", icon: "film", load: () => import("./pages/ondemand.js") },
   { id: "providers", label: "Providers", icon: "providers", load: () => import("./pages/providers.js") },
   { id: "lineups", label: "Lineups", icon: "lineups", load: () => import("./pages/lineups.js") },
   { id: "settings", label: "Settings", icon: "settings", load: () => import("./pages/settings.js") },
   { id: "status", label: "Status", icon: "status", load: () => import("./pages/status.js") },
   { id: "logs", label: "Logs", icon: "logs", load: () => import("./pages/logs.js") },
+];
+
+// Pages that are not in the sidebar: the Watch page in its own tab (#/watch/<row>?feed=<n>), full window, no nav.
+const HIDDEN = [
+  { id: "watch", label: "Watch", load: () => import("./pages/watchpage.js") },
 ];
 
 let current = null; // {id, mod}
@@ -26,9 +32,9 @@ export function setBadge(id, text) {
 
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
-  let id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
-  if (id === "guide") id = "channels"; // the guide lives on the channel screen now
-  const page = PAGES.find((p) => p.id === id) || PAGES[0];
+  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
+  const page = PAGES.find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || PAGES[0];
+  document.body.classList.toggle("watch-only", page.id === "watch");
   renderNav(page.id);
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
   // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.

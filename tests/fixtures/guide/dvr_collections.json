@@ -1,0 +1,27 @@
+[
+ {
+  "slug": "critters",
+  "name": "Critters",
+  "items": [
+   "coax-1",
+   "7.1",
+   "coax-999"
+  ]
+ },
+ {
+  "slug": "court",
+  "name": "Court Shows",
+  "items": [
+   "coax-2",
+   "coax-1"
+  ]
+ },
+ {
+  "slug": "movies",
+  "name": "Movies",
+  "items": null,
+  "categories": [
+   "Movie"
+  ]
+ }
+]

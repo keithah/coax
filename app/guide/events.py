@@ -963,19 +963,28 @@ def slot_state(config, ch, now=None):
     return _slot(config, ch, tag, stream, now or clock())
 
 
-def _slot(config, ch, tag, stream, now):
-    """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream)."""
+def _slot_zone(tag):
+    """(name, ZoneInfo) of the zone a slot group's names are in."""
+    name = tag.get("zone") or DEFAULT_SLOT_ZONE
+    try:
+        return name, zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
+
+
+def _slot(config, ch, tag, stream, now, names=None):
+    """slot_state for a channel already known to be in a slot group (tag and stream from _event_stream). names, from
+    record_names, holds the first-seen names instead of the file."""
     name = (stream or {}).get("name") or ""
     state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name}
     if not name.strip():
         return state      # the stream is gone or nameless: nothing to show
-    zone_name = tag.get("zone") or DEFAULT_SLOT_ZONE
+    zone_name, group_zone = _slot_zone(tag)
     try:
-        group_zone = zoneinfo.ZoneInfo(zone_name)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        zone_name, group_zone = DEFAULT_SLOT_ZONE, zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)
-    try:
-        day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
+        if names is None:
+            day, at = seen(tag["provider"], tag["stream_id"], name, zone_name)
+        else:
+            day, at = _note(names, tag["provider"], tag["stream_id"], name, zone_name)
     except Exception:  # noqa: BLE001 - a damaged names file must not take the playlist down
         log.exception("could not read the day a slot name was first seen")
         day, at = None, None
@@ -1161,10 +1170,16 @@ def _read_names():
 
 def _note(names, provider_id, stream_id, name, zone):
     """Record now for a name that is new on its stream (in names); return (the day it was first seen, the moment
-    or None). An entry written before the moment was kept has no moment: its day still counts."""
+    or None). An entry written before the moment was kept has no moment: its day still counts. A URL in the name is
+    left out, as the "events" index reads the names without, also in a name saved before that (it is saved again
+    without)."""
+    from app import guide
+    name = guide.no_url(name)
     key = "%s/%s" % (provider_id, stream_id)
     entry = names.get(key)
-    if isinstance(entry, dict) and entry.get("name") == name:
+    if isinstance(entry, dict) and isinstance(entry.get("name"), str) and guide.no_url(entry["name"]) == name:
+        if entry["name"] != name:
+            entry = names[key] = {**entry, "name": name}
         try:
             day = datetime.date.fromisoformat(entry.get("day"))
         except (TypeError, ValueError):
@@ -1210,19 +1225,21 @@ def seen(provider_id, stream_id, name, zone):
 
 
 def record_names(config, provider_id):
-    """After a catalog refresh: note the name of every stream in the provider's selected slot groups, so the
-    day a name first appeared is the refresh that brought it. One file write. Never raises."""
+    """After a catalog refresh, and before the "events" index reads the provider's slots: note the name of every stream
+    in its selected slot groups, so the day a name first appeared is the refresh that brought it, and the same for all
+    who read it later. The catalog is loaded with the lock held: an older one never puts back a name. One file read and at most one write. Returns the
+    names with the file's others, None without a slot group or after an error. Never raises."""
     try:
         provider = next((p for p in config.get("providers") or [] if str(p.get("id")) == str(provider_id)), None)
         tags = (provider or {}).get("event_groups") or {}
         selected = set((provider or {}).get("groups") or [])
-        zones = {g: t.get("zone") for g, t in tags.items()
-                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected and t.get("zone")}
+        zones = {g: _slot_zone(t)[0] for g, t in tags.items()
+                 if isinstance(t, dict) and t.get("kind") == "slots" and g in selected}
         if not zones:
-            return
+            return None
         from app.providers import catalog
-        streams = (catalog.load(provider_id) or {}).get("streams") or []
         with _NAMES_LOCK:
+            streams = (catalog.load(provider_id) or {}).get("streams") or []
             names = _read_names()
             changed = False
             for stream in streams:
@@ -1234,9 +1251,14 @@ def record_names(config, provider_id):
                 _note(names, provider_id, stream.get("stream_id"), stream.get("name") or "", zone)
                 changed = changed or names.get(key) != before
             if changed:
-                _write_names(names)
+                try:
+                    _write_names(names)
+                except OSError as exc:
+                    log.warning("could not keep the slot names: %s", exc)
+        return names
     except Exception:  # noqa: BLE001 - never break a refresh
         log.exception("could not record slot names for provider %s", provider_id)
+        return None
 
 
 def lineup_events(config, lineup_id, now=None, covered=None):
@@ -1469,6 +1491,95 @@ def _airing(p, game, guide, zone):
             "stop": p["start"] + datetime.timedelta(hours=hours),
             "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True, "new": True,
             "teams": guide.team_ids(p), "key": p["key"]}
+
+
+_NOT_A_PROGRAM = re.compile(r"^(?:up next:|no (?:event|game) (?:scheduled|today))", re.I)
+
+
+def stream_airing(config, provider, stream, now=None, memo=None):
+    """What one provider stream says is on, for the Guide page's search: {"title", "subtitle", "desc", "image",
+    "start", "stop"} with aware datetimes, or None. The stream is read as a channel holding only it would be, so
+    the page and the M3U read a name the same way: a stream in a tagged and selected slot or team group, or any
+    stream whose name parse reads as a dated event. start is the listed start (the kickoff), never START_PAD
+    earlier. No network: cached schedules only, no Channels DVR lookup, no team ids. A slot with no time on its name
+    is on from the current hour for GENERIC_HOURS, as in entries. Idle slots, team streams with no game, and
+    titles that are only placeholder text give None. memo (one rebuild's) shares the zone, the Guide and the
+    team schedules between streams."""
+    now = now or clock()
+    memo = {} if memo is None else memo
+    name = stream.get("name") or ""
+    logo = stream.get("logo") or ""
+    if "zone" not in memo:
+        memo["zone"] = _zone(config)
+    zone = memo["zone"]
+    if ("guide",) not in memo:
+        memo[("guide",)] = Guide({}, now=now, espn=Espn(offline=True))
+    guide = memo[("guide",)]
+    group = stream.get("group")
+    tags = provider.get("event_groups") or {}
+    tag = tags.get(group) if group and group in (provider.get("groups") or []) else None
+    airing = None
+    if isinstance(tag, dict) and tag.get("kind") in ("slots", "teams"):
+        tag = {**tag, "provider": provider.get("id"), "stream_id": stream.get("stream_id")}
+        ch = {"streams": [{"provider": provider.get("id"), "stream_id": stream.get("stream_id")}]}
+        if tag["kind"] == "teams":
+            state = _team(config, ch, tag, stream, now, memo)
+            airing = _team_airing(state, zone, logo) if state["game"] else None
+        else:
+            state = _slot(config, ch, tag, stream, now, memo.get("names"))
+            p = state["parsed"]
+            if p is not None and p["kind"] == "event":
+                airing = _airing(p, guide.match(p), guide, zone)
+            elif p is None or p["kind"] == "untimed":
+                title = p["event"] if p is not None else name.strip()
+                if title and (p is not None or state["visible"]):
+                    hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
+                    airing = {"title": title, "name": title, "desc": "", "image": "", "kickoff": hour,
+                              "start": hour, "stop": hour + datetime.timedelta(hours=GENERIC_HOURS)}
+    elif any(c.isdigit() for c in name):    # a dated event needs a date and a time: most names have no digit
+        p = parse(name, zone, now)
+        if p is not None and p["kind"] == "event":
+            airing = _airing(p, guide.match(p), guide, zone)
+    return _shown(airing, logo)
+
+
+def channel_airing(config, ch, now=None, memo=None):
+    """stream_airing for a coax channel in a team group: its own name says the team, as in the lineup XMLTV
+    (team_state). None for any other channel. memo as in stream_airing."""
+    tag, stream = _event_stream(config, ch)
+    if (tag or {}).get("kind") != "teams":
+        return None
+    now = now or clock()
+    memo = {} if memo is None else memo
+    if "zone" not in memo:
+        memo["zone"] = _zone(config)
+    state = _team(config, ch, tag, stream, now, memo)
+    logo = ch.get("logo") or ""
+    return _shown(_team_airing(state, memo["zone"], logo) if state["game"] else None, logo)
+
+
+def placed(name, zone, now, start, title, subtitle):
+    """Whether a program in Channels DVR is the game Gracenote placed for an undated name ("1pm Ravens at Bills"), as
+    entries places it (Guide.match): the same two teams at that time of day. The program is coax's own airing coming
+    back, or one of a game the name no longer has."""
+    p = parse(name, zone, now)
+    if not p or p["kind"] != "undated":
+        return False
+    guide = Guide({}, now=now, espn=Espn(offline=True))
+    sides = _sides(subtitle) or _sides(title)
+    guide._games = [{"series": SERIES.get(p["league"]), "program": "", "start": start, "live": False, "alt": False,
+                     "teams": [(side, "") for side in sides]}]
+    return guide.match(p) is not None
+
+
+def _shown(airing, logo):
+    if airing is None:
+        return None
+    title = airing["title"]
+    if not title.strip() or PLACEHOLDER.match(title.strip()) or _NOT_A_PROGRAM.match(title.strip()):
+        return None
+    return {"title": title, "subtitle": airing["name"] if airing["name"] != title else "", "desc": airing["desc"],
+            "image": airing["image"] or logo, "start": airing["kickoff"], "stop": airing["stop"]}
 
 
 # Child order of a program element in the XMLTV DTD, which strict readers check.

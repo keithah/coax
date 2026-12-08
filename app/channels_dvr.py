@@ -334,7 +334,7 @@ def _default_m3u(cfg, lineup_id):
 
 def _default_xmltv_refresh(cfg):
     from app.guide import xmltv
-    return xmltv.refresh(cfg)
+    return xmltv.refresh(cfg, wait=False)       # the DVR is asked to download the guide next
 
 
 def _default_events_refresh(cfg):

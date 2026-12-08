@@ -54,6 +54,29 @@ class CleanupTest(unittest.TestCase):
             for path, (_, keep) in files.items():
                 self.assertEqual(os.path.exists(path), keep, path)
 
+    def test_guide_indexes(self):
+        old = 2 * cleanup.DAY
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "data", "cache")
+            names = {"guide-xmltv-gone.db": False, "guide-xmltv-p1.db": True, "guide-xmltv-x1.db": True,
+                     "guide-dvr.db": True, "guide-events.db": True}
+            for name in names:
+                touch(os.path.join(c, name), old)
+            cleanup.run({"providers": [{"id": "p1"}], "xmltv_sources": [{"id": "x1"}]},
+                        os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            for name, keep in names.items():
+                self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
+
+    def test_not_in_backups(self):
+        from types import SimpleNamespace
+        from app import snapshots
+        with tempfile.TemporaryDirectory() as d:
+            touch(os.path.join(d, "cache", "guide-xmltv-p1.db"))
+            touch(os.path.join(d, "cache", "feedhealth.json"))
+            listed = snapshots._extras(SimpleNamespace(data_dir=d))
+            self.assertTrue(listed)
+            self.assertFalse([a for a, _ in listed if a.endswith(".db")])
+
     def test_missing_folders_are_fine(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(cleanup.run({}, os.path.join(d, "nope"), tmp_dir=os.path.join(d, "nope2")), 0)
