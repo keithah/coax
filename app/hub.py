@@ -585,7 +585,6 @@ class WatchSession(Session):
     def __init__(self, hub, watch_id, name, provider, line, stream, url, client_ip, user_agent):
         super().__init__(hub, {"id": watch_id, "uuid": "", "name": "Watch: %s" % name}, provider, line, stream, url,
                          client_ip, user_agent)
-        self.watch_id = watch_id
         self.reason = ""
 
     def _watch(self, line):
@@ -1665,7 +1664,7 @@ class Hub:
                              "connected": round(now - s.started_at, 1), "bytes": s.bytes_out}],
             })
             if isinstance(s, WatchSession):
-                out[-1].update({"kind": "watch", "name": s.name})
+                out[-1]["kind"] = "watch"
         out.sort(key=lambda item: str(item["channel"]))
         return out
 

@@ -2528,13 +2528,11 @@ class Handler(BaseHTTPRequestHandler):
             hub = self.app.hub
             if hub is None:
                 raise bad_request("nothing is playing")
-            # A live channel's id is a number; a browser watch's is its own ("w1"), which hub.stop matches as text.
+            # hub.stop matches the id as text: a live channel's number, or a browser watch's own id ("w1").
             cid, inst = body.get("channel_id"), body.get("instance") or 0
             if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
                 raise bad_request("channel_id is required")
             cid = str(cid).strip()
-            if cid.isdigit():
-                cid = int(cid)
             if isinstance(inst, bool) or not str(inst).isdigit():
                 raise bad_request("instance must be a number")
             try:

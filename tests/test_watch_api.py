@@ -377,11 +377,11 @@ class WatchApiTest(ApiTestCase):
         self.assertFalse(reader.is_alive(), "the watch did not end")
         conn.close()
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/status-stop-1")[1]["state"] == "ended"))
-        # A live channel's id still goes as a number, from a number or a numeric string.
+        # A live channel's id goes to the hub as text, from a number or a numeric string.
         for cid in (7, "7"):
             status, out, _ = self.request("POST", "/api/status/stop", {"type": "channel", "channel_id": cid, "instance": "1"})
             self.assertEqual((status, out["error"]), (400, "this channel is not playing"))
-            self.assertEqual(self.hub.calls[-1], ("hub_stop", 7, 1))
+            self.assertEqual(self.hub.calls[-1], ("hub_stop", "7", 1))
         # Bad input is a clean 400, not a Python message.
         for body in ({"type": "channel"}, {"type": "channel", "channel_id": None}, {"type": "channel", "channel_id": ""},
                      {"type": "channel", "channel_id": "w1", "instance": "x"}, {"type": "channel", "channel_id": [1]}):

@@ -200,11 +200,11 @@ class HubWatchTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: r.bytes > 0))
         self.assertEqual(eng.calls[0][3], "w1")
         self.assertEqual(eng.calls[0][1], "fake://p1/l1/s1")
-        self.assertEqual(w.watch_id, "w1")
+        self.assertEqual(w.channel_id, "w1")
         w.stop()
         self.assertTrue(r.finished.wait(5))
         w2 = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
-        self.assertEqual(w2.watch_id, "w2")
+        self.assertEqual(w2.channel_id, "w2")
         w2.stop()
 
     def test_status_lists_the_watch(self):
@@ -214,7 +214,7 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["kind"], "watch")
-        self.assertEqual(row["name"], "Watch: Cat Court")
+        self.assertEqual(row["channel"], "Watch: Cat Court")
         self.assertEqual((row["provider_id"], row["line_id"]), ("p1", "l1"))
         self.assertEqual(row["line"], "Line 1")
         w.stop()

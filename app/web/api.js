@@ -71,6 +71,7 @@ export const routes = {
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, feed, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
+  // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
   watchState: (wid) => `/api/watch/${enc(wid)}`,
   watchStop: (wid) => `/api/watch/${enc(wid)}/stop`,
   // {row, feed}: a one-entry .m3u for VLC
@@ -242,8 +243,6 @@ export const api = {
   guideBackupTargets: (p) => get(routes.guideBackupTargets(p)),
   // The Watch dialog's header and what the row can play; 404 when the row is gone
   guideWatch: (row) => get(routes.guideWatch(row)),
-  // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
-  watchState: (wid) => get(routes.watchState(wid), { timeout: 10000 }),
 
   gracenoteSearch: async (q, local = false, deep = false) => list(await get(routes.gracenoteSearch(q, local, deep), { timeout: local ? 15000 : deep ? 90000 : 30000 }), "results"),
   gracenoteSuggest: (p) => get(routes.gracenoteSuggest(p), { timeout: 60000 }),
