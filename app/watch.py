@@ -70,7 +70,7 @@ def command(info, hw, fmt):
     way, tonemap = transcode.attempts(plan, hw)[0]
     pre, out = transcode.video_args(plan, way, tonemap)
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
-    cmd += ["-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
+    cmd += ["-drc_scale:a", "0", "-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
             "-i", "pipe:0"]
     if info.get("audio"):
         cmd += ["-map", "0:v:0", "-map", "0:a:0"]

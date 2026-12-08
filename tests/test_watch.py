@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app import watch
 
@@ -148,6 +149,13 @@ class WatchTest(unittest.TestCase):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
         self.assertIn("pipe:0", cmd)
         self.assertNotIn("http", " ".join(cmd))
+
+    def test_command_decodes_dolby_at_its_own_levels(self):
+        cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
+        at = cmd.index("-drc_scale:a")
+        self.assertEqual(cmd[at + 1], "0")
+        self.assertLess(at, cmd.index("-i"))
+        self.assertEqual(cmd[cmd.index("-i") + 1], "pipe:0")
 
 
 if __name__ == "__main__":
