@@ -432,6 +432,9 @@ class Watch:
         self.started = time.time()
         self.ended = None           # time.monotonic() when it ended
         self.done = threading.Event()
+        # Clear while its Channels DVR request is out and not yet in the watch's hands: nothing can close it then.
+        self.settled = threading.Event()
+        self.settled.set()
         self._reason = ""
         self._lock = threading.Lock()
 
@@ -559,6 +562,9 @@ class Watches:
     def _replace(self, wid):
         """Stop the running watch with this id and wait until its line is back."""
         old = self.stop(wid)
+        # Its Channels DVR request may still wait for an answer: never send a second one beside it.
+        if old is not None and not old.settled.wait(DVR_CONNECT_TIMEOUT + DVR_READ_TIMEOUT):
+            log.warning("watch: the replaced watch's Channels DVR request has not ended")
         session = old.session if old is not None else None
         hub = self.get_hub()
         if session is None or hub is None:
@@ -602,6 +608,8 @@ class Watches:
             try:
                 self._replace(wid)
                 watch = Watch(wid, kind, seq)
+                if kind == "dvr":
+                    watch.settled.clear()     # before it is listed: a replacement waits for its request
                 if kind == "stream":
                     hub = self.get_hub()
                     if hub is None:
@@ -635,10 +643,15 @@ class Watches:
             if kind == "dvr":
                 try:
                     source = self.dvr_source(self.get_config(), target["device"], str(target["number"]))
+                    attached = watch.attach(source=source)    # an ended watch closes it here
                 except DvrUnavailable as exc:
                     log.warning("watch: Channels DVR did not answer (%s)", exc)
                     watch.end("dvr")
                     raise Refused(503, "Channels DVR did not answer", "dvr") from None
+                finally:
+                    watch.settled.set()
+                if not attached:
+                    raise Refused(409, "this watch was stopped", "stopped")
             else:
                 source = watch.session.iter_bytes()
             language = str((self.get_config() or {}).get("audio_language") or "")

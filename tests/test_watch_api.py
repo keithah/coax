@@ -503,6 +503,44 @@ class WatchApiTest(ApiTestCase):
         self.assertTrue(watch.source.closed)
         conn.close()
 
+    def test_a_replacement_sends_no_dvr_request_beside_a_pending_one(self):
+        watches = self.app.watches
+        target = dict(StubBrowser.FEEDS["c:1"][0])
+        first_in, release, events = threading.Event(), threading.Event(), []
+        sources = []
+
+        def dvr_source(cfg, device, number):
+            n = len(sources)
+            events.append("request %d" % n)
+            source = StubDvrSource()
+            sources.append(source)
+            if n == 0:
+                first_in.set()
+                release.wait(5)        # the first request waits for its headers
+            events.append("answer %d" % n)
+            return source
+        watches.dvr_source = dvr_source
+        errors = []
+
+        def play(seq):
+            try:
+                watches.play("pend-wid-01", target, "Raccoon", "ts", "127.0.0.1", "test", seq=seq)
+            except watchmod.Refused as exc:
+                errors.append((seq, exc.reason))
+        one = threading.Thread(target=play, args=(1,), daemon=True)
+        one.start()
+        self.assertTrue(first_in.wait(5))
+        two = threading.Thread(target=play, args=(2,), daemon=True)
+        two.start()
+        time.sleep(0.3)
+        self.assertEqual(events, ["request 0"])        # the replacement waits for the first request
+        release.set()
+        one.join(5)
+        two.join(5)
+        self.assertEqual(events, ["request 0", "answer 0", "request 1", "answer 1"])
+        self.assertTrue(sources[0].closed)
+        self.assertEqual(errors, [(1, "stopped")])
+
     def test_m3u_has_coax_address_only(self):
         self.store.update(lambda cfg: cfg["server"].__setitem__("base_url", "http://coax.local:7780/"))
         status, body, response = self.request("GET", "/api/watch.m3u?row=c:1&feed=1")
