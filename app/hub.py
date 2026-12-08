@@ -1182,10 +1182,7 @@ class Hub:
                  watch.provider_name, watch.line_name)
         watch.stop("taken")
         # A stop already under way on another thread returns at once: wait until that one has killed and released.
-        deadline = time.monotonic() + 2 * STOP_TIMEOUT + 1.0
-        while self._holding(watch) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if self._holding(watch):
+        if not self._released_within(watch, 2 * STOP_TIMEOUT + 1.0):
             log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
             self._done_evicting(provider_ids)
             return False
@@ -1236,18 +1233,20 @@ class Hub:
                 self.vod_release(hold)
             # The play gives its line back once its provider connection is gone, from whichever thread sees that
             # (a stop already under way elsewhere, or a connection still opening at a slow panel). Wait for it.
-            deadline = time.monotonic() + VOD_STOP_WAIT
-            while self._holding(hold) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if self._holding(hold):
+            if not self._released_within(hold, VOD_STOP_WAIT):
                 log.warning("[%s] VOD %s still has a provider connection open; its line stays busy", for_name,
                             hold.name)
-                with self._lock:
-                    for pid in provider_ids:
-                        self._evicting.pop(pid, None)
+                self._done_evicting(provider_ids)
                 return False
             return True
         return False
+
+    def _released_within(self, hold, timeout):
+        """Wait up to `timeout` seconds for `hold` to give its line slot back. True once it has."""
+        deadline = time.monotonic() + timeout
+        while self._holding(hold) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not self._holding(hold)
 
     def _holding(self, hold):
         with self._lock:
