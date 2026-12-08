@@ -467,9 +467,16 @@ def _group_marks(group):
                      if len(_words(text[:m.start()])) <= start < len(_words(text[:m.end()]))), None)
         sides = re.split("[/,|&+]", lead.group(1)) if lead else []
         return tuple(dict.fromkeys([first] + [m for side in sides[1:] for m in _group_marks(side)]))
-    found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _end_marks(side, True)]
+    found = [m for part in _BRACKETS.findall(text) for side in re.split("[/,|]", part) for m in _side_marks(side)]
     parts = [p for p in _SEPARATOR.split(_BRACKETS.sub(" ", text)) if _trimmed(p)]
     return tuple(dict.fromkeys(found + (_end_marks(parts[-1]) if parts else [])))
+
+
+def _side_marks(side):
+    """The countries of one side of a trailing bracket. "&" or "+" joins countries only when every piece is one: "US & UK",
+    not "AT&T"."""
+    pieces = [_end_marks(piece, True) for piece in re.split("[&+]", side)]
+    return [m for marks in pieces for m in marks] if len(pieces) > 1 and all(pieces) else _end_marks(side, True)
 
 
 def _prefix_marks(prefix):

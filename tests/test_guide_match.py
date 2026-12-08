@@ -168,6 +168,17 @@ class CountryTest(unittest.TestCase):
         for group, want in [("[Trinidad & Tobago]", "TTO"), ("[UK/UK] Sports", "GBR"), ("[Bosnia & Herzegovina]", "BIH")]:
             self.assertEqual(match.marks("ESPN", group), {want}, group)
 
+    def test_every_country_in_a_trailing_bracket(self):
+        """"&" and "+" join two countries as "/" does, but only when each piece is one ("AT&T" is no Austria)."""
+        stations = match.Stations([channel("200", "ESPN", "ESPN")])
+        for group in ("Sports [US & UK]", "Sports [US + UK]", "Sports [US/UK]"):
+            self.assertEqual(match.marks("ESPN", group), {"USA", "GBR"}, group)
+            self.assertIsNone(stations.find("ESPN", group, allowed={"GBR"}), group)
+            self.assertEqual(stations.find("ESPN", group, allowed={"USA", "GBR"}), ("200", "name"), group)
+        for group, want in (("News [AT&T]", set()), ("Movies [A&E]", set()), ("Kids [Tom & Jerry]", set()),
+                            ("Sports [Trinidad & Tobago]", {"TTO"}), ("Sports [UK & Ireland]", {"GBR", "IRL"})):
+            self.assertEqual(match.marks("ESPN", group), want, group)
+
     def test_ordinary_groups_still_match(self):
         stations = match.Stations([channel("200", "ESPN", "ESPN")])
         for group in ("USA | Sports", "Sports US", "US Locals", "Kids", "Sports | US", "Sports (US)", "Sports (USA)",
