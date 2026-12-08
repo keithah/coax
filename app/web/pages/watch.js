@@ -220,6 +220,14 @@ export function providerOf(feeds, feed) {
 // createPlayer() -> {el, video, wid, play({row, feed, provider}), stop(), fullscreen(), stats(), onState(fn), state,
 // destroy()}. States: "loading", "playing", "ended" (with the reason's text; "" when stopped by hand). play() resolves
 // once the video plays or the watch has ended.
+// A signal that aborts after `ms` (AbortSignal.timeout, or a timer where the browser lacks it: Safari before 16).
+function timeoutSignal(ms) {
+  if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(ms);
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), ms);
+  return ctrl.signal;
+}
+
 export function createPlayer() {
   const wid = newWid();
   const doc = globalThis.document;
@@ -275,13 +283,7 @@ export function createPlayer() {
     try { URL.revokeObjectURL(w.url); } catch {}
   }
   function postStop(n) {
-    let signal;
-    if (typeof AbortSignal?.timeout === "function") signal = AbortSignal.timeout(STOP_MS);
-    else {
-      const ctrl = new AbortController();
-      setTimeout(() => ctrl.abort(), STOP_MS);
-      signal = ctrl.signal;
-    }
+    const signal = timeoutSignal(STOP_MS);
     const sent = fetch(routes.watchStop(wid), { method: "POST", keepalive: true, cache: "no-store", signal,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seq: n }) });
     const late = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
@@ -310,7 +312,7 @@ export function createPlayer() {
   async function describe(w, wait = 0) {
     w.infoAt = Date.now();
     try {
-      const signal = wait && typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(wait) : undefined;
+      const signal = wait ? timeoutSignal(wait) : undefined;
       const res = await fetch(routes.watchState(wid), { cache: "no-store", signal });
       const info = res.ok ? await res.json() : null;
       if (info && (cur === w || shown === w)) w.info = info;
