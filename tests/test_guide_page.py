@@ -188,6 +188,10 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
             self.assertNotIn(" more</button>", html)
         self.assertEqual(re.findall(r'data-program data-row="(.*?)" data-start="(\d+)"', html), [("Tuner:1", str(THREE))])
 
+    def test_on_now_only_while_the_airing_runs(self):
+        for now, on in ((THREE - 60, False), (THREE + 600, True), (SIX - 1, True), (SIX, False), (SIX + 600, False)):
+            self.assertEqual("On now" in self.html("airingHtml", self.airing(1), now=now), on, now)
+
     def test_airing_says_how_many_places_are_left_out(self):
         html = self.html("airingHtml", self.airing(providers=20, counts={"providers": 1234}))
         self.assertRegex(html, r'<button [^>]*data-program data-row="Tuner:1" data-start="%d"[^>]*>and 1,214 more</button>' % THREE)
