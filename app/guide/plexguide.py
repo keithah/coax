@@ -247,7 +247,8 @@ def _channel_xml(station):
     return elem
 
 
-def _programme_xml(key, p):
+def programme_xml(key, p):
+    """One stored program as an XMLTV <programme> of channel `key`."""
     elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": key})
     ET.SubElement(elem, "title").text = p["title"]
     if p.get("sub"):
@@ -289,7 +290,7 @@ def _write_xmltv(dest_path, stations, programs):
                 out.write("  " + ET.tostring(_channel_xml(station), encoding="unicode") + "\n")
             for key in sorted(programs):
                 for p in programs[key]:
-                    out.write("  " + ET.tostring(_programme_xml(key, p), encoding="unicode") + "\n")
+                    out.write("  " + ET.tostring(programme_xml(key, p), encoding="unicode") + "\n")
             out.write("</tv>\n")
         os.replace(tmp, dest_path)
     except BaseException:
@@ -431,19 +432,13 @@ def _station_list(source_id, lineup, token):
     raise PlexGuideError("the Plex lineup's stations could not be read: %s" % why)
 
 
-def build(dest_path, source, wanted, token="", now=None):
-    """Write the source's XMLTV to dest_path: every station of its lineup, and the stored programs of the wanted
-    grid keys. Only today's days are read here, so a guide refresh waits for one read a station at most. Returns the
-    number of days still to read, which fill() does afterwards."""
-    now = clock() if now is None else now
-    source_id, lineup = str(source.get("id") or ""), str((source.get("plex") or {}).get("lineup") or "")
-    guide.check_id(lineup, "Plex lineup id")
-    stations = _station_list(source_id, lineup, token)
+def _read_today(source_id, wanted, now):
+    """Read today's due days of the wanted grid keys and return (keys, {key: stored programs in time order}, asked,
+    failed). Only today is read here, so a guide refresh waits for one read a station at most."""
     keys = _keys(source_id, wanted)
     _prune(source_id, keys, _days(now))
     asked, failed, _ = _ask(source_id, _todo(source_id, keys, now, today_only=True), now)
-
-    programs, total = {}, 0
+    programs = {}
     for key in keys:
         with _store_lock:
             days = _load(source_id, key)
@@ -452,7 +447,18 @@ def build(dest_path, source, wanted, token="", now=None):
             for p in days[day].get("programs") or []:
                 by_start.setdefault(p["start"], p)
         programs[key] = [by_start[start] for start in sorted(by_start)]
-        total += len(programs[key])
+    return keys, programs, asked, failed
+
+
+def build(dest_path, source, wanted, token="", now=None):
+    """Write the source's XMLTV to dest_path: every station of its lineup, and the stored programs of the wanted
+    grid keys. Returns the number of days still to read, which fill() does afterwards."""
+    now = clock() if now is None else now
+    source_id, lineup = str(source.get("id") or ""), str((source.get("plex") or {}).get("lineup") or "")
+    guide.check_id(lineup, "Plex lineup id")
+    stations = _station_list(source_id, lineup, token)
+    keys, programs, asked, failed = _read_today(source_id, wanted, now)
+    total = sum(len(found) for found in programs.values())
     if failed and not total:
         raise PlexGuideError("no program could be read (%d of %d reads failed)" % (failed, asked))
     _write_xmltv(dest_path, stations, programs)
@@ -461,6 +467,22 @@ def build(dest_path, source, wanted, token="", now=None):
             "Plex guide %s: %d stations, %d programs; %d days read, %d failed, %d left for later",
             source_id, len(keys), total, asked - failed, failed, left)
     return left
+
+
+ENRICH = "plex"     # the store of the stations read as an enrichment (the plex_guide setting), not as a source
+
+
+def listings(wanted, now=None):
+    """({grid key: programs in time order}, days still to read) for the stations the guide refresh fills in from
+    Plex. No station list and no token: a grid read needs neither. Never raises for the service: a station it
+    could not read simply has what is stored, or nothing."""
+    now = clock() if now is None else now
+    keys, found, asked, failed = _read_today(ENRICH, wanted, now)
+    left = len(_todo(ENRICH, keys, now))
+    log.log(logging.WARNING if failed else logging.INFO,
+            "Plex guide: %d stations filled in, %d programs; %d days read, %d failed, %d left for later",
+            len(keys), sum(len(p) for p in found.values()), asked - failed, failed, left)
+    return found, left
 
 
 def fill(source, wanted, now=None):

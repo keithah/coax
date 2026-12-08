@@ -484,6 +484,147 @@ class RefreshTest(PlexGuideTestBase):
         self.assertEqual(guide_file(), before)
 
 
+PROVIDER_GUIDE = """<?xml version="1.0" encoding="UTF-8"?>
+<tv><channel id="cats.us"><display-name>Cat Courtroom</display-name></channel>
+<programme start="20261208170000 +0000" stop="20261208180000 +0000" channel="cats.us"><title>From the provider</title>
+</programme></tv>
+"""
+
+
+class EnrichTest(PlexGuideTestBase):
+    """Plex as an enrichment (plex_guide switched on): a channel with a Plex station (guide.plex_key) that got no
+    programs from its own guide gets Plex's. Channel 7 is a Gracenote channel with no XMLTV guide at all; channel 8
+    has its provider's XMLTV guide and a Plex station too."""
+
+    def config(self, enabled=True, key7=RACCOON):
+        guide7 = {"mode": "gracenote", "station_id": "10142", "xmltv_id": "", "xmltv_provider": ""}
+        if key7:
+            guide7["plex_key"] = key7
+        return {
+            "plex_guide": {"enabled": enabled},
+            "providers": [{"id": "p1", "name": "One", "type": "m3u", "xmltv_url": "http://provider.invalid/guide.xml"}],
+            "channels": [{"id": 7, "name": "Raccoon Network HD", "logo": "http://logo.invalid/r.png", "enabled": True,
+                          "streams": [{"provider": "p1", "stream_id": "1"}], "guide": guide7},
+                         {"id": 8, "name": "Cat Courtroom", "enabled": True,
+                          "streams": [{"provider": "p1", "stream_id": "2"}],
+                          "guide": {"mode": "xmltv", "xmltv_id": "cats.us", "xmltv_provider": "p1",
+                                    "plex_key": CATS}}],
+            "lineups": [{"id": "main", "name": "Main", "guide": "xmltv", "channels": [7, 8]}],
+        }
+
+    def refresh(self, service, config=None, provider_guide=PROVIDER_GUIDE):
+        def download(url, dest_path, user_agent=None, provider=None):
+            with open(dest_path, "w", encoding="utf-8") as f:
+                f.write(provider_guide)
+
+        self.later = []
+        with mock.patch.multiple(plexguide, fetch=service, clock=lambda: NOW, pause=lambda seconds: None,
+                                 fill_later=lambda source, wanted, done: self.later.append((source, wanted, done))), \
+                mock.patch.object(xmltv, "download", download):
+            summary = xmltv.refresh(config or self.config())
+        return summary, ET.parse(xmltv.guide_path("main")).getroot()
+
+    def titles(self, root, coax_id):
+        return [p.findtext("title") for p in root.findall("programme") if p.get("channel") == "coax-%d" % coax_id]
+
+    def service(self):
+        return FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
+                            (CATS, "2026-12-08"): day_answer([episode("e2", at(8, 17), at(8, 18), show="From Plex")])})
+
+    def test_a_channel_without_programs_gets_its_plex_stations(self):
+        summary, root = self.refresh(self.service())
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        self.assertEqual(self.titles(root, 7), ["Judge Whiskers"])
+        channel = [c for c in root.findall("channel") if c.get("id") == "coax-7"]
+        self.assertEqual(len(channel), 1)
+        self.assertEqual(channel[0].findtext("display-name"), "Raccoon Network HD")
+        self.assertEqual(channel[0].find("icon").get("src"), "http://logo.invalid/r.png")
+
+    def test_a_channel_with_programs_of_its_own_keeps_them_and_plex_is_not_asked_for_it(self):
+        service = self.service()
+        _, root = self.refresh(service)
+        self.assertEqual(self.titles(root, 8), ["From the provider"])
+        self.assertEqual({key for key, _ in service.grid_calls()}, {RACCOON})
+
+    def test_a_channel_whose_own_guide_came_back_empty_gets_plex_s(self):
+        _, root = self.refresh(self.service(), provider_guide="<tv></tv>")
+        self.assertEqual(self.titles(root, 8), ["From Plex"])
+        self.assertEqual(len([c for c in root.findall("channel") if c.get("id") == "coax-8"]), 1)
+
+    def test_switched_off_nothing_is_asked_of_plex(self):
+        service = self.service()
+        _, root = self.refresh(service, self.config(enabled=False))
+        self.assertEqual(service.calls, [])
+        self.assertEqual(self.titles(root, 7), [])
+
+    def test_a_channel_without_a_plex_station_is_left_alone(self):
+        service = self.service()
+        _, root = self.refresh(service, self.config(key7=""))
+        self.assertEqual(service.calls, [])
+        self.assertEqual(self.titles(root, 7), [])
+
+    def test_no_token_is_needed_and_none_is_sent(self):
+        service = self.service()
+        self.refresh(service)
+        self.assertEqual({token for _, _, token in service.calls}, {""})
+
+    def test_plex_failing_leaves_the_lineup_as_it_would_be_without_it(self):
+        summary, root = self.refresh(FakeService({(RACCOON, "2026-12-08"): plexguide.PlexGuideError("HTTP 503")}))
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        self.assertEqual(self.titles(root, 7), [])
+        self.assertEqual(self.titles(root, 8), ["From the provider"])
+
+    def test_the_other_days_go_to_the_fill_and_the_fill_asks_for_a_rebuild(self):
+        self.refresh(self.service())
+        self.assertEqual(len(self.later), 1)
+        source, wanted, done = self.later[0]
+        self.assertEqual((source["id"], sorted(wanted)), (plexguide.ENRICH, [RACCOON]))
+        from app.providers import scheduler
+        with mock.patch.object(scheduler, "request_guide") as asked:
+            done(plexguide.ENRICH)
+        asked.assert_called_once_with()
+
+    def test_two_lineups_with_the_channel_both_get_it_from_one_read(self):
+        config = self.config()
+        config["lineups"].append({"id": "second", "name": "Second", "guide": "xmltv", "channels": [7]})
+        service = self.service()
+        self.refresh(service, config)
+        second = ET.parse(xmltv.guide_path("second")).getroot()
+        self.assertEqual(self.titles(second, 7), ["Judge Whiskers"])
+        self.assertEqual(len(service.grid_calls()), 1)
+
+
+class EnrichConfigTest(unittest.TestCase):
+    def cfg(self, plex_key="", **plex_guide):
+        cfg = appconfig.default_config()
+        cfg["channels"] = [dict(appconfig.default_channel(), id=1, uuid="u-1", name="Raccoon Network HD")]
+        cfg["next_channel_id"] = 2
+        cfg["channels"][0]["guide"]["plex_key"] = plex_key
+        cfg["plex_guide"].update(plex_guide)
+        return cfg
+
+    def test_it_is_off_until_switched_on(self):
+        self.assertEqual(appconfig.default_config()["plex_guide"], {"enabled": False})
+
+    def test_a_config_from_before_it_gets_it_switched_off(self):
+        cfg = appconfig.default_config()
+        del cfg["plex_guide"]
+        appconfig.fill_defaults(cfg)
+        self.assertEqual(cfg["plex_guide"], {"enabled": False})
+
+    def test_switched_on_with_a_station_on_a_channel_is_valid(self):
+        appconfig.validate(self.cfg(RACCOON, enabled=True))
+
+    def test_the_switch_is_on_or_off(self):
+        with self.assertRaises(appconfig.ConfigError):
+            appconfig.validate(self.cfg(enabled="yes"))
+
+    def test_a_channel_s_plex_station_is_a_grid_key(self):
+        for key in ("../../etc", 5, "a b"):
+            with self.assertRaises(appconfig.ConfigError):
+                appconfig.validate(self.cfg(key))
+
+
 class ConfigTest(unittest.TestCase):
     def cfg(self, source):
         cfg = appconfig.default_config()

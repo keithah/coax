@@ -503,6 +503,7 @@ def _refresh(config, sinks):
         for lineup_id, deps in lineup_providers.items():
             failed |= {pid for pid in deps if pid not in configured}
 
+        _add_plex(config, writers)
         from app.guide import events, schedule
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
@@ -529,6 +530,63 @@ def _refresh(config, sinks):
             writer.discard()
     summary["finished_at"] = _now()
     return summary, failed
+
+
+def _add_plex(config, writers):
+    """Plex's guide as an enrichment (the plex_guide setting, opt in): a channel that got no programs from its own
+    guide in a lineup, and has a Plex station (guide.plex_key), gets that station's. Run after every source was
+    parsed, so "no programs" is known. Only today is read here; the other days are read afterwards (fill_later) and
+    the guide is then rebuilt. A bonus like FastChannels' programs for a station: Plex failing changes no lineup."""
+    if not (config.get("plex_guide") or {}).get("enabled"):
+        return
+    channels = {}
+    for ch in config.get("channels") or []:
+        try:
+            channels[int(ch.get("id"))] = ch
+        except (TypeError, ValueError):
+            continue
+    wants = {}      # grid key: [(coax channel id, channel, writer)]
+    for lineup in config.get("lineups") or []:
+        writer = writers.get(str(lineup.get("id")))
+        if writer is None:
+            continue
+        for cid in lineup.get("channels") or []:
+            try:
+                ch = channels.get(int(cid))
+            except (TypeError, ValueError):
+                continue
+            key = str(((ch or {}).get("guide") or {}).get("plex_key") or "").strip()
+            if not key or not ch.get("enabled", True) or int(cid) in writer.covered or _is_event_channel(config, ch):
+                continue
+            users = wants.setdefault(key, [])
+            if not any(c == int(cid) and w is writer for c, _, w in users):
+                users.append((int(cid), ch, writer))
+    if not wants:
+        return
+    from app.guide import plexguide
+    try:
+        found, left = plexguide.listings(wants)
+        for key, users in wants.items():
+            programs = found.get(key) or []
+            for coax_id, ch, writer in users:
+                if not programs:
+                    continue
+                if coax_id not in writer.listed:
+                    elem = ET.Element("channel", {"id": ""})
+                    ET.SubElement(elem, "display-name").text = str(ch.get("name") or "")
+                    if ch.get("logo"):
+                        ET.SubElement(elem, "icon", {"src": str(ch["logo"])})
+                    writer.channels.write(_serialize(elem, coax_id, "id"))
+                    writer.channel_count += 1
+                    writer.listed.add(coax_id)
+                for p in programs:
+                    writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
+                    writer.programme_count += 1
+                writer.covered.add(coax_id)
+        if left:
+            plexguide.fill_later({"id": plexguide.ENRICH}, list(wants), _plex_filled)
+    except Exception as e:  # noqa: BLE001 - a bonus: never the reason a lineup is not written
+        log.warning("Plex guide not added: %s", type(e).__name__)
 
 
 def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):

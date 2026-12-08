@@ -70,6 +70,9 @@ def default_config():
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
         "channels_dvr": {"url": ""},
+        # Plex's guide (Gracenote data) fills the channels that got no programs from their own guide and have a Plex
+        # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
+        "plex_guide": {"enabled": False},
         "transcode": "off",
         "transcode_dolby": False,   # always send Dolby Digital 5.1 at 640k while transcoding
         "audio_language": "",       # ISO 639-2 code of the audio track to prefer while transcoding ("" = main)
@@ -278,6 +281,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
+    if not isinstance(cfg.get("plex_guide"), dict):
+        cfg["plex_guide"] = {}
+    _fill(cfg["plex_guide"], default_config()["plex_guide"])
     for dest in ("jellyfin", "emby"):   # a config from before Jellyfin or Emby: switched off
         if not isinstance(cfg.get(dest), dict):
             cfg[dest] = {}
@@ -424,6 +430,8 @@ def validate(cfg):
     al = cfg.get("audio_language", "")
     _require(isinstance(al, str) and (al == "" or re.fullmatch(r"[A-Za-z]{2,3}", al) is not None),
              "audio_language must be empty or a 2 or 3 letter language code")
+    _require(isinstance(cfg.get("plex_guide"), dict) and isinstance(cfg["plex_guide"].get("enabled"), bool),
+             "plex_guide.enabled must be true or false")
     plex = cfg.get("plex")
     _require(isinstance(plex, dict), "plex must be an object")
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
@@ -579,6 +587,9 @@ def validate(cfg):
         _require(guide.get("mode") in GUIDE_MODES, label + ": guide mode must be one of " + ", ".join(GUIDE_MODES))
         for key in ("station_id", "xmltv_id", "xmltv_provider"):
             _str(guide.get(key), "%s: guide.%s" % (label, key))
+        plex_key = guide.get("plex_key", "")
+        _require(plex_key == "" or (isinstance(plex_key, str) and ID_PATTERN.match(plex_key)),
+                 label + ": guide.plex_key is not a Plex station id")
         if guide["xmltv_provider"]:
             _require(guide["xmltv_provider"] in guide_sources,
                      label + ": guide refers to unknown provider or XMLTV source %s" % guide["xmltv_provider"])

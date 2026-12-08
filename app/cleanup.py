@@ -74,7 +74,9 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
     for name in names:
         path = os.path.join(cache, name)
         m_plex = re.match(r"^plexguide-(.+?)(-stations\.json)?$", name)
-        if m_plex and m_plex.group(1) not in providers and _age(path, now) > DAY:
+        plex_fill = bool((cfg.get("plex_guide") or {}).get("enabled"))    # its store is "plexguide-plex"
+        if (m_plex and m_plex.group(1) not in providers and not (plex_fill and m_plex.group(1) == "plex")
+                and _age(path, now) > DAY):
             # a deleted Plex guide source's stored days (a folder) and station list (app.guide.plexguide)
             if os.path.isdir(path) and not m_plex.group(2):
                 shutil.rmtree(path, ignore_errors=True)

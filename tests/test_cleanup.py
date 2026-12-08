@@ -84,6 +84,18 @@ class CleanupTest(unittest.TestCase):
                 self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
             self.assertFalse(os.path.exists(os.path.join(c, "plexguide-gone")))
 
+    def test_plex_guide_days_read_as_an_enrichment_stay_while_it_is_switched_on(self):
+        old = 2 * cleanup.DAY
+        for enabled in (True, False):
+            with tempfile.TemporaryDirectory() as d:
+                c = os.path.join(d, "data", "cache")
+                touch(os.path.join(c, "plexguide-plex", "abc.json.gz"), old)
+                t = time.time() - old
+                os.utime(os.path.join(c, "plexguide-plex"), (t, t))
+                cleanup.run({"plex_guide": {"enabled": enabled}}, os.path.join(d, "data"),
+                            tmp_dir=os.path.join(d, "tmp"))
+                self.assertEqual(os.path.exists(os.path.join(c, "plexguide-plex", "abc.json.gz")), enabled)
+
     def test_not_in_backups(self):
         from types import SimpleNamespace
         from app import snapshots
