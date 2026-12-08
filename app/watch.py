@@ -595,24 +595,30 @@ class Watches:
                     if seq < self._seqs.get(wid, seq):
                         raise Refused(409, "this watch was stopped", "stopped")
                     self._seqs[wid] = seq
-            self._replace(wid)
-            watch = Watch(wid, kind, seq)
-            if kind == "stream":
-                hub = self.get_hub()
-                if hub is None:
-                    raise Refused(503, "the stream hub is not running", "no_line")
-                session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
-                                         user_agent)
-                if session is None:
-                    # Another watch of this provider is stopping (its engine dies before its line is released):
-                    # wait for the release, then ask once more. Never while its line is held.
-                    stopping = self._stopping(target["provider"])
-                    if stopping and self._wait_released(stopping):
-                        session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
-                                                 user_agent)
-                if session is None:
-                    raise Refused(503, "every line of this provider is busy", "no_line")
-                watch.session = session
+            try:
+                self._replace(wid)
+                watch = Watch(wid, kind, seq)
+                if kind == "stream":
+                    hub = self.get_hub()
+                    if hub is None:
+                        raise Refused(503, "the stream hub is not running", "no_line")
+                    session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
+                                             user_agent)
+                    if session is None:
+                        # Another watch of this provider is stopping (its engine dies before its line is released):
+                        # wait for the release, then ask once more. Never while its line is held.
+                        stopping = self._stopping(target["provider"])
+                        if stopping and self._wait_released(stopping):
+                            session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
+                                                     user_agent)
+                    if session is None:
+                        raise Refused(503, "every line of this provider is busy", "no_line")
+                    watch.session = session
+            except Refused:
+                with self._lock:
+                    if wid not in self._watches:
+                        self._seqs.pop(wid, None)     # nothing of this wid is kept: neither is its play number
+                raise
             self._prune()
             with self._lock:
                 self._watches[wid] = watch

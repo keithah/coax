@@ -322,6 +322,14 @@ class WatchApiTest(ApiTestCase):
         self.request("POST", "/api/watch/seq-none-1/stop")
         conn.close()
 
+    def test_a_refused_play_keeps_no_seq(self):
+        # Every line busy: nothing opened, nothing kept for that wid (its play number included).
+        self.hub.refuse = True
+        status, body, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=seq-refused-1&seq=4")
+        self.assertEqual((status, body.get("reason")), (503, "no_line"))
+        self.assertNotIn("seq-refused-1", self.app.watches._seqs)
+        self.assertNotIn("seq-refused-1", self.app.watches._watches)
+
     def test_status_page_stop_ends_a_watch_by_its_id(self):
         conn, response = self.open_stream("row=s:p1:9&wid=status-stop-1")
         self.assertEqual(response.status, 200)
