@@ -1057,7 +1057,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-at { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-2); }
 .gd-at b { color: var(--text); font-weight: 600; }
 .gd-text { margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
-.gd-about + .gd-places, .gd-about + .gd-error, .gd-about + .gd-wait, .gd-also + .gd-places, .gd-also + .gd-error, .gd-also + .gd-wait { margin-top: 18px; }
+.gd-also + .gd-places, .gd-also + .gd-error, .gd-also + .gd-wait { margin-top: 18px; }
 .gd-wait { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
 .modal .gd-error { margin: 0; }
 .gd-from, .gd-targets .r-main { overflow-wrap: anywhere; }
