@@ -1175,17 +1175,23 @@ class Hub:
 
     def _evict_watch(self, provider_ids, for_name, owner):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
-        released (WatchSession.stop kills, then releases)."""
+        released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
+        is waited for first: its line frees by itself, and no playing watch is stopped for nothing."""
         with self._lock:
-            watch = next((s for (pid, _lid), holders in self._slots.items() if pid in provider_ids
-                          for s in holders if isinstance(s, WatchSession) and not s.closed), None)
+            watches = [s for (pid, _lid), holders in self._slots.items() if pid in provider_ids
+                       for s in holders if isinstance(s, WatchSession)]
+            watch = next((s for s in watches if s.closed), None) or next(iter(watches), None)
             if watch is None:
                 return False
             # The freed line is for the tune: an on demand retry must not grab it meanwhile.
             self._start_evicting_locked(provider_ids, owner)
-        log.info("[%s] every line is busy: stopping %s on %s / %s to free its line", for_name, watch.name,
-                 watch.provider_name, watch.line_name)
-        watch.stop("taken")
+        if watch.closed:
+            log.info("[%s] every line is busy: waiting for %s on %s / %s to stop", for_name, watch.name,
+                     watch.provider_name, watch.line_name)
+        else:
+            log.info("[%s] every line is busy: stopping %s on %s / %s to free its line", for_name, watch.name,
+                     watch.provider_name, watch.line_name)
+            watch.stop("taken")
         # A stop already under way on another thread returns at once: wait until that one has killed and released.
         if not self._released_within(watch, 2 * STOP_TIMEOUT + 1.0):
             log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
