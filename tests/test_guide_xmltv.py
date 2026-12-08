@@ -174,6 +174,42 @@ class RefreshTests(XmltvTestBase):
         with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
             self.assertEqual(f.read(), before)
 
+    def fc_catalog(self, streams):
+        """Point the catalog at a temp folder holding FastChannels provider fc's streams; returns make_config plus fc."""
+        from app.providers import catalog
+        patcher = mock.patch.object(catalog, "DATA_DIR", self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.makedirs(os.path.join(self.tmp.name, "cache"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "cache", "catalog-fc.json"), "w", encoding="utf-8") as f:
+            json.dump({"groups": ["Fubo"], "streams": streams}, f)
+        config = make_config()
+        config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
+                                    "xmltv_url": "http://fc.test/native.xml"})
+        return config
+
+    def test_fastchannels_answer_that_is_not_xml_does_not_hold_lineups_back(self):
+        """A FastChannels guide answering 200 with an empty, plain-text or JSON body wrote nothing into any lineup: the
+        lineups are rebuilt from their own providers, and a new lineup gets its file."""
+        config = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "group": "Fubo", "tvg_id": "fubo.7",
+                                   "station_id": "50000"}])
+        mapping = dict(self.default_mapping(), **{"http://fc.test/native.xml": b"Bad Gateway"})
+        summary, _ = self.run_refresh(mapping, config)
+        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "xmltv-main.xml")))
+        with open(mapping["http://p1.test/xmltv"], "rb") as f:
+            mapping["http://p1.test/xmltv"] = f.read().replace(
+                b"</tv>", b'<programme channel="cnn.us" start="20991230000000 +0000" stop="20991230010000 +0000">'
+                          b'<title>NEW DAY</title></programme></tv>')
+        for body in (b"", b"Service Unavailable", b'{"error": "guide not ready"}'):
+            with self.subTest(body=body):
+                mapping["http://fc.test/native.xml"] = body
+                summary, _ = self.run_refresh(mapping, config)
+                self.assertFalse(summary["providers"]["fc"]["ok"])
+                self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+                with open(os.path.join(self.tmp.name, "xmltv-main.xml"), "rb") as f:
+                    self.assertIn(b"NEW DAY", f.read())
+
     def test_full_refresh_fetches_team_schedules_before_entries(self):
         from app.guide import events, schedule
         order = []

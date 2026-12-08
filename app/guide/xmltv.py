@@ -444,14 +444,15 @@ def _refresh(config, sinks):
                         for coax_id in xid_coax:
                             if coax_id in lineup_members.get(lineup_id, ()):
                                 route.setdefault(coax_id, []).append(writer)
-                parsing = []
+                before = {lineup_id: (w.channel_count, w.programme_count) for lineup_id, w in writers.items()}
                 try:
-                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks, parsing)
+                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                 except Exception:
-                    if parsing:     # part of its programs may be in the lineups already, a bonus provider's too
-                        for lineup_id, writer in writers.items():
-                            if any(writer in routed for routed in route.values()):
-                                torn.setdefault(lineup_id, set()).add(pid)
+                    # A lineup it wrote into holds part of its programs, a bonus provider's too: that one keeps its
+                    # old file. One it never wrote into (an answer that is not XML from its first byte) is untouched.
+                    for lineup_id, writer in writers.items():
+                        if (writer.channel_count, writer.programme_count) != before[lineup_id]:
+                            torn.setdefault(lineup_id, set()).add(pid)
                     raise
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
@@ -613,12 +614,12 @@ def _coax_id(xid):
         return None
 
 
-def _fetch_and_parse(url, provider, wanted, route, folder, sinks, parsing=None):
+def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     """Download to a temp file, then parse it. The temp file is always removed.
 
     If parsing fails partway, fragments already written to the lineup writers are
-    harmless: parsing (a list, when given) gets an entry once the download is done, so the caller discards the
-    lineups this provider wrote into, even those that do not depend on it. The provider's search index is
+    harmless: the caller discards the lineups whose writers this provider wrote into, even those that do not depend
+    on it. The provider's search index is
     fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
     failure there never reaches the guide.
     """
@@ -627,8 +628,6 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks, parsing=None):
     os.close(fd)
     try:
         download(url, tmp, __import__("app").USER_AGENT, provider)
-        if parsing is not None:
-            parsing.append(True)        # from here on, a failure can leave part of its programs in the lineups
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
