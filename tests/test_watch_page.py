@@ -390,12 +390,13 @@ p.play({ row: "s:p1/77" }); await settle();
 watches()[0].body.enqueue(INIT); await settle();
 await p.stop(); await settle();
 const s = stops()[0];
-return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length };""")
+return { aborted: !!watches()[0].aborted, stop: [s.method, s.url, s.keepalive, s.sent], wid: p.wid, last: states.at(-1), src: video.src, watches: watches().length, controls: video.controls };""")
         self.assertTrue(got["aborted"])
         self.assertEqual(got["stop"], ["POST", "/api/watch/%s/stop" % got["wid"], True, '{"seq":1}'])
         self.assertEqual(got["last"], {"state": "ended", "text": ""})
         self.assertEqual(got["src"], "")
         self.assertEqual(got["watches"], 1)
+        self.assertFalse(got["controls"])
 
     def test_each_play_sends_a_higher_seq_on_its_get_and_its_stop(self):
         # coax ignores a GET or a stop of this wid with a lower seq than the watch it has: a late request of an

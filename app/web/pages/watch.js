@@ -454,7 +454,10 @@ export function createPlayer() {
 
   async function stop() {
     gen++;
-    if (halt()) setState("ended", "");
+    if (halt()) {
+      video.controls = false;   // nothing is left to play: a Play button would do nothing
+      setState("ended", "");
+    }
     await settled();
   }
 
