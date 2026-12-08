@@ -467,7 +467,8 @@ export function createPlayer() {
 
   async function stop() {
     gen++;
-    if (halt()) {
+    // A stop while a replacement waits for the old stop has no running watch (halt() is false) but the old state still shows.
+    if (halt() || state.state === "loading" || state.state === "playing") {
       video.controls = false;   // nothing is left to play: a Play button would do nothing
       setState("ended", "");
     }

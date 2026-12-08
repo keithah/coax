@@ -396,6 +396,22 @@ return { before, after: states };""")
         self.assertEqual(got["before"], ["loading"])
         self.assertEqual(got["after"], ["loading", "playing"])
 
+    def test_stop_during_a_pending_replacement_ends_the_state(self):
+        got = self.run_js("""
+const p = createPlayer(); const states = [];
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle();
+let release; answer = (c) => (/\\/stop$/.test(c.url) ? new Promise((r) => { release = () => r(json(200, {})); }) : undefined);
+p.onState((s) => states.push(s.state));
+p.play({ row: "c:2" }); await settle();     // waits for the first watch's stop
+const stopped = p.stop(); await settle();
+const during = [p.state, video.controls, [...states]];
+release(); await stopped; await settle();
+return { during, watches: watches().length, state: p.state };""")
+        self.assertEqual(got["during"], ["ended", False, ["ended"]])
+        self.assertEqual(got["watches"], 1)
+        self.assertEqual(got["state"], "ended")
+
     def test_stop_aborts_and_posts_stop(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
