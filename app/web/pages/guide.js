@@ -36,12 +36,12 @@ function saveGroups() {
     else localStorage.removeItem(GROUPS_KEY);
   } catch {}
 }
-// The groups the dialog offers: your channels' groups, and the providers' that the source and "Include groups I
-// haven't picked" allow.
+// The groups the dialog offers: your channels' groups (not with a provider as the source: it shows none of your
+// channels), and the providers' that the source and "Include groups I haven't picked" allow.
 function offeredGroups() {
   const [kind, id] = kept.source.split(/:(.*)/s);
-  return (S.info.groups || []).filter((g) => (g.provider === ""
-    || ((!kind || (kind === "provider" && id === g.provider)) && (g.picked || kept.allGroups))));
+  return (S.info.groups || []).filter((g) => (g.provider === "" ? kind !== "provider"
+    : (!kind || (kind === "provider" && id === g.provider)) && (g.picked || kept.allGroups)));
 }
 // The ticked groups that are sent: one not offered now stays ticked for later.
 function sentGroups() {

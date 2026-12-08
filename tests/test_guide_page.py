@@ -337,7 +337,8 @@ kept.source = "provider:p1";
 const one = [sentGroups(), offeredGroups().map((g) => g.key)];
 kept.source = "dvr:HDHR";
 return [...one, sentGroups(), kept.groups.length];""")
-        self.assertEqual(got, [["p:p1:PPV: 1, 2", "c:Sports ⚽"], ["c:Sports ⚽", "p:p1:PPV: 1, 2"], ["c:Sports ⚽"], 3])
+        # A provider as the source shows none of your channels: their groups are not offered, and their ticks wait.
+        self.assertEqual(got, [["p:p1:PPV: 1, 2"], ["p:p1:PPV: 1, 2"], ["c:Sports ⚽"], 3])
 
     def test_unpicked_groups_only_with_all_groups(self):
         got = self.run_js(self.GROUPS + """
@@ -350,7 +351,7 @@ return [before, sentGroups()];""")
     def test_groups_button(self):
         got = self.run_js(self.GROUPS + """
 const before = filtersHtml();
-kept.groups = ["c:Sports ⚽", "p:p2:B"];
+kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2", "p:p2:B"];
 kept.source = "provider:p1";
 return [before, filtersHtml()];""")
         self.assertIn('data-groups aria-pressed="false">Groups</button>', got[0])
