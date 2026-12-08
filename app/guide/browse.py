@@ -1150,17 +1150,10 @@ class _Dvr:
 def _fastchannels_stations(config, entries, covered):
     """{station: ("xmltv-<provider id>", XMLTV id)} of the FastChannels streams whose programs coax has, the first
     provider's first. FastChannels' native guide has programs for its channels with a Gracenote station too."""
-    out = {}
-    for provider in config.get("providers") or []:
-        entry = entries.get(str(provider.get("id")))
-        if provider.get("type") != "fastchannels" or not entry:
-            continue
-        source = "xmltv-%s" % provider.get("id")
-        for stream in entry["by_id"].values():
-            station, tvg_id = str(stream.get("station_id") or "").strip(), stream.get("tvg_id") or ""
-            if station and tvg_id and tvg_id in covered[source]:
-                out.setdefault(station, (source, tvg_id))
-    return out
+    found = xmltv.fastchannels_stations(
+        config, lambda pid: entries[pid]["by_id"].values() if entries.get(pid) else None,
+        lambda pid, tvg_id: tvg_id in covered["xmltv-" + pid])
+    return {station: ("xmltv-" + pid, tvg_id) for station, (pid, tvg_id) in found.items()}
 
 
 def _in_groups(row, groups):

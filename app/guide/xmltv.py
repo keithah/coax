@@ -151,19 +151,25 @@ def _channel_provider(channel):
     return pid
 
 
-def _fastchannels_stations(config):
+def fastchannels_stations(config, streams, keep=None):
     """{station: (provider id, XMLTV id)} of the FastChannels streams with a Gracenote station, the first provider's
-    first: FastChannels' native guide has their programs."""
+    first: FastChannels' native guide has their programs. streams(provider id) gives a provider's streams, None
+    without one; with keep(provider id, XMLTV id), only the streams it keeps count."""
     out = {}
     for provider in config.get("providers") or []:
         if provider.get("type") != "fastchannels" or provider.get("enabled", True) is False:
             continue
-        from app.providers import catalog
-        for stream in (catalog.load(str(provider.get("id"))) or {}).get("streams") or []:
+        pid = str(provider.get("id"))
+        for stream in streams(pid) or ():
             station, tvg_id = str(stream.get("station_id") or "").strip(), str(stream.get("tvg_id") or "").strip()
-            if station and tvg_id:
-                out.setdefault(station, (str(provider.get("id")), tvg_id))
+            if station and tvg_id and (keep is None or keep(pid, tvg_id)):
+                out.setdefault(station, (pid, tvg_id))
     return out
+
+
+def _catalog_streams(pid):
+    from app.providers import catalog
+    return (catalog.load(pid) or {}).get("streams")
 
 
 def build_plan(config, extra=None):
@@ -206,7 +212,7 @@ def build_plan(config, extra=None):
             if is_own:
                 pid = _channel_provider(ch)
             else:
-                fallback = _fastchannels_stations(config) if fallback is None else fallback
+                fallback = fastchannels_stations(config, _catalog_streams) if fallback is None else fallback
                 pid, xmltv_id = fallback.get((g.get("station_id") or "").strip(), ("", ""))
             if not pid or _is_event_channel(config, ch):
                 continue    # an event channel's guide is coax's airing from its name, never the provider's programs
