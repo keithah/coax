@@ -1162,6 +1162,7 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-dock-head { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; }
 .gd-dock-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 580; }
 .gd-dock .watch-player { border-radius: 0; }
+.gd-docked { padding-bottom: calc(360px * 9 / 16 + 43px + 40px); }      /* the floating dock's height (its 16:9 player and its bar) and its 20 px gap, so the page's last buttons stay clear; a phone's full-width dock sets its own below */
 @media (max-width: 600px) {
   /* Beside the sidebar rail, not over it: its bell and theme buttons stay reachable. */
   .gd-docked { padding-bottom: calc((100vw - var(--sidebar-w)) * 9 / 16 + 43px + env(safe-area-inset-bottom)); }      /* the dock's height: its 16:9 player and its bar (43 px, measured in Chromium at 390 px) */

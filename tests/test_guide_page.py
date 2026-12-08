@@ -1429,6 +1429,7 @@ return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(s
         self.assertEqual(got, [False, True, False, True, False])
         css = read("app.css")
         self.assertRegex(css, r"(?s)@media \(max-width: 600px\) \{[^@]*\.gd-docked \{ padding-bottom: [^}]+\}")
+        self.assertRegex(css, r"(?m)^\.gd-docked \{ padding-bottom: calc\(360px")      # beside the sidebar too (601 to 900 px and wider): the floating dock must not cover the page's last buttons
 
     def test_watch_stats(self):
         got = self.run_js(self.FAKE_PLAYER + """
