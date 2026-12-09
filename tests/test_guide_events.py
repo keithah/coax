@@ -493,6 +493,8 @@ class FillerNameTests(unittest.TestCase):
         # Another distinct word beside the card part is another program.
         self.assertEqual(len({parse(base % note)["key"] for note in ("(Main Card) ", "(Spanish Main Card) ",
                                                                     "(Women's Main Card) ")}), 3)
+        # The same words in another order are the same program.
+        self.assertEqual(parse(base % "(Spanish Main Card) ")["key"], parse(base % "(Main Card Spanish) ")["key"])
 
     def test_other_notes_stay_whole(self):
         # Two events of one day that differ only past the distinct word are still two programs.

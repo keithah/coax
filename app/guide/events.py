@@ -208,7 +208,7 @@ def _distinct_notes(notes):
         if not DISTINCT.search(n):
             continue
         if _CARD_PART.search(n):
-            out.add(" ".join(_key(m.group(0)) for m in DISTINCT.finditer(n)))
+            out.add(" ".join(sorted({_key(m.group(0)) for m in DISTINCT.finditer(n)})))   # in any order
         else:
             out.add(_key(n))
     return sorted(out)
