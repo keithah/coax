@@ -905,7 +905,7 @@ class Hub:
                         self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
                 pid, sid = str(target[0].get("id")), target[1]
                 self.switch(session.channel_id, session.instance, pid, sid,
-                            "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid))
+                            "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid), borrowed=True)
                 if charge:
                     self._health("problem", session.channel_id, old, "dead")
                 self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
@@ -1622,14 +1622,18 @@ class Hub:
         s.close()
         return s.name
 
-    def switch(self, channel_id, instance, provider_id, stream_id, why=None):
-        """Move a playing session to another stream of its channel now (the Switch button)."""
+    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, borrowed=False):
+        """Move a playing session to another stream of its channel now (the Switch button). borrowed: the hub's own
+        engine switch may also land on a stream borrowed from another channel carrying the same game (never saved)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
         if ch is None:
             raise LookupError("unknown channel")
         refs = ch.get("streams") or []
+        if borrowed:
+            from app.guide import events
+            refs = list(refs) + events.borrowed(cfg, ch)
         i = next((k for k, r in enumerate(refs)
                   if str(r.get("provider")) == provider_id and str(r.get("stream_id")) == stream_id), None)
         if i is None:
