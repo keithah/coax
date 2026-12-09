@@ -232,7 +232,7 @@ function guideSourcesHtml(s) {
 function otherPlayersHtml(s, base, baseSet = true) {
   const field = (tag, url, label = tag) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${label} URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => {
-    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id), hdhr = `${base}/hdhr/${encodeURIComponent(l.id)}`;
+    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id), hdhr = base + routes.hdhr(l.id);
     return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}${baseSet ? field("HDHR", hdhr, "HDHomeRun") : ""}</div>`;
   }).join("");
   // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
