@@ -92,6 +92,58 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual(keys(out), [("p2", "e")])
         self.assertEqual(out[0]["reason"], "same guide ID")
 
+    def test_shared_dummy_guide_id_is_not_sure(self):
+        # A real lineup put one dummy guide ID on CBS, NBC Sports Chicago and a local independent station.
+        cats = {"p1": catalog(("1", "US: CBS 4K", "4K", "StreamingOnThisService.bossdummy")),
+                "p2": catalog(("a", "IND-KUNP", "Locals", "StreamingOnThisService.bossdummy"),
+                              ("b", "CBS FHD", "Locals", "StreamingOnThisService.bossdummy"))}
+        out = backups.suggest(channel("CBS 4K", ("p1", "1")), cats)
+        self.assertEqual([(r["stream_id"], r["reason"], r["sure"]) for r in out],
+                         [("b", "same name", True), ("a", "same guide ID, different name", False)])
+        self.assertLess(out[1]["score"], 0.85)  # below the Channels page's pre-check
+
+    def test_short_names_need_the_same_start(self):
+        self.assertTrue(backups.names_agree(backups.describe("MS NOW"), backups.describe("MSNBC")))
+        self.assertFalse(backups.names_agree(backups.describe("FX"), backups.describe("FOX")))
+        cats = {"p1": catalog(("1", "FX HD", "Ent", "fxnetworks.us")), "p2": catalog(("a", "FOX", "Ent", "fxnetworks.us"))}
+        out = backups.suggest(channel("FX", ("p1", "1")), cats)
+        self.assertEqual([(r["reason"], r["sure"]) for r in out], [("same guide ID, different name", False)])
+
+    def test_fast_streams_back_up_only_by_station(self):
+        cats = {"fc": catalog(("1", "NHL", "Tubi", "nhl.us")),
+                "p1": catalog(("2", "US| NHL", "US| TUBI", ""), ("3", "US| NHL NETWORK HD", "US| SPORTS", ""),
+                              ("4", "US| FOX NEWS CHANNEL HD", "US| NEWS", ""))}
+        out = backups.suggest(channel("NHL Network", tvg_id="nhl.us"), cats)
+        self.assertEqual(keys(out), [("p1", "3")])
+        cats["fc"]["streams"][0]["station_id"] = "58570"
+        out = backups.suggest(channel("NHL Network", guide={"station_id": "58570"}), cats)
+        self.assertEqual([(r["stream_id"], r["reason"]) for r in out],
+                         [("3", "same name"), ("1", "same Gracenote station")])
+        self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
+        # group names from a real provider: FAST services, and services that also carry the real networks
+        fast = ["USA | PlexTV", "USA | Plex TV", "USA | Peacock LIVE TV", "USA | SAMSUNG TV+", "Local Now"]
+        paid = ["USA | Amazon Prime", "Fubo TV", "USA | Peacock Events", "USA | Entertainment"]
+        self.assertEqual([g for g in fast + paid if backups.FAST.search(g)], fast)
+
+    def test_short_name_equal_only_through_filler_is_weak(self):
+        # From a dry run over 1,439 real channel names: these four were the only pairs demoted, all other channels.
+        cats = {"p2": catalog(("1", "NFL Network", "Sports", ""), ("2", "US: NBA TV", "Sports", ""),
+                              ("3", "Gusto TV", "Food", ""), ("4", "US: Fox Business", "News", ""))}
+        for name, sid in [("NFL Channel", "1"), ("The NBA Channel", "2"), ("NHL", None)]:
+            out = [r for r in backups.suggest(channel(name), cats) if r["stream_id"] == sid]
+            self.assertEqual([(r["reason"], r["sure"], r["score"] < 0.85) for r in out],
+                             [("same name apart from Channel, Network or TV", False, True)] if sid else [], name)
+        cats["p2"]["streams"] += [{"stream_id": "5", "name": "Golf Channel", "group": "Sports", "tvg_id": ""},
+                                  {"stream_id": "6", "name": "US: CW", "group": "Ent", "tvg_id": ""}]
+        for name, sid in [("Gusto", "3"), ("FOX Business Network", "4"), ("The Golf Channel", "5"), ("The CW", "6")]:
+            self.assertEqual([(r["stream_id"], r["reason"]) for r in backups.suggest(channel(name), cats)][:1],
+                             [(sid, "same name")], name)
+        # a bare short name is the same channel (from review: these had lost their sure backups)
+        for name, other in [("USA Network", "US: USA"), ("USA Network", "USA HD"), ("TBS", "TBS Network"),
+                            ("AMC", "AMC TV"), ("TLC", "TLC Channel"), ("Food Network", "Food")]:
+            out = backups.suggest(channel(name), {"p3": catalog(("9", other, "Ent", ""))})
+            self.assertEqual([(r["reason"], r["sure"]) for r in out], [("same name", True)], (name, other))
+
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)
         self.assertEqual(keys(out), [("p2", "f")])

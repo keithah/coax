@@ -342,6 +342,24 @@ ALIASES = [
 GENERIC = {"news", "sports", "sport", "movies", "movie", "plus", "pacific", "central", "live",
            "music", "kids", "family", "national", "television", "america", "american"}
 JUNK = re.compile(r"\b(?:test|dummy|catalog|vod|on demand)\b", re.I)
+# Gracenote's retired records ("DNU FX": do not use) and placeholders ("Channel Not Available 3").
+RETIRED = re.compile(r"^\s*DNU\b|\bplaceholder\b|\bdo not use\b|\bnot available\b|\bno longer available\b"
+                     r"|\bno programming available\b", re.I)
+
+
+def retired(st):
+    return bool(RETIRED.search(st.get("name") or "") or re.search(r"\bDNU\b", st.get("call_sign") or "", re.I))
+
+
+def unusable(st):
+    """A Gracenote search result that is never a channel's station."""
+    return not st["station_id"] or st["type"] == "VODProvider" or JUNK.search(st["name"]) or retired(st)
+
+
+def kind_rank(st):
+    """Tiebreak: a streaming-only look-alike ("NHL" for NHL Network) after a real channel, a network record (no
+    schedule of its own) last."""
+    return {"Streaming": 1, "Network": 2}.get(st.get("type"), 0)
 
 
 @functools.lru_cache(maxsize=20000)
@@ -485,6 +503,32 @@ def explicit_callsign(text):
     return next((g for g in match.groups() if g), None) if match else None
 
 
+# A bare capital word beside a network ("CBS 2 WCBS New York", "NBC WNBC") may be a call sign; never "WWE".
+NETWORK_WORD = re.compile(r"\b(?:ABC|CBS|NBC|FOX|PBS|CW|ION|Telemundo|Univision|UniMas)\b", re.I)
+BARE_CALLSIGN = re.compile(r"\b([KW][A-Z]{2,3})\b")
+NOT_CALLS = {"WEST", "KIDS", "KBO", "KHL", "WBC", "WHL", "WNBA", "WPT", "WSL", "WSOP", "WTA", "WWE"}
+
+
+# A network a name names -> its stations' Gracenote affiliate code, as read live (WNJU is "TELE", WXTV "UNI").
+AFFILIATE = {"ABC": "ABC", "CBS": "CBS", "NBC": "NBC", "FOX": "FOX", "PBS": "PBS", "CW": "CW", "ION": "ION",
+             "TELEMUNDO": "TELE", "UNIVISION": "UNI", "UNIMAS": "UNIMAS"}
+
+
+def name_callsign(name):
+    """(call sign, sure) a channel name gives. explicit_callsign is sure; a bare word beside a network is only a hint,
+    which a station takes only when its own affiliate is that network (fits): "FOX WAR STORIES" is not station WAR."""
+    call = explicit_callsign(name)
+    if call or not NETWORK_WORD.search(name or ""):
+        return call, bool(call)
+    return next((c for c in BARE_CALLSIGN.findall(name) if c not in NOT_CALLS), None), False
+
+
+def fits(name, station):
+    """The station is an affiliate of a network the name names, or the name names none (Gracenote's affiliate code)."""
+    nets = {AFFILIATE[w.upper()] for w in NETWORK_WORD.findall(name or "")}
+    return not nets or (station.get("affiliate") or "").upper() in nets
+
+
 # ----------------------------------------------------------------------
 # Matcher over the user's lineup index
 # ----------------------------------------------------------------------
@@ -499,6 +543,8 @@ class Matcher:
         else:
             self.stations = list(stations or [])
             self.by_id = {s["station_id"]: s for s in self.stations}
+        # A lineup can still carry a retired or placeholder record: by_id keeps it, matching never offers it.
+        self.stations = [s for s in self.stations if not retired(s)]
         self.by_call, self.by_name, self.by_bare_call = {}, {}, {}
         for st in self.stations:
             call = st["call_sign"].upper()
@@ -509,6 +555,13 @@ class Matcher:
             key = tokens(st["name"])
             if key:
                 self.by_name.setdefault(key, []).append(st)
+
+    @staticmethod
+    def callsign(name, tvg_id=""):
+        """(call sign, sure): the name's, else the provider tvg-id's, which is never sure: tvg-ids lie ("NBC 4" with
+        WABC-DT.us, "CBS 4K" with KUNP's), so a station takes it only when it fits the name."""
+        call, sure = name_callsign(name)
+        return (call, sure) if call else (explicit_callsign(tvg_id), False)
 
     @staticmethod
     def _rank(cands):
@@ -529,10 +582,11 @@ class Matcher:
 
     def match(self, name, tvg_id=""):
         """(status, best station or None, candidate stations, reason)."""
-        call = explicit_callsign(name) or explicit_callsign(tvg_id)
+        call, sure = self.callsign(name, tvg_id)
         if call:
-            exact = self.by_call.get(call, [])
-            if len(exact) == 1:
+            exact = [s for s in self.by_call.get(call, []) if sure or fits(name, s)]
+            # A call sign that is only a hint never beats an exact name ("Fox Sports 1" with KTTV's tvg-id).
+            if len(exact) == 1 and (sure or not self.by_name.get(tokens(name))):
                 return MATCHED, exact[0], [exact[0]], f"call sign {call}"
         key = tokens(name)
         cands = list(self.by_name.get(key, [])) if key else []
@@ -548,7 +602,7 @@ class Matcher:
             # The station's own feeds only (KPIXDT, KPIXD2, KILALD, WGNTV): any other longer call sign is another
             # station.
             cands = [s for s in self.stations if re.fullmatch(re.escape(call) + r"(?:HD|TV|LP|(?:DT|LD|CD|D)\d*|\d)?",
-                                                              s["call_sign"].upper())]
+                                                              s["call_sign"].upper()) and (sure or fits(name, s))]
         if cands:
             best = self._resolve(cands, name)
             if best:
@@ -599,14 +653,15 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
     """Gracenote-wide candidates for a channel, outside the user's lineups (never auto-picked)."""
     search_fn = search_fn or search
     want = tokens(name)
+    call, sure = name_callsign(name)
     phrase = search_phrase(name)
-    queries = [phrase] if phrase else []
-    distinct = sorted((t for t in want if len(t) >= 4 and t not in GENERIC and not t.isdigit()),
-                      key=len, reverse=True)
+    queries = [call] if call else []                                # the call sign first: it names one station
+    queries += [phrase] if phrase and phrase.upper() != call else []
+    distinct = sorted((t for t in want if len(t) >= 4 and t not in GENERIC and not t.isdigit()
+                       and t.upper() != call), key=len, reverse=True)
     found = {}
     for query in queries + distinct[:2]:
-        if query in queries[1:] or (found and query != phrase
-                                    and max(v[0] for v in found.values()) >= 0.8):
+        if found and query not in queries and max(v[0] for v in found.values()) >= 0.8:
             break
         try:
             results = search_fn(cdvr_url, query)
@@ -617,7 +672,7 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
             continue
         for result in results:
             sid = result["station_id"]
-            if not sid or result["type"] == "VODProvider" or JUNK.search(result["name"]):
+            if unusable(result):
                 continue
             st = matcher.by_id.get(sid) or result
             score = name_score(name, st["name"], bare_call(st))
@@ -625,11 +680,13 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
             # "CNN" -> Cable News Network (call sign CNN): the call sign is the name's acronym.
             acronym = len(want) == 1 and bare_call(st) in want \
                 and Matcher._call_sign_is_name(st, want)
-            if score >= SUGGEST_THRESHOLD or shares or acronym:
+            same_call = bool(call) and re.sub(r"(?:-?DT\d*|HD)$", "", st["call_sign"].upper()) == call \
+                and (sure or fits(name, st))
+            if score >= SUGGEST_THRESHOLD or shares or acronym or same_call:
                 previous = found.get(sid)
                 if not previous or score > previous[0]:
                     found[sid] = (score, st)
-    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), not call_is_name(name, x[1]),
+    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), kind_rank(x[1]), not call_is_name(name, x[1]),
                                                    -language_weight(x[1]), x[1]["name"]))
     return [st for _, st in ranked[:limit]]
 
@@ -656,7 +713,7 @@ def merge_candidates(name, *lists, limit=15):
         return sum(1 for c in calls if len(call) >= 3 and len(c) > len(call) and c.startswith(call))
 
     ranked = sorted(seen.values(), key=lambda st: (
-        -round(name_score(name, st["name"], bare_call(st)), 2),
+        -round(name_score(name, st["name"], bare_call(st)), 2), kind_rank(st),
         bool(st.get("outside")), not call_is_name(name, st), -stem(st), -language_weight(st),
         -len(st.get("lineups", [])), st["name"]))
     return ranked[:limit]
@@ -666,10 +723,10 @@ def merge_candidates(name, *lists, limit=15):
 # Public suggestion API
 # ----------------------------------------------------------------------
 
-def _candidate(channel_name, st, call, best_id):
+def _candidate(channel_name, st, call, best_id, sure=True):
     score = name_score(channel_name, st["name"], bare_call(st))
     station_call = st["call_sign"].upper()
-    if call and call in (station_call, re.sub(r"HD$", "", station_call)):
+    if call and call in (station_call, re.sub(r"HD$", "", station_call)) and (sure or fits(channel_name, st)):
         reason, score = f"call sign {call}", max(score, 0.95 if st.get("outside") else 1.0)
     elif tokens(channel_name) and tokens(channel_name) == tokens(st["name"]):
         reason, score = "exact name", max(score, 0.95)
@@ -766,7 +823,7 @@ def suggest(channel_name, cdvr_url="", tvg_id="", index=None, countries=None,
 
 def _suggest_with(matcher, channel_name, cdvr_url, tvg_id, limit, wide, search_fn):
     channel_name = channel_name or ""
-    call = explicit_callsign(channel_name) or explicit_callsign(tvg_id)
+    call, sure = matcher.callsign(channel_name, tvg_id)
     if matcher.stations:
         status, best, cands, reason = matcher.match(channel_name, tvg_id)
     else:
@@ -785,7 +842,7 @@ def _suggest_with(matcher, channel_name, cdvr_url, tvg_id, limit, wide, search_f
     if best is not None:
         local = [best] + [s for s in local if s["station_id"] != best["station_id"]]
     best_id = best["station_id"] if best is not None else None
-    candidates = [_candidate(channel_name, st, call, best_id) for st in local]
+    candidates = [_candidate(channel_name, st, call, best_id, sure) for st in local]
     # Order by the confidence shown to the user (stable, so ties keep the lineup ranking).
     candidates.sort(key=lambda c: -c["confidence"])
     candidates = candidates[:limit]
@@ -878,6 +935,9 @@ def deep_queries(text):
         if len(q) >= 2 and q.lower() not in (x.lower() for x in out):
             out.append(q)
 
+    call = name_callsign(text)[0]
+    if call:
+        add(call)                                                          # search_phrase drops "(KSHB)"
     add(base)
     low = base.lower()
     split = re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", low)      # News12 -> News 12
@@ -923,14 +983,14 @@ def deep_search(cdvr_url, text, limit=40, search_fn=None, workers=6):
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         for results in pool.map(one, queries):
             for st in results:
-                if st["station_id"] and st["type"] != "VODProvider" and not JUNK.search(st["name"]):
+                if not unusable(st):
                     found.setdefault(st["station_id"], st)
     scored = []
     for st in found.values():
         score = name_score(text, st["name"], bare_call(st))
         if score >= 0.3:
             scored.append((score, st))
-    scored.sort(key=lambda x: (-round(x[0], 2), -language_weight(x[1]), x[1]["name"]))
+    scored.sort(key=lambda x: (-round(x[0], 2), kind_rank(x[1]), -language_weight(x[1]), x[1]["name"]))
     out = []
     for score, st in scored[:limit]:
         reason = "deep search"
