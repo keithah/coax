@@ -678,6 +678,33 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         for gone in ("data-plexsignin", "data-plexsignout", "guidePlexSignin"):
             self.assertNotIn(gone, js + source("../api.js"))
 
+    PLEX_SOURCE = {"id": "x9", "name": "Plex guide", "plex": {"lineup": "5fc76e78"}, "refresh_hours": 24}
+
+    def test_a_plex_lineup_source_does_not_stop_a_save(self):
+        # it can only be added in config.json and has a lineup in place of an address
+        bad = lambda s: self.guide_fn("sourceBad", "sourceBad(%s)" % json.dumps(s))     # noqa: E731
+        self.assertFalse(bad(self.PLEX_SOURCE))
+        self.assertTrue(bad({"id": "x1", "name": "A feed", "url": ""}))
+        self.assertTrue(bad({"id": "x1", "name": "A feed", "url": "ftp://feed.invalid/x.xml"}))
+        self.assertFalse(bad({"id": "x1", "name": "A feed", "url": "http://feed.invalid/x.xml"}))
+        self.assertIn("d.xmltv_sources.some(sourceBad)", source("settings.js"))
+
+    def test_a_save_keeps_a_plex_lineup_source_s_lineup(self):
+        out = self.guide_fn("sourceOut", "sourceOut(%s, 0)" % json.dumps(self.PLEX_SOURCE))
+        self.assertEqual(out, {"id": "x9", "name": "Plex guide", "url": "", "refresh_hours": 24,
+                               "plex": {"lineup": "5fc76e78"}})
+        out = self.guide_fn("sourceOut", "sourceOut(%s, 1)" % json.dumps({"url": "http://feed.invalid/x.xml"}))
+        self.assertEqual(out, {"id": "", "name": "XMLTV 2", "url": "http://feed.invalid/x.xml", "refresh_hours": 24})
+        self.assertIn("d.xmltv_sources.map(sourceOut)", source("settings.js"))
+
+    def test_a_plex_lineup_source_shows_its_lineup_and_no_address_field(self):
+        out = self.guide_fn("xsHtml", "(globalThis.draft = {xmltv_sources: [%s]}, xsHtml())"
+                            % json.dumps(self.PLEX_SOURCE))
+        self.assertIn("Plex lineup", out)
+        self.assertIn("5fc76e78", out)
+        self.assertNotIn('data-xf="url"', out)
+        self.assertIn('data-xf="name"', out)
+
     def test_a_sign_in_that_ends_in_an_error_still_reads_the_plex_status_again(self):
         # the sign-in is kept even when the Plex server could not be set up: the badge and Disconnect must follow
         end = source("settings.js").split("c.timer = null;")[1].split("}, CONNECT_EVERY);")[0]
