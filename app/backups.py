@@ -216,7 +216,15 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     by_station = [(st, STATION_WHY, True, None) for st in streams
                   if station and st["_station"] == station and st["id"] not in current]
     taken = {st["id"] for st, _, _, _ in by_station}
-    found = by_station + find_backups(ref_names, ref_tvgs, current | taken, streams)
+    # A stream named only by the station's call sign ("WABC-DT", "KTLA-HD": an antenna tuner's rows) is that station.
+    # Whole names only, read like the guide matcher: "WCBS-DT2" is the subchannel WCBS-2, never WCBS.
+    from app.guide import match   # here, not at the top: match imports this module
+    calls = {c for c in (match._call(guide.get("call_sign")), match._read(channel.get("name") or "").call)
+             if c and match._is_broadcast(c)}
+    by_call = [(st, f"same call sign {match._call(st['name'])}", True, None) for st in streams
+               if calls and st["id"] not in current | taken and match._call(st["name"]) in calls]
+    taken |= {st["id"] for st, _, _, _ in by_call}
+    found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
                 "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
                for st, why, sure, best in found]

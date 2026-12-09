@@ -118,5 +118,39 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual(backups.suggest(channel("CNN"), {"p": {"groups": [], "streams": None}}), [])
 
 
+# An HDHomeRun tuner's /lineup.json rows as app.providers.hdhomerun lists them (name = GuideName, id = GuideNumber).
+HDHR = {"hd": catalog(
+    ("7.1", "WABC-DT", "HDHomeRun", ""), ("7.2", "LAFF", "HDHomeRun", ""), ("7.3", "ION", "HDHomeRun", ""),
+    ("5.1", "KTLA-HD", "HDHomeRun", ""), ("5.2", "KTLA-D2", "HDHomeRun", ""), ("4.1", "WNBC", "HDHomeRun", ""),
+    ("2.1", "KCBS-TV", "HDHomeRun", ""), ("2.2", "WCBS-DT2", "HDHomeRun", ""), ("11.1", "FOX 11", "HDHomeRun", ""),
+    ("11.2", "Grit", "HDHomeRun", ""), ("11.3", "COZI", "HDHomeRun", ""), ("11.4", "Bounce", "HDHomeRun", ""),
+    ("13.1", "13.1", "HDHomeRun", ""))}
+
+
+class TunerCallSignTests(unittest.TestCase):
+    def found(self, name, call_sign=""):
+        guide = {"mode": "gracenote", "station_id": "1", "call_sign": call_sign} if call_sign else {}
+        return keys(backups.suggest(channel(name, guide=guide), HDHR))
+
+    def test_station_call_sign_pairs_the_tuner_row(self):
+        self.assertEqual(self.found("ABC", "WABC"), [("hd", "7.1")])
+        self.assertEqual(self.found("KTLA 5", "KTLADT"), [("hd", "5.1")])      # "-HD" read like "-DT"
+        self.assertEqual(self.found("NBC 4 New York", "WNBC"), [("hd", "4.1")])
+        self.assertEqual(self.found("CBS 2", "KCBS"), [("hd", "2.1")])
+
+    def test_call_sign_in_the_channel_name_pairs(self):
+        self.assertEqual(self.found("WABC"), [("hd", "7.1")])
+        self.assertEqual(self.found("ABC 7 (WABC)"), [("hd", "7.1")])
+
+    def test_no_subchannel_and_no_other_market(self):
+        self.assertEqual(self.found("ABC", "KABC"), [])                        # WABC is New York, KABC Los Angeles
+        self.assertEqual(self.found("CBS 2", "WCBS"), [])                      # WCBS-DT2 is its subchannel
+        self.assertEqual(self.found("KTLA", "KTLA"), [("hd", "5.1")])          # not KTLA-D2
+
+    def test_subchannel_network_pairs_by_name(self):
+        self.assertEqual(self.found("LAFF"), [("hd", "7.2")])
+        self.assertEqual(self.found("Bounce TV"), [("hd", "11.4")])
+
+
 if __name__ == "__main__":
     unittest.main()
