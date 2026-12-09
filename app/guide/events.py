@@ -1434,6 +1434,15 @@ def _read_resolved():
     return _resolved_memo["data"]
 
 
+def _stale(game, now):
+    """A stored game (ISO times) that ended more than RESOLVE_BACK ago, or whose times cannot be read."""
+    try:
+        when = datetime.datetime.fromisoformat(game.get("stop") or game["start"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return when < now - RESOLVE_BACK
+
+
 def resolved_game(provider_id, stream_id, name):
     """The real game a slot stream's current name was resolved to by resolve(), or None: {"source", "id", "title",
     "name", "place", "summary", "image", "start", "stop" (aware datetimes; stop may be None), "categories", "live",
@@ -1442,6 +1451,8 @@ def resolved_game(provider_id, stream_id, name):
     if not isinstance(entry, dict) or entry.get("name") != name or not isinstance(entry.get("game"), dict):
         return None
     g = entry["game"]
+    if _stale(g, clock()):
+        return None     # an untimed name left up after its game: read as unresolved until the next lookup
     try:
         return dict(g, game_id=g.get("game_id") or "%s:%s" % (g["source"], g["id"]),
                     start=datetime.datetime.fromisoformat(g["start"]),
@@ -1578,15 +1589,29 @@ def resolve(config, now=None, guide=None):
                         tried = datetime.datetime.fromisoformat(entry["at"])
                     except (KeyError, TypeError, ValueError):
                         tried = None
-                    if entry.get("game") or (tried is not None and now - tried < RESOLVE_RETRY):
+                    game = entry.get("game") if isinstance(entry.get("game"), dict) else None
+                    fresh = tried is not None and now - tried < RESOLVE_RETRY
+                    if game and _stale(game, now):
+                        pass        # an untimed name left up after its game: look for the next one
+                    elif game and (fresh or not str(game.get("game_id", "")).startswith("gracenote:")):
                         kept[key] = entry
                         continue
-                due.append((key, name, p, sides))
+                    elif not game and fresh:
+                        kept[key] = entry
+                        continue
+                    if game and not _stale(game, now):
+                        # Matched in Gracenote only (ESPN was down): ask again for ESPN's id, keep it if none.
+                        due.append((key, name, p, sides, entry))
+                        continue
+                due.append((key, name, p, sides, None))
             found = 0
             if due:
                 guide = guide or Guide(config, now=now, espn=Espn(fresh=RESOLVE_RETRY))
-                for key, name, p, sides in due:
+                for key, name, p, sides, old in due:
                     game = _find(p, sides, guide, now)
+                    if game is None and old is not None:
+                        kept[key] = dict(old, at=now.isoformat())
+                        continue
                     if game is not None:
                         found += 1
                         game = dict(game, start=game["start"].isoformat(),

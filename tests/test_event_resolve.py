@@ -164,6 +164,32 @@ class ResolveTests(Base):
         self.assertEqual((found, game["source"], game["id"], game["game_id"], game["place"]),
                          (1, "gracenote", "EP0001", "espn:401", "Lumen Field, Seattle, WA"))
 
+    def test_untimed_name_left_up_after_its_game_is_looked_up_again(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        self.run_resolve()
+        later = NOW + datetime.timedelta(days=3)
+        with at(later):
+            self.assertIsNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))   # not the old game
+        _found, calls, _ = self.run_resolve(later)
+        self.assertTrue(calls)
+
+    def test_gracenote_only_match_gets_espns_id_later(self):
+        # ESPN was down when the Channels DVR guide matched: the next pass after two hours asks ESPN again.
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config("http://dvr.test:8089")
+        g_json, _ = dvr([AIRING])
+
+        def down(url):
+            raise OSError("timed out")
+        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
+            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, get_json=g_json, now=NOW,
+                                                            espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
+        self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
+        self.run_resolve(NOW + datetime.timedelta(hours=1), dvr_airings=[AIRING])
+        self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
+        self.run_resolve(NOW + datetime.timedelta(hours=3), dvr_airings=[AIRING])
+        self.assertEqual(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"], "espn:401")
+
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")
         cfg = config()
