@@ -768,9 +768,29 @@ rpart = None
 dep = 0.0
 wlead = 0.0
 sl = threading.Lock()
+
+def newer(o, x):
+    # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
+    # if it wrote last, else None. Only the output clock, audio format and player lead carry over, no stream state.
+    def rd(p):
+        try:
+            return json.load(open(p))
+        except Exception:
+            return None
+    j, k = rd(x), rd(o)
+    try:
+        return j if time.time() - j["t"] < RSW and j["t"] > ((k or {}).get("t") or 0) else None
+    except Exception:
+        return None
+XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
 try:
-    j = json.load(open(st))
-    if time.time() - j["t"] < RSW and (j.get("src") == src or RST):
+    j = XJ or json.load(open(st))
+    if XJ:
+        xb = float(j.get("xb", 0.0)) if RST else 0.0
+        pk = max(1, int(j.get("pk", 1)))
+        wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        log("keeping the output clock of the MPEG-TS engine")
+    elif time.time() - j["t"] < RSW and (j.get("src") == src or RST):
         last = j["last"] if j["hasseq"] else None
         rseen = set(j["seen"])
         seen.extend(j["seen"])
@@ -1456,7 +1476,7 @@ def writer():
             log("writer error (%s)" % e)
             time.sleep(1)
 try:
-    j_ = json.load(open(st))
+    j_ = XJ or json.load(open(st))
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
 except Exception:
