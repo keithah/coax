@@ -1700,7 +1700,10 @@ lift a block early.
 cleanly, that stream moves ahead of the troubled one in the channel's saved order. If the troubled one was the
 main stream, the stable one becomes the main stream, so the next tune starts on it. A blocked main stream is
 replaced the same way, by the stream with the most clean playback. A stream that has never played cleanly never
-becomes the main stream.
+becomes the main stream. One exception follows the provider priority: a main stream from the channel's
+highest-priority provider never moves below a stream from a lower-priority provider. While it is blocked, the
+backup plays and the next tune after the block starts on it again; only a stable stream of the same provider can
+take its place.
 
 **5. No trouble, no change.** The order stays put until the next real trouble. A stream that recovers, or whose
 block ends, does not move back on its own, so channels do not flip back and forth.
@@ -1732,7 +1735,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **Channels turn on by themselves.** FastChannels only serves channels that are switched on. When a channel uses a FastChannels stream, coax turns that channel on in FastChannels. When nothing uses it any more, coax turns it off again, but only if coax was the one that turned it on. A channel you turned on yourself is never turned off by coax. Deleting the FastChannels provider in coax, or switching it off, turns off what coax turned on there. If FastChannels switches off a channel coax needs, coax turns it back on and writes the reason FastChannels gave to the Logs page. The provider card shows how many channels coax has turned on, or the last problem it had talking to FastChannels, which it retries by itself. A channel that was just turned on has no guide data until FastChannels' next scrape.
 
-**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example an HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
+**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example an HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down, nor a main stream from your highest-priority provider below a lower-priority one. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
 
 **The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy: those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
 
