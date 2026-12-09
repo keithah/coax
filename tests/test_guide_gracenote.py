@@ -350,6 +350,17 @@ class LookupFixTests(unittest.TestCase):
         with mock.patch.object(gracenote, "_get_json", fake):
             self.assertEqual(gracenote.search(CDVR, "Music Choice Hip-Hop Classics")[0]["station_id"], "19339")
 
+    def test_retired_and_placeholder_records_are_never_offered(self):
+        # Real Gracenote records (Dec 8, 2026): retired networks keep a "DNU" copy, shut-down feeds a placeholder.
+        records = [self.st("47540", "DNU Universal Kids", "UKIDS"), self.st("2", "Universal Kids", "UKIDS"),
+                   self.st("3", "Channel Not Available 1", "CNA1"), self.st("119496", "No longer available (EN)", "NLAEN"),
+                   self.st("5", "Universal Kids East", "WDME-DNU")]
+        fake = lambda url, q: [dict(r) for r in records]
+        found = gracenote.global_candidates(CDVR, "Universal Kids", gracenote.Matcher({}), search_fn=fake)
+        self.assertEqual([s["station_id"] for s in found], ["2"])
+        self.assertEqual([s["station_id"] for s in gracenote.deep_search(CDVR, "Channel Not Available", search_fn=fake)],
+                         [])
+
     def test_nyc_is_new_york(self):
         self.assertEqual(gracenote.tokens("News12+ New York"), gracenote.tokens("News 12+ NYC"))
 

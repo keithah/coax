@@ -342,6 +342,15 @@ ALIASES = [
 GENERIC = {"news", "sports", "sport", "movies", "movie", "plus", "pacific", "central", "live",
            "music", "kids", "family", "national", "television", "america", "american"}
 JUNK = re.compile(r"\b(?:test|dummy|catalog|vod|on demand)\b", re.I)
+# Gracenote's retired records ("DNU FX": do not use) and placeholders ("Channel Not Available 3").
+RETIRED = re.compile(r"^\s*DNU\b|\bplaceholder\b|\bdo not use\b|\bnot available\b|\bno longer available\b"
+                     r"|\bno programming available\b", re.I)
+
+
+def unusable(st):
+    """A Gracenote search result that is never a channel's station."""
+    return (not st["station_id"] or st["type"] == "VODProvider" or JUNK.search(st["name"])
+            or RETIRED.search(st["name"]) or re.search(r"\bDNU\b", st["call_sign"], re.I))
 
 
 @functools.lru_cache(maxsize=20000)
@@ -617,7 +626,7 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
             continue
         for result in results:
             sid = result["station_id"]
-            if not sid or result["type"] == "VODProvider" or JUNK.search(result["name"]):
+            if unusable(result):
                 continue
             st = matcher.by_id.get(sid) or result
             score = name_score(name, st["name"], bare_call(st))
@@ -923,7 +932,7 @@ def deep_search(cdvr_url, text, limit=40, search_fn=None, workers=6):
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         for results in pool.map(one, queries):
             for st in results:
-                if st["station_id"] and st["type"] != "VODProvider" and not JUNK.search(st["name"]):
+                if not unusable(st):
                     found.setdefault(st["station_id"], st)
     scored = []
     for st in found.values():
