@@ -9,7 +9,6 @@ See AGENTS.md for an overview of the routes.
 import collections
 import copy
 import email.utils
-import http.cookies
 import importlib
 import inspect
 import ipaddress
@@ -899,12 +898,17 @@ class Handler(BaseHTTPRequestHandler):
         self.user = user if user and user in self.app.users.list() else None
 
     def _cookie(self, name):
-        jar = http.cookies.SimpleCookie()
-        try:
-            jar.load(self.headers.get("Cookie") or "")
-        except http.cookies.CookieError:
-            return None
-        return jar[name].value if name in jar else None
+        # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
+        # drop coax_session behind another site's cookie on the same domain.
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            key, sep, value = part.strip().partition("=")
+            if sep and key == name:
+                return value.strip().strip('"') or None
+        return None
+
+    def _session_cookie(self, token):
+        return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
+            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel else "")
 
     def _audit(self, event, **fields):
         audit.record(self.app.store.data_dir, event, self.user or "-", self.client_address[0], self.via, **fields)

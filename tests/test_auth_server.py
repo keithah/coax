@@ -219,5 +219,15 @@ class ReviewFixTests(AuthServerTests):
         self.assertEqual(status, 429)
 
 
+class SecondReviewTests(AuthServerTests):
+    def test_session_survives_an_odd_cookie_before_it(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+            for before in ('pref={"necessary":true}', "x=a b", 'q="open'):
+                status, data, _ = self.raw("GET", "/api/auth/me", headers={"Cookie": "%s; %s" % (before, cookie)})
+                self.assertEqual(data["user"], "Keith", before)
+
+
 if __name__ == "__main__":
     unittest.main()
