@@ -667,6 +667,25 @@ class CrossEngineFailoverTest(unittest.TestCase):
             r.stop()
             self.assertTrue(r.finished.wait(10))
 
+    def test_a_failing_game_lookup_keeps_the_engine_switch_to_the_channels_own_stream(self):
+        from unittest import mock
+        from app.guide import events
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+
+        def boom(c, ch):
+            raise RuntimeError("bad cache")
+        with mock.patch.object(events, "borrowed", boom), self.assertLogs("coax.hub", "ERROR"):
+            s = h.open("uuid-1", "ip", "ua")
+            r = Reader(s)
+            r.start()
+            self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+            s._watch(self.NO_BACKUP)
+            self.assertTrue(wait_for(lambda: eng.count() == 2))
+            self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
+            r.stop()
+            self.assertTrue(r.finished.wait(10))
+
     def test_a_backup_with_no_address_does_not_hide_the_next_one(self):
         # FastChannels can answer with no play address: that HLS stream must not keep the TS backup after it hidden.
         cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1), provider("p3", 1, fmt="ts")],

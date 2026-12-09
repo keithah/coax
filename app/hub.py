@@ -1648,8 +1648,11 @@ class Hub:
             raise LookupError("unknown channel")
         refs = ch.get("streams") or []
         if borrowed:
-            from app.guide import events
-            refs = list(refs) + events.borrowed(cfg, ch)
+            try:
+                from app.guide import events
+                refs = list(refs) + events.borrowed(cfg, ch)
+            except Exception:  # noqa: BLE001 - the channel's own streams always play
+                log.exception("hub: could not read the backups of a game on other channels")
         i = next((k for k, r in enumerate(refs)
                   if str(r.get("provider")) == provider_id and str(r.get("stream_id")) == stream_id), None)
         if i is None:
