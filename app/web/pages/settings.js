@@ -1,4 +1,4 @@
-// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, DVR (Channels DVR, Plex and its guide data, Jellyfin, Emby), VPN.
+// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, Outputs (Channels DVR, Plex and its guide data, Jellyfin, Emby: where channels and on demand titles go), VPN.
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -20,10 +20,10 @@ const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
-  ["dvr", "DVR", () => (cfg?.plex_available === false ? "Channels DVR, Jellyfin, Emby" : "Channels DVR, Plex, Jellyfin, Emby")],
+  ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Jellyfin, Emby" : "Channels DVR, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
 ];
-let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod") t = "dvr"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
+let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
@@ -107,7 +107,7 @@ function showTab() {
 // The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
 function askedTab() {
   let t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
-  if (t === "vod") t = "dvr";     // the section's name until it became DVR: a saved link still opens it
+  if (t === "vod" || t === "dvr") t = "outputs";     // the section was VOD, then DVR: a saved link still opens it
   return TABS.some(([id]) => id === t) ? t : null;
 }
 // The open section, remembered for this browser session (plain #/settings opens it again).
@@ -130,7 +130,7 @@ function goTab(id) {
   // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
-  if (changed && (id === "guide" || id === "dvr")) loadGuide();   // dvr: the Plex guide card
+  if (changed && (id === "guide" || id === "outputs")) loadGuide();   // outputs: the Plex guide card
   // A warning in the open section must not scroll its field away: only a section change scrolls.
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
@@ -279,11 +279,11 @@ function render() {
       </div></div></section>
 
 
-    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data.</p></div></div><div class="card-body form-grid">
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
-    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="set-connect">
           <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
@@ -304,9 +304,9 @@ function render() {
         <p class="faint small">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>`}
       </div></section>
-    <section class="card" data-tab="dvr" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
+    <section class="card" data-tab="outputs" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
-    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
@@ -320,7 +320,7 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <div class="form-grid">
@@ -382,7 +382,7 @@ function render() {
   showTab();
   drawRail();
   drawGuide();
-  if (tab === "guide" || tab === "dvr") loadGuide();   // read only when a section that shows it is open
+  if (tab === "guide" || tab === "outputs") loadGuide();   // read only when a section that shows it is open
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   $("#sForm", root).addEventListener("click", (e) => {
     const cp = e.target.closest("[data-copy]");
@@ -1090,24 +1090,24 @@ async function save() {
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
-  if (!urlOk(d.dvr)) return warnAt("dvr", "DVR server URL looks wrong", "Use http://IP:8089");
+  if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
   if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
-    if (!urlOk(d.plex.identity_url)) return warnAt("dvr","Plex identity server URL looks wrong", "Use http://IP:33400");
-    if (d.plex.enabled && !d.plex.identity_url) return warnAt("dvr","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
-    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("dvr","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
+    if (!urlOk(d.plex.identity_url)) return warnAt("outputs","Plex identity server URL looks wrong", "Use http://IP:33400");
+    if (d.plex.enabled && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("outputs","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
-  if (!urlOk(jf.url)) return warnAt("dvr","Jellyfin URL looks wrong", "Use http://IP:8096");
-  if (jf.enabled && !jf.url) return warnAt("dvr","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
-  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("dvr","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("dvr","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
+  if (!urlOk(jf.url)) return warnAt("outputs","Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("outputs","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
@@ -1117,10 +1117,10 @@ async function save() {
   const em = d.emby;
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
-  if (!urlOk(em.url)) return warnAt("dvr","Emby URL looks wrong", "Use http://IP:8096");
-  if (em.enabled && !em.url) return warnAt("dvr","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
-  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("dvr","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("dvr","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
+  if (!urlOk(em.url)) return warnAt("outputs","Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("outputs","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
@@ -1184,7 +1184,7 @@ async function save() {
     loadPlexStatus();
     loadJellyfinStatus();
     loadEmbyStatus();
-    if (tab === "guide" || tab === "dvr") loadGuide();   // the Plex guide card says what is saved
+    if (tab === "guide" || tab === "outputs") loadGuide();   // the Plex guide card says what is saved
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

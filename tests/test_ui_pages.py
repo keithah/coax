@@ -471,20 +471,22 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         return run("const cfg = {}; const location = { hash: %s };" % json.dumps(address) + tabs + fn
                    + "console.log(JSON.stringify([askedTab(), TABS.map(([id, name]) => id + ':' + name)]))")
 
-    def test_settings_has_a_dvr_section_and_no_vod_one(self):
-        tab, tabs = self.asked_tab("#/settings/dvr")
-        self.assertEqual(tab, "dvr")
-        self.assertIn("dvr:DVR", tabs)
-        self.assertNotIn("vod:VOD", tabs)
+    def test_settings_has_an_outputs_section_and_no_dvr_or_vod_one(self):
+        tab, tabs = self.asked_tab("#/settings/outputs")
+        self.assertEqual(tab, "outputs")
+        self.assertIn("outputs:Outputs", tabs)
+        self.assertFalse([t for t in tabs if t.startswith(("vod:", "dvr:"))], tabs)
 
-    def test_an_old_link_to_the_vod_section_opens_dvr(self):
-        self.assertEqual(self.asked_tab("#/settings/vod")[0], "dvr")
-        self.assertEqual(self.asked_tab("#/settings/VOD")[0], "dvr")
+    def test_an_old_link_to_the_vod_or_dvr_section_opens_outputs(self):
+        for old in ("#/settings/vod", "#/settings/VOD", "#/settings/dvr", "#/settings/DVR"):
+            self.assertEqual(self.asked_tab(old)[0], "outputs", old)
 
-    def test_no_page_links_to_the_old_vod_section(self):
-        for name in ("settings.js", "ondemand.js"):
-            self.assertNotIn("#/settings/vod", source(name), name)
-        self.assertNotIn('data-tab="vod"', source("settings.js"))
+    def test_no_page_links_to_an_old_section_name(self):
+        for name in ("settings.js", "ondemand.js", "guide.js", "lineups.js"):
+            for old in ("#/settings/vod", "#/settings/dvr"):
+                self.assertNotIn(old, source(name), name)
+        for old in ('data-tab="vod"', 'data-tab="dvr"'):
+            self.assertNotIn(old, source("settings.js"))
 
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""
@@ -497,20 +499,20 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertEqual(len(found), 1, text)
         return found[0]
 
-    def test_the_channels_dvr_address_is_in_a_channels_dvr_card_in_the_dvr_section(self):
+    def test_the_channels_dvr_address_is_in_a_channels_dvr_card_in_the_outputs_section(self):
         tab, card = self.card_with('id="sDvr"')
-        self.assertEqual(tab, "dvr")
+        self.assertEqual(tab, "outputs")
         self.assertIn("<h2>Channels DVR</h2>", card)
 
-    def test_the_channels_dvr_card_is_the_first_in_the_dvr_section(self):
-        first = [c for tab, c in self.settings_cards() if tab == "dvr"][0]
+    def test_the_channels_dvr_card_is_the_first_in_the_outputs_section(self):
+        first = [c for tab, c in self.settings_cards() if tab == "outputs"][0]
         self.assertIn('id="sDvr"', first)
 
-    def test_the_plex_guide_card_is_in_the_dvr_section_right_after_plex(self):
+    def test_the_plex_guide_card_is_in_the_outputs_section_right_after_plex(self):
         cards = self.settings_cards()
         at = [i for i, (_, c) in enumerate(cards) if 'id="gPlex"' in c]
         self.assertEqual(len(at), 1)
-        self.assertEqual(cards[at[0]][0], "dvr")
+        self.assertEqual(cards[at[0]][0], "outputs")
         self.assertIn("<h2>Plex</h2>", cards[at[0] - 1][1])
 
     def test_a_save_warning_opens_a_section_that_exists(self):
@@ -520,19 +522,19 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertTrue(asked)
         self.assertEqual(asked - tabs, set())
 
-    def test_a_wrong_channels_dvr_address_opens_the_dvr_section(self):
-        self.assertIn('warnAt("dvr", "DVR server URL looks wrong"', source("settings.js"))
+    def test_a_wrong_channels_dvr_address_opens_the_outputs_section(self):
+        self.assertIn('warnAt("outputs", "DVR server URL looks wrong"', source("settings.js"))
 
-    def test_links_to_the_channels_dvr_address_open_the_dvr_section(self):
-        self.assertIn('Add your Channels DVR address in <a href="#/settings/dvr">', source("guide.js"))
+    def test_links_to_the_channels_dvr_address_open_the_outputs_section(self):
+        self.assertIn('Add your Channels DVR address in <a href="#/settings/outputs">', source("guide.js"))
         lineups = source("lineups.js")
-        self.assertIn('d.dvr_url_set === false ? "dvr" : "general"', lineups)
+        self.assertIn('d.dvr_url_set === false ? "outputs" : "general"', lineups)
         self.assertNotIn('<a href="#/settings/general">Settings</a> to add this lineup', lineups)
 
-    def test_the_dvr_section_names_channels_dvr_in_the_menu(self):
+    def test_the_outputs_section_names_channels_dvr_in_the_menu(self):
         js = source("settings.js")
         tabs = re.search(r"^const TABS = \[.*?^\];\n", js, re.S | re.M).group(0)
-        out = run("let cfg = {};" + tabs + "const d = TABS.find(([id]) => id === 'dvr')[2];"
+        out = run("let cfg = {};" + tabs + "const d = TABS.find(([id]) => id === 'outputs')[2];"
                   "const a = d(); cfg = { plex_available: false }; console.log(JSON.stringify([a, d()]))")
         self.assertEqual(out, ["Channels DVR, Plex, Jellyfin, Emby", "Channels DVR, Jellyfin, Emby"])
 
@@ -585,7 +587,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
         self.assertIn("Plex is not connected", out)
         self.assertIn("Press Connect to Plex in the Plex card above", out)
-        self.assertNotIn("#/settings/dvr", out)
+        self.assertNotIn("#/settings/outputs", out)
         self.assertIn("No Auto-match region", out)
         self.assertIn("#/settings/general", out)
 
