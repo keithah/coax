@@ -146,3 +146,35 @@ class HubCandidatesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusBorrowedTests(unittest.TestCase):
+    """Channel 1 (a team channel) plays stream x, borrowed from slot channel 2 with the same game."""
+
+    def setUp(self):
+        import threading
+        from types import SimpleNamespace
+        self.a = {"id": 1, "name": "Seahawks", "streams": [{"provider": "p1", "stream_id": "a"}]}
+        self.b = {"id": 2, "name": "NFL 04", "streams": [{"provider": "p2", "stream_id": "x"}]}
+        self.cfg = {"channels": [self.a, self.b], "providers": [{"id": "p1"}, {"id": "p2"}]}
+        h = self.hub = hubmod.Hub.__new__(hubmod.Hub)
+        h._lock, h.health, h._bad = threading.RLock(), None, {}
+        self.session = SimpleNamespace(channel_id=1, cur_key=("p2", "x"), stream_no=2, provider_id="p1",
+                                       stream_id="a", closed=False, instance=0)
+        h._sessions, h._config = [self.session], lambda: self.cfg
+        self.calls = []
+        h.switch = lambda *a: self.calls.append(a) or "switched"
+        games = lambda config, ch, now=None, memo=None: ("team" if ch["id"] == 1 else "event", "G")   # noqa: E731
+        patch = mock.patch.object(events, "channel_game", games)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_card_shows_the_borrowed_stream_playing_with_its_channel(self):
+        rows = self.hub._feeds_view(self.cfg, self.session)
+        self.assertEqual([(r["stream_id"], r["playing"], r.get("borrowed_from_name")) for r in rows],
+                         [("a", False, None), ("x", True, "NFL 04")])
+
+    def test_disabling_it_on_its_channel_moves_the_viewer_back_to_its_own(self):
+        self.b["streams"][0]["disabled"] = True      # saved by the endpoint before the hub is told
+        self.assertEqual(self.hub.feed_disabled(2, "p2", "x"), "switched")
+        self.assertEqual(self.calls[0][:4], (1, 0, "p1", "a"))

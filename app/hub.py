@@ -1620,6 +1620,25 @@ class Hub:
                             "name": info.get("name", ""), "group": info.get("group", ""),
                             "disabled": bool(ref.get("disabled")), "playing": (pid, sid) == cur, "blocked": bool(blk),
                             "blocked_until": blk["until"] if blk else None, "block_why": blk["why"] if blk else ""})
+            if cur and not any(f["playing"] for f in out):
+                # A backup borrowed from another channel with the same game: shown playing, with that channel.
+                from app.guide import events
+                ref = next((r for r in events.borrowed(cfg, ch)
+                            if (str(r.get("provider")), str(r.get("stream_id"))) == cur), None)
+                if ref is not None:
+                    owner = next((c for c in cfg.get("channels") or []
+                                  if str(c.get("id")) == str(ref["borrowed_from"])), None) or {}
+                    info = {}
+                    if cat is not None:
+                        try:
+                            info = cat.find_stream(cur[0], cur[1]) or {}
+                        except Exception:  # noqa: BLE001
+                            info = {}
+                    out.append({"provider": cur[0], "provider_name": (providers.get(cur[0]) or {}).get("name") or cur[0],
+                                "stream_id": cur[1], "name": info.get("name", ""), "group": info.get("group", ""),
+                                "disabled": False, "playing": True, "blocked": False, "blocked_until": None,
+                                "block_why": "", "borrowed_from": ref["borrowed_from"],
+                                "borrowed_from_name": owner.get("name") or str(ref["borrowed_from"])})
             return out
         except Exception:  # noqa: BLE001
             log.exception("could not list the streams of channel %s for the Status page", s.channel_id)
@@ -1775,34 +1794,40 @@ class Hub:
         return msg
 
     def feed_disabled(self, channel_id, provider_id, stream_id):
-        """A stream was disabled: a session playing it (or tuned to it) moves to an enabled stream at once."""
+        """A stream was disabled: a session playing it (or tuned to it) moves to an enabled stream at once, also a
+        session of another channel playing it as a borrowed backup."""
         key = (str(provider_id), str(stream_id))
         cfg = self._config()
-        ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
-        if ch is None:
+        by_id = {str(c.get("id")): c for c in cfg.get("channels") or []}
+        if str(channel_id) not in by_id:
             return None
         providers = self._providers(cfg)
+
+        def cur_of(x):
+            return (str(x.cur_key[0]), str(x.cur_key[1])) if x.cur_key else None
         with self._lock:
-            mine = [x for x in self._sessions if str(x.channel_id) == str(channel_id) and not x.closed]
+            mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id
+                    and (str(x.channel_id) == str(channel_id) or cur_of(x) == key)]
         said = []
         for s in mine:
-            cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
+            ch = by_id[str(s.channel_id)]
+            cur = cur_of(s)
             if key not in (cur, (str(s.provider_id), str(s.stream_id))):
                 continue
             if cur and cur != key:
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
                 # The same choice a tune makes: unblocked before blocked, then not recently failed, then saved order.
-                ranked = sorted(self._candidates(ch, providers),
+                ranked = sorted(self._candidates(ch, providers, cfg),
                                 key=lambda sp: (self._blocked(ch.get("id"), sp),
                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-                nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
-                            and (str(p.get("id")), str(st.get("stream_id"))) != key), None)
+                nxt = next(((st, p) for st, p in ranked if p.get("enabled", True) and not st.get("borrowed_from")
+                            and (str(p.get("id")), str(st.get("stream_id"))) != key), None)   # Switch takes own
                 if nxt is None:
                     continue
                 target = (str(nxt[1].get("id")), str(nxt[0].get("stream_id")))
             try:
-                said.append(self.switch(channel_id, s.instance, target[0], target[1],
+                said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
                                         "Stream %s was disabled; switched to stream %s" % (key[1], target[1])))
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
