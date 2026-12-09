@@ -540,6 +540,43 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
         self.assertFalse(self.syncer._force_due)
 
+    def test_number_freed_in_one_lineup_and_taken_in_another_refreshes_the_dvr_guide(self):
+        self.syncer.stop()
+        def second_lineup(cfg):
+            cfg["lineups"].append({"id": "news", "name": "News", "guide": "per-channel", "channels": [],
+                                   "dvr": dict(cfg["lineups"][0]["dvr"], key="coaxnews", name="News")})
+        self.store.update(second_lineup)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        def leave(cfg):
+            cfg["lineups"][0]["channels"] = []
+        self.store.update(leave)
+        self.syncer.sync_all()                 # 101 freed in cable
+        def take(cfg):
+            cfg["lineups"][1]["channels"] = [2]
+            cfg["channels"][1]["number"] = "101"
+        self.store.update(take)
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
+    def test_number_moving_between_lineups_in_one_pass_refreshes_whichever_lineup_syncs_first(self):
+        self.syncer.stop()
+        def second_lineup(cfg):              # news first in the pass, so it takes 101 before cable frees it
+            cfg["lineups"].insert(0, {"id": "news", "name": "News", "guide": "per-channel", "channels": [],
+                                      "dvr": dict(cfg["lineups"][0]["dvr"], key="coaxnews", name="News")})
+        self.store.update(second_lineup)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        def swap(cfg):
+            cfg["lineups"][1]["channels"] = []
+            cfg["lineups"][0]["channels"] = [2]
+            cfg["channels"][1]["number"] = "101"
+        self.store.update(swap)
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
