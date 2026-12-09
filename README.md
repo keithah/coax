@@ -2749,8 +2749,8 @@ one account first):
   the card. The address changes every time coax or the tunnel restarts, and Cloudflare offers it for testing, with
   no uptime promise.
 - **Your Cloudflare account.** A fixed address on your own domain. Create an API token in the Cloudflare
-  dashboard (My Profile > API Tokens) with *Account > Cloudflare Tunnel > Edit* and *Zone > DNS > Edit* for the
-  domain, paste it, type the hostname (for example `coax.example.com`) and press **Test**, which checks the token
+  dashboard (My Profile > API Tokens) with *Account > Cloudflare Tunnel > Edit*, *Zone > Zone > Read* and *Zone > DNS > Edit*
+  for the domain, paste it, type the hostname (for example `coax.example.com`) and press **Test**, which checks the token
   and the hostname without changing anything. **Connect** creates a tunnel named `coax-<hostname>` (or reuses it),
   points it at coax and adds the DNS record. coax never replaces a DNS record that is already there; without DNS
   permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
