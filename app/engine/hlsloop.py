@@ -787,11 +787,12 @@ wpart = None
 rpart = None
 dep = 0.0
 wlead = 0.0
+xgap = None
 sl = threading.Lock()
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
-    # if it wrote last, else None. Only the output clock, audio format and player lead carry over, no stream state.
+    # if it wrote last, else None. Only the output clock, audio format, player lead and the viewer's depth carry over.
     def rd(p):
         try:
             return json.load(open(p))
@@ -809,6 +810,9 @@ try:
         xb = float(j.get("xb", 0.0)) if RST else 0.0
         pk = max(1, int(j.get("pk", 1)))
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        # Join only as deep as the viewer is behind live: the MPEG-TS engine's unsent reserve plus the time since it
+        # wrote it. A cold start takes the whole playlist (about 60 s back) and replays what was already shown.
+        xgap = max(float(j.get("res") or 0.0), 0.0) + max(time.time() - j["t"], 0.0)
         log("keeping the output clock of the MPEG-TS engine")
     elif time.time() - j["t"] < RSW and (j.get("src") == src or RST):
         last = j["last"] if j["hasseq"] else None
@@ -1066,7 +1070,7 @@ bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
 e0 = None
-gap = None
+gap = xgap
 fresh = mono()
 lnew = mono()   # last time new segments appeared
 got = mono()

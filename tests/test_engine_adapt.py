@@ -334,6 +334,17 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
+    def test_hls_engine_taking_over_from_mpegts_joins_at_the_viewers_depth(self):
+        """A switch from the MPEG-TS engine to HLS joins only as deep as the viewer is behind live (the TS engine's
+        unsent reserve plus the time since its state was written), not the whole playlist: a cold start went about
+        60 s back and replayed what was already shown (offline: index9 of a 30-segment window before, index38 after)."""
+        src = engine_source("hlsloop")
+        i = src.index("    if XJ:")
+        branch = src[i:src.index("    elif ", i)]
+        self.assertIn('xgap = max(float(j.get("res") or 0.0), 0.0) + max(time.time() - j["t"], 0.0)', branch)
+        self.assertIn("\ngap = xgap\n", src)
+        self.assertNotIn("\ngap = None\nfresh", src)
+
     def test_deinterlace_one_frame_per_field_on_50_and_60_presets(self):
         """1080i/480i are 25 or 29.97 frames of two fields each: a 50/59.94 preset gets one frame per field (else
         fps= duplicates every frame and halves the motion), a 25/29.97 preset one per frame. Progressive input is
