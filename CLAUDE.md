@@ -606,8 +606,6 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
-- Auto-match does not search by a call sign that is only in parentheses in the name (out-of-market locals such
-  as KSHB): name cleanup strips it.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
 - Audit of every engine switch trigger against "no switch while the reserve is healthy and the feed still
   delivers" (playlist errors after 5 retries, about 18 s, mark a stream failed).
