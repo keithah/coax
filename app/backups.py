@@ -28,8 +28,8 @@ FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
 PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:)\s*")
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
 # Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
-FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex|roku|stirr|lg channels|freevee|freestream|local now"
-                  r"|watchfree|tcl|whale|vidaa|zeam|prime free)\b", re.I)
+FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"
+                  r"|watchfree|tcl|whale|vidaa|zeam|prime free|peacock live)\b", re.I)
 SIMILAR = 0.82        # name similarity needed to offer a weaker candidate
 SIMILAR_SHORT = 0.9   # stricter for short names (CNN vs CNNI)
 

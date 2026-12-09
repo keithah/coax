@@ -120,6 +120,10 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual([(r["stream_id"], r["reason"]) for r in out],
                          [("3", "same name"), ("1", "same Gracenote station")])
         self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
+        # group names from a real provider: FAST services, and services that also carry the real networks
+        fast = ["USA | PlexTV", "USA | Plex TV", "USA | Peacock LIVE TV", "USA | SAMSUNG TV+", "Local Now"]
+        paid = ["USA | Amazon Prime", "Fubo TV", "USA | Peacock Events", "USA | Entertainment"]
+        self.assertEqual([g for g in fast + paid if backups.FAST.search(g)], fast)
 
     def test_short_name_equal_only_through_filler_is_weak(self):
         # From a dry run over 1,439 real channel names: these four were the only pairs demoted, all other channels.
