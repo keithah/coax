@@ -11,6 +11,7 @@ from unittest import mock
 from tests.test_server_api import ApiTestCase
 from app import audit
 from app import auth
+from app import config as configmod
 from app import server as servermod
 
 
@@ -259,6 +260,11 @@ class SecondReviewTests(AuthServerTests):
                                                                      "base_url": "http://127.0.0.1:7780"}})
         self.assertEqual(status, 400, data)
         self.assertIn("7781", data["error"])
+
+    def test_a_stored_tunnel_port_still_starts(self):
+        cfg = configmod.default_config()   # refused on save only: a config already on 7781 must not keep coax down
+        cfg["server"].update(port=servermod.TUNNEL_PORT, base_url="http://127.0.0.1:7781")
+        configmod.validate(cfg)
 
     def test_failed_sign_in_never_records_unknown_names(self):
         self.app.users.add("Keith", "s3cret-pass")

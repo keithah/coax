@@ -1466,6 +1466,9 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("folder", dest + "_folder"):   # one spelling, so "is it under this folder" checks agree
                     if isinstance(body[dest].get(key), str) and body[dest][key].strip("/"):
                         body[dest][key] = "/" + body[dest][key].strip().strip("/")
+        if server is not None and server.get("port") == TUNNEL_PORT:
+            # Refused on save only: a config already on 7781 still starts (main then runs no tunnel, the card says why).
+            raise bad_request("Port %d is coax's tunnel port, where every request signs in. Pick another." % TUNNEL_PORT)
         if server is not None and "base_url" in server:
             server["base_url"] = fix_url(server["base_url"])
             if not server["base_url"]:
