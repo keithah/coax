@@ -737,7 +737,7 @@ class Syncer:
         """Whether this lineup's numbers moved or took a number someone left, against its own last numbers, the
         freed ones and the other DVR lineups' last numbers (DVR numbers are one space). Call under self.lock."""
         others = [(cid, num) for other, snap in list(self.baseline.items()) if other != lineup_id
-                  for cid, num in (snap.get("numbers") or {}).items() if cid not in now]
+                  for cid, num in (snap.get("numbers") or {}).items()]
         return _renumbered(was, now, self._freed, others)
 
     def add(self, lineup_id, opts):

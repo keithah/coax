@@ -625,6 +625,10 @@ class SyncerTests(DvrTestCase):
         self.syncer.baseline = {"cable": {"numbers": {"coax-1": "101"}}, "news": {"numbers": {"coax-1": "201"}}}
         self.assertTrue(self.syncer._moved("sports", {}, {"coax-3": "101"}))
         self.assertFalse(self.syncer._moved("sports", {}, {"coax-3": "301"}))
+        # sports holds CNN too (at 301): its 101 in cable still counts.
+        self.syncer.baseline["sports"] = {"numbers": {"coax-1": "301"}}
+        self.assertTrue(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301", "coax-3": "101"}))
+        self.assertFalse(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301"}))
 
     def test_number_of_a_lineup_removed_from_the_dvr_is_freed(self):
         self.syncer.stop()
