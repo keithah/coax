@@ -187,8 +187,33 @@ class ResolveTests(Base):
         self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
         self.run_resolve(NOW + datetime.timedelta(hours=1), dvr_airings=[AIRING])
         self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
-        self.run_resolve(NOW + datetime.timedelta(hours=3), dvr_airings=[AIRING])
+        self.assertEqual(self.run_resolve(NOW + datetime.timedelta(hours=3), dvr_airings=[AIRING])[0], 1)
         self.assertEqual(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"], "espn:401")
+
+    def test_gracenote_only_match_asked_again_is_not_counted_again(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config("http://dvr.test:8089")
+        g_json, _ = dvr([AIRING])
+
+        def down(url):
+            raise OSError("timed out")
+        for hours in (0, 3):
+            when = NOW + datetime.timedelta(hours=hours)
+            with at(when), self.assertLogs("coax.guide.events", "WARNING"):
+                found = events.resolve(cfg, now=when, guide=events.Guide(
+                    cfg, get_json=g_json, now=when, espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
+            self.assertEqual(found, 1 if hours == 0 else 0)
+
+    def test_resolved_answers_are_read_back_whatever_the_files_stamp(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        path = events._resolved_path()
+        from app.providers import catalog
+        catalog.atomic_write_json(path, {"p1/10": {"name": "NFL 03: 49ers vs Seahawks", "at": "x", "game": None}})
+        st = os.stat(path)
+        events._read_resolved()
+        self.run_resolve()                                          # writes the answer
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))
 
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")

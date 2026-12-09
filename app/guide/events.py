@@ -1464,7 +1464,7 @@ RESOLVE_AHEAD = datetime.timedelta(hours=48)   # and one starting this far ahead
 RESOLVE_RETRY = datetime.timedelta(hours=2)    # a name no schedule had is asked again after this
 CLOCK_NEAR = datetime.timedelta(minutes=30)    # a name with one team matches a game starting this close to its time
 _RESOLVED_LOCK = threading.Lock()
-_resolved_memo = {"mtime": None, "data": {}}
+_resolved_memo = {"stamp": None, "data": {}}
 
 
 def _resolved_path():
@@ -1477,10 +1477,11 @@ def _read_resolved():
     file changed; a missing or damaged file is empty."""
     path = _resolved_path()
     try:
-        mtime = os.stat(path).st_mtime_ns
+        st = os.stat(path)
     except OSError:
         return {}
-    if _resolved_memo["mtime"] != mtime:
+    stamp = (path, st.st_mtime_ns, st.st_size)
+    if _resolved_memo["stamp"] != stamp:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -1488,7 +1489,7 @@ def _read_resolved():
         except (OSError, ValueError) as exc:
             log.warning("could not read the resolved slot games (%s)", exc)
             data = {}
-        _resolved_memo.update(mtime=mtime, data=data)
+        _resolved_memo.update(stamp=stamp, data=data)
     return _resolved_memo["data"]
 
 
@@ -1672,13 +1673,20 @@ def resolve(config, now=None, guide=None):
                         kept[key] = dict(old, at=now.isoformat())
                         continue
                     if game is not None:
-                        found += 1
+                        if old is None or old.get("game", {}).get("game_id") != game.get("game_id"):
+                            found += 1      # new, or a Gracenote-only match that now has ESPN's id
                         game = dict(game, start=game["start"].isoformat(),
                                     stop=game["stop"].isoformat() if game.get("stop") else None)
                     kept[key] = {"name": name, "at": now.isoformat(), "game": game}
             if kept != stored:
                 from app.providers import catalog
-                catalog.atomic_write_json(_resolved_path(), kept)
+                path = _resolved_path()
+                catalog.atomic_write_json(path, kept)
+                try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
+                    st = os.stat(path)
+                    _resolved_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=kept)
+                except OSError:
+                    _resolved_memo.update(stamp=None, data={})
             if found:
                 log.info("resolved %d slot name%s to a real game", found, "" if found == 1 else "s")
             return found
@@ -1811,7 +1819,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         if team is not None:
             airing = _team_airing(team, guide, zone, ch.get("logo") or "") if team["game"] else None
         elif p is not None and state is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
-            airing = _resolved_airing(p, state["resolved"], guide, zone)
+            airing = game_airing(p, state["resolved"], guide, zone)
         elif p is not None and p["kind"] not in ("idle", "untimed"):
             airing = _airing(p, guide.match(p), guide, zone)
         if p is not None and p["kind"] == "undated" and airing is None:
@@ -1982,11 +1990,6 @@ def _airing(p, game, guide, zone):
             "teams": guide.team_ids(p), "key": p["key"]}
 
 
-def _resolved_airing(p, game, guide, zone):
-    """The airing of a slot whose name resolve() matched to a real game."""
-    return game_airing(p, game, guide, zone)
-
-
 _NOT_A_PROGRAM = re.compile(r"^(?:up next:|no (?:event|game) (?:scheduled|today))", re.I)
 
 
@@ -2023,7 +2026,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             state = _slot(config, ch, tag, stream, now, memo.get("names"))
             p = state["parsed"]
             if p is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
-                airing = _resolved_airing(p, state["resolved"], guide, zone)
+                airing = game_airing(p, state["resolved"], guide, zone)
             elif p is not None and p["kind"] == "event":
                 airing = _airing(p, guide.match(p), guide, zone)
             elif p is None or p["kind"] == "untimed":
