@@ -2843,8 +2843,11 @@ never updates itself; updating is a deliberate step:
 1. Read the release notes in the first post of the [coax thread](https://community.getchannels.com/t/47483) on the Channels DVR forum.
 2. Back up `./data` (it is small), or press *Back up now* in Settings.
 3. On `TAG=latest`, just pull. If you froze a version, change `TAG` in `.env` to the new one.
-4. `docker compose pull && docker compose up -d` (add `-f docker-compose.vpn.yml` for the VPN setup).
-5. Check the version at the bottom of the sidebar in the web UI (above the page on a phone, or the first lines
+4. Compare your saved `docker-compose.yml` (and `docker-compose.vpn.yml`) with the ones in this README and copy
+   over any new lines. A feature can need one: HDHomeRun discovery needs the `65001:65001/udp` port, and on the
+   VPN setup `65001` in Gluetun's `FIREWALL_INPUT_PORTS`. Your `.env` stays as it is.
+5. `docker compose pull && docker compose up -d` (add `-f docker-compose.vpn.yml` for the VPN setup).
+6. Check the version at the bottom of the sidebar in the web UI (above the page on a phone, or the first lines
    of `docker logs coax`).
 
 Gluetun is deliberately not pinned: it is your VPN and firewall, so `docker compose pull` keeps its security
