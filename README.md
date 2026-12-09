@@ -1497,7 +1497,7 @@ section. Everything is saved in `data/config.json`.
 | Section | Setting | What it does |
 | --- | --- | --- |
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
-| General | DVR server URL | Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
+| DVR | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |

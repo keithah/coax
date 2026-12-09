@@ -1460,7 +1460,7 @@ function agesHtml() {
     return narrow ? `<span class="gd-bad">${text}: ${esc(a.error)}</span>`
       : `<details><summary><span class="gd-bad">${text}</span></summary><div>${esc(a.error)}</div></details>`;
   }).join("");
-  return (dvr.configured ? "" : `<span>Add your Channels DVR address in <a href="#/settings/general">Settings</a> to see its channels here.</span>`)
+  return (dvr.configured ? "" : `<span>Add your Channels DVR address in <a href="#/settings/dvr">Settings</a> to see its channels here.</span>`)
     + (!ages.length ? "" : narrow ? `<details><summary>${agesSummary(ages)}</summary><div class="gd-ages-all">${items}</div></details>`
       : `<span>Guides read:</span>${items}`);
 }

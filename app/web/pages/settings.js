@@ -1,4 +1,4 @@
-// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, DVR (Plex, Jellyfin, Emby), VPN.
+// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, DVR (Channels DVR, Plex and its guide data, Jellyfin, Emby), VPN.
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -20,7 +20,7 @@ const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
-  ["dvr", "DVR", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
+  ["dvr", "DVR", () => (cfg?.plex_available === false ? "Channels DVR, Jellyfin, Emby" : "Channels DVR, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
 ];
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod") t = "dvr"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
@@ -130,7 +130,7 @@ function goTab(id) {
   // The address follows, so a reload stays here. replaceState fires no hashchange, so the page stays.
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
-  if (changed && id === "guide") loadGuide();
+  if (changed && (id === "guide" || id === "dvr")) loadGuide();   // dvr: the Plex guide card
   // A warning in the open section must not scroll its field away: only a section change scrolls.
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
@@ -147,12 +147,12 @@ async function loadGuide() {
 }
 // The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
 // the form, `s.enabled` what is saved.
-function plexGuideHtml(s, on) {
+function plexGuideHtml(s, on, plexCard = true) {
   const names = (list, more) => list.slice(0, 12).map(more).join(", ") + (list.length > 12 ? ` and ${list.length - 12} more` : "");
   const lines = [];
   if (on && s && !s.enabled) lines.push("Save to start. coax then looks for each channel's Plex station after the next guide refresh.");
   if (on && s && s.enabled) {
-    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. <a href="#/settings/dvr">Connect Plex</a>.`);
+    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list.${plexCard ? " Connect it in the Plex card above." : ""}`);
     if (!s.region) lines.push(`No Auto-match region is set, so coax does not know which Plex lineups to read. <a href="#/settings/general">Set one</a>.`);
     const m = s.matched || [], g = s.suggested || [];
     if (m.length) lines.push(`<strong>${plural(m.length, "channel")} matched to a Plex station</strong> (same shows at the same time): ${names(m, (c) => esc(c.name))}.`);
@@ -169,7 +169,7 @@ function plexGuideHtml(s, on) {
 }
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
-  set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
+  set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide, cfg?.plex_available !== false));
   const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
   if (!guideStatus) {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
@@ -256,7 +256,6 @@ function render() {
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
     <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
       <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
-      <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
       <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
@@ -280,6 +279,10 @@ function render() {
       </div></div></section>
 
 
+    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data.</p></div></div><div class="card-body form-grid">
+      <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
+    </div></section>
+
     ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="dvr"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
@@ -299,6 +302,7 @@ function render() {
         </div>
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
+    <section class="card" data-tab="dvr" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide, cfg?.plex_available !== false)}</section>
 
     <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
@@ -333,7 +337,6 @@ function render() {
     <section class="card" data-tab="guide" id="gSummary"></section>
     <section class="card" data-tab="guide" id="gSources"></section>
     <section class="card" data-tab="guide" id="gPlayers"></section>
-    <section class="card" data-tab="guide" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -377,7 +380,7 @@ function render() {
   showTab();
   drawRail();
   drawGuide();
-  if (tab === "guide") loadGuide();   // the guide status is read only when that section is shown
+  if (tab === "guide" || tab === "dvr") loadGuide();   // read only when a section that shows it is open
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   $("#sForm", root).addEventListener("click", (e) => {
     const cp = e.target.closest("[data-copy]");
@@ -975,7 +978,7 @@ function wire() {
     } else if (t.matches("[data-plexguide]")) {
       draft.plex_guide = t.checked;
       const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
-      if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
+      if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide, cfg?.plex_available !== false); $("[data-plexguide]", card)?.focus(); }
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1079,24 +1082,24 @@ async function save() {
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
-  if (!urlOk(d.dvr)) return warnAt("general", "DVR server URL looks wrong", "Use http://IP:8089");
+  if (!urlOk(d.dvr)) return warnAt("dvr", "DVR server URL looks wrong", "Use http://IP:8089");
   if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
-    if (!urlOk(d.plex.identity_url)) return warnAt("vod", "Plex identity server URL looks wrong", "Use http://IP:33400");
-    if (d.plex.enabled && !d.plex.identity_url) return warnAt("vod", "Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
-    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("vod", "Check the Plex port", "A port from 1 to 65535, not coax's own port.");
+    if (!urlOk(d.plex.identity_url)) return warnAt("dvr","Plex identity server URL looks wrong", "Use http://IP:33400");
+    if (d.plex.enabled && !d.plex.identity_url) return warnAt("dvr","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("dvr","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
-  if (!urlOk(jf.url)) return warnAt("vod", "Jellyfin URL looks wrong", "Use http://IP:8096");
-  if (jf.enabled && !jf.url) return warnAt("vod", "Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
-  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("vod", "Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
+  if (!urlOk(jf.url)) return warnAt("dvr","Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("dvr","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("dvr","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("dvr","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
@@ -1106,10 +1109,10 @@ async function save() {
   const em = d.emby;
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
-  if (!urlOk(em.url)) return warnAt("vod", "Emby URL looks wrong", "Use http://IP:8096");
-  if (em.enabled && !em.url) return warnAt("vod", "Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
-  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("vod", "Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("vod", "Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
+  if (!urlOk(em.url)) return warnAt("dvr","Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("dvr","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("dvr","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("dvr","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
@@ -1173,7 +1176,7 @@ async function save() {
     loadPlexStatus();
     loadJellyfinStatus();
     loadEmbyStatus();
-    if (tab === "guide") loadGuide();   // the Plex guide card says what is saved
+    if (tab === "guide" || tab === "dvr") loadGuide();   // the Plex guide card says what is saved
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

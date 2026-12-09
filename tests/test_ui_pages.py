@@ -486,6 +486,68 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
             self.assertNotIn("#/settings/vod", source(name), name)
         self.assertNotIn('data-tab="vod"', source("settings.js"))
 
+    def settings_cards(self):
+        """Each card of the Settings form as written in the page: (its section, its source text)."""
+        js = source("settings.js")
+        form = js[js.index('id="sForm"'):js.index('id="saveSlot"')]
+        return [(re.match(r'[^>]*data-tab="(\w+)"', c).group(1), c) for c in form.split('<section class="card"')[1:]]
+
+    def card_with(self, text):
+        found = [(tab, c) for tab, c in self.settings_cards() if text in c]
+        self.assertEqual(len(found), 1, text)
+        return found[0]
+
+    def test_the_channels_dvr_address_is_in_a_channels_dvr_card_in_the_dvr_section(self):
+        tab, card = self.card_with('id="sDvr"')
+        self.assertEqual(tab, "dvr")
+        self.assertIn("<h2>Channels DVR</h2>", card)
+
+    def test_the_channels_dvr_card_is_the_first_in_the_dvr_section(self):
+        first = [c for tab, c in self.settings_cards() if tab == "dvr"][0]
+        self.assertIn('id="sDvr"', first)
+
+    def test_the_plex_guide_card_is_in_the_dvr_section_right_after_plex(self):
+        cards = self.settings_cards()
+        at = [i for i, (_, c) in enumerate(cards) if 'id="gPlex"' in c]
+        self.assertEqual(len(at), 1)
+        self.assertEqual(cards[at[0]][0], "dvr")
+        self.assertIn("<h2>Plex</h2>", cards[at[0] - 1][1])
+
+    def test_a_save_warning_opens_a_section_that_exists(self):
+        js = source("settings.js")
+        tabs = set(re.findall(r'^  \["(\w+)", "[A-Za-z]+", ', js[js.index("const TABS"):js.index("let tab")], re.M))
+        asked = set(re.findall(r'warnAt\("(\w+)"', js))
+        self.assertTrue(asked)
+        self.assertEqual(asked - tabs, set())
+
+    def test_a_wrong_channels_dvr_address_opens_the_dvr_section(self):
+        self.assertIn('warnAt("dvr", "DVR server URL looks wrong"', source("settings.js"))
+
+    def test_links_to_the_channels_dvr_address_open_the_dvr_section(self):
+        self.assertIn('Add your Channels DVR address in <a href="#/settings/dvr">', source("guide.js"))
+        lineups = source("lineups.js")
+        self.assertIn('d.dvr_url_set === false ? "dvr" : "general"', lineups)
+        self.assertNotIn('<a href="#/settings/general">Settings</a> to add this lineup', lineups)
+
+    def test_the_dvr_section_names_channels_dvr_in_the_menu(self):
+        js = source("settings.js")
+        tabs = re.search(r"^const TABS = \[.*?^\];\n", js, re.S | re.M).group(0)
+        out = run("let cfg = {};" + tabs + "const d = TABS.find(([id]) => id === 'dvr')[2];"
+                  "const a = d(); cfg = { plex_available: false }; console.log(JSON.stringify([a, d()]))")
+        self.assertEqual(out, ["Channels DVR, Plex, Jellyfin, Emby", "Channels DVR, Jellyfin, Emby"])
+
+    def test_plex_guide_card_points_at_no_plex_card_where_there_is_none(self):
+        status = dict(self.PLEX, connected=False)
+        out = self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, true, false)" % json.dumps(status))
+        self.assertIn("Plex is not connected", out)
+        self.assertNotIn("Plex card above", out)
+
+    def test_the_plex_guide_card_is_shown_without_the_plex_server(self):
+        _, card = self.card_with('id="gPlex"')
+        before = source("settings.js").split('id="gPlex"')[0].rsplit("\n", 1)[1]
+        self.assertNotIn("plex_available", before)
+        self.assertIn("plex_available", card)       # only to say whether there is a Plex card to point at
+
     def plex_card(self, status, on=True):
         return self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, %s)" % (json.dumps(status), json.dumps(on)))
 
@@ -509,7 +571,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_plex_guide_card_says_what_is_missing(self):
         out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
         self.assertIn("Plex is not connected", out)
-        self.assertIn("#/settings/dvr", out)
+        self.assertIn("Connect it in the Plex card above", out)
+        self.assertNotIn("#/settings/dvr", out)
         self.assertIn("No Auto-match region", out)
         self.assertIn("#/settings/general", out)
 
