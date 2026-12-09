@@ -437,8 +437,10 @@ class FillerNameTests(unittest.TestCase):
         return p and p["kind"]
 
     def test_label_and_number_alone_is_an_empty_slot(self):
-        for name in ("EVENT 26", "PPV 07", "ESPN+ 12", "NFL Game Pass 3"):
+        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)"):
             self.assertEqual(self.kind(name), "idle", name)
+        for name in ("UFC 323", "Bellator 301", "Super Bowl 60", "Formula 1", "NBA Finals Game 7"):
+            self.assertNotEqual(self.kind(name), "idle", name)
         self.assertIsNone(events.parse("EVENT 26", NY, NOW))     # outside a slot group it is not an event channel
 
     def test_24_7_is_an_empty_slot(self):

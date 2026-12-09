@@ -165,8 +165,10 @@ _QUALITY = re.compile(r"^(?:(?:\d+k|[fu]?hd|sd|raw|hevc|vip|exclusive|all|multi|
 PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|streams?)(?: scheduled| today)?|"
                          r"offline|off ?air|not scheduled|no schedule|tba|tbd|to be announced|coming soon|"
                          r"stand ?by|(?:channel |event |stream )?will be updated.*|24/7)\.?$", re.I)
-# In a slot group, a slot label and number with nothing after ("EVENT 26", "PPV 07") is an empty slot.
-BARE_SLOT = re.compile(r"^" + _LABEL + r"\s*\(?(?P<num>\d{1,3})\)?$", re.I)
+# In a slot group, a slot label and number with nothing after is an empty slot when the number is padded ("PPV 07")
+# or the label says nothing ("EVENT 26"). "UFC 323", "Super Bowl 60" and "Formula 1" are events.
+BARE_SLOT = re.compile(r"^(?:" + _LABEL + r"\s*\(?(?P<num>0\d{1,2})|(?P<plain>events?|ppv|live|stream|channel)"
+                       r"\s*\(?(?P<pnum>\d{1,3}))\)?$", re.I)
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
                     r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
@@ -324,8 +326,9 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None):
     if group_zone is not None:
         bare = BARE_SLOT.match(name)
         if bare:
-            return {"label": bare.group("label").strip(), "slot": bare.group("num"),
-                    "league": _league(bare.group("label")), "kind": "idle"}
+            label = (bare.group("label") or bare.group("plain")).strip()
+            return {"label": label, "slot": bare.group("num") or bare.group("pnum"), "league": _league(label),
+                    "kind": "idle"}
     m = SLOT.match(name)
     if m:
         label, slot, rest = m.group("label").strip(), m.group("num"), m.group("rest").strip(" -|:")
