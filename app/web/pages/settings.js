@@ -1348,7 +1348,7 @@ function appPasswordDialog(name, has) {
     const cp = e.target.closest("[data-copy]");
     if (cp) return copyText(cp.dataset.copy);
     if (e.target.closest("[data-aprevoke]")) {
-      try { await api.revokeAppPassword(name); m.close(); toast("App password revoked", `Apps using it stop at their next request.`, "ok"); loadAccounts(); }
+      try { await api.revokeAppPassword(name); m.close(); toast("App password revoked", "Apps using it can no longer log in or start a channel; one already playing stops when it is closed.", "ok"); loadAccounts(); }
       catch (err) { toastError("Revoke failed", err); }
       return;
     }
