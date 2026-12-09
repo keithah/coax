@@ -135,5 +135,14 @@ class HubCandidatesTests(unittest.TestCase):
         self.assertEqual(got, ["a"])
 
 
+    def test_status_badge_numbers_a_borrowed_stream_after_the_channels_own(self):
+        from types import SimpleNamespace
+        ch = {"id": 1, "streams": [{"provider": "p1", "stream_id": "a"}, {"provider": "p1", "stream_id": "b"}]}
+        extra = [{"provider": "p2", "stream_id": "x", "borrowed_from": 3},
+                 {"provider": "p2", "stream_id": "c", "borrowed_from": 3}]
+        s = SimpleNamespace(channel_id=1, cur_key=("p2", "c"), stream_no=1)
+        with mock.patch.object(events, "borrowed", lambda cfg, c: extra):
+            self.assertEqual(hubmod.Hub._stream_no(None, {"channels": [ch]}, s), 4)
+
 if __name__ == "__main__":
     unittest.main()

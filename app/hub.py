@@ -1488,7 +1488,16 @@ class Hub:
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         enabled = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
                    if not r.get("disabled")]
-        return enabled.index(cur) + 1 if cur in enabled else s.stream_no
+        if cur in enabled:
+            return enabled.index(cur) + 1
+        try:     # a stream borrowed from another channel with the same game: numbered after the channel's own
+            from app.guide import events
+            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in events.borrowed(cfg, ch)]
+            if cur in lent:
+                return len(enabled) + lent.index(cur) + 1
+        except Exception:  # noqa: BLE001 - the badge falls back to the engine's count
+            pass
+        return s.stream_no
 
     def _feeds_view(self, cfg, s):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""
