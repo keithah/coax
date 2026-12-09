@@ -398,7 +398,9 @@ class FeedHealth:
             keys = [_key(s) for s in streams]
             if bad not in keys:
                 return None
-            off = {_key(s) for s in streams if s.get("disabled")}   # disabled by hand: never the main stream
+            # Disabled by hand, or on a switched-off provider: never the main stream that plays; they keep their places.
+            gone = {str(p.get("id")) for p in cfg.get("providers") or [] if not p.get("enabled", True)}
+            off = {_key(s) for s in streams if s.get("disabled") or str(s.get("provider")) in gone}
             live = [k for k in keys if k not in off]
             working = [k for k in live if not self.is_blocked(ch, k, now)]
             blocked = sorted([k for k in live if k not in working], key=lambda k: self.blocked_until(ch, k, now))

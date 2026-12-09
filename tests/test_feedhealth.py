@@ -497,6 +497,14 @@ class TopProviderMainTests(unittest.TestCase):
         h.problem(5, ("b", "1"), "placeholder", now=1000)
         self.assertEqual(self.order(st), [("a", "2"), ("b", "1")])
 
+    def test_a_switched_off_provider_ahead_does_not_lift_the_protection(self):
+        st, h = self.make([("a", "0"), ("b", "1"), ("c", "1")], providers=("a", "b", "c"))
+        st.cfg["providers"][0]["enabled"] = False          # a off: b's stream is the main that plays
+        h.good(5, ("c", "1"), 30, now=500)
+        h.problem(5, ("b", "1"), "placeholder", now=1000)
+        self.assertTrue(h.is_blocked(5, ("b", "1"), now=1000))
+        self.assertEqual(self.order(st), [("a", "0"), ("b", "1"), ("c", "1")])
+
     def test_only_enabled_streams_and_providers_rank(self):
         st, h = self.make([("a", "1"), ("b", "2")])
         self.assertEqual(h._top_main(st.cfg, 5), ("a", "1"))
