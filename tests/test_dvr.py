@@ -509,7 +509,6 @@ class SyncerTests(DvrTestCase):
             self.syncer.sync_all()               # a rename pass, still failing: retried, not warned again
         self.assertTrue(self.syncer.last_result("cable")["ok"])
         self.assertFalse(self.syncer.last_result("cable")["guide_forced"])   # still owed after a new result
-        self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)          # nothing else changed: only the owed refresh
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
@@ -620,6 +619,15 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         self.syncer.add("news", {"guide": "gracenote_xmltv"})
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
+    def test_unreadable_guide_state_starts_empty(self):
+        self.syncer.stop()
+        for bad in ('{"owed": 5}', "[1, 2]", "not json", '{"freed": [1]}'):
+            with open(os.path.join(self.tmp, dvr.GUIDE_STATE_FILE), "w") as f:
+                f.write(bad)
+            with self.assertLogs("coax.dvr", level="ERROR"):
+                syncer = dvr.Syncer(self.store, start=False)
+            self.assertEqual((syncer._owed, syncer._freed), (set(), {}))
 
     def test_two_lineups_renumbered_in_one_pass_get_one_refresh_after_both_reloads(self):
         self.syncer.stop()

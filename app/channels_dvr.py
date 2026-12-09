@@ -574,7 +574,7 @@ class Syncer:
             return owed, freed
         except FileNotFoundError:
             return set(), {}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
             return set(), {}
 
