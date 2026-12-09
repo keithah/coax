@@ -279,6 +279,14 @@ class ResolveTests(Base):
         with at(NOW):
             self.assertIsNone(events.slot_state(cfg, cfg["channels"][0], NOW)["resolved"])
 
+    def test_an_untimed_slot_lets_go_of_its_game_after_the_game(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = self.resolve_with([AIRING])
+        over = KICKOFF + datetime.timedelta(hours=3, minutes=30) + events.OVERTIME
+        with at(over):
+            state = events.slot_state(cfg, cfg["channels"][0], over)
+        self.assertEqual((state["visible"], state["game"], state["title"]), (True, "", ""))
+
     def test_fingerprint_follows_espns_id_arriving(self):
         slot("NFL 03: 49ers vs Seahawks")
         cfg = config("http://dvr.test:8089")

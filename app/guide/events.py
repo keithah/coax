@@ -1098,6 +1098,8 @@ def _slot(config, ch, tag, stream, now, names=None):
     game = state["resolved"]
     if game is not None and game.get("when") and kind == "event" and parsed["start"].isoformat() != game["when"]:
         game = state["resolved"] = None     # read at another start (the group's zone changed): not this name's game
+    if game is not None and kind == "untimed" and game.get("stop") and now >= game["stop"] + OVERTIME:
+        game = None                         # the game it named is over: the slot is listed by its name alone
     if game is not None and kind in ("event", "untimed"):
         state["title"] = "%s: %s" % (parsed["league"] or parsed["label"], game["name"] or parsed["event"])
         state["game"] = game_key(game["game_id"], parsed["notes"])
