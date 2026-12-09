@@ -468,6 +468,11 @@ LAN's broadcast address (`ip -4 addr show eth0` prints it after `brd`, for examp
 Portainer stack, Unraid's Compose Manager) ignores `COMPOSE_FILE`: there, copy the file's `networks` and `sysctls`
 lines into the stack or its override file.
 
+**Channels DVR searches for HDHomeRun tuners too.** coax already reaches Channels DVR through its own M3U source, so
+if Channels DVR on another machine (or in host networking) now lists coax as an HDHomeRun tuner in its Sources,
+remove that source and keep coax's M3U one: otherwise every channel shows up twice, and the copy without coax's
+Gracenote stations and guide plays through the same provider lines.
+
 macvlan needs Linux (not Docker Desktop on a Mac or Windows; tested on Docker 29), and a network card that already
 carries another macvlan network cannot take a second one. A Plex on the same machine as coax is never heard (a
 macvlan card does not hear its own host): type coax's address there, and in the VPN setup, which does not use this
@@ -487,7 +492,8 @@ file.
 # The card's only address is your LAN's broadcast address, as a single address (/32). So it hears both kinds of
 # search: to 255.255.255.255 (apps on Linux and Windows) and to the LAN's broadcast address (apps on a Mac). It
 # takes no free address on your LAN, adds no route to it, and every other connection to coax keeps using the
-# published ports.
+# published ports. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one, remove that source and
+# keep coax's M3U source (see the README).
 #
 # Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
 # .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or

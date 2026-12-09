@@ -8,7 +8,8 @@
 # The card's only address is your LAN's broadcast address, as a single address (/32). So it hears both kinds of
 # search: to 255.255.255.255 (apps on Linux and Windows) and to the LAN's broadcast address (apps on a Mac). It
 # takes no free address on your LAN, adds no route to it, and every other connection to coax keeps using the
-# published ports.
+# published ports. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one, remove that source and
+# keep coax's M3U source (see the README).
 #
 # Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
 # .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
