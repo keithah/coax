@@ -215,15 +215,15 @@ def force_guide(cfg):
     _call(cfg, "PUT", "/dvr/guide?force=true", timeout=REFRESH_TIMEOUT)
 
 
-def _numbers(text, by_position):
-    """{channel-id: the number the DVR gives it} from an M3U: its channel-number, or its place in the playlist when
-    the DVR source ignores the M3U's numbers and counts from its own start number."""
+def _numbers(text, start):
+    """{channel-id: the number the DVR gives it} from an M3U: its channel-number, or, when the DVR source ignores the
+    M3U's numbers and counts from its own start number (start, an int), that number plus its place."""
     out = {}
     for place, line in enumerate(re.findall(r"^#EXTINF:.*$", text, re.M)):
         cid = re.search(r'\bchannel-id="([^"]*)"', line)
         num = re.search(r'\bchannel-number="([^"]*)"', line)
         if cid:
-            out[cid.group(1)] = place if by_position else (num.group(1) if num else "")
+            out[cid.group(1)] = start + place if start is not None else (num.group(1) if num else "")
     return out
 
 
@@ -362,10 +362,12 @@ def _snapshot(cfg, lineup_id, m3u_func):
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
-    by_position = (lineup.get("dvr") or {}).get("numbering") == "ignore"
+    dvr = lineup.get("dvr") or {}
+    first = str(dvr.get("start_number") or "")
+    start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
-            "numbers": _numbers(text, by_position)}
+            "numbers": _numbers(text, start)}
 
 
 def _in_event_group(entry):
@@ -683,11 +685,16 @@ class Syncer:
     def add(self, lineup_id, opts):
         """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
         with self.lock:
+            before = self.baseline.get(lineup_id)
             result = add_or_update(self.store, lineup_id, opts)
             self.mark_synced(lineup_id)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
+            # A new numbering mode or start number on an existing source renumbers it in the DVR.
+            if before is not None and _renumbered(before.get("numbers") or {}, self.baseline[lineup_id]["numbers"],
+                                                  self._freed.setdefault(lineup_id, {})):
+                self._force_guide(self.store.get(), [lineup_id])
             return result
 
     def last_result(self, lineup_id):

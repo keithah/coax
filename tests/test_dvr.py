@@ -502,11 +502,32 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [])
 
+    def test_ignore_numbering_counts_places_from_the_dvr_start_number(self):
+        def ignore(cfg):
+            cfg["lineups"][0]["dvr"].update(numbering="ignore", start_number="500")
+            cfg["lineups"][0]["channels"] = [1, 2]
+        self.store.update(ignore)
+        self.wait_idle()
+        self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": 500, "coax-2": 501})
+        self.fake.requests.clear()
+        def first_leaves(cfg):                # the DVR moves channel 2 up to 500
+            cfg["lineups"][0]["channels"] = [2]
+        self.store.update(first_leaves)
+        self.wait_idle()
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
+    def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
+        self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.fake.requests.clear()
+        self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
     def test_numbers_follow_the_dvr_numbering(self):
         text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101",A\nhttp://x/1\n'
                 '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
-        self.assertEqual(dvr._numbers(text, False), {"coax-1": "101", "coax-2": "102"})
-        self.assertEqual(dvr._numbers(text, True), {"coax-1": 0, "coax-2": 1})
+        self.assertEqual(dvr._numbers(text, None), {"coax-1": "101", "coax-2": "102"})
+        self.assertEqual(dvr._numbers(text, 4000), {"coax-1": 4000, "coax-2": 4001})
         freed = {}                        # places are ints under ignore numbering
         self.assertFalse(dvr._renumbered({"coax-1": 0, "coax-2": 1}, {"coax-1": 0}, freed))
         self.assertEqual(freed, {1: "coax-2"})
