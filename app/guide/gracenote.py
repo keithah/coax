@@ -347,10 +347,13 @@ RETIRED = re.compile(r"^\s*DNU\b|\bplaceholder\b|\bdo not use\b|\bnot available\
                      r"|\bno programming available\b", re.I)
 
 
+def retired(st):
+    return bool(RETIRED.search(st.get("name") or "") or re.search(r"\bDNU\b", st.get("call_sign") or "", re.I))
+
+
 def unusable(st):
     """A Gracenote search result that is never a channel's station."""
-    return (not st["station_id"] or st["type"] == "VODProvider" or JUNK.search(st["name"])
-            or RETIRED.search(st["name"]) or re.search(r"\bDNU\b", st["call_sign"], re.I))
+    return not st["station_id"] or st["type"] == "VODProvider" or JUNK.search(st["name"]) or retired(st)
 
 
 def kind_rank(st):
@@ -540,6 +543,8 @@ class Matcher:
         else:
             self.stations = list(stations or [])
             self.by_id = {s["station_id"]: s for s in self.stations}
+        # A lineup can still carry a retired or placeholder record: by_id keeps it, matching never offers it.
+        self.stations = [s for s in self.stations if not retired(s)]
         self.by_call, self.by_name, self.by_bare_call = {}, {}, {}
         for st in self.stations:
             call = st["call_sign"].upper()

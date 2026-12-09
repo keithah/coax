@@ -358,6 +358,11 @@ class LookupFixTests(unittest.TestCase):
         fake = lambda url, q: [dict(r) for r in records]
         found = gracenote.global_candidates(CDVR, "Universal Kids", gracenote.Matcher({}), search_fn=fake)
         self.assertEqual([s["station_id"] for s in found], ["2"])
+        # the same records in the user's own lineup: never matched, still known by id
+        m = gracenote.Matcher({r["station_id"]: r for r in records})
+        self.assertEqual([s["station_id"] for s in m.stations], ["2"])
+        self.assertIn("47540", m.by_id)
+        self.assertEqual(m.match("Universal Kids")[1]["station_id"], "2")
         self.assertEqual([s["station_id"] for s in gracenote.deep_search(CDVR, "Channel Not Available", search_fn=fake)],
                          [])
 
