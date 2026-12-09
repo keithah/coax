@@ -1257,7 +1257,8 @@ def visible(config, ch, now=None, memo=None):
 def prefer(config):
     """Which kind of channel lists a game that is on a team channel and an event channel: "team", "event", "both"."""
     value = (config.get("events") or {}).get("prefer")
-    return value if value in ("team", "event", "both") else "team"
+    from app.config import EVENT_PREFER
+    return value if value in EVENT_PREFER else EVENT_PREFER[0]
 
 
 def slot_game(state):
