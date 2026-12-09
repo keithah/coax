@@ -481,7 +481,8 @@ to config, so feedhealth never promotes one (`_try_promote` needs both keys in t
 `events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set subtracts collapsed channels
 in the M3U's order, so a channel that comes back gets its guide. The Status card lists a borrowed stream that is
 playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
-every session playing a disabled key, on any channel, back to that channel's own streams.
+every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
+borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream.
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
