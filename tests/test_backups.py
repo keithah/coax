@@ -118,5 +118,58 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual(backups.suggest(channel("CNN"), {"p": {"groups": [], "streams": None}}), [])
 
 
+# An HDHomeRun tuner's /lineup.json rows as app.providers.hdhomerun lists them (name = GuideName, id = GuideNumber).
+HDHR = {"hd": catalog(
+    ("7.1", "WABC-DT", "HDHomeRun", ""), ("7.2", "LAFF", "HDHomeRun", ""), ("7.3", "ION", "HDHomeRun", ""),
+    ("5.1", "KTLA-HD", "HDHomeRun", ""), ("5.2", "KTLA-D2", "HDHomeRun", ""), ("4.1", "WNBC", "HDHomeRun", ""),
+    ("2.1", "KCBS-TV", "HDHomeRun", ""), ("2.2", "WCBS-DT2", "HDHomeRun", ""), ("11.1", "FOX 11", "HDHomeRun", ""),
+    ("11.2", "Grit", "HDHomeRun", ""), ("11.3", "COZI", "HDHomeRun", ""), ("11.4", "Bounce", "HDHomeRun", ""),
+    ("13.1", "13.1", "HDHomeRun", ""))}
+
+
+class TunerCallSignTests(unittest.TestCase):
+    def found(self, name, call_sign=""):
+        guide = {"mode": "gracenote", "station_id": "1", "call_sign": call_sign} if call_sign else {}
+        return keys(backups.suggest(channel(name, guide=guide), HDHR))
+
+    def test_station_call_sign_pairs_the_tuner_row(self):
+        self.assertEqual(self.found("ABC", "WABC"), [("hd", "7.1")])
+        self.assertEqual(self.found("KTLA 5", "KTLADT"), [("hd", "5.1")])      # "-HD" read like "-DT"
+        self.assertEqual(self.found("NBC 4 New York", "WNBC"), [("hd", "4.1")])
+        self.assertEqual(self.found("CBS 2", "KCBS"), [("hd", "2.1")])
+
+    def test_call_sign_in_the_channel_name_pairs(self):
+        self.assertEqual(self.found("WABC"), [("hd", "7.1")])
+        self.assertEqual(self.found("ABC 7 (WABC)"), [("hd", "7.1")])
+
+    def test_no_subchannel_and_no_other_market(self):
+        self.assertEqual(self.found("ABC", "KABC"), [])                        # WABC is New York, KABC Los Angeles
+        self.assertEqual(self.found("CBS 2", "WCBS"), [])                      # WCBS-DT2 is its subchannel
+        self.assertEqual(self.found("KTLA", "KTLA"), [("hd", "5.1")])          # not KTLA-D2
+        self.assertEqual(self.found("KTLA 5 (KTLA)"), [("hd", "5.1")])
+        self.assertEqual(self.found("CBS 2 (WCBS)"), [])
+
+    def test_quality_suffix_still_pairs_by_the_call_sign_in_the_name(self):
+        """Only a numbered subchannel ("-D2", "-DT2") is another channel; "-FHD", "_HD", "(HD)", "-4K" are the
+        station itself, as before the subchannel guard."""
+        cat = {"x": catalog(*[(n, n, "Locals", "") for n in
+                              ("KTLA-FHD", "KTLA_HD", "KTLA(HD)", "KTLA-4K", "KTLA-UHD", "KTLA-D2", "KTLA-DT3")])}
+        got = keys(backups.suggest(channel("CW (KTLA)"), cat))
+        self.assertEqual(sorted(sid for _, sid in got), ["KTLA(HD)", "KTLA-4K", "KTLA-FHD", "KTLA-UHD", "KTLA_HD"])
+
+    def test_subchannel_network_pairs_by_name(self):
+        self.assertEqual(self.found("LAFF"), [("hd", "7.2")])
+        self.assertEqual(self.found("Bounce TV"), [("hd", "11.4")])
+
+    def test_a_tuner_channel_finds_the_call_sign_inside_an_iptv_name(self):
+        cat = dict(HDHR, ip=catalog(("1", "US| ABC 7 NEW YORK (WABC)", "Locals", ""),
+                                    ("2", "US| ABC 7 LOS ANGELES (KABC)", "Locals", ""),
+                                    ("3", "US| CBS 2 NEW YORK (WCBS)", "Locals", "")))
+        sure = lambda name, ref: [(r["provider"], r["stream_id"]) for r in backups.suggest(channel(name, ref), cat)
+                                  if r["sure"]]
+        self.assertEqual(sure("WABC-DT", ("hd", "7.1")), [("ip", "1")])        # never KABC
+        self.assertEqual(sure("WCBS-DT2", ("hd", "2.2")), [])                  # the subchannel, never WCBS
+
+
 if __name__ == "__main__":
     unittest.main()

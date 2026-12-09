@@ -123,6 +123,9 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
         if codes:
             # channels with a call sign in their name only match that call sign
             hit = next((c for c in sorted(codes) if c in d["words"]), None)
+            whole = clean(st["name"]).strip()
+            if hit and re.fullmatch(re.escape(hit) + r"-?DT?(?:[2-9]|\d{2,})", whole, re.I):
+                hit = None   # "KTLA-D2", "WCBS-DT2": the station's subchannel, another channel ("KTLA-FHD" stays)
             if hit:
                 why, sure = f"same call sign {hit}", True
         elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
@@ -145,19 +148,20 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
 STATION_WHY = "same Gracenote station"
 
 
-def fc_first(streams, provider_types, added=None):
-    """Stable reorder for refs being added: FastChannels refs go ahead of the first non-FastChannels ref.
+def by_priority(streams, rank, added):
+    """Place the refs being added by provider priority (rank: provider id -> place on the Providers page, 0 first).
 
-    added: optional set of (provider, stream_id) being added; only those move, so a hand-ordered channel
-    keeps its order. Used when a channel gains streams (Auto-match apply), never for a hand reorder."""
-    types = provider_types or {}
-    movable = lambda r: types.get(r.get("provider")) == "fastchannels" and (
-        added is None or (r["provider"], str(r["stream_id"])) in added)
-    first = next((i for i, r in enumerate(streams) if types.get(r.get("provider")) != "fastchannels"), None)
-    if first is None:
-        return list(streams)
-    head, tail = streams[:first], streams[first:]
-    return head + [r for r in tail if movable(r)] + [r for r in tail if not movable(r)]
+    Each added ref goes ahead of the first existing ref from a lower-priority provider, so a match from the top
+    provider becomes the main stream. Existing refs keep their order (a hand order stays). Used when a channel gains
+    streams (Auto-match apply), never for a hand reorder."""
+    last = len(rank)
+    pos = lambda r: rank.get(r.get("provider"), last)
+    fresh = sorted((r for r in streams if (r["provider"], str(r["stream_id"])) in added), key=pos)
+    old = [r for r in streams if (r["provider"], str(r["stream_id"])) not in added]
+    out = []
+    while fresh and old:
+        out.append(fresh.pop(0) if pos(fresh[0]) < pos(old[0]) else old.pop(0))
+    return out + old + fresh
 
 
 def _score(why, best, q):
@@ -215,7 +219,25 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     by_station = [(st, STATION_WHY, True, None) for st in streams
                   if station and st["_station"] == station and st["id"] not in current]
     taken = {st["id"] for st, _, _, _ in by_station}
-    found = by_station + find_backups(ref_names, ref_tvgs, current | taken, streams)
+    # A stream named only by the station's call sign ("WABC-DT", "KTLA-HD": an antenna tuner's rows) is that station,
+    # and so is one whose name carries it ("US| ABC 7 NEW YORK (WABC)", for a channel started from the tuner). Read
+    # like the guide matcher: "WCBS-DT2" is the subchannel WCBS-2, never WCBS.
+    from app.guide import match   # here, not at the top: match imports this module
+    calls = {c for c in (match._call(guide.get("call_sign")), match._read(channel.get("name") or "").call)
+             if c and match._is_broadcast(c)}
+    bases = {c.split("-")[0] for c in calls}
+
+    def call_of(name):
+        whole = match._call(name)
+        if whole in calls:
+            return whole
+        # A full read only for a name with one of the call signs in it: a cold read of every catalog name is slow.
+        read = match._read(name).call if any(b in name.upper() for b in bases) else ""
+        return read if read in calls else None
+    by_call = [(st, f"same call sign {call_of(st['name'])}", True, None) for st in streams
+               if calls and st["id"] not in current | taken and call_of(st["name"])]
+    taken |= {st["id"] for st, _, _, _ in by_call}
+    found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
                 "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
                for st, why, sure, best in found]

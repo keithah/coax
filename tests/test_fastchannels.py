@@ -418,12 +418,38 @@ class OrderTests(ApiTestCase):
         channel["guide"]["station_id"] = ""
         self.assertEqual([g for g in backups.suggest(channel, catalogs) if g["reason"] == "same Gracenote station"], [])
 
-    def test_fc_first_helper(self):
+    def test_by_priority_helper(self):
         from app import backups
-        types = {"p1": "fastchannels", "p2": "xtream"}
+        rank = {"hd": 0, "fc": 1, "ip": 2}
         ref = lambda p, i: {"provider": p, "stream_id": i}
-        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p1", "2")], types), [ref("p1", "2"), ref("p2", "1")])
-        self.assertEqual(backups.fc_first([ref("p2", "1"), ref("p2", "3")], types), [ref("p2", "1"), ref("p2", "3")])
+        added = lambda *refs: {(r["provider"], r["stream_id"]) for r in refs}
+        # A local match goes ahead of everything, an FC one between local and IPTV.
+        streams = [ref("ip", "1"), ref("fc", "2"), ref("hd", "3")]
+        self.assertEqual(backups.by_priority(streams, rank, added(ref("fc", "2"), ref("hd", "3"))),
+                         [ref("hd", "3"), ref("fc", "2"), ref("ip", "1")])
+        # Existing refs keep a hand order; an added ref of equal or lower priority goes after them.
+        streams = [ref("ip", "1"), ref("fc", "2"), ref("ip", "4")]
+        self.assertEqual(backups.by_priority(streams, rank, added(ref("ip", "4"))), streams)
+        # A provider missing from the rank sorts last.
+        streams = [ref("zz", "9"), ref("ip", "1")]
+        self.assertEqual(backups.by_priority(streams, rank, added(ref("ip", "1"))), [ref("ip", "1"), ref("zz", "9")])
+
+    def test_apply_follows_provider_priority(self):
+        fc, iptv = self.providers()
+        status, r, _ = self.request("POST", "/api/providers/reorder", {"ids": [iptv, fc]})
+        self.assertEqual((status, r), (200, {"order": [iptv, fc]}))
+        cid = self.channel([{"provider": fc, "stream_id": "2709"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [
+            {"id": cid, "add_streams": [{"provider": iptv, "stream_id": "1"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(iptv, "1"), (fc, "2709")])
+
+    def test_provider_reorder_validates(self):
+        fc, iptv = self.providers()
+        self.assertEqual(self.request("POST", "/api/providers/reorder", {"ids": [fc, fc]})[0], 400)
+        self.assertEqual(self.request("POST", "/api/providers/reorder", {"ids": ["nope"]})[0], 404)
+        # A partial list reorders only those listed, in the places they hold.
+        self.assertEqual(self.request("POST", "/api/providers/reorder", {"ids": [fc]})[1], {"order": [fc, iptv]})
 
     def test_apply_inserts_fc_ahead_of_iptv(self):
         fc, iptv = self.providers()

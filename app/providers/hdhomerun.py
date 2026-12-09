@@ -1,0 +1,54 @@
+"""HDHomeRun: an antenna tuner on the LAN, read from its own HTTP API (no Channels DVR in between).
+
+The user types the tuner's address (http://192.168.1.50); coax never discovers it. Its channels come from
+/lineup.json, and each plays as MPEG-TS from http://<tuner>:5004/auto/v<GuideNumber>. With transcoding off the
+M3U hands Channels DVR that address so the video never passes through coax (guide/output.py).
+"""
+
+import urllib.parse
+
+from .net import ProviderError, get
+
+GROUP = "HDHomeRun"
+
+
+def base(provider):
+    return (provider.get("server") or "").strip().rstrip("/")
+
+
+def stream_url(provider, stream_id):
+    """The tuner's own address for one channel: port 5004, whatever port its API answers on."""
+    host = urllib.parse.urlsplit(base(provider)).hostname or ""
+    if not host:
+        raise ProviderError("HDHomeRun provider %s has no address" % provider.get("id"))
+    if ":" in host:
+        host = "[%s]" % host   # IPv6
+    return "http://%s:5004/auto/v%s" % (host, urllib.parse.quote(str(stream_id), safe="."))
+
+
+def fetch_catalog(provider):
+    resp = get(base(provider) + "/lineup.json", provider, label="HDHomeRun lineup")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ProviderError("HDHomeRun lineup did not answer JSON; is the address an HDHomeRun tuner?")
+    finally:
+        resp.close()
+    if not isinstance(data, list):
+        raise ProviderError("HDHomeRun lineup did not answer a channel list; is the address an HDHomeRun tuner?")
+    streams = []
+    for ch in data:
+        number = str((ch or {}).get("GuideNumber") or "").strip() if isinstance(ch, dict) else ""
+        if not number or ch.get("DRM"):
+            continue   # copy-protected channels cannot be played outside the tuner's own apps
+        streams.append({"stream_id": number, "name": str(ch.get("GuideName") or number), "group": GROUP,
+                        "logo": "", "num": number, "tvg_id": "", "url": stream_url(provider, number),
+                        "format": "ts"})
+    return {"groups": [GROUP] if streams else [], "streams": streams}
+
+
+def test_connection(provider):
+    try:
+        return {"ok": True, "streams": len(fetch_catalog(provider)["streams"])}
+    except ProviderError as exc:
+        return {"ok": False, "error": str(exc)}

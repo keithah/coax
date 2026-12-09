@@ -421,3 +421,95 @@ class FcFirstTests(unittest.TestCase):
             return (cands[0][1]["id"], cands[0][0]["stream_id"])
         self.assertEqual(first(1001), ("ip", "2"))           # paused: IPTV plays meanwhile
         self.assertEqual(first(1000 + 13 * H), ("fc", "1"))  # block over: FC first again
+
+
+def _with_providers(self, *sids):
+    """The same rules with a real providers list: one provider, so the priority rule never applies."""
+    st = Store({"providers": [{"id": "p1", "name": "P1", "type": "xtream"}],
+                "channels": [{"id": 5, "name": "Bravo", "streams": [{"provider": "p1", "stream_id": s} for s in sids]}]})
+    return st, fh.FeedHealth(st, self.tmp.name)
+
+
+class FeedHealthWithProvidersTest(FeedHealthTest):
+    make = _with_providers
+
+
+class TroublePromoteWithProvidersTest(TroublePromoteTest):
+    make = _with_providers
+
+
+class TopProviderMainTests(unittest.TestCase):
+    """A main stream from the highest-priority provider (first on the Providers page) is never moved below a stream
+    from a lower-priority provider; a stream of its own provider may still take over."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, streams, providers=("a", "b")):
+        st = Store({"providers": [{"id": p, "name": p.upper(), "type": "xtream"} for p in providers],
+                    "channels": [{"id": 5, "name": "Bravo",
+                                  "streams": [{"provider": p, "stream_id": s} for p, s in streams]}]})
+        self.n = getattr(self, "n", 0) + 1
+        return st, fh.FeedHealth(st, "%s/%d" % (self.tmp.name, self.n))
+
+    order = staticmethod(FcFirstTests.order)
+
+    def test_placeholder_on_top_main_pauses_it_in_place(self):
+        st, h = self.make([("a", "1"), ("b", "2")])
+        h.good(5, ("b", "2"), 30, now=500)                 # backup proven: it would take over otherwise
+        h.problem(5, ("a", "1"), "placeholder", now=1000)
+        self.assertTrue(h.is_blocked(5, ("a", "1"), now=1000))
+        self.assertEqual(self.order(st), [("a", "1"), ("b", "2")])
+        self.assertIn("is paused until", h.list()["items"][0]["text"])
+
+    def test_no_promotion_of_a_lower_provider_over_top_main(self):
+        st, h = self.make([("a", "1"), ("b", "2")])
+        h.problem(5, ("a", "1"), "dead", now=1000)
+        h.switched(5, ("a", "1"), ("b", "2"), now=1010)
+        h.good(5, ("b", "2"), 10, now=1610)
+        self.assertEqual(self.order(st), [("a", "1"), ("b", "2")])
+
+    def test_a_stream_of_the_same_provider_may_take_over(self):
+        st, h = self.make([("a", "1"), ("b", "2"), ("a", "3")])
+        h.good(5, ("b", "2"), 60, now=400)                 # the lower provider's stream is the most proven
+        h.good(5, ("a", "3"), 30, now=500)
+        h.problem(5, ("a", "1"), "placeholder", now=1000)
+        self.assertEqual(self.order(st), [("a", "3"), ("a", "1"), ("b", "2")])
+        self.assertIn("Stream 3 (A) is now the main stream.", h.list()["items"][0]["text"])
+        st2, h2 = self.make([("a", "1"), ("b", "2"), ("a", "3")])
+        h2.problem(5, ("a", "1"), "dead", now=1000)
+        h2.switched(5, ("a", "1"), ("a", "3"), now=1010)
+        h2.good(5, ("a", "3"), 10, now=1610)
+        self.assertEqual(self.order(st2), [("a", "3"), ("a", "1"), ("b", "2")])
+
+    def test_one_provider_channel_still_promotes_a_proven_backup(self):
+        st, h = self.make([("a", "1"), ("a", "2")])
+        h.good(5, ("a", "2"), 30, now=500)
+        h.problem(5, ("a", "1"), "placeholder", now=1000)
+        self.assertEqual(self.order(st), [("a", "2"), ("a", "1")])
+
+    def test_main_below_the_top_provider_is_still_replaced(self):
+        st, h = self.make([("b", "1"), ("a", "2")])
+        h.good(5, ("a", "2"), 30, now=500)
+        h.problem(5, ("b", "1"), "placeholder", now=1000)
+        self.assertEqual(self.order(st), [("a", "2"), ("b", "1")])
+
+    def test_a_switched_off_provider_ahead_does_not_lift_the_protection(self):
+        st, h = self.make([("a", "0"), ("b", "1"), ("c", "1")], providers=("a", "b", "c"))
+        st.cfg["providers"][0]["enabled"] = False          # a off: b's stream is the main that plays
+        h.good(5, ("c", "1"), 30, now=500)
+        h.problem(5, ("b", "1"), "placeholder", now=1000)
+        self.assertTrue(h.is_blocked(5, ("b", "1"), now=1000))
+        self.assertEqual(self.order(st), [("a", "0"), ("b", "1"), ("c", "1")])
+
+    def test_only_enabled_streams_and_providers_rank(self):
+        st, h = self.make([("a", "1"), ("b", "2")])
+        self.assertEqual(h._top_main(st.cfg, 5), ("a", "1"))
+        st.cfg["providers"][1]["enabled"] = False          # provider b switched off: nothing lower is left
+        self.assertIsNone(h._top_main(st.cfg, 5))
+        st.cfg["providers"][1]["enabled"] = True
+        st.cfg["channels"][0]["streams"][1]["disabled"] = True
+        self.assertIsNone(h._top_main(st.cfg, 5))

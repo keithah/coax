@@ -191,6 +191,33 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('JF += "/%s-jobs-%%s.json" %% chid' % name, src)
                 self.assertNotIn('("/data" if', src)
 
+    def test_both_engines_share_the_record_of_extended_recordings(self):
+        # After a switch to the other engine, the job's original Duration comes from whichever engine saw it first,
+        # so an extended job is not extended again. Files written before the change are the same files.
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                self.assertIn("og = jobs_load(os.path.dirname(JF), chid)", engine_source(name))
+                logged = []
+                ns = extract(name, {"jobs_load"}, dict(base_namespace(), log=logged.append))
+                with tempfile.TemporaryDirectory() as d:
+                    self.assertEqual(ns["jobs_load"](d, "7"), {})
+                    self.assertEqual(logged, [], "no file yet is a first run, not a problem")
+                    with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
+                        json.dump({"j1": [3600, 100.0], "j2": [1800, 50.0], "bad": [1], "j4": [60, "x"]}, f)
+                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3600, 100.0], "j2": [1800, 50.0]})
+                    with open(os.path.join(d, "hlsloop-jobs-7.json"), "w") as f:
+                        json.dump({"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]}, f)
+                    self.assertEqual(ns["jobs_load"](d, "7"),
+                                     {"j1": [3600, 100.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
+                        f.write("{broken")
+                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    self.assertEqual(len(logged), 1)
+                    self.assertIn("tsloop", logged[0])
+                    self.assertNotRegex(logged[0], r"extended by \d+s|offline placeholder|failed|stream error")
+                    self.assertEqual(ns["jobs_load"](d, "8"), {})
+                    self.assertEqual(len(logged), 1)
+
     def test_state_file_takes_session_suffix(self):
         for name in ENGINES:
             with self.subTest(engine=name):
@@ -312,6 +339,33 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertNotIn('"-muxpreload"', body, name)
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
+
+    def test_hls_engine_taking_over_from_mpegts_joins_at_the_viewers_depth(self):
+        """A switch from the MPEG-TS engine to HLS joins only as deep as the viewer is behind live (the TS engine's
+        unsent reserve plus the time since its state was written), not the whole playlist: a cold start went about
+        60 s back and replayed what was already shown (offline: index9 of a 30-segment window before, index38 after)."""
+        src = engine_source("hlsloop")
+        i = src.index("    if XJ:")
+        branch = src[i:src.index("    elif ", i)]
+        self.assertIn('xgap = max(float(j.get("res") or 0.0), 0.0) + max(time.time() - j["t"], 0.0)', branch)
+        self.assertIn("\ngap = xgap\n", src)
+        self.assertNotIn("\ngap = None\nfresh", src)
+
+    def test_deinterlace_one_frame_per_field_on_50_and_60_presets(self):
+        """1080i/480i are 25 or 29.97 frames of two fields each: a 50/59.94 preset gets one frame per field (else
+        fps= duplicates every frame and halves the motion), a 25/29.97 preset one per frame. Progressive input is
+        left alone (deint=interlaced, auto=1). All three paths, both engines."""
+        for name in ENGINES:
+            src = engine_source(name)
+            i = src.index("def ffcmd():")
+            body = src[i:src.index("\ndef ", i + 10)]
+            self.assertIn("fld = TC_FPS > 40", body, name)
+            self.assertIn('"bwdif=mode=%s:deint=interlaced," % bm', body, name)
+            self.assertIn('"deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame")', body, name)
+            self.assertIn('"bwdif_cuda=mode=%s:deint=interlaced," % bm', body, name)
+            self.assertIn('bm = "send_field" if fld else "send_frame"', body, name)
+            self.assertNotIn("mode=send_frame:", body, name)
+            self.assertNotIn("rate=frame:", body, name)
 
 
 class TranscodeAudioTest(unittest.TestCase):

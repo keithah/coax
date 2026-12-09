@@ -67,6 +67,10 @@ REF = re.compile(r"\[ref ([0-9a-f]{8})\]")
 _HSX = re.compile(r"(/live/[^/?]+/[^/?]+/[0-9]+)(?:\.ts)?(?=$|\?)")
 
 
+class NoAddress(ValueError):
+    """Switch could not build the target stream's address (FastChannels with no play address, say)."""
+
+
 def _has_video(chunk, pos):
     """True if the chunk holds any packet that is not a null packet. pos = bytes already sent mod 188."""
     i = (188 - pos) % 188
@@ -236,6 +240,8 @@ class Session:
         self.drop_after_kill = []   # slots a hand switch gave up; released once the old engine is dead
         self.cur_key = (provider.get("id"), str(stream.get("stream_id")))  # the stream playing now
         self.degraded = False       # last 10-minute status showed repeated failovers or long keepalive
+        self.stuck_on = None        # the stream the engine last said it stays on for lack of a backup
+        self.stuck_free = False     # the engine said the failure it stays on for is not the stream's fault
         self.dead_retunes = 0       # retunes in a row without real video
         self.spawns = 0
         self._pos = 0               # bytes sent mod 188, so injected null packets stay aligned
@@ -348,6 +354,16 @@ class Session:
             if pattern.search(line):
                 self.hub._health("problem", self.channel_id, self.cur_key, kind)
                 break
+        if "failure is not held against it" in line:
+            self.stuck_free = True
+        if "no backup stream" in line and "staying on this feed" in line:
+            # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
+            # other format (or, for MPEG-TS, on another route), which needs a new engine.
+            self.stuck_on = self.cur_key
+            # "On this channel": the engine logged no failed line (that line charges a stream), so a switch charges it.
+            charge = "on this channel" in line and not self.stuck_free
+            self.stuck_free = False
+            self.hub._engine_stuck(self, charge)
         m = REF.search(line)
         if m:
             if "switching to stream" in line:
@@ -357,6 +373,10 @@ class Session:
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
                 self.hub._note_bad(m.group(1), self, charge=not any(
                     p in line for p in ("during provider proxy errors", "after short connections")))
+                if "is not answering" in line and self.stuck_on == self.cur_key:
+                    # The engine logs that it stays on its feed once per stall; a backup it was still trying (busy,
+                    # or not reached yet) has now failed, so the hub looks again for a stream of the other engine.
+                    self.hub._engine_stuck(self)
         if "status: " in line:
             self.hub._history(self, line)
             m = re.search(r"(\d+) (?:switches|failovers), (\d+)s keepalive", line)
@@ -694,7 +714,6 @@ class Hub:
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
-        self._ts_skips = set()          # (channel id, provider id) already logged as left out for an MPEG-TS session
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
@@ -854,10 +873,64 @@ class Hub:
             return
         key = (hit[0], hit[2])
         with self._lock:
-            strikes = (self._bad.get(key) or [0, 0])[1]
-            self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
+            self._mark_bad_locked(key)
         if session is not None and charge:
             self._health("problem", session.channel_id, key, "dead")
+
+    def _mark_bad_locked(self, key):
+        strikes = (self._bad.get(key) or [0, 0])[1]
+        self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
+
+    def _engine_stuck(self, session, charge=False):
+        """The engine's failover found no stream it can play itself. With transcoding on (the passthrough plan holds
+        only the playing stream), switch to the next usable stream in the channel's order that needs a new engine,
+        the way Switch does: old line held until the old engine is dead, the output timeline continued, no backoff.
+        Off the log thread: stopping the engine can take seconds while it still writes to that log. charge: the switch
+        counts in Smart Standby as a takeover of a dead stream (no failed line from the engine charged it already)."""
+        with self._lock:
+            if session.closed or getattr(session, "auto_switching", False):
+                return
+            session.auto_switching = True
+
+        def run():
+            try:
+                own, _cfg, plan = self._failover_plan(session.channel_id)
+                if own is not session:
+                    return
+                # The first usable stream in the channel's order: if the engine can play it, the engine still has it
+                # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
+                old = (str(session.cur_key[0]), str(session.cur_key[1]))
+                for provider, _l, sid, _r, reach, bad, playing in plan:
+                    if bad or playing:
+                        continue
+                    if reach:
+                        return
+                    with self._lock:
+                        if not self._is_bad(*old):
+                            self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
+                    pid = str(provider.get("id"))
+                    try:
+                        self.switch(session.channel_id, session.instance, pid, sid,
+                                    "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
+                                    borrowed=True, session=session)
+                    except NoAddress:
+                        # No address now: tried last for a while, so the next stream in the order (the engine's
+                        # own, if it is of its format) is not hidden behind it.
+                        log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
+                        with self._lock:
+                            self._mark_bad_locked((pid, str(sid)))
+                        continue
+                    if charge:
+                        self._health("problem", session.channel_id, old, "dead")
+                    self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
+                    return
+            except (LookupError, ValueError) as exc:
+                log.warning("[%s] could not switch to a backup that needs a new engine: %s", session.name, exc)
+            except Exception:  # noqa: BLE001 - a background thread never takes coax down
+                log.exception("[%s] switching to a backup that needs a new engine failed", session.name)
+            finally:
+                session.auto_switching = False
+        threading.Thread(target=run, daemon=True, name="coax-xswitch-%s" % session.channel_id).start()
 
     def _label(self, line, text=None):
         """Name the stream by its id, not by its place in the engine's list (that list starts with the playing
@@ -1354,17 +1427,7 @@ class Hub:
         except Exception:  # noqa: BLE001
             fc = False
         if fc:
-            # FastChannels is reached direct, always. tsloop reaches its backups by its own route, so an FC stream
-            # is no backup for a TS session tuned through an endpoint.
-            if str(getattr(own, "fmt", "") or "").lower() == "ts" and (own.egress_socks or ""):
-                return None
-            return ""
-        if str(getattr(own, "fmt", "") or "").lower() == "ts":
-            # The MPEG-TS engine reaches every backup by its own tuned route. So a provider playing elsewhere by
-            # another route is no backup for it (None: leave it out), and every other one goes by that route.
-            own_route = own.egress_socks or ""
-            live = self._live_egress_locked(pid, exclude=own)
-            return None if live is not NO_LIVE and (live or "") != own_route else own_route
+            return ""   # FastChannels is reached direct, always
         if str(pid) == str(own.provider_id):
             return self._home_route_locked(own)
         live = self._live_egress_locked(pid)
@@ -1383,74 +1446,27 @@ class Hub:
         return [url for url, _ in self.backup_streams(channel_id)]
 
     def backup_streams(self, channel_id):
-        """Every usable stream of the channel, in order, for the engine's failover, as (URL, route) pairs.
+        """The streams the channel's engine may fail over to by itself, in order, as (URL, route) pairs.
 
         The route is the SOCKS address that stream must leave by ("" = direct), decided in this same call and
         returned with its URL: a separate shared map read after the call could be replaced by another request in
         between, and the engine would then get the wrong route, or none.
 
-        Streams on the running session's provider use the session's own line. A stream on
-        another provider is included only if that provider has a free line right now; nothing
-        is reserved, because the engine reads this list often (status checks) and a held slot
-        would block other channels. If a failover and a new tune race for the same last line,
-        the provider answers busy and the engine moves on. Disabled providers and lines are
-        skipped. Returns [] unless exactly one session runs the channel."""
-        cfg = self._config()
-        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
-        if channel_cfg is None:
+        An engine plays only its own format, and tsloop reaches every stream by its own tuned route. So the engine
+        gets the playing stream plus the streams it can play that rank before the first one it cannot; that one is
+        the hub's to switch to (`_engine_stuck`), so the channel's order holds across engines. Returns [] unless
+        exactly one session runs the channel."""
+        own, _cfg, plan = self._failover_plan(channel_id)
+        if own is None:
             return []
-        providers = self._providers(cfg)
-        plan = []
-        with self._lock:
-            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
-            if len(mine) != 1:
-                # None: nothing streams this channel, so nothing may connect for it. More than
-                # one (two DVR connections on one channel): the request does not say which
-                # engine asks, so any URL could land on the other session's line. Each engine
-                # then stays on its own stream.
-                return []
-            own = mine[0]
-            cands = sorted(self._candidates(channel_cfg, providers, cfg),
-                           key=lambda sp: (self._blocked(channel_id, sp),
-                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-            if any(not self._blocked(channel_id, sp) for sp in cands):
-                cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
-            if not own.encoder and str(cfg.get("transcode") or "off") == "off":
-                # Passthrough: no automatic failover. A backup can carry other codecs or another frame rate,
-                # and a player that set its decoders up for the first stream freezes on it. The engine gets
-                # only the stream playing now; Switch on the Status page still moves it by hand.
-                cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) ==
-                         (str(own.cur_key[0]), str(own.cur_key[1]))]
-            # Failover order is by score: the stream that has been least bad comes first. The playing stream
-            # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
-            if self.health is not None:
-                playing = own.cur_key
-                cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                           self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-            for stream, provider in cands:
-                if not provider.get("enabled", True):
-                    continue
-                pid = provider.get("id")
-                route = self._backup_route_locked(own, provider, cfg)
-                if route is None:
-                    # An MPEG-TS session cannot reach this provider by its own route while that provider plays
-                    # elsewhere by another one; said once per tune so a thin failover list is explained.
-                    if (own.channel_id, pid) not in self._ts_skips:
-                        self._ts_skips.add((own.channel_id, pid))
-                        log.info("[%s] backups on %s left out: it is playing by another route and this MPEG-TS "
-                                 "stream cannot change route", own.name, provider.get("name") or pid)
-                    continue
-                lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
-                if pid == own.provider_id:
-                    line = next((l for l in lines if l.get("id") == own.line_id), None)
-                else:
-                    held = [k[1] for k in own.extra_slots if k[0] == pid]
-                    line = next((l for l in lines if l.get("id") in held), None) or \
-                        next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
-                if line is not None:
-                    plan.append((provider, line, str(stream.get("stream_id")), route))
+        hand, cut = [], False
+        for provider, line, stream_id, route, reach, bad, playing in plan:
+            if playing or (reach and not cut):
+                hand.append((provider, line, stream_id, route))
+            elif not reach and not bad:
+                cut = True
         out = []
-        for provider, line, stream_id, route in plan:
+        for provider, line, stream_id, route in hand:
             try:
                 url = self._stream_url(provider, line, stream_id)
             except Exception as exc:  # noqa: BLE001
@@ -1467,6 +1483,77 @@ class Hub:
                         self._ref_routes.clear()
                     self._ref_routes[ref] = route
         return out
+
+    def _failover_plan(self, channel_id):
+        """(session, config, plan): every usable stream of the channel in failover order for its one session, as
+        (provider, line, stream id, route, reach, bad, playing). `reach`: the session's engine can play it itself
+        (same format; for MPEG-TS also the same route). (None, config, []) unless exactly one session runs it.
+
+        Streams on the running session's provider use the session's own line. A stream on another provider is
+        included only if that provider has a free line right now; nothing is reserved, because the engine reads
+        this list often (status checks) and a held slot would block other channels. If a failover and a new tune
+        race for the same last line, the provider answers busy and the engine moves on. Disabled providers and
+        lines are skipped."""
+        cfg = self._config()
+        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
+        if channel_cfg is None:
+            return None, cfg, []
+        providers = self._providers(cfg)
+        # One snapshot for the format map and the plan, borrowed streams included (a game's backups change over time).
+        snap = list(self._candidates(channel_cfg, providers, cfg))
+        ts = {}   # outside the lock: the format may need a catalog lookup
+        for stream, provider in snap:
+            try:
+                from app.providers import stream_format
+                fmt = stream_format(provider, stream) or provider.get("format") or ""
+            except Exception:  # noqa: BLE001
+                fmt = provider.get("format") or ""
+            ts[(str(provider.get("id")), str(stream.get("stream_id")))] = str(fmt).lower() == "ts"
+        plan = []
+        with self._lock:
+            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
+            if len(mine) != 1:
+                # None: nothing streams this channel, so nothing may connect for it. More than
+                # one (two DVR connections on one channel): the request does not say which
+                # engine asks, so any URL could land on the other session's line. Each engine
+                # then stays on its own stream.
+                return None, cfg, []
+            own = mine[0]
+            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
+                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            if any(not self._blocked(channel_id, sp) for sp in cands):
+                cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
+            playing = (str(own.cur_key[0]), str(own.cur_key[1]))
+            if not own.encoder and str(cfg.get("transcode") or "off") == "off":
+                # Passthrough: no automatic failover. A backup can carry other codecs or another frame rate,
+                # and a player that set its decoders up for the first stream freezes on it. The engine gets
+                # only the stream playing now; Switch on the Status page still moves it by hand.
+                cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing]
+            # Failover order is by score: the stream that has been least bad comes first. The playing stream
+            # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
+            if self.health is not None:
+                cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
+                                           self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
+            for stream, provider in cands:
+                if not provider.get("enabled", True):
+                    continue
+                pid = provider.get("id")
+                route = self._backup_route_locked(own, provider, cfg)
+                lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
+                if pid == own.provider_id:
+                    line = next((l for l in lines if l.get("id") == own.line_id), None)
+                else:
+                    held = [k[1] for k in own.extra_slots if k[0] == pid]
+                    line = next((l for l in lines if l.get("id") in held), None) or \
+                        next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
+                if line is not None:
+                    key = (str(pid), str(stream.get("stream_id")))
+                    # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
+                    # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
+                    reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
+                    plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
+        return own, cfg, plan
 
     @staticmethod
     def _live_reserve(s):
@@ -1550,14 +1637,22 @@ class Hub:
         s.close()
         return s.name
 
-    def switch(self, channel_id, instance, provider_id, stream_id, why=None):
-        """Move a playing session to another stream of its channel now (the Switch button)."""
+    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, borrowed=False, session=None):
+        """Move a playing session to another stream of its channel now (the Switch button). borrowed: the hub's own
+        engine switch may also land on a stream borrowed from another channel carrying the same game (never saved).
+        session: move only this session (a new DVR connection can take a closed one's instance number)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
         if ch is None:
             raise LookupError("unknown channel")
         refs = ch.get("streams") or []
+        if borrowed:
+            try:
+                from app.guide import events
+                refs = list(refs) + events.borrowed(cfg, ch)
+            except Exception:  # noqa: BLE001 - the channel's own streams always play
+                log.exception("hub: could not read the backups of a game on other channels")
         i = next((k for k, r in enumerate(refs)
                   if str(r.get("provider")) == provider_id and str(r.get("stream_id")) == stream_id), None)
         if i is None:
@@ -1580,7 +1675,7 @@ class Hub:
                     else:
                         s = next((x for x in self._sessions
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
-                        if s is None or s.closed:
+                        if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
                     same = provider_id == str(s.provider_id)
                     reuse = False
@@ -1613,7 +1708,7 @@ class Hub:
             if not same and not reuse:
                 with self._lock:
                     self._drop_locked(s, new_key)
-            raise ValueError("could not build that stream's address")
+            raise NoAddress("could not build that stream's address")
         try:
             from app.providers import stream_format
             fmt = stream_format(provider, refs[i]) or provider.get("format") or "hls"

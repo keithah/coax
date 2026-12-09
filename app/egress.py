@@ -434,8 +434,9 @@ def endpoints_by_id(settings):
 
 
 # Provider types that never leave by an endpoint: FastChannels is an aggregator on the LAN whose /play answers redirect
-# to TV Everywhere CDNs that expect the household's own address. Never measured, never routed through a VPN.
-DIRECT_ONLY_TYPES = ("fastchannels",)
+# to TV Everywhere CDNs that expect the household's own address; an HDHomeRun is a tuner on the LAN. Never measured,
+# never routed through a VPN.
+DIRECT_ONLY_TYPES = ("fastchannels", "hdhomerun")
 
 
 def direct_only(provider):

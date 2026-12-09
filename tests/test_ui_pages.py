@@ -204,6 +204,49 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertNotIn("turned on in FastChannels", html)
         self.assertIn("var(--warn)", html)
 
+    def test_transcode_off_warns_only_with_an_hdhomerun(self):
+        fn = re.search(r"^function hdhrWarn\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        show = lambda has, tc: "display:none" not in run("let hasHdhr = %s;" % has + fn + "console.log(JSON.stringify(hdhrWarn(%s)))" % json.dumps(tc))
+        self.assertTrue(show("true", "off"))
+        self.assertFalse(show("true", "1080p60"))
+        self.assertFalse(show("false", "off"))
+
+    def test_cards_have_priority_arrows(self):
+        html = self.provider_card(self.fc_provider())
+        self.assertIn('data-act="up" aria-label="Move FastChannels up in Auto-match priority"', html)
+        self.assertIn('data-act="down" aria-label="Move FastChannels down in Auto-match priority"', html)
+
+    def test_a_load_started_before_a_move_never_shows_the_old_order(self):
+        src = source("providers.js")
+        self.assertIn("loadGen = 0", src)   # the harness declares it too
+        fns = "".join(re.search(r, src, re.S | re.M).group(0) for r in (
+            r"^async function load\(.*?^}\n", r"^function render\(.*?^}\n", r"^let moving = false;\nasync function move\(.*?^}\n"))
+        script = """
+let root = {}, providers = [], plexAvailable = false, loadGen = 0;
+const list = { innerHTML: "" };
+const $ = (sel) => (sel === "#pList" ? list : null);
+const CSS = { escape: String }; const cardHtml = (p) => p.id + ","; const emptyState = () => "";
+const toastError = () => {}; const invalidate = () => {}; const loadConfig = async () => ({});
+let server = ["a", "b"]; const waiting = [];
+const api = {
+  listProviders: () => { const snap = server.map((id) => ({ id })); return new Promise((ok) => waiting.push(() => ok(snap))); },
+  reorderProviders: async (ids) => { server = ids; },
+};
+const tick = () => new Promise((ok) => setTimeout(ok, 0));
+""" + fns + """
+(async () => {
+  const first = load(); await tick(); waiting.shift()();     // the page's own load
+  await first;
+  const stale = load(); await tick();                        // a Refresh's load, still waiting with a, b
+  const moved = move(providers[1], -1); await tick();
+  for (let i = 0; i < 20 && waiting.length < 2; i++) await tick();
+  if (waiting.length > 1) waiting.pop()();                   // the move's own load (if any) answers first
+  waiting.shift()(); await stale; await moved; await tick();      // then the stale one
+  console.log(JSON.stringify({ shown: list.innerHTML, ids: providers.map((p) => p.id) }));
+})();"""
+        got = run(script)
+        self.assertEqual(got, {"shown": "b,a,", "ids": ["b", "a"]})
+
     def test_other_cards_have_no_fc_sync_line(self):
         html = self.provider_card(dict(self.fc_provider(), type="xtream"))
         self.assertIn(">Xtream</span>", html)
@@ -212,7 +255,7 @@ console.log(JSON.stringify(toChannels));""" % line
     def test_provider_dialog_has_a_fastchannels_type_with_one_url_field(self):
         src = source("providers.js")
         fn = re.search(r"^function editModal\(.*?^}\n", src, re.S | re.M).group(0)
-        blank = re.search(r"^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
+        blank = re.search(r"^const ADDRESS_ONLY.*?^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
         script = (self.PROVIDER_STUBS + blank + fn + """
 let body = ""; const openModal = (o) => { body = o.body; throw new Error("stop"); };
 const p = %s; try { editModal(p); } catch (e) { if (e.message !== "stop") throw e; }

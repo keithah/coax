@@ -20,6 +20,9 @@ Rules, in short:
 - A FastChannels (FC) main stream is never moved down: FC has unlimited slots and IPTV providers have few. A
   troubled FC main stream is paused (blocked) as usual and the backup plays meanwhile; when the block ends coax
   tries FC first again. No other stream is promoted over it.
+- A main stream from the highest-priority provider (first on the Providers page) among the channel's enabled
+  streams is never moved below a stream from a lower-priority provider: only a stream of its own provider may take
+  over, and the main then stays right behind it. A channel with streams from one provider only is not affected.
 - Each block is one entry under the bell, with Undo (restores the order and lifts the block).
 
 State: <data>/cache/feedhealth.json; bell: <data>/notifications.json. Never raises.
@@ -280,6 +283,8 @@ class FeedHealth:
                 return None
             if self._fc_main(cfg, ch) == old:
                 return None   # an FC main stream is never moved down
+            if self._top_main(cfg, ch) == old and new[0] != old[0]:
+                return None   # a top-priority main is never moved below a lower-priority provider's stream
             if any(s.get("disabled") for s in streams if _key(s) == new):
                 return None   # disabled by hand since: never promoted
             i = keys.index(old)
@@ -351,6 +356,20 @@ class FeedHealth:
         p = next((x for x in cfg.get("providers") or [] if str(x.get("id")) == str(main.get("provider"))), None)
         return _key(main) if p is not None and p.get("type") == "fastchannels" else None
 
+    @classmethod
+    def _top_main(cls, cfg, ch):
+        """The channel's main stream if its provider ranks highest (first on the Providers page) among the channel's
+        enabled streams on switched-on providers and at least one of them is from a lower-ranked provider, else None."""
+        chan = cls._channel(cfg, ch)
+        rank = {str(x.get("id")): i for i, x in enumerate(cfg.get("providers") or []) if x.get("enabled", True)}
+        live = [s for s in (chan or {}).get("streams") or [] if not s.get("disabled")
+                and str(s.get("provider")) in rank]
+        if not live:
+            return None
+        main, mine = live[0], [rank[str(s.get("provider"))] for s in live]
+        top = rank[str(main.get("provider"))]
+        return _key(main) if top == min(mine) and top < max(mine) else None
+
     def _block(self, ch, key, kind, detail, now):
         try:
             chan = self._channel(self.store.get(), ch)
@@ -379,26 +398,36 @@ class FeedHealth:
             keys = [_key(s) for s in streams]
             if bad not in keys:
                 return None
-            off = {_key(s) for s in streams if s.get("disabled")}   # disabled by hand: never the main stream
+            # Disabled by hand, or on a switched-off provider: never the main stream that plays; they keep their places.
+            gone = {str(p.get("id")) for p in cfg.get("providers") or [] if not p.get("enabled", True)}
+            off = {_key(s) for s in streams if s.get("disabled") or str(s.get("provider")) in gone}
             live = [k for k in keys if k not in off]
             working = [k for k in live if not self.is_blocked(ch, k, now)]
             blocked = sorted([k for k in live if k not in working], key=lambda k: self.blocked_until(ch, k, now))
             order = working + blocked
             fc = self._fc_main(cfg, ch)
+            top = None if fc is not None else self._top_main(cfg, ch)
             if fc is not None:
                 # FC main stays first even while paused; tuning skips it until the block ends.
                 order = [fc] + [k for k in order if k != fc]
             elif live and live[0] not in working:
                 # Only a checked stream (passed the sync check, or played cleanly) may become the main stream.
                 proven = [k for k in working if self._proven(ch, k, now)]
+                if top is not None:
+                    # A top-priority main is never moved below a lower-priority provider's stream.
+                    proven = [k for k in proven if k[0] == top[0]]
                 if proven:
                     best = min(proven, key=lambda k: (-self._clean(ch, k, now), self._strikes(ch, k, now), keys.index(k)))
                     order = [best] + [k for k in working if k != best] + blocked
+                    if top is not None:
+                        order = [best, top] + [k for k in order if k not in (best, top)]
                 else:
                     order = live   # nothing checked to take over: keep the order; tuning skips the blocked stream
             # Disabled streams keep their places; only the enabled ones are rearranged around them.
             rest = iter(order)
             new = [k if k in off else next(rest) for k in keys]
+            if fc is None and top is not None and order and order[0] == top:
+                fc = top   # kept first while paused: told like a paused FC main
             done.update(old=keys, new=new, name=chan.get("name"), fc=fc,
                         main_old=live[0] if live else None, main_new=order[0] if order else None)
             if new == keys:

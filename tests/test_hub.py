@@ -344,12 +344,12 @@ class HubTests(unittest.TestCase):
         s.close()
 
     def test_an_mpeg_ts_session_never_fails_over_onto_a_provider_live_elsewhere(self):
-        # tsloop reaches every backup by its own tuned route, so p2 (live by B) is no backup for it.
-        cfg = config([provider("p1", 2), provider("p2", 2)],
+        # tsloop reaches every stream by its own tuned route, so p2 (live by B) is not in its own failover list.
+        cfg = config([provider("p1", 2, fmt="ts"), provider("p2", 2, fmt="ts")],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])
         h, _ = make(cfg)
         s = h.open("uuid-1", "ip", "ua")
-        s.fmt = "ts"
+        self.assertEqual(s.fmt, "ts")
         t = h.open("uuid-2", "ip", "ua")
         t.egress_socks = "B:1080"
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
@@ -507,6 +507,221 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
         s.close()
+
+
+class CrossEngineFailoverTest(unittest.TestCase):
+    """An engine fails over only to streams it can play itself; the hub switches engines for the others."""
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    NO_BACKUP = "[tsloop] no new video for 20s (timeout); no backup stream on this channel, so staying on this feed"
+
+    def test_an_engine_gets_its_own_format_only_up_to_the_first_other_one(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1), provider("p3", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")]), channel(2, [("p2", "d"), ("p1", "e")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(s.fmt, "ts")
+        # The HLS stream b ranks before c: the engine stops at it, and the hub switches to it when a dies.
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        h._mark_bad_locked(("p2", "b"))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/c"], "a failed HLS stream does not stop it")
+        t = h.open("uuid-2", "ip", "ua")
+        self.assertEqual(t.fmt, "hls")
+        self.assertEqual(h.backup_urls(2), ["fake://p2/l1/d"], "hlsloop never gets (and probes) a tuner stream")
+        t.close()
+        s.close()
+
+    def test_an_mpeg_ts_backup_on_another_route_is_not_reached_by_the_tuned_route(self):
+        from app import egress as egressmod
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1, fmt="ts")], [channel(1, [("p1", "a"), ("p2", "b")])])
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "direct", "assignments": {"p2": "warp"},
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertIsNone(s.egress_socks)
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"], "p2 must leave by its VPN, which tsloop cannot do")
+        s.close()
+
+    def test_no_backup_it_can_play_switches_to_the_other_engine(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        s._watch(self.NO_BACKUP)
+        self.assertTrue(wait_for(lambda: eng.count() == 2))
+        self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
+        self.assertEqual((s.cur_key, s.fmt, s.provider_id), (("p2", "b"), "hls", "p2"))
+        self.assertTrue(h._is_bad("p1", "a"), "the stream it left is tried last for a while")
+        self.assertTrue(wait_for(lambda: {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()} ==
+                                 {("p1", "l1"): 0, ("p2", "l1"): 1}), "the old line is released once its engine is dead")
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
+    def test_a_busy_backup_of_the_same_format_keeps_its_place(self):
+        # The engine stays on its feed when its backup only answered busy (or was not probed yet); it asks again in
+        # a few seconds. The hub must not jump past that backup to a lower-ranked stream of the other format, and
+        # switches once the engine finds the backup really not answering.
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)],
+                     [channel(1, [("p1", "a"), ("p1", "b"), ("p2", "c")])])
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        s._watch("[tsloop] backup stream 2 of 2 got a busy answer (HTTP 509); not held against it [ref %s]" % ref_b)
+        s._watch("[tsloop] no new video for 20s (timeout); no backup stream is answering right now, so staying on this feed")
+        time.sleep(0.5)
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")))
+        s._watch("[tsloop] backup stream 2 of 2 is not answering; not trying it again for 60s [ref %s]" % ref_b)
+        self.assertTrue(wait_for(lambda: eng.count() == 2))
+        self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/c"))
+        self.assertEqual(s.cur_key, ("p2", "c"))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
+    def _charged(self, *lines):
+        """Feed the engine lines, wait for the engine switch, return what Smart Standby was told."""
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+        calls = []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                calls.append(("problem", key, kind))
+
+            def switched(self, ch, old, new, *a):
+                calls.append(("switched", old, new))
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        for line in lines:
+            s._watch(line)
+        self.assertTrue(wait_for(lambda: any(c[0] == "switched" for c in calls)))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+        return calls
+
+    def test_an_engine_switch_for_a_failed_stream_is_charged_like_a_takeover(self):
+        self.assertEqual(self._charged(self.NO_BACKUP),
+                         [("problem", ("p1", "a"), "dead"), ("switched", ("p1", "a"), ("p2", "b"))])
+
+    def test_an_engine_switch_during_proxy_errors_or_short_connections_is_not_charged(self):
+        for marker in ("[tsloop] this feed's failure is not held against it (provider proxy errors)",
+                       "[tsloop] this feed's failure is not held against it (short connections)"):
+            self.assertEqual(self._charged(marker, self.NO_BACKUP), [("switched", ("p1", "a"), ("p2", "b"))])
+
+    def test_passthrough_never_switches_engines(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
+                     transcode="off")
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        s._watch(self.NO_BACKUP)
+        time.sleep(0.5)
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
+    def test_a_borrowed_stream_of_the_same_format_is_the_engines_own_backup(self):
+        from unittest import mock
+        from app.guide import events
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p3", 1, fmt="ts")], [channel(1, [("p1", "a")])])
+        h, _ = make(cfg)
+        with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p3", "stream_id": "g", "borrowed_from": 2}]):
+            s = h.open("uuid-1", "ip", "ua")
+            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/g"])
+        s.close()
+
+    def test_the_engine_switch_reaches_a_borrowed_stream_of_the_other_format(self):
+        from unittest import mock
+        from app.guide import events
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a")])])
+        h, eng = make(cfg)
+        with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p2", "stream_id": "g", "borrowed_from": 2}]):
+            s = h.open("uuid-1", "ip", "ua")
+            r = Reader(s)
+            r.start()
+            self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+            s._watch(self.NO_BACKUP)
+            self.assertTrue(wait_for(lambda: eng.count() == 2))
+            self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/g"))
+            self.assertEqual(s.cur_key, ("p2", "g"))
+            self.assertEqual([r["stream_id"] for r in cfg["channels"][0]["streams"]], ["a"], "a borrowed stream is never saved")
+            r.stop()
+            self.assertTrue(r.finished.wait(10))
+
+    def test_a_failing_game_lookup_keeps_the_engine_switch_to_the_channels_own_stream(self):
+        from unittest import mock
+        from app.guide import events
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+
+        def boom(c, ch):
+            raise RuntimeError("bad cache")
+        with mock.patch.object(events, "borrowed", boom), self.assertLogs("coax.hub", "ERROR"):
+            s = h.open("uuid-1", "ip", "ua")
+            r = Reader(s)
+            r.start()
+            self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+            s._watch(self.NO_BACKUP)
+            self.assertTrue(wait_for(lambda: eng.count() == 2))
+            self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
+            r.stop()
+            self.assertTrue(r.finished.wait(10))
+
+    def test_a_backup_with_no_address_does_not_hide_the_next_one(self):
+        # FastChannels can answer with no play address: that HLS stream must not keep the TS backup after it hidden.
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1), provider("p3", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")])])
+        eng = EngineCommand()
+        h = hubmod.Hub(lambda: cfg, engine_command=eng,
+                       stream_url=lambda p, l, sid: "" if sid == "b" else fake_stream_url(p, l, sid))
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        s._watch(self.NO_BACKUP)
+        self.assertTrue(wait_for(lambda: h._is_bad("p2", "b")))
+        self.assertEqual(sorted(h.backup_urls(1)), ["fake://p1/l1/a", "fake://p3/l1/c"])
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")), "the engine reaches c by itself")
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
+    def test_the_engine_switch_never_moves_a_new_connection_on_the_same_instance(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        plan, new = h._failover_plan, []
+
+        def replaced(channel_id):
+            got = plan(channel_id)
+            s.close()                                   # the DVR left and tuned again meanwhile
+            new.append(h.open("uuid-1", "ip", "ua"))
+            return got
+        h._failover_plan = replaced
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: new and not s.auto_switching))
+        t = new[0]
+        self.assertEqual((t.instance, t.cur_key, t.provider_id), (s.instance, ("p1", "a"), "p1"))
+        t.close()
 
 
 class RankedFailoverTest(unittest.TestCase):

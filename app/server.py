@@ -782,6 +782,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/providers", "h_providers_list"),
         ("POST", r"/api/providers", "h_providers_create"),
         ("POST", r"/api/providers/test", "h_providers_test_unsaved"),
+        ("POST", r"/api/providers/reorder", "h_providers_reorder"),
         ("GET", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_get"),
         ("PUT", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_update"),
         ("DELETE", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_delete"),
@@ -1667,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") in ("m3u", "fastchannels") and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
             # One line with no limit, HLS, no provider-wide cap: the dialog hides these, so values left from another
@@ -1678,6 +1679,17 @@ class Handler(BaseHTTPRequestHandler):
                 keep = [dict(configmod.default_line(), name="Default")]
             keep[0]["max_streams"] = 0
             provider["lines"] = keep
+        if provider.get("type") == "hdhomerun":
+            # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
+            # The dialog hides these, so values left from another type (an Xtream provider switched over) must not
+            # cap it, point the guide elsewhere or leave its one group unselected (Auto-match would never see it).
+            # Later edits keep the user's selection, "Select none" included.
+            provider["format"], provider["max_streams"], provider["xmltv_url"] = "ts", 0, ""
+            if (existing or {}).get("type") != "hdhomerun":
+                provider["groups"] = ["HDHomeRun"]
+            keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
+            provider["lines"] = keep if (existing or {}).get("type") == "hdhomerun" and keep \
+                else [dict(configmod.default_line(), name="Tuners", max_streams=0)]
         lines = provider.get("lines")
         if not isinstance(lines, list):
             raise bad_request("lines must be a list")
@@ -1714,8 +1726,8 @@ class Handler(BaseHTTPRequestHandler):
             provider["id"] = "p%d" % n
             cfg["next_provider_id"] = n + 1
             cfg["providers"].append(provider)
-            if provider.get("type") == "fastchannels":
-                # FastChannels is a local aggregator: it never goes through a proxy (egress.direct_only enforces it).
+            if lazy("app.egress").direct_only(provider):
+                # FastChannels and HDHomeRun are on the LAN: never through a proxy (egress.direct_only enforces it).
                 cfg.setdefault("egress", {}).setdefault("assignments", {})[provider["id"]] = "direct"
             return provider
         provider = self.app.store.update(mutate)
@@ -2646,6 +2658,24 @@ class Handler(BaseHTTPRequestHandler):
                         channel[key] = value
         self.app.store.update(mutate)
         return {"updated": ids}
+
+    def h_providers_reorder(self):
+        ids = self._body_object().get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+            raise bad_request("ids must be a list of provider ids without duplicates")
+
+        def mutate(cfg):
+            index = {p["id"]: i for i, p in enumerate(cfg["providers"])}
+            missing = [i for i in ids if i not in index]
+            if missing:
+                raise not_found("unknown provider %s" % ", ".join(missing))
+            # The listed providers take the places they already hold, in the new order; any others stay put.
+            providers = list(cfg["providers"])
+            for place, pid in zip(sorted(index[i] for i in ids), ids):
+                providers[place] = cfg["providers"][index[pid]]
+            cfg["providers"] = providers
+            return [p["id"] for p in providers]
+        return {"order": self.app.store.update(mutate)}
 
     def h_channels_reorder(self):
         body = self._body_object()
@@ -3616,10 +3646,10 @@ class Handler(BaseHTTPRequestHandler):
                         if (r["provider"], str(r["stream_id"])) not in have:
                             fresh.append(r)
                             have.add((r["provider"], str(r["stream_id"])))
-                    # Streams being added: FastChannels (unlimited) leads, IPTV (few slots) backs it up.
-                    types = {p["id"]: p.get("type") for p in cfg["providers"]}
-                    channel["streams"] = lazy("app.backups").fc_first(
-                        channel["streams"] + fresh, types, {(r["provider"], str(r["stream_id"])) for r in fresh})
+                    # Streams being added follow the provider priority (the Providers page order).
+                    rank = {p["id"]: i for i, p in enumerate(cfg["providers"])}
+                    channel["streams"] = lazy("app.backups").by_priority(
+                        channel["streams"] + fresh, rank, {(r["provider"], str(r["stream_id"])) for r in fresh})
             return [c[0] for c in changes]
         updated = self.app.store.update(mutate)   # validated and saved in one atomic write
         log.info("applied guide and backup choices to %d channels", len(updated))

@@ -106,6 +106,24 @@ def iapi(path):
     r = requests.get(IAPI + path, headers={"Accept": "application/json"}, timeout=5)
     r.raise_for_status()
     return r.json()
+
+def jobs_load(d, chid):
+    # Recordings already extended on this channel, by either engine: a switch to the other engine must not take an
+    # extended Duration for the original and extend it again. A job in both files keeps its first record.
+    og = {}
+    for e in ("hlsloop", "tsloop"):
+        try:
+            jd = json.load(open(os.path.join(d, "%s-jobs-%s.json" % (e, chid))))
+        except FileNotFoundError:
+            continue
+        except Exception as x:
+            log("recording history of the %s engine is unreadable (%s); its recordings may be lengthened twice" % (e, x))
+            continue
+        for a, b in (jd.items() if isinstance(jd, dict) else ()):
+            if isinstance(b, list) and len(b) == 2 and isinstance(b[1], (int, float)) and (a not in og or b[1] < og[a][1]):
+                og[a] = b
+    return og
+
 FF = shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 s = requests.Session()
 # The endpoint this stream started on (COAX_PROXY, set by the hub at tune time from app/egress.py). A live
@@ -281,16 +299,21 @@ def ffcmd():
     h = hwpick()
     fr = frs(TC_FPS)
     g = str(int(round(2 * TC_FPS)))
-    vf = "bwdif=mode=send_frame:deint=interlaced," + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
+    # Interlaced broadcast (1080i, 480i) is 25 or 29.97 frames of two fields, each its own moment: a 50/59.94
+    # preset gets one frame per field (one per frame halved the motion and fps= doubled it, judder on sports),
+    # a 25/29.97 preset one per frame. Decided by the preset: the source rate is unknown here and feeds differ.
+    fld = TC_FPS > 40
+    bm = "send_field" if fld else "send_frame"
+    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
     rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_VBITRATE, "-g", g]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
-        vc = ["-vf", "deinterlace_vaapi=rate=frame:auto=1," + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=send_frame:deint=interlaced," + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
         vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
@@ -611,9 +634,30 @@ sl = threading.Lock()
 resumed = False
 rg = 0.0
 oprim = None
+
+def newer(o, x):
+    # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
+    # if it wrote last, else None. Only the output clock, audio format and player lead carry over, no stream state.
+    def rd(p):
+        try:
+            return json.load(open(p))
+        except Exception:
+            return None
+    j, k = rd(x), rd(o)
+    try:
+        return j if time.time() - j["t"] < RSW and j["t"] > ((k or {}).get("t") or 0) else None
+    except Exception:
+        return None
+XJ = newer(st, st.replace("/tmp/tsloop-", "/tmp/hlsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
 try:
-    j = json.load(open(st))
-    if time.time() - j["t"] < RSW and (j.get("src") == src or RST):
+    j = XJ or json.load(open(st))
+    if XJ:
+        xb = float(j.get("xb", 0.0)) if RST else 0.0
+        vpk = max(1, int(j.get("pk", 1)))
+        vlj = mono() if xb > JB else 0.0
+        wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        log("keeping the output clock of the HLS engine")
+    elif time.time() - j["t"] < RSW and (j.get("src") == src or RST):
         dl = {int(k): v for k, v in j["dl"].items()}
         last = dict(dl)
         off = j.get("off", 0.0)
@@ -747,6 +791,8 @@ def handoff(why, charge=True):
     if len(fl) < 2:
         if not stalled:
             ost = got
+            if not charge or mono() - PXE[0] < 30:   # as on the failed line: the hub does not charge a switch for it
+                log("this feed's failure is not held against it (%s)" % ("short connections" if not charge else "provider proxy errors"))
             log(why + "; no backup stream on this channel, so staying on this feed")
         stalled = True
         got = mono()
@@ -909,11 +955,7 @@ def watch():
             ad = min(int(rv + PM), 180)
             now_ = time.time()
             if og is None:
-                try:
-                    og = json.load(open(JF))
-                    og = {a: b for a, b in og.items() if isinstance(b, list) and len(b) == 2}
-                except Exception:
-                    og = {}
+                og = jobs_load(os.path.dirname(JF), chid)
 
             def wog():
                 nonlocal og
@@ -1177,7 +1219,7 @@ def writer():
             log("writer error (%s)" % e)
             time.sleep(1)
 try:
-    j_ = json.load(open(st))
+    j_ = XJ or json.load(open(st))
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
 except Exception:

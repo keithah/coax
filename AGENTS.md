@@ -158,6 +158,9 @@ own while the DVR is connected:
 - **Proxy errors.** Both engines note the last HTTP 407 (`PXE`, a response hook). A stream that fails, or a
   backup that does not answer, within 30 s of one is logged "... during provider proxy errors": the hub still
   tries it last for a while (`_bad`) but does not report `dead` to Smart Standby, since the whole line hiccuped.
+  An engine with no backup it can play logs "no backup stream on this channel" and no failed line; the hub's
+  engine switch then reports `dead` before `switched` itself, unless the engine first logged "this feed's
+  failure is not held against it" (proxy errors, or TS short connections).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -270,7 +273,7 @@ threads). `hlsloop.py` is the recommended path.
   writer keeps feeding it (within the lead cap), because a GPU encoder holds a few seconds.
 - **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start.
 - **Recordings:** extends coax recordings in Channels DVR by the delay plus 45 s (max 3 min); job files in
-  `cache/*-jobs-<channel>.json`.
+  `cache/*-jobs-<channel>.json`, read by both engines (one extension per job across an engine switch).
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
   N switches, Ns keepalive`. The hub saves it to history and uses it for credit and the Unsteady badge.
 

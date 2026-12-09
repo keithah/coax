@@ -206,8 +206,28 @@ def m3u(config, lineup_id):
             attrs.append(("tvc-guide-stationid", station_id))
         attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
         lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
-        lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
+        lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
     return "\n".join(lines) + "\n"
+
+
+def direct_url(config, ch):
+    """The tuner's own address when the channel's main stream is an HDHomeRun and transcoding is off, else "".
+
+    Channels DVR then plays the tuner directly and the video never passes through coax; the price is no failover
+    to the channel's backups (they play only with transcoding on, where coax proxies the tuner)."""
+    if (config.get("transcode") or "off") != "off":
+        return ""
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
+    if main is None or providers[main["provider"]].get("type") != "hdhomerun":
+        return ""
+    from app.providers import hdhomerun
+    try:
+        return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
+    except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
+        log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
+                    ch.get("id"), main["provider"], exc)
+        return ""
 
 
 def xmltv_path(lineup_id):
