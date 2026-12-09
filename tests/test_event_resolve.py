@@ -314,6 +314,12 @@ class SharedAiringTests(Base):
                          (slot_prog.findtext("title"), slot_prog.findtext("sub-title"), slot_prog.findtext("desc"),
                           slot_prog.findtext("episode-num")))
 
+    def test_guide_page_team_airing_reads_channels_dvr_like_the_xmltv(self):
+        memo = {}
+        guide_used = events._dvr_guide(config("http://dvr.test:8089"), NOW, memo)
+        self.assertEqual(guide_used.base, "http://dvr.test:8089")
+        self.assertIs(events._dvr_guide(config("http://dvr.test:8089"), NOW, memo), guide_used)   # once per rebuild
+
     def test_description_gives_place_and_local_kickoff(self):
         _chans, prog = self.slot_airing()
         self.assertEqual(prog.findtext("desc"),
