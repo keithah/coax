@@ -204,6 +204,13 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertNotIn("turned on in FastChannels", html)
         self.assertIn("var(--warn)", html)
 
+    def test_transcode_off_warns_only_with_an_hdhomerun(self):
+        fn = re.search(r"^function hdhrWarn\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        show = lambda has, tc: "display:none" not in run("let hasHdhr = %s;" % has + fn + "console.log(JSON.stringify(hdhrWarn(%s)))" % json.dumps(tc))
+        self.assertTrue(show("true", "off"))
+        self.assertFalse(show("true", "1080p60"))
+        self.assertFalse(show("false", "off"))
+
     def test_cards_have_priority_arrows(self):
         html = self.provider_card(self.fc_provider())
         self.assertIn('data-act="up" aria-label="Move FastChannels up in Auto-match priority"', html)

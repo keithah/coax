@@ -36,6 +36,7 @@ let savedPlex = "";   // the Plex fields as saved: Connect works only from saved
 const WEIGHTS = { stream: 0.70, consistency: 0.135, first_byte: 0.075, headroom: 0.06, recovery: 0.03 };
 const STREAM_MIN_RATIO = 1.5;   // app/egress.py: below this a path's video segments cannot keep a stream fed
 let egReport = null;   // the last measurement, shown under the endpoint list
+let hasHdhr = false;  // an HDHomeRun provider is on: transcoding off plays it direct, without failover
 let egProviders = [];  // [{id, name}] the providers a path can be chosen for
 let egOne = {};        // {endpoint id: {text}} last per-endpoint test line, keyed by id so reordering rows
                        // cannot show one endpoint's result under another
@@ -84,6 +85,7 @@ export async function mount(el) {
       default_endpoint: cfg.egress?.default_endpoint || "",
     },
   };
+  hasHdhr = (cfg.providers || []).some((p) => p.type === "hdhomerun" && p.enabled !== false);
   egProviders = (cfg.providers || []).map((p) => ({ id: p.id, name: p.name || p.id }));
   egChecks = cfg.egress?.checks || {};
   egPanels = cfg.egress?.panels || {};
@@ -274,7 +276,7 @@ function render() {
     </div></section>
 
     <section class="card" data-tab="transcode"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
-      <div><div class="preset-grid">${PRESETS.map(([v, n, desc]) => `<label class="preset"><input type="radio" name="tc" value="${v}" ${d.transcode === v ? "checked" : ""}><span class="p-name">${n}</span><span class="p-desc">${desc}</span></label>`).join("")}</div>
+      <div>${hdhrWarn(d.transcode)}<div class="preset-grid">${PRESETS.map(([v, n, desc]) => `<label class="preset"><input type="radio" name="tc" value="${v}" ${d.transcode === v ? "checked" : ""}><span class="p-name">${n}</span><span class="p-desc">${desc}</span></label>`).join("")}</div>
         <div class="stack" style="gap:12px;margin-top:18px">
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
             <p class="faint small" style="margin-top:6px">For providers that send Dolby audio. Every channel goes to Channels DVR as Dolby Digital 5.1 at 640 kbps, all the time, so your receiver never switches formats. Stereo channels and stereo ads are upmixed to 5.1 (dialog to the center), as your receiver's own upmixer would do. Off: AAC stereo at 192 kbps.</p></div>
@@ -1042,6 +1044,7 @@ function wire() {
     } else if (t.name === "tc") {
       draft.transcode = t.value;
       $(".card-head .badge-accent", root).textContent = t.value;
+      $("[data-hdhrwarn]", root).outerHTML = hdhrWarn(t.value);
     }
     markDirty();
   });
@@ -1445,3 +1448,9 @@ document.addEventListener("click", async (e) => {
   }
   accountDialog(t.dataset.acpass ?? null);
 });
+
+// Transcoding off: Channels DVR plays an HDHomeRun channel straight from the tuner, so it has no failover to backups.
+function hdhrWarn(transcode) {
+  const show = hasHdhr && transcode === "off";
+  return `<p class="small" data-hdhrwarn style="color:var(--warn);margin:0 0 12px;${show ? "" : "display:none"}">With transcoding off, HDHomeRun channels play straight from the tuner in Channels DVR, not through coax, so they never fail over to a backup when the tuner is busy or loses the signal. HDHomeRun sends interlaced MPEG-2: turn this off only on hardware too weak to transcode it.</p>`;
+}
