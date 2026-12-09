@@ -61,6 +61,11 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(m3u("Watching ch4001 Live from LA from Den: buf=0%")["device"], "AppleTV14,1")
         self.assertEqual(m3u("Watching ch4001 ESPN 2 from 203.0.113.1: buf=0%")["name"], "Den")
         self.assertEqual(m3u("Watching ch4001 ESPN 2 from fe80::1c2: buf=0%")["ip"], "fe80::1c2")
+        shared = viewers.watchers_from(
+            [{"activity": "Watching ch4001 ESPN 2 from 203.0.113.7: buf=0%", "tuner": {"device_id": "d", "channel": "1"}}],
+            [{"hostname": "Den", "remote_ip": "203.0.113.7"}, {"hostname": "Attic", "remote_ip": "203.0.113.7"}],
+            {"d": {"1": 2}})[2][0]
+        self.assertEqual((shared["name"], shared["ip"]), ("203.0.113.7", "203.0.113.7"))   # two clients share it
         dad = m3u("Watching ch4001 ESPN 2 from Dad: buf=0%")                    # an unknown player, not an address
         self.assertEqual((dad["name"], dad["ip"]), ("Dad", ""))
         self.assertEqual(m3u("Watching ch4001 Live from Den (East) from 192.168.1.9: buf=0%")["ip"], "192.168.1.9")
