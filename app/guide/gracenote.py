@@ -708,6 +708,13 @@ def saved_doubt(matcher, channel_name, station_id):
     this name. "" otherwise (in your lineups, or nothing surer to offer)."""
     if not station_id or not matcher.stations or str(station_id) in matcher.by_id:
         return ""
+    seen = matcher.__dict__.setdefault("_saved_doubt", {})   # asked on every channel listing; a miss is a fuzzy search
+    if (channel_name, str(station_id)) not in seen:
+        seen[channel_name, str(station_id)] = _saved_doubt(matcher, channel_name, station_id)
+    return seen[channel_name, str(station_id)]
+
+
+def _saved_doubt(matcher, channel_name, station_id):
     status, best, _, _ = matcher.match(channel_name)
     if status != MATCHED or best is None:
         return ""

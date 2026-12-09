@@ -233,6 +233,8 @@ class BulkSuggestTests(GracenoteTestBase):
         self.assertEqual(gracenote.saved_doubt(m, "ESPN 2", "12444"), "")          # in your lineups
         self.assertEqual(gracenote.saved_doubt(m, "ESPN8 The Ocho", "161567"), "")  # outside, nothing surer
         self.assertEqual(gracenote.saved_doubt(m, "News A", "999"), "")            # two share the name: no claim
+        m.match = None                                                             # asked again: no second search
+        self.assertIn("ESPN2 (ESPN2, 12444)", gracenote.saved_doubt(m, "ESPN 2", "10180"))
 
     def test_a_lone_station_outside_your_lineups_is_not_doubted_unless_foreign(self):
         fake = lambda langs: lambda url, q: [gracenote._station(
