@@ -489,6 +489,7 @@ Where it cannot work, type coax's address in the app instead:
   Docker refuses a second network inside the same range ("Pool overlaps with other one on this address space").
 - **An app on the same machine as coax:** a macvlan card does not hear its own host.
 
+The card answers no ARP and announces nothing; the one thing it sends is the usual IGMP join for the SSDP group.
 Tested on Docker 29.
 
 <details>
@@ -1062,7 +1063,10 @@ Everything from the table above applies, plus:
    `LAN_SUBNETS` already allows, never through the VPN. Save it next to `docker-compose.vpn.yml`, and in `.env`
    remove the `#` in front of `COMPOSE_FILE=docker-compose.vpn.yml:docker-compose.vpn-discovery.yml` and set
    `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` as described there. With `COMPOSE_FILE` set, run `docker compose
-   up -d` without `-f`. The same limits apply (Linux only, Compose Manager and Portainer by hand).
+   up -d` without `-f`. The same limits apply (Linux only, not beside a whole-LAN macvlan network). In Compose
+   Manager or Portainer, add the file the same way, but merge its `services: gluetun:` lines into Gluetun's service
+   (never coax's: coax has no network of its own here) and add both its `networks:` and `configs:` sections; without
+   `configs:` discovery stays off. Its `configs:` needs Docker Compose 2.23.1 or newer.
 
 <details>
 <summary><code>docker-compose.vpn-discovery.yml</code></summary>
