@@ -551,9 +551,9 @@ class Syncer:
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
         # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
         # The tick itself never looks up: nothing it could find is new.
+        self._collections(lineups)
         if not tick:
             self.resolve(cfg)
-        self._collections(lineups)
 
     def _force_guide(self, cfg, renumbered):
         """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved or one
