@@ -466,7 +466,7 @@ def _refresh(config, sinks):
             if isinstance(src.get("plex"), dict):
                 # Plex's guide: not downloaded, written by app.guide.plexguide from the stations in use
                 from app.guide import plexguide
-                entry.update(plex=src["plex"], plex_token=plexguide.sidecar_token(config),
+                entry.update(plex=src["plex"], plex_token=plexguide.token(config),
                              xmltv_url=plexguide.address(src["plex"], needs.get(str(src.get("id")), {}),
                                                          str(src.get("id") or "")))
             sources.append(entry)

@@ -437,10 +437,10 @@ class RefreshTest(PlexGuideTestBase):
             "lineups": [{"id": "main", "name": "Main", "channels": [7]}],
         }
 
-    def refresh(self, service):
+    def refresh(self, service, sidecar="tok"):
         downloads = mock.Mock(side_effect=AssertionError("a Plex guide source is not downloaded"))
         self.later = []
-        with mock.patch.multiple(plexguide, fetch=service, sidecar_token=lambda config: "tok", clock=lambda: NOW,
+        with mock.patch.multiple(plexguide, fetch=service, sidecar_token=lambda config: sidecar, clock=lambda: NOW,
                                  pause=lambda seconds: None,
                                  fill_later=lambda source, wanted, done: self.later.append((source, wanted, done))), \
                 mock.patch.object(xmltv, "download", downloads):
@@ -454,6 +454,13 @@ class RefreshTest(PlexGuideTestBase):
         self.assertEqual([c.get("id") for c in root.findall("channel")], ["coax-7"])
         self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Judge Whiskers"])
         self.assertEqual([c["id"] for c in xmltv.load_ids("x1")["channels"]], sorted([RACCOON, CATS, OTTER]))
+
+    def test_the_lineup_is_read_with_the_kept_sign_in_where_there_is_no_plex_server(self):
+        plexguide.save_account("kept")
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        summary = self.refresh(service, sidecar="")
+        self.assertTrue(summary["providers"]["x1"]["ok"], summary["providers"]["x1"])
+        self.assertEqual([token for path, _, token in service.calls if path.startswith("/lineups/")], ["kept"])
 
     def test_the_refresh_hands_the_other_days_to_the_fill_and_the_fill_asks_for_a_rebuild(self):
         service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
