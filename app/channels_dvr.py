@@ -178,11 +178,18 @@ def lookup_lineup(cfg, lineup_id, tries=None):
     return ""
 
 
+STATIONS_LINEUP = "X-M3U"     # the DVR's lineup for Gracenote stations named in M3U sources
+
+
 def download_guide(cfg, lineup_id, tries=None):
     """Ask the DVR to fetch guide data for this source. Returns the DVR lineup id or '' when not found yet."""
     dvr_lineup = lookup_lineup(cfg, lineup_id, tries)
     if dvr_lineup:
         _call(cfg, "PUT", "/dvr/lineups/%s" % dvr_lineup, timeout=REFRESH_TIMEOUT)
+        # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
+        # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
+        if dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
+            _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
 
 
