@@ -371,6 +371,33 @@ class ConnectApiTest(ApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(plexguide.account_token(), "")
 
+    def sidecar_identity(self):
+        """A claimed sidecar's identity on disk, where the config says it is."""
+        with open(os.path.join(self.dir, "Preferences.xml"), "w") as handle:
+            handle.write('<Preferences ProcessedMachineIdentifier="m1" PlexOnlineToken="%s"/>' % SIDECAR_TOKEN)
+        self.app.store.update(lambda cfg: cfg["plex"].update(identity_dir=self.dir))
+
+    def test_after_disconnect_the_guide_no_longer_reads_with_the_plex_servers_token(self):
+        from app.guide import plexguide
+        self.with_server()
+        self.sidecar_identity()
+        self.assertEqual(plexguide.token(self.app.store.get()), SIDECAR_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
+        status, body, _ = self.request("GET", "/api/guide/plex")
+        self.assertEqual((status, body["connected"], body["via"]), (200, False, ""))
+
+    def test_disconnect_with_the_plex_server_off_stops_the_guide_reading_with_its_token_too(self):
+        from app.guide import plexguide
+        self.app.plex = None
+        self.sidecar_identity()
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertIn("stays listed in your Plex account", body["message"])
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
+        self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 409)      # nothing left to disconnect
+
 
 if __name__ == "__main__":
     unittest.main()

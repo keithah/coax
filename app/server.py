@@ -4135,15 +4135,37 @@ class Handler(BaseHTTPRequestHandler):
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
         if not configmod.plex_available() or self.app.plex is None:
-            if not signed_in:
+            left = self._plex_leave_sidecar()
+            if not signed_in and not left:
                 raise ApiError(409, "Plex is not connected")
-            return {"message": "Signed out of Plex."}
+            return {"message": "Signed out of Plex." + (
+                " The Plex server is off, so Coax stays listed in your Plex account until you remove it there."
+                if left else "")}
         try:
             return {"message": self.app.plex.connector.disconnect()}
         except connect.ConnectError as exc:
             if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
                 return {"message": "Signed out of Plex."}
             raise ApiError(502, str(exc))
+
+    def _plex_leave_sidecar(self):
+        """Disconnect while coax serves no Plex server: a sidecar claimed earlier is marked disconnected, so the
+        guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
+        taken out of the Plex account from here. True when there was such a sidecar."""
+        from app.plexserver import connect, tls
+        try:
+            settings = self.app.store.get().get("plex") or {}
+            identity = tls.read_identity(settings.get("identity_dir") or "/plex-identity")
+            data_dir = self.app.store.data_dir
+            if (not identity.machine_id or not identity.online_token
+                    or connect.disconnected_machine(data_dir) == identity.machine_id):
+                return False
+            connect.mark_disconnected(data_dir, identity.machine_id)
+            log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")
+            return True
+        except Exception:  # noqa: BLE001 - the sign-out itself worked
+            log.exception("Plex: could not mark the sidecar disconnected")
+            return False
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
     def _media_server(self, dest):

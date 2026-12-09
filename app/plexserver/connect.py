@@ -96,6 +96,16 @@ def disconnected_machine(data_dir):
         return ""
 
 
+def mark_disconnected(data_dir, machine_id):
+    """Remember the machine as disconnected: coax does not serve it, and nothing reads with its token, until the
+    next Connect."""
+    path = _marker(data_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as handle:
+        handle.write(machine_id + "\n")
+    os.replace(path + ".tmp", path)
+
+
 def client_id(data_dir):
     """coax's stable client identifier for plex.tv, made once."""
     path = os.path.join(data_dir, "cache", "plex-client-id")
@@ -337,11 +347,7 @@ class Connector:
         if device:
             self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
                           "removing Coax from your Plex account", token=identity.online_token)
-        path = _marker(self.data_dir)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w") as handle:
-            handle.write(identity.machine_id + "\n")
-        os.replace(path + ".tmp", path)
+        mark_disconnected(self.data_dir, identity.machine_id)
         log.info("Plex: Disconnect: %s", "Coax removed from the Plex account" if device
                  else "Coax was no longer on the Plex account")
         if self.on_disconnect is not None:
