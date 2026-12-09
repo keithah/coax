@@ -181,6 +181,25 @@ class StatusBorrowedTests(unittest.TestCase):
         self.assertEqual([(r["stream_id"], r["playing"], r.get("borrowed_from_name")) for r in rows],
                          [("a", False, None), ("x", True, "NFL 04")])
 
+    def test_a_channel_owning_the_stream_keeps_it_when_another_channel_disables_its_copy(self):
+        self.a["streams"].append({"provider": "p2", "stream_id": "x"})     # channel 1 owns x too, enabled
+        self.b["streams"][0]["disabled"] = True
+        self.assertIsNone(self.hub.feed_disabled(2, "p2", "x"))
+        self.assertEqual(self.calls, [])
+
+    def test_disabling_the_tuned_stream_while_a_borrowed_one_plays_switches_to_an_own_stream(self):
+        self.a["streams"] = [{"provider": "p1", "stream_id": "a", "disabled": True}, {"provider": "p1", "stream_id": "b"}]
+        self.assertEqual(self.hub.feed_disabled(1, "p1", "a"), "switched")
+        self.assertEqual(self.calls[0][:4], (1, 0, "p1", "b"))     # not x: Switch only takes the channel's own
+
+    def test_a_blocked_borrowed_stream_shows_its_block(self):
+        class Health:
+            def block_info(self, channel_id, key):
+                return {"until": 9e9, "why": "it played a placeholder"} if key == ("p2", "x") else None
+        self.hub.health = Health()
+        row = self.hub._feeds_view(self.cfg, self.session)[-1]
+        self.assertEqual((row["stream_id"], row["blocked"], row["block_why"]), ("x", True, "it played a placeholder"))
+
     def test_one_lookup_per_poll_for_the_badge_and_the_list(self):
         real, calls = events.borrowed, []
         with mock.patch.object(events, "borrowed", lambda cfg, ch: calls.append(1) or real(cfg, ch)):

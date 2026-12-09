@@ -260,7 +260,7 @@ function feedsHtml(x) {
   if (!f.length) return "";
   const tc = x.transcode || {};
   const pt = !tc.on && (!tc.profile || tc.profile === "off") ? " data-pt" : "";   // passthrough: Switch warns first
-  const at = (s) => `data-ch="${esc(s.borrowed_from ?? x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-p="${esc(s.provider)}" data-s="${esc(s.stream_id)}" data-n="${esc(s.name || "Stream " + s.stream_id)}" data-g="${esc(s.group || "")}" data-pn="${esc(s.provider_name)}"`;
+  const at = (s, ch = s.borrowed_from ?? x.channel_id) => `data-ch="${esc(ch)}" data-inst="${esc(x.instance || 0)}" data-p="${esc(s.provider)}" data-s="${esc(s.stream_id)}" data-n="${esc(s.name || "Stream " + s.stream_id)}" data-g="${esc(s.group || "")}" data-pn="${esc(s.provider_name)}"`;
   const cur = Math.max(0, f.findIndex((s) => s.playing));   // the row that stays when the list is collapsed
   const head = f.length > 1
     ? `<button type="button" class="stat-label feeds-toggle" data-feeds-toggle aria-expanded="false">Streams for this channel<span class="faint">· ${f.length - 1} more</span>${icon("chevron")}</button>`
@@ -273,7 +273,7 @@ function feedsHtml(x) {
     <span class="f-main" data-pop="${esc(s.name || "Stream " + s.stream_id)}" data-pop-sub="${esc(`${s.provider_name}${s.group ? " · " + s.group : ""} · stream ${s.stream_id}`)}"><span class="ellip f-name">${esc(s.name || "Stream " + s.stream_id)}</span><span class="faint small ellip">${s.borrowed_from != null ? `From ${esc(s.borrowed_from_name)} · ` : ""}${esc(s.provider_name)}${s.group ? ` · ${esc(s.group)}` : ""} · <span class="num">${esc(s.stream_id)}</span></span></span>
     ${s.playing ? `<span class="badge badge-ok"><span class="dot pulse"></span>Playing now</span>` : ""}
     ${s.disabled ? `<span class="badge badge-bad" title="Disabled by you: never played or used as a backup">Disabled</span>` : ""}
-    ${s.blocked && !s.disabled ? `<button type="button" class="badge badge-blocked" data-unblock ${at(s)} data-pop="Blocked for ${esc(timeLeft(s.blocked_until))}" data-pop-sub="${esc((s.block_why ? `Smart Standby blocked it because ${s.block_why}. ` : "") + "Click to unblock it now.")}" data-pop-always>Blocked · ${esc(timeLeft(s.blocked_until))}</button>` : ""}
+    ${s.blocked && !s.disabled ? `<button type="button" class="badge badge-blocked" data-unblock ${at(s, x.channel_id)} data-pop="Blocked for ${esc(timeLeft(s.blocked_until))}" data-pop-sub="${esc((s.block_why ? `Smart Standby blocked it because ${s.block_why}. ` : "") + "Click to unblock it now.")}" data-pop-always>Blocked · ${esc(timeLeft(s.blocked_until))}</button>` : ""}
     <button class="btn btn-sm" data-feed-switch${pt} ${at(s)} ${s.playing || s.disabled ? "disabled" : ""}>Switch</button>
     <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-feed-off ${at(s)} ${s.disabled ? "checked" : ""}> Disable</label>
   </div>`).join("")}</div>`;

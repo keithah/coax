@@ -1643,10 +1643,16 @@ class Hub:
                             info = cat.find_stream(cur[0], cur[1]) or {}
                         except Exception:  # noqa: BLE001
                             info = {}
+                    blk = None
+                    if self.health is not None:
+                        try:
+                            blk = self.health.block_info(s.channel_id, cur)
+                        except Exception:  # noqa: BLE001
+                            blk = None
                     out.append({"provider": cur[0], "provider_name": (providers.get(cur[0]) or {}).get("name") or cur[0],
                                 "stream_id": cur[1], "name": info.get("name", ""), "group": info.get("group", ""),
-                                "disabled": False, "playing": True, "blocked": False, "blocked_until": None,
-                                "block_why": "", "borrowed_from": ref["borrowed_from"],
+                                "disabled": False, "playing": True, "blocked": bool(blk), "blocked_until": blk["until"] if blk else None,
+                                "block_why": blk["why"] if blk else "", "borrowed_from": ref["borrowed_from"],
                                 "borrowed_from_name": owner.get("name") or str(ref["borrowed_from"])})
             return out
         except Exception:  # noqa: BLE001
@@ -1814,16 +1820,23 @@ class Hub:
 
         def cur_of(x):
             return (str(x.cur_key[0]), str(x.cur_key[1])) if x.cur_key else None
+
+        def owned(ch):
+            """The channel's own enabled streams: the disabled flag of another channel's copy never moves these."""
+            return {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
+                    if not r.get("disabled")}
+
+        def affected(x):
+            here = str(x.channel_id) == str(channel_id)
+            uses = key in (cur_of(x), (str(x.provider_id), str(x.stream_id)))
+            return uses and (here or key not in owned(by_id[str(x.channel_id)]))   # elsewhere: only when borrowed
         with self._lock:
-            mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id
-                    and (str(x.channel_id) == str(channel_id) or cur_of(x) == key)]
+            mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id and affected(x)]
         said = []
         for s in mine:
             ch = by_id[str(s.channel_id)]
             cur = cur_of(s)
-            if key not in (cur, (str(s.provider_id), str(s.stream_id))):
-                continue
-            if cur and cur != key:
+            if cur and cur != key and cur in owned(ch):
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
                 # The same choice a tune makes: unblocked before blocked, then not recently failed, then saved order.
