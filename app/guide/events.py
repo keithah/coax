@@ -2042,7 +2042,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         ch = {"streams": [{"provider": provider.get("id"), "stream_id": stream.get("stream_id")}]}
         if tag["kind"] == "teams":
             state = _team(config, ch, tag, stream, now, memo)
-            airing = _team_airing(state, _dvr_guide(config, now, memo), zone, logo) if state["game"] else None
+            airing = _team_airing(state, guide, zone, logo) if state["game"] else None
         else:
             state = _slot(config, ch, tag, stream, now, memo.get("names"))
             p = state["parsed"]
@@ -2075,15 +2075,9 @@ def channel_airing(config, ch, now=None, memo=None):
         memo["zone"] = _zone(config)
     state = _team(config, ch, tag, stream, now, memo)
     logo = ch.get("logo") or ""
-    return _shown(_team_airing(state, _dvr_guide(config, now, memo), memo["zone"], logo) if state["game"] else None, logo)
-
-
-def _dvr_guide(config, now, memo):
-    """The Guide for team airings in the Guide page's index: Channels DVR's guide (read once per rebuild, as the XMLTV
-    reads it), so a team game shows Gracenote's listing there too; ESPN from the cache only."""
-    if ("dvr guide",) not in memo:
-        memo[("dvr guide",)] = Guide(config, now=now, espn=Espn(offline=True))
-    return memo[("dvr guide",)]
+    if ("guide",) not in memo:
+        memo[("guide",)] = Guide({}, now=now, espn=Espn(offline=True))
+    return _shown(_team_airing(state, memo[("guide",)], memo["zone"], logo) if state["game"] else None, logo)
 
 
 def placed(name, zone, now, start, title, subtitle):
