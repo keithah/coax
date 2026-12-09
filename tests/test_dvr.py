@@ -1011,6 +1011,13 @@ class TickTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(len(resolved), 1)      # after a provider refresh or a config change
 
+    def test_slot_names_are_looked_up_after_the_push(self):
+        seen = []
+        self.syncer.resolve = lambda cfg: seen.append(len(self.events_calls))
+        self.hidden.add(2)
+        self.syncer.sync_all()
+        self.assertEqual(seen, [1])             # the change reached Channels DVR before the lookup
+
     def test_tick_quiet_when_nothing_changed(self):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])

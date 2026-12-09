@@ -541,17 +541,18 @@ class Syncer:
                     gone = self.baseline.pop(lineup_id, None) or {}
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
-        # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
-        # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
-        # answer. The five-minute tick never does: nothing it could find is new.
-        if not tick:
-            self.resolve(cfg)
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
         for lineup_id in lineups:
             if (self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}).get("renumbered"):
                 renumbered.append(lineup_id)
         self._force_guide(cfg, renumbered)
+        # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
+        # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
+        # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
+        # The tick itself never looks up: nothing it could find is new.
+        if not tick:
+            self.resolve(cfg)
         self._collections(lineups)
 
     def _force_guide(self, cfg, renumbered):
