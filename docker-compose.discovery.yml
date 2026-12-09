@@ -5,20 +5,20 @@
 # coax's address still works without this file). This file gives coax a second, listen-only network card on your
 # LAN (macvlan) that hears the broadcast; the answer goes out the normal way, from the host's address.
 #
-# The card has a link-local address of its own (169.254.65.1/32): it needs no free address on your LAN, adds no
-# route to it, and every other connection to coax keeps using the published ports. It hears broadcasts sent to
-# 255.255.255.255 (HDHomeRun apps on Linux and Windows); a broadcast to the LAN's own broadcast address (apps on a
-# Mac) is not heard, so on a Mac type coax's address in the app instead.
+# The card's only address is your LAN's broadcast address, as a single address (/32). So it hears both kinds of
+# search: to 255.255.255.255 (apps on Linux and Windows) and to the LAN's broadcast address (apps on a Mac). It
+# takes no free address on your LAN, adds no route to it, and every other connection to coax keeps using the
+# published ports.
 #
-# Use it by naming both files in .env (see COMPOSE_FILE and DISCOVERY_PARENT in .env.example), then run
-# docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or Windows. This file needs no
-# editing.
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
 
 services:
   coax:
     networks:
       discovery:
-        ipv4_address: 169.254.65.1 # Link-local, on this card only: nothing on your LAN uses or sees it
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}
     sysctls:
       - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
 
@@ -29,4 +29,4 @@ networks:
       parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
     ipam:
       config:
-        - subnet: 169.254.65.1/32 # One address and no gateway: coax's traffic keeps its normal route
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}/32 # One address and no gateway: coax's traffic keeps its normal route

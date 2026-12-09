@@ -410,10 +410,11 @@ EGRESS_NETWORK=
 # ----- COMPOSE_FILE (HDHomeRun discovery, Linux only) ------------------------------------------------
 # Lets Plex and other HDHomeRun apps find coax by themselves, like real HDHomeRun hardware. Without it
 # they find coax only when you type its address. Save docker-compose.discovery.yml next to
-# docker-compose.yml, remove the # in front of the line below and set DISCOVERY_PARENT. Every docker compose
-# command in this folder then uses both files. Needs Linux (not Docker Desktop on a Mac or Windows).
-# Keep it commented out otherwise: an empty COMPOSE_FILE stops docker compose. Portainer stacks and
-# Unraid's Compose Manager ignore it: copy that file's networks and sysctls lines into the stack instead.
+# docker-compose.yml, remove the # in front of the line below, and set DISCOVERY_PARENT and
+# DISCOVERY_BROADCAST. Every docker compose command in this folder then uses both files. Needs Linux
+# (not Docker Desktop on a Mac or Windows). Keep it commented out otherwise: an empty COMPOSE_FILE stops
+# docker compose. Portainer stacks and Unraid's Compose Manager ignore it: copy that file's networks and
+# sysctls lines into the stack instead.
 #COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml
 
 
@@ -422,6 +423,15 @@ EGRESS_NETWORK=
 # on the default line, for example eth0 or enp3s0. Unused without that file.
 # Default: none
 DISCOVERY_PARENT=
+
+
+# ----- DISCOVERY_BROADCAST (HDHomeRun discovery, Linux only) -----------------------------------------
+# Your LAN's broadcast address, for docker-compose.discovery.yml: the last address of the LAN. "ip route"
+# shows the LAN on the line with your card, for example 192.168.1.0/24, whose broadcast address is
+# 192.168.1.255 (with /24, the first three numbers and 255). coax's listen-only card takes it as its only
+# address, so it hears the searches of apps on a Mac too. Unused without that file.
+# Default: none
+DISCOVERY_BROADCAST=
 ```
 
 </details>
@@ -440,24 +450,27 @@ DISCOVERY_PARENT=
 | `PLEX_PORT`, `PLEX_IDENTITY_PORT` | `32499`, `33400` | The port Plex apps use for coax, and the `coax-plex` admin page. |
 | `PLEX_CLAIM` | empty | A claim token from [plex.tv/claim](https://www.plex.tv/claim), only if Connect to Plex in coax Settings cannot claim the server. |
 | `JELLYFIN_FOLDER` | `/dev/null` (off) | The folder for coax's `.strm` files, mounted into Jellyfin too. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
-| `COMPOSE_FILE`, `DISCOVERY_PARENT` | unset, empty | Optional, Linux only. HDHomeRun discovery: see below. |
+| `COMPOSE_FILE`, `DISCOVERY_PARENT`, `DISCOVERY_BROADCAST` | unset, empty, empty | Optional, Linux only. HDHomeRun discovery: see below. |
 
 
 **HDHomeRun discovery (optional, Linux only).** Plex and other HDHomeRun apps look for tuners with a broadcast
 on UDP port 65001. On Docker's bridge network the broadcast reaches coax but its answer is lost on the way back,
 so the apps list coax only when you type its address. `docker-compose.discovery.yml` fixes that: it gives coax a
-second, listen-only network card on your LAN (macvlan) with a link-local address of its own, so it needs no free
-address on your LAN and changes no other connection. Save it next to `docker-compose.yml`, and in `.env` remove
-the `#` in front of `COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml` and set `DISCOVERY_PARENT` to
-the host's LAN card (`ip route` shows it after `dev` on the default line, for example `eth0`). Then
-`docker compose up -d`. If you keep a `docker-compose.override.yml`, add it to `COMPOSE_FILE` too. A tool that
-names the compose file itself (a Portainer stack, Unraid's Compose Manager) ignores `COMPOSE_FILE`: there, copy the
-file's `networks` and `sysctls` lines into the stack or its override file.
+second, listen-only network card on your LAN (macvlan) whose only address is your LAN's broadcast address. That
+way it hears both kinds of search, to 255.255.255.255 (apps on Linux and Windows) and to the LAN's broadcast
+address (apps on a Mac), takes no free address on your LAN and changes no other connection: the answer goes out
+the normal way, from the host's address. Save it next to `docker-compose.yml`, and in `.env` remove the `#` in
+front of `COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml`, set `DISCOVERY_PARENT` to the host's LAN
+card (`ip route` shows it after `dev` on the default line, for example `eth0`) and `DISCOVERY_BROADCAST` to the
+LAN's broadcast address (for a `192.168.1.0/24` LAN, `192.168.1.255`). Then `docker compose up -d`. If you keep a
+`docker-compose.override.yml`, add it to `COMPOSE_FILE` too. A tool that names the compose file itself (a
+Portainer stack, Unraid's Compose Manager) ignores `COMPOSE_FILE`: there, copy the file's `networks` and `sysctls`
+lines into the stack or its override file.
 
-It hears broadcasts sent to 255.255.255.255, the way HDHomeRun apps search on Linux and Windows. Apps on a Mac
-search with the LAN's own broadcast address, which this card does not hear: there, type coax's address. macvlan
-needs Linux (not Docker Desktop on a Mac or Windows; tested on Docker 29), and a network card that already carries another macvlan
-network cannot take a second one. The VPN setup does not use this file: type coax's address there.
+macvlan needs Linux (not Docker Desktop on a Mac or Windows; tested on Docker 29), and a network card that already
+carries another macvlan network cannot take a second one. A Plex on the same machine as coax is never heard (a
+macvlan card does not hear its own host): type coax's address there, and in the VPN setup, which does not use this
+file.
 
 <details>
 <summary><code>docker-compose.discovery.yml</code></summary>
@@ -470,20 +483,20 @@ network cannot take a second one. The VPN setup does not use this file: type coa
 # coax's address still works without this file). This file gives coax a second, listen-only network card on your
 # LAN (macvlan) that hears the broadcast; the answer goes out the normal way, from the host's address.
 #
-# The card has a link-local address of its own (169.254.65.1/32): it needs no free address on your LAN, adds no
-# route to it, and every other connection to coax keeps using the published ports. It hears broadcasts sent to
-# 255.255.255.255 (HDHomeRun apps on Linux and Windows); a broadcast to the LAN's own broadcast address (apps on a
-# Mac) is not heard, so on a Mac type coax's address in the app instead.
+# The card's only address is your LAN's broadcast address, as a single address (/32). So it hears both kinds of
+# search: to 255.255.255.255 (apps on Linux and Windows) and to the LAN's broadcast address (apps on a Mac). It
+# takes no free address on your LAN, adds no route to it, and every other connection to coax keeps using the
+# published ports.
 #
-# Use it by naming both files in .env (see COMPOSE_FILE and DISCOVERY_PARENT in .env.example), then run
-# docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or Windows. This file needs no
-# editing.
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
 
 services:
   coax:
     networks:
       discovery:
-        ipv4_address: 169.254.65.1 # Link-local, on this card only: nothing on your LAN uses or sees it
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}
     sysctls:
       - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
 
@@ -494,7 +507,7 @@ networks:
       parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
     ipam:
       config:
-        - subnet: 169.254.65.1/32 # One address and no gateway: coax's traffic keeps its normal route
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}/32 # One address and no gateway: coax's traffic keeps its normal route
 ```
 
 </details>
@@ -1625,7 +1638,7 @@ catch-up through this.
 with an HDHomeRun tuner. It answers the same network search real HDHomeRun hardware does (UDP port 65001), so with
 [HDHomeRun discovery](#run-it-without-a-vpn) set up, Plex's Live TV & DVR > Set up Plex DVR lists every lineup that
 is switched on, named "coax" and the lineup's name. Plex finds the channels and brings its own guide. Without it,
-or if Plex does not list them (Plex on a Mac, or on another network than coax), type coax's address yourself:
+or if Plex does not list them (Plex on the same machine as coax, or on another network), type coax's address yourself:
 `<coax>:7780` adds the first lineup that is switched on, and `http://<coax>:7780/hdhr/<lineup id>` any lineup (the
 lineup id is in the lineup's M3U address). Home network only.
 
