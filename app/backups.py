@@ -145,19 +145,20 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
 STATION_WHY = "same Gracenote station"
 
 
-def fc_first(streams, provider_types, added=None):
-    """Stable reorder for refs being added: FastChannels refs go ahead of the first non-FastChannels ref.
+def by_priority(streams, rank, added):
+    """Place the refs being added by provider priority (rank: provider id -> place on the Providers page, 0 first).
 
-    added: optional set of (provider, stream_id) being added; only those move, so a hand-ordered channel
-    keeps its order. Used when a channel gains streams (Auto-match apply), never for a hand reorder."""
-    types = provider_types or {}
-    movable = lambda r: types.get(r.get("provider")) == "fastchannels" and (
-        added is None or (r["provider"], str(r["stream_id"])) in added)
-    first = next((i for i, r in enumerate(streams) if types.get(r.get("provider")) != "fastchannels"), None)
-    if first is None:
-        return list(streams)
-    head, tail = streams[:first], streams[first:]
-    return head + [r for r in tail if movable(r)] + [r for r in tail if not movable(r)]
+    Each added ref goes ahead of the first existing ref from a lower-priority provider, so a match from the top
+    provider becomes the main stream. Existing refs keep their order (a hand order stays). Used when a channel gains
+    streams (Auto-match apply), never for a hand reorder."""
+    last = len(rank)
+    pos = lambda r: rank.get(r.get("provider"), last)
+    fresh = sorted((r for r in streams if (r["provider"], str(r["stream_id"])) in added), key=pos)
+    old = [r for r in streams if (r["provider"], str(r["stream_id"])) not in added]
+    out = []
+    while fresh and old:
+        out.append(fresh.pop(0) if pos(fresh[0]) < pos(old[0]) else old.pop(0))
+    return out + old + fresh
 
 
 def _score(why, best, q):

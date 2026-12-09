@@ -204,6 +204,11 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertNotIn("turned on in FastChannels", html)
         self.assertIn("var(--warn)", html)
 
+    def test_cards_have_priority_arrows(self):
+        html = self.provider_card(self.fc_provider())
+        self.assertIn('data-act="up" aria-label="Move FastChannels up in Auto-match priority"', html)
+        self.assertIn('data-act="down" aria-label="Move FastChannels down in Auto-match priority"', html)
+
     def test_other_cards_have_no_fc_sync_line(self):
         html = self.provider_card(dict(self.fc_provider(), type="xtream"))
         self.assertIn(">Xtream</span>", html)

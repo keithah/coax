@@ -1400,6 +1400,11 @@ with the same commands; everything coax keeps is in `data`.
    that already has a guide, or that you marked *Left as is*, gets backup suggestions only. The filters above the
    table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) match the counters at
    the top; *No backups* counts only backups that can play (not disabled, not vanished from the provider).
+   Saved backups follow the **provider priority**, the order of the Providers page (move a provider with the
+   up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
+   lower ones, so with a local HDHomeRun (added as an M3U provider) first, FastChannels second and IPTV last,
+   the channel plays from the HDHomeRun and fails over to FastChannels, then IPTV. Streams you ordered by hand
+   keep their order.
 6. **Guide.** Each channel uses one guide source, never two:
    - **Gracenote**: coax searches Channels DVR's station database and suggests the best match with a
      confidence score, stations in your *Auto-match region* first and US English feeds ahead of other
@@ -1724,7 +1729,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **Channels turn on by themselves.** FastChannels only serves channels that are switched on. When a channel uses a FastChannels stream, coax turns that channel on in FastChannels. When nothing uses it any more, coax turns it off again, but only if coax was the one that turned it on. A channel you turned on yourself is never turned off by coax. Deleting the FastChannels provider in coax, or switching it off, turns off what coax turned on there. If FastChannels switches off a channel coax needs, coax turns it back on and writes the reason FastChannels gave to the Logs page. The provider card shows how many channels coax has turned on, or the last problem it had talking to FastChannels, which it retries by itself. A channel that was just turned on has no guide data until FastChannels' next scrape.
 
-**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and suggests the FastChannels stream first. Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
+**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example a local HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
 
 **The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy: those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
 

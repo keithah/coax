@@ -18,7 +18,7 @@ export async function mount(el) {
   root.innerHTML = `
     <div class="page-head">
       <div><div class="eyebrow">Sources</div><h1>Providers</h1>
-      <p class="sub">Xtream Codes, M3U playlists or FastChannels. Add several lines per provider to pool their connections.</p></div>
+      <p class="sub">Xtream Codes, M3U playlists or FastChannels. Add several lines per provider to pool their connections. The order here is the Auto-match priority: a match from the top provider becomes the main stream, the next ones back it up.</p></div>
       <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button></div>
     </div>
     <div class="grid" id="pList">${skeletonCards(2, 200)}</div>`;
@@ -50,6 +50,24 @@ function render() {
     return;
   }
   list.innerHTML = providers.map(cardHtml).join("");
+}
+
+// Priority: move a provider one place up or down and save the new order.
+async function move(p, step) {
+  const i = providers.indexOf(p), j = i + step;
+  if (j < 0 || j >= providers.length) return;
+  const prev = providers.slice();
+  [providers[i], providers[j]] = [providers[j], providers[i]];
+  render();
+  $(`[data-id="${CSS.escape(p.id)}"] [data-act="${step < 0 ? "up" : "down"}"]`, root)?.focus();
+  try {
+    await api.reorderProviders(providers.map((x) => x.id));
+    invalidate("providers");
+  } catch (e) {
+    providers = prev;
+    render();
+    toastError("Could not save the new order", e);
+  }
 }
 
 function cardHtml(p) {
@@ -85,6 +103,8 @@ function cardHtml(p) {
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
       <div class="row" style="flex:none">
+        <button class="btn btn-sm btn-ghost btn-icon" data-act="up" aria-label="Move ${esc(p.name)} up in Auto-match priority" title="Higher Auto-match priority">${icon("arrowUp")}</button>
+        <button class="btn btn-sm btn-ghost btn-icon" data-act="down" aria-label="Move ${esc(p.name)} down in Auto-match priority" title="Lower Auto-match priority">${icon("arrowDown")}</button>
         ${switchHtml("", on, on ? "On" : "Off", `data-power aria-label="${esc(p.name)} on or off"`)}
         <button class="btn btn-sm" data-act="test">${icon("plug")}Test</button>
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
@@ -112,6 +132,8 @@ async function onClick(e) {
   switch (a.dataset.act) {
     case "add": editModal(null); break;
     case "edit": editModal(p); break;
+    case "up": move(p, -1); break;
+    case "down": move(p, 1); break;
     case "groups": groupsModal(p); break;
     case "vod": vodModal(p); break;
     case "test":
