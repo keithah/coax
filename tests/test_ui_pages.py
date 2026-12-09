@@ -678,6 +678,14 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         for gone in ("data-plexsignin", "data-plexsignout", "guidePlexSignin"):
             self.assertNotIn(gone, js + source("../api.js"))
 
+    def test_a_sign_in_that_ends_in_an_error_still_reads_the_plex_status_again(self):
+        # the sign-in is kept even when the Plex server could not be set up: the badge and Disconnect must follow
+        end = source("settings.js").split("c.timer = null;")[1].split("}, CONNECT_EVERY);")[0]
+        ended = [line.strip() for line in end.splitlines() if "loadPlexStatus()" in line]
+        self.assertEqual(len(ended), 1, end)
+        self.assertNotIn("if (", ended[0])
+        self.assertIn("loadGuide()", ended[0])
+
     def test_the_plex_card_and_its_sign_in_are_shown_without_the_plex_server(self):
         _, card = self.card_with("<h2>Plex</h2>")
         before = source("settings.js").split("<h2>Plex</h2>")[0].rsplit("\n", 1)[1]

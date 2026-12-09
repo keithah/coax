@@ -556,7 +556,8 @@ function pollConnect(c) {
     drawConnect();
     if (c.state === "waiting") { pollConnect(c); return; }
     c.timer = null;
-    if (c.state === "done") { toast("Connected to Plex", c.message || "", "ok"); loadPlexStatus(); loadGuide(); }
+    if (c.state === "done") toast("Connected to Plex", c.message || "", "ok");
+    loadPlexStatus(); loadGuide();   // after an error too: the sign-in is kept even when the Plex server was not set up
   }, CONNECT_EVERY);
 }
 
