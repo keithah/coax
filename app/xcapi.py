@@ -96,27 +96,40 @@ def m3u_plus(config, base, username, password):
     return "\n".join(lines) + "\n"
 
 
+class _Gone(Exception):
+    """The app closed the connection while the guide was being sent."""
+
+
 def write_xmltv(config, write):
     """xmltv.php: the lineups' cached guides as one document, each channel's elements from the first lineup that
     lists it. write(bytes) is called in pieces."""
     write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
     done = set()      # coax-<id> taken from an earlier lineup
-    for lineup in config.get("lineups") or []:
-        if lineup.get("enabled", True) is False:
-            continue
+
+    def send(data):   # an app that hangs up ends the whole document, not just this lineup's guide
         try:
-            path = xmltv.guide_path(lineup.get("id"))
+            write(data)
+        except OSError as exc:
+            raise _Gone from exc
+
+    try:
+        for lineup in config.get("lineups") or []:
+            if lineup.get("enabled", True) is False:
+                continue
             mine = set()
-            for _event, elem in ET.iterparse(path):
-                if elem.tag not in ("channel", "programme"):
-                    continue
-                ref = elem.get("id") if elem.tag == "channel" else elem.get("channel")
-                if ref not in done:
-                    mine.add(ref)
-                    elem.tail = "\n"
-                    write(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
-                elem.clear()
-        except (OSError, ValueError, ET.ParseError):
-            continue      # no guide written for this lineup yet
-        done |= mine
+            try:
+                for _event, elem in ET.iterparse(xmltv.guide_path(lineup.get("id"))):
+                    if elem.tag not in ("channel", "programme"):
+                        continue
+                    ref = elem.get("id") if elem.tag == "channel" else elem.get("channel")
+                    if ref not in done:
+                        mine.add(ref)
+                        elem.tail = "\n"
+                        send(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
+                    elem.clear()
+            except (OSError, ValueError, ET.ParseError):
+                pass      # no guide written for this lineup yet, or a damaged one: what was sent of it stays its
+            done |= mine  # so a later lineup never sends those channels again
+    except _Gone as gone:
+        raise gone.__cause__
     write(b"</tv>\n")

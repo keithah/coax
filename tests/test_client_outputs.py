@@ -189,6 +189,24 @@ class XcOutputTests(unittest.TestCase):
         self.assertIn("Main two", text)
         self.assertNotIn("Events two", text)
         self.assertIn("Three &amp; co", text)
+        # A damaged first guide: what was sent of coax-2 is not sent again from the next lineup.
+        with open(xmltv.guide_path("main"), "w", encoding="utf-8") as f:
+            f.write((GUIDE % '  <channel id="coax-2"><display-name>Two</display-name></channel>\n'
+                              '  <programme start="1" stop="2" channel="coax-2"><title>Main two</title></programme>\n'
+                              '  <programme start="3"')[:-len("</tv>\n")] + "<oops")
+        text = self.get("/xmltv.php?username=u&password=p")[1].decode()
+        self.assertEqual((text.count('<channel id="coax-2"'), text.count("Events two")), (1, 0))
+        # An app that hangs up stops the document: nothing more is parsed or written.
+        from app import xcapi
+        calls = []
+
+        def gone(data):
+            calls.append(data)
+            if len(calls) > 1:
+                raise BrokenPipeError
+        with self.assertRaises(BrokenPipeError):
+            xcapi.write_xmltv(self.store.get(), gone)
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
