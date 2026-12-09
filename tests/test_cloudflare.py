@@ -131,6 +131,11 @@ class CloudflareTests(unittest.TestCase):
         self.assertTrue(out["dns"])
         self.assertFalse(any(c[0] != "GET" for c in self.cf.calls), "Test only reads")
 
+    def test_test_never_claims_edit_access(self):
+        out = cloudflare.test(TOKEN, "coax.example.com")   # listing tunnels only proves Read; Connect needs Edit
+        self.assertNotIn("can manage tunnels", out["message"])
+        self.assertIn("Edit", out["message"])
+
     def test_distinct_hostnames_get_distinct_tunnels(self):
         self.assertNotEqual(cloudflare.tunnel_name("a.b.example.com"), cloudflare.tunnel_name("a-b.example.com"))
         self.assertNotEqual(cloudflare.tunnel_name("a--b.example.com"), cloudflare.tunnel_name("a-b.example.com"))

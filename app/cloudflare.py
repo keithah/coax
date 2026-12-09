@@ -85,7 +85,9 @@ def test(token, hostname):
     out = {"ok": state == "active" and tunnels, "zone": zone["name"], "account": zone["account"].get("name", ""),
            "tunnels": tunnels, "dns": dns}
     notes = ["Token %s" % (state or "unknown"), "domain %s" % zone["name"]]
-    notes.append("can manage tunnels" if tunnels else "cannot read tunnels (needs Account > Cloudflare Tunnel > Edit)")
+    # Listing proves Read only; Edit shows at Connect.
+    notes.append("can see tunnels (Connect also needs Account > Cloudflare Tunnel > Edit)" if tunnels
+                 else "cannot read tunnels (needs Account > Cloudflare Tunnel > Edit)")
     notes.append("can read DNS" if dns else "cannot read DNS, so the record will be shown to add by hand")
     if records and not any(r.get("type") == "CNAME" and str(r.get("content", "")).endswith(".cfargotunnel.com")
                            for r in records):
