@@ -412,7 +412,8 @@ EGRESS_NETWORK=
 # they find coax only when you type its address. Save docker-compose.discovery.yml next to
 # docker-compose.yml, remove the # in front of the line below and set DISCOVERY_PARENT. Every docker compose
 # command in this folder then uses both files. Needs Linux (not Docker Desktop on a Mac or Windows).
-# Keep it commented out otherwise: an empty COMPOSE_FILE stops docker compose.
+# Keep it commented out otherwise: an empty COMPOSE_FILE stops docker compose. Portainer stacks and
+# Unraid's Compose Manager ignore it: copy that file's networks and sysctls lines into the stack instead.
 #COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml
 
 
@@ -449,11 +450,13 @@ second, listen-only network card on your LAN (macvlan) with a link-local address
 address on your LAN and changes no other connection. Save it next to `docker-compose.yml`, and in `.env` remove
 the `#` in front of `COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml` and set `DISCOVERY_PARENT` to
 the host's LAN card (`ip route` shows it after `dev` on the default line, for example `eth0`). Then
-`docker compose up -d`. If you keep a `docker-compose.override.yml`, add it to `COMPOSE_FILE` too.
+`docker compose up -d`. If you keep a `docker-compose.override.yml`, add it to `COMPOSE_FILE` too. A tool that
+names the compose file itself (a Portainer stack, Unraid's Compose Manager) ignores `COMPOSE_FILE`: there, copy the
+file's `networks` and `sysctls` lines into the stack or its override file.
 
 It hears broadcasts sent to 255.255.255.255, the way HDHomeRun apps search on Linux and Windows. Apps on a Mac
 search with the LAN's own broadcast address, which this card does not hear: there, type coax's address. macvlan
-needs Linux (not Docker Desktop on a Mac or Windows), and a network card that already carries another macvlan
+needs Linux (not Docker Desktop on a Mac or Windows; tested on Docker 29), and a network card that already carries another macvlan
 network cannot take a second one. The VPN setup does not use this file: type coax's address there.
 
 <details>
