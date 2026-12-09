@@ -79,7 +79,8 @@ def resolve(ip):
 
 DVR_TTL = 10.0                # the activity is read at most this often, and only while Status is open
 DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
-WATCHING = re.compile(r"^Watching ch\S+ from (.+?) \(")
+# "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
+WATCHING = re.compile(r"^Watching ch\S+.*? from .")
 _dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0}
 
 
@@ -130,15 +131,18 @@ def watchers_from(streams, clients, maps):
     by_name = {}
     for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
         by_name[c.get("hostname")] = c
+    by_ip = {ip: c for c in by_name.values() for ip in (c.get("local_ip"), c.get("remote_ip")) if ip}
     out = {}
     for s in streams:
         tuner = s["tuner"]
         cid = (maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel")))
-        # A client's own name can end in "(2)": take the longest known client the text names, else up to the " (".
-        rest = s["activity"].split(" from ", 1)[1]
-        name = max((h for h in by_name if h and (rest == h or rest.startswith(h + " ("))), key=len,
-                   default=WATCHING.match(s["activity"]).group(1))
-        c = by_name.get(name) or {}
+        # A client's own name can end in "(2)" and a channel's name can hold " from ": take the longest known client
+        # the text names, else what follows the last " from ". A player that is no Channels client is an address.
+        rests = s["activity"].split(" from ")[1:]
+        name = max((h for h in by_name if h and any(r == h or r.startswith((h + " (", h + ":")) for r in rests)),
+                   key=len, default=re.split(r" \(|:", rests[-1])[0])
+        c = by_name.get(name) or by_ip.get(name) or {"remote_ip": name if re.fullmatch(r"[0-9a-fA-F.:]+", name) else ""}
+        name = c.get("hostname") or name
         if cid is not None:
             out.setdefault(cid, []).append({"name": name, "ip": c.get("local_ip") or c.get("remote_ip") or "",
                                             "device": c.get("device") or "", "platform": c.get("platform") or ""})

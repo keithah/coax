@@ -53,6 +53,13 @@ class ViewerTests(unittest.TestCase):
                                       [{"hostname": "Living Room", "remote_ip": "203.0.113.1"},
                                        {"hostname": "Living Room (2)", "remote_ip": "203.0.113.2"}], {"M3U-coaxmain": {"4001": 2}})
         self.assertEqual((named[2][0]["name"], named[2][0]["ip"]), ("Living Room (2)", "203.0.113.2"))
+        m3u = lambda text: viewers.watchers_from(   # an M3U source's wording, as the DVR wrote it for a coax channel
+            [{"activity": text, "tuner": {"device_id": "M3U-coaxmain", "channel": "4001"}}],
+            [{"hostname": "Den", "remote_ip": "203.0.113.1", "device": "AppleTV14,1"}], {"M3U-coaxmain": {"4001": 2}})[2][0]
+        self.assertTrue(viewers.WATCHING.match("Watching ch4001 ESPN 2 from 192.168.1.9: buf=0% drop=0%"))
+        self.assertEqual(m3u("Watching ch4001 ESPN 2 from 192.168.1.9: buf=0% drop=0%")["ip"], "192.168.1.9")
+        self.assertEqual(m3u("Watching ch4001 Live from LA from Den: buf=0%")["device"], "AppleTV14,1")
+        self.assertEqual(m3u("Watching ch4001 ESPN 2 from 203.0.113.1: buf=0%")["name"], "Den")
         viewers._dvr["at"] -= 3 * viewers.DVR_TTL                                 # Status was closed for a while
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: None), {})
         viewers._dvr.update(at=viewers.time.time(), busy=False)
