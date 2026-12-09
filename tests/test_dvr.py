@@ -422,6 +422,34 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
 
+    def test_number_freed_then_taken_in_a_later_pass_refreshes_the_dvr_guide(self):
+        def leave(cfg):
+            cfg["lineups"][0]["channels"] = []
+        self.store.update(leave)
+        self.wait_idle()
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.fake.requests.clear()
+        def come_back(cfg):                   # the same channel back on its number: nothing to fix
+            cfg["lineups"][0]["channels"] = [1]
+        self.store.update(come_back)
+        self.wait_idle()
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.store.update(leave)
+        self.wait_idle()
+        self.fake.requests.clear()
+        def take(cfg):
+            cfg["lineups"][0]["channels"] = [2]
+            cfg["channels"][1]["number"] = "101"
+        self.store.update(take)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+        self.fake.requests.clear()
+        self.store.update(leave)              # the refresh settled it: 101 starts over
+        self.wait_idle()
+        self.store.update(come_back)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)
+
     def test_unnumbered_or_shared_numbers_never_refresh_the_dvr_guide(self):
         def two_unnumbered(cfg):
             cfg["lineups"][0]["channels"] = [1, 2]
@@ -479,6 +507,11 @@ class SyncerTests(DvrTestCase):
                 '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
         self.assertEqual(dvr._numbers(text, False), {"coax-1": "101", "coax-2": "102"})
         self.assertEqual(dvr._numbers(text, True), {"coax-1": 0, "coax-2": 1})
+        freed = {}                        # places are ints under ignore numbering
+        self.assertFalse(dvr._renumbered({"coax-1": 0, "coax-2": 1}, {"coax-1": 0}, freed))
+        self.assertEqual(freed, {1: "coax-2"})
+        self.assertTrue(dvr._renumbered({"coax-1": 0}, {"coax-1": 0, "coax-3": 1}, freed))
+        self.assertEqual(freed, {})
 
     def switch_on_news(self, cfg):
         cfg["channels"][0]["group"] = "News"

@@ -227,14 +227,22 @@ def _numbers(text, by_position):
     return out
 
 
-def _renumbered(was, now):
+def _renumbered(was, now, freed):
     """Whether a channel moved, or a number got another channel (the DVR keeps the old programs on the number).
-    An empty number, or one several channels share, belongs to nobody, so it never counts as taken over."""
+    An empty number, or one several channels share, belongs to nobody, so it never counts as taken over. freed
+    ({number: channel id}, kept by the caller until a full guide refresh) remembers numbers their channel left, so
+    another channel taking one in a later pass counts too; it is brought up to date here."""
     owners = {}
     for cid, num in was.items():
         owners.setdefault(num, []).append(cid)
     was_at = {num: cids[0] for num, cids in owners.items() if num != "" and len(cids) == 1}
-    return any(was.get(cid, num) != num or was_at.get(num, cid) != cid for cid, num in now.items())
+    owner = {**freed, **was_at}
+    moved = any(was.get(cid, num) != num or owner.get(num, cid) != cid for cid, num in now.items())
+    taken = set(now.values())
+    freed.update((num, cid) for num, cid in was_at.items() if num not in taken)
+    for num in taken:
+        freed.pop(num, None)
+    return moved
 
 
 def status(cfg, lineup_id):
@@ -413,6 +421,7 @@ class Syncer:
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
         self._force_due = False              # a guide refresh after a renumber failed and is owed
+        self._freed = {}                     # lineup id -> {number: channel id} left since the last full refresh
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001
@@ -524,6 +533,7 @@ class Syncer:
             try:
                 force_guide(cfg)
                 self._force_due = False
+                self._freed.clear()          # the DVR guide is rewritten for the channels it has now
                 log.info("Channels DVR guide refresh started: channel numbers changed")
             except DvrError as exc:
                 self._force_due = True
@@ -658,7 +668,8 @@ class Syncer:
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"])
+                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"],
+                                                  self._freed.setdefault(lineup_id, {}))
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
