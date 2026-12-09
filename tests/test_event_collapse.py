@@ -93,6 +93,19 @@ class DvrSnapshotTests(unittest.TestCase):
             for prefer, shown in (("team", {1, 3}), ("event", {2, 3}), ("both", {1, 2, 3})):
                 self.assertEqual(channels_dvr._snapshot(lineup_config(prefer), "main", output.m3u)["channels"], shown)
 
+    def test_snapshot_skips_what_the_m3u_skips(self):
+        # Channel 1 has no uuid: the M3U leaves it out, so the slot (2) is the game's listed channel in both.
+        from app import channels_dvr
+        slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
+        team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
+        cfg = lineup_config("team")
+        cfg["channels"][0]["uuid"] = ""
+        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
+                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"), \
+                mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: True), \
+                mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
+            self.assertIn(2, channels_dvr._snapshot(cfg, "main", output.m3u)["channels"])
+            self.assertIn('tvg-id="coax-2"', output.m3u(cfg, "main"))
 
 class BorrowedTests(unittest.TestCase):
     def config(self):

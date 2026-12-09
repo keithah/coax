@@ -353,11 +353,8 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # A game on several channels is listed once, as the M3U does (same order, same setting), so switching the
     # setting, or the kept channel ending first, shows the other channel as coming back and its guide is fetched.
     try:
-        channels = {}
-        for c in cfg.get("channels") or []:
-            channels.setdefault(str(c.get("id")), c)
-        order = [cid for cid in output.ordered_ids(lineup, channels) if cid in visible]
-        visible -= events.collapse([(cid, events.channel_game(cfg, by_id.get(cid) or {}, memo=memo)) for cid in order],
+        order = [ch for ch in output.listing(cfg, lineup) if ch.get("id") in visible]
+        visible -= events.collapse([(ch.get("id"), events.channel_game(cfg, ch, memo=memo)) for ch in order],
                                    events.prefer(cfg))
     except Exception:  # noqa: BLE001 - as the M3U: a failure here lists every channel
         log.exception("could not collapse the event channels of lineup %s", lineup_id)

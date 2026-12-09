@@ -106,21 +106,12 @@ def _entries(config, lineup_id):
         raise KeyError(f"unknown lineup: {lineup_id}")
     if lineup.get("enabled", True) is False:
         return []
-    channels = {}
-    for ch in config.get("channels") or []:
-        channels.setdefault(str(ch.get("id")), ch)
-    off = off_providers(config)
-    seen = set()
     out = []
     position = 0
     now = events.clock()
     failed = False     # the event code failed once already in this call (logged once)
     memo = {}          # team schedules, asked once per league and day for this playlist
-    for cid in ordered_ids(lineup, channels):
-        ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
-            continue
-        seen.add(str(cid))
+    for ch in listing(config, lineup):
         position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
         name = ch.get("name") or ""
         try:
@@ -151,6 +142,22 @@ def _entries(config, lineup_id):
         log.warning("event channel collapsing failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
         hidden = set()
     return [(ch, position, name) for ch, position, name, _game in out if ch.get("id") not in hidden]
+
+
+def listing(config, lineup):
+    """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid. The DVR
+    snapshot collapses games over the same list, so the two keep the same channel."""
+    channels = {}
+    for ch in config.get("channels") or []:
+        channels.setdefault(str(ch.get("id")), ch)
+    off = off_providers(config)
+    seen = set()
+    for cid in ordered_ids(lineup, channels):
+        ch = channels.get(str(cid))
+        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
+            continue
+        seen.add(str(cid))
+        yield ch
 
 
 def listed_channels(config, lineup_id):
