@@ -223,7 +223,7 @@ def _numbers(text, start):
         cid = re.search(r'\bchannel-id="([^"]*)"', line)
         num = re.search(r'\bchannel-number="([^"]*)"', line)
         if cid:
-            out[cid.group(1)] = start + place if start is not None else (num.group(1) if num else "")
+            out[cid.group(1)] = str(start + place) if start is not None else (num.group(1) if num else "")
     return out
 
 

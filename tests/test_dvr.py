@@ -515,7 +515,7 @@ class SyncerTests(DvrTestCase):
             cfg["lineups"][0]["channels"] = [1, 2]
         self.store.update(ignore)
         self.wait_idle()
-        self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": 500, "coax-2": 501})
+        self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": "500", "coax-2": "501"})
         self.fake.requests.clear()
         def first_leaves(cfg):                # the DVR moves channel 2 up to 500
             cfg["lineups"][0]["channels"] = [2]
@@ -543,16 +543,22 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "800"})
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())    # only the start number moved
+        self.fake.requests.clear()
+        self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "", "start_number": ""})
+        self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "101"})
+        self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
 
     def test_numbers_follow_the_dvr_numbering(self):
         text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101",A\nhttp://x/1\n'
                 '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
         self.assertEqual(dvr._numbers(text, None), {"coax-1": "101", "coax-2": "102"})
-        self.assertEqual(dvr._numbers(text, 4000), {"coax-1": 4000, "coax-2": 4001})
-        freed = {}                        # places are ints under ignore numbering
-        self.assertFalse(dvr._renumbered({"coax-1": 0, "coax-2": 1}, {"coax-1": 0}, freed))
-        self.assertEqual(freed, {1: "coax-2"})
-        self.assertTrue(dvr._renumbered({"coax-1": 0}, {"coax-1": 0, "coax-3": 1}, freed))
+        self.assertEqual(dvr._numbers(text, 4000), {"coax-1": "4000", "coax-2": "4001"})
+        freed = {}
+        self.assertFalse(dvr._renumbered({"coax-1": "4000", "coax-2": "4001"}, {"coax-1": "4000"}, freed))
+        self.assertEqual(freed, {"4001": "coax-2"})
+        self.assertTrue(dvr._renumbered({"coax-1": "4000"}, {"coax-1": "4000", "coax-3": "4001"}, freed))
         self.assertEqual(freed, {})
 
     def switch_on_news(self, cfg):
