@@ -1853,7 +1853,7 @@ class Hub:
             if cur and cur != key and cur in owned(ch):
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
-                target = self._best_own(ch, providers, key)
+                target = self._best_own(ch, providers, (key,))
                 if target is None:
                     continue
             try:
@@ -1863,14 +1863,14 @@ class Hub:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
         return " ".join(said) or None
 
-    def _best_own(self, ch, providers, skip=None):
-        """The channel's own stream a tune would pick, as (provider id, stream id), never skip; None if none.
+    def _best_own(self, ch, providers, skip=()):
+        """The channel's own stream a tune would pick, as (provider id, stream id), never one in skip; None if none.
         Unblocked before blocked, then not recently failed, then saved order."""
         ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
                         key=lambda sp: (self._blocked(ch.get("id"), sp),
                                         self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
-                    and (str(p.get("id")), str(st.get("stream_id"))) != skip), None)
+                    and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
         return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None
 
     @staticmethod
@@ -1919,11 +1919,16 @@ class Hub:
             mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in (ch or {}).get("streams") or []}
             if ch is None or not s.cur_key or (str(s.cur_key[0]), str(s.cur_key[1])) in mine:
                 return      # an engine handoff already put it on its own stream
-            target = self._best_own(ch, self._providers(cfg))
-            if target is not None:
-                self.switch(s.channel_id, s.instance, target[0], target[1],
-                            "Stream %s no longer carries this game; switched to stream %s" % (s.cur_key[1], target[1]),
-                            session=s)
+            providers, tried = self._providers(cfg), []
+            while (target := self._best_own(ch, providers, tried)) is not None:
+                try:
+                    self.switch(s.channel_id, s.instance, target[0], target[1],
+                                "Stream %s no longer carries this game; switched to stream %s"
+                                % (s.cur_key[1], target[1]), session=s)
+                    return
+                except ValueError as exc:       # its provider has no free line (or no address): the next own one
+                    log.warning("[%s] could not return to stream %s: %s", s.name, target[1], exc)
+                    tried.append(target)
         except (LookupError, ValueError) as exc:
             log.warning("[%s] could not leave a borrowed stream whose game moved on: %s", s.name, exc)
         except Exception:  # noqa: BLE001 - a background move never takes the hub down

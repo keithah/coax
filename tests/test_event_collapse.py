@@ -330,6 +330,27 @@ class BackupOrderTests(unittest.TestCase):
         finally:
             s.close()
 
+    def test_returning_home_tries_the_next_own_stream_when_a_provider_is_full(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        calls = []
+
+        def switch(cid, inst, pid, sid, why=None, session=None):
+            calls.append(sid)
+            if pid == "p1":
+                raise ValueError("no free line on that stream's provider")
+        h.switch = switch
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p2", "x")                                  # borrowed
+            with self.assertLogs("coax.hub", "WARNING"):
+                h._return_home(s)
+            self.assertEqual(calls, ["a", "b"])
+            self.assertFalse(s.returning)
+        finally:
+            s.close()
+
     def test_the_byte_loop_checks_its_borrowed_stream(self):
         from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
         cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])
