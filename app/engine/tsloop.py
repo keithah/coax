@@ -296,16 +296,21 @@ def ffcmd():
     h = hwpick()
     fr = frs(TC_FPS)
     g = str(int(round(2 * TC_FPS)))
-    vf = "bwdif=mode=send_frame:deint=interlaced," + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
+    # Interlaced broadcast (1080i, 480i) is 25 or 29.97 frames of two fields, each its own moment: a 50/59.94
+    # preset gets one frame per field (one per frame halved the motion and fps= doubled it, judder on sports),
+    # a 25/29.97 preset one per frame. Decided by the preset: the source rate is unknown here and feeds differ.
+    fld = TC_FPS > 40
+    bm = "send_field" if fld else "send_frame"
+    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
     rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_VBITRATE, "-g", g]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
-        vc = ["-vf", "deinterlace_vaapi=rate=frame:auto=1," + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=send_frame:deint=interlaced," + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
         vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]

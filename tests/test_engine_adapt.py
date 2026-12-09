@@ -334,6 +334,22 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
+    def test_deinterlace_one_frame_per_field_on_50_and_60_presets(self):
+        """1080i/480i are 25 or 29.97 frames of two fields each: a 50/59.94 preset gets one frame per field (else
+        fps= duplicates every frame and halves the motion), a 25/29.97 preset one per frame. Progressive input is
+        left alone (deint=interlaced, auto=1). All three paths, both engines."""
+        for name in ENGINES:
+            src = engine_source(name)
+            i = src.index("def ffcmd():")
+            body = src[i:src.index("\ndef ", i + 10)]
+            self.assertIn("fld = TC_FPS > 40", body, name)
+            self.assertIn('"bwdif=mode=%s:deint=interlaced," % bm', body, name)
+            self.assertIn('"deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame")', body, name)
+            self.assertIn('"bwdif_cuda=mode=%s:deint=interlaced," % bm', body, name)
+            self.assertIn('bm = "send_field" if fld else "send_frame"', body, name)
+            self.assertNotIn("mode=send_frame:", body, name)
+            self.assertNotIn("rate=frame:", body, name)
+
 
 class TranscodeAudioTest(unittest.TestCase):
     """One output audio format per DVR connection (Dolby Digital 5.1 640k, or AAC stereo 192k):
