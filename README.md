@@ -2753,7 +2753,7 @@ one account first):
   domain, paste it, type the hostname (for example `coax.example.com`) and press **Test**, which checks the token
   and the hostname without changing anything. **Connect** creates a tunnel named `coax-<hostname>` (or reuses it),
   points it at coax and adds the DNS record. coax never replaces a DNS record that is already there; without DNS
-  permission it shows the record to add by hand.
+  permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
 coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in, wherever it

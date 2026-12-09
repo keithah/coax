@@ -237,6 +237,15 @@ class TunnelApiTests(ApiTestCase):
                      {"mode": "account", "hostname": "https://coax.example.com/"}):
             self.assertEqual(self.request("PUT", "/api/tunnel", body)[0], 400, body)
 
+    def test_restore_never_touches_tunnel(self):
+        self.store.update(lambda c: c["tunnel"].update(mode="account", hostname="coax.example.com",
+                                                       tunnel_token="tun-secret-1", tunnel_id="t"))
+        old = configmod.default_config()
+        old.pop("tunnel")   # a backup from before the tunnel
+        old["server"]["base_url"] = "http://127.0.0.1:7780"
+        self.store.replace(old)
+        self.assertEqual((self.saved()["mode"], self.saved()["tunnel_token"]), ("account", "tun-secret-1"))
+
     def test_tunnel_secrets_redacted_from_logs(self):
         from app import hub
         cfg = configmod.default_config()
