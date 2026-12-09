@@ -441,7 +441,7 @@ class Syncer:
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
         self._owed, self._freed = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
-        self._refresh_failing = False        # warned for this failing streak already
+        self._refresh_error = ""             # why the last whole-guide refresh failed; warned once per streak
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001
@@ -564,13 +564,13 @@ class Syncer:
                     force_guide(cfg)
                     self._owed.clear()
                     self._freed.clear()      # the DVR guide is rewritten for the channels it has now
-                    self._refresh_failing = False
+                    self._refresh_error = ""
                     log.info("Channels DVR guide refresh started: channel numbers changed")
                 except DvrError as exc:
                     # Warned once per failing streak; the retries every pass stay quiet until one works.
-                    (log.debug if self._refresh_failing else log.warning)(
+                    (log.debug if self._refresh_error else log.warning)(
                         "Channels DVR guide refresh after a renumber failed, tried again next pass: %s", exc.message)
-                    self._refresh_failing = True
+                    self._refresh_error = exc.message or "failed"
                 for lineup_id in owed:
                     if lineup_id in self.results:
                         self.results[lineup_id]["guide_forced"] = not self._owed
@@ -777,3 +777,8 @@ class Syncer:
 
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))
+
+    def guide_refresh_error(self, lineup_id):
+        """Why Channels DVR refused the whole-guide refresh this lineup is still owed, or "" (shown on its card)."""
+        with self.lock:
+            return self._refresh_error if lineup_id in self._owed else ""

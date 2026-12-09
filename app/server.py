@@ -3896,6 +3896,7 @@ class Handler(BaseHTTPRequestHandler):
         lineup = find_lineup(cfg, lineup_id)
         out = {"key": module.source_key(lineup_id), "dvr": copy.deepcopy(lineup.get("dvr")),
                "last_sync": syncer.last_result(lineup_id),
+               "guide_refresh_error": syncer.guide_refresh_error(lineup_id),
                "defaults": self._dvr_call(module.defaults, cfg, lineup_id),
                "dvr_url_set": bool((cfg["channels_dvr"].get("url") or "").strip()),
                "dvr_off": cfg["channels_dvr"].get("enabled", True) is False,

@@ -278,7 +278,7 @@ export const api = {
   createLineup: (l) => post(routes.lineups(), l),
   updateLineup: (id, l) => put(routes.lineup(id), l),
   deleteLineup: (id) => del(routes.lineup(id)),
-  // {key, dvr, last_sync, defaults, dvr_url_set, base_url_set, in_dvr, source, error}
+  // {key, dvr, last_sync, guide_refresh_error, defaults, dvr_url_set, base_url_set, in_dvr, source, error}
   lineupDvr: (id) => get(routes.lineupDvr(id), { timeout: 15000 }),
   // body {guide, limit, numbering, start_number, logos, name}
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),

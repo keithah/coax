@@ -501,6 +501,18 @@ watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % sel
         self.assertIn("another lineup still puts it in Channels DVR", html)
         self.assertIn("coax deletes its collection", html)
 
+    def test_refused_guide_refresh_shows_on_the_lineup_card(self):
+        stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;'); const icon = () => '';"
+                 "const fmtAgo = () => 'just now';")
+        base = {"dvr_url_set": True, "base_url_set": True, "in_dvr": True, "error": "",
+                "last_sync": {"at": "2026-12-09T00:00:00Z", "ok": True}, "dvr": {"key": "coaxmain"}}
+        dvr = {"main": dict(base, guide_refresh_error="Channels DVR answered 404 <html>"), "ok": dict(base, guide_refresh_error="")}
+        got = run(stubs + "const dvr = %s;" % json.dumps(dvr) + self.lineups_fn("dvrBlock")
+                  + "console.log(JSON.stringify([dvrBlock({id: 'main'}), dvrBlock({id: 'ok'})]))")
+        self.assertIn("refused the guide refresh", got[0])
+        self.assertIn('data-pop="Channels DVR answered 404 &lt;html>"', got[0])
+        self.assertNotIn("refused the guide refresh", got[1])
+
     def test_clash_title_is_escaped_once(self):
         fn = self.lineups_fn("askClash")
         self.assertIn("title: `“${clash.name}”", fn)

@@ -708,10 +708,13 @@ class SyncerTests(DvrTestCase):
         with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")):
             self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
+        self.assertEqual(self.syncer.guide_refresh_error("cable"), "busy")
+        self.assertEqual(self.syncer.guide_refresh_error("news"), "")       # owes nothing
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
+        self.assertEqual(self.syncer.guide_refresh_error("cable"), "")
 
     def test_failed_playlist_at_startup_is_not_reloaded_again(self):
         self.syncer.stop()

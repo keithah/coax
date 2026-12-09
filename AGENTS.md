@@ -346,8 +346,9 @@ leaves the M3U and shifts the places after it, so slots coming and going also re
 place). A number its channel left is remembered (`_freed`, one map for every lineup, since DVR numbers are one
 space) until the next full refresh, so another channel taking it in a later pass or another lineup counts too.
 Lineups owed a refresh (`_owed`) and `_freed` are kept in `/data/dvr_guide.json`, so a restart keeps them; a pass
-with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through (not
-shown on the lineup card). Each lineup also checks the other lineups' last numbers, so a number moving between
+with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through. While a
+refresh is owed after a refusal, `guide_refresh_error` (lineup DVR status) carries the DVR's answer and the lineup card
+warns that renumbered channels may show the wrong programs. Each lineup also checks the other lineups' last numbers, so a number moving between
 lineups in one pass counts whichever is synced first.
 Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
