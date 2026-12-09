@@ -237,7 +237,7 @@ api.me().then((me) => {
   who.id = "who";
   who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button" aria-label="Sign out ${esc(me.user)}" title="Sign out ${esc(me.user)}">${icon("power")}<span class="who-label">Sign out</span></button>`;
   who.querySelector("button").addEventListener("click", async () => {
-    try { await api.logout(); } catch {}
+    try { await api.logout(); } catch (err) { toastError("Sign out failed", err); return; }   // still signed in: stay
     location.href = "/login.html";
   });
   document.body.append(who);
