@@ -4143,10 +4143,13 @@ class Handler(BaseHTTPRequestHandler):
                 if left else "")}
         try:
             return {"message": self.app.plex.connector.disconnect()}
-        except connect.ConnectError as exc:
+        except connect.NoSidecar as exc:
             if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
                 return {"message": "Signed out of Plex."}
             raise ApiError(502, str(exc))
+        except connect.ConnectError as exc:     # Coax is still in the account and still served: say so
+            raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
+                           if signed_in else str(exc))
 
     def _plex_leave_sidecar(self):
         """Disconnect while coax serves no Plex server: a sidecar claimed earlier is marked disconnected, so the

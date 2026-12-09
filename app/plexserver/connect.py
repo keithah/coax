@@ -15,7 +15,8 @@ Disconnect undoes it: the sidecar's own device entry is deleted from the plex.tv
 ProcessedMachineIdentifier, deleted with its own PlexOnlineToken), coax remembers that machine as disconnected
 (<data>/cache/plex-disconnected) and stops serving it; the next Connect claims it again.
 
-The user's token is used for these calls only: it is never stored, logged or returned. Error messages name what
+The user's token is used for these calls only and never logged or returned; this class does not keep it (the one
+sign-in, app.guide.plexaccount, keeps it for the guide). Error messages name what
 failed, never an address that could carry a code.
 """
 
@@ -53,6 +54,10 @@ NOT_AUTHORIZED_HINT = ("the Plex sidecar refused coax (\"Not authorized\"): star
 
 class ConnectError(Exception):
     pass
+
+
+class NoSidecar(ConnectError):
+    """There is no sidecar to work on: no identity server URL, or no identity in its folder."""
 
 
 def advertised(cfg):
@@ -230,7 +235,7 @@ class Connector:
         settings = self.get_settings() or {}
         base = (settings.get("identity_url") or "").strip().rstrip("/")
         if not base.startswith(("http://", "https://")):
-            raise ConnectError("Set the Plex sidecar address (identity URL) in Settings first.")
+            raise NoSidecar("Set the Plex sidecar address (identity URL) in Settings first.")
         return base, settings.get("identity_dir") or "/plex-identity"
 
     def _request(self, method, url, what, token=None, params=None, accept="application/xml"):
@@ -334,7 +339,7 @@ class Connector:
         _base, identity_dir = self._sidecar()
         identity = tlsmod.read_identity(identity_dir)
         if not identity.machine_id:
-            raise ConnectError(identity.error or "the Plex sidecar's identity was not found")
+            raise NoSidecar(identity.error or "the Plex sidecar's identity was not found")
         if disconnected_machine(self.data_dir) == identity.machine_id or not identity.online_token:
             return "Coax is not connected to Plex."
         resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
