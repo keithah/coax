@@ -138,6 +138,11 @@ class SuggestTests(unittest.TestCase):
         for name, sid in [("Gusto", "3"), ("FOX Business Network", "4"), ("The Golf Channel", "5"), ("The CW", "6")]:
             self.assertEqual([(r["stream_id"], r["reason"]) for r in backups.suggest(channel(name), cats)][:1],
                              [(sid, "same name")], name)
+        # a bare short name is the same channel (from review: these had lost their sure backups)
+        for name, other in [("USA Network", "US: USA"), ("USA Network", "USA HD"), ("TBS", "TBS Network"),
+                            ("AMC", "AMC TV"), ("TLC", "TLC Channel"), ("Food Network", "Food")]:
+            out = backups.suggest(channel(name), {"p3": catalog(("9", other, "Ent", ""))})
+            self.assertEqual([(r["reason"], r["sure"]) for r in out], [("same name", True)], (name, other))
 
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)

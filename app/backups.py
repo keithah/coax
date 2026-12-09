@@ -101,11 +101,12 @@ def similarity(a, b):
 
 
 def filler_only(a, b):
-    """Described names equal only through CHANNEL, NETWORK or TV, on one short word: "NHL" is not NHL Network,
-    "NFL Channel" is not NFL Network ("Gusto TV" and "Fox Business Network" are the same channel)."""
+    """Described names equal only through two different CHANNEL, NETWORK or TV words, on one short word: "NFL
+    Channel" is not NFL Network, "NBA TV" is not The NBA Channel. A bare name is the same channel ("USA" is USA
+    Network, "AMC" is AMC TV); FAST look-alikes such as Pluto's "NHL" are left to the FAST rule."""
     kind = FILLER - {"THE"}             # "The CW" is the CW
-    return (a["key"] == b["key"] and len(a["key"]) == 1 and len(a["compact"]) <= 4
-            and a["words"] & kind != b["words"] & kind)
+    ka, kb = a["words"] & kind, b["words"] & kind
+    return a["key"] == b["key"] and len(a["key"]) == 1 and len(a["compact"]) <= 4 and ka and kb and ka != kb
 
 
 def names_agree(a, b):
