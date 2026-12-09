@@ -1481,6 +1481,7 @@ RESOLVE_AHEAD = datetime.timedelta(hours=48)   # and one starting this far ahead
 RESOLVE_RETRY = datetime.timedelta(hours=2)    # a name no schedule had is asked again after this
 CLOCK_NEAR = datetime.timedelta(minutes=30)    # a name with one team matches a game starting this close to its time
 _RESOLVED_LOCK = threading.Lock()
+_RESOLVED_MEMO_LOCK = threading.Lock()   # short: a read never puts older games back over a write's
 _resolved_memo = {"stamp": None, "data": {}}
 
 
@@ -1493,6 +1494,11 @@ def _read_resolved():
     """{"<provider>/<stream_id>": {"name", "at", "game"}} from cache/event-resolved.json, read again only when the
     file changed; a missing or damaged file is empty."""
     path = _resolved_path()
+    with _RESOLVED_MEMO_LOCK:
+        return _read_resolved_locked(path)
+
+
+def _read_resolved_locked(path):
     try:
         st = os.stat(path)
     except OSError:
@@ -1716,12 +1722,13 @@ def resolve(config, now=None, guide=None):
             if kept != stored:
                 from app.providers import catalog
                 path = _resolved_path()
-                catalog.atomic_write_json(path, kept)
-                try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
-                    st = os.stat(path)
-                    _resolved_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=kept)
-                except OSError:
-                    _resolved_memo.update(stamp=None, data={})
+                with _RESOLVED_MEMO_LOCK:
+                    catalog.atomic_write_json(path, kept)
+                    try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
+                        st = os.stat(path)
+                        _resolved_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=kept)
+                    except OSError:
+                        _resolved_memo.update(stamp=None, data={})
             if found:
                 log.info("resolved %d slot name%s to a real game", found, "" if found == 1 else "s")
             return found
