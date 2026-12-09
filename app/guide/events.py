@@ -1384,7 +1384,13 @@ def _note(names, provider_id, stream_id, name, zone):
 
 def _write_names(names):
     from app.providers import catalog
-    catalog.atomic_write_json(_names_path(), names)
+    path = _names_path()
+    catalog.atomic_write_json(path, names)
+    try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
+        st = os.stat(path)
+        _names_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=dict(names))
+    except OSError:
+        _names_memo.update(stamp=None, data={})
 
 
 def seen_day(provider_id, stream_id, name, zone):

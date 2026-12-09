@@ -113,6 +113,14 @@ class SeenDayTests(unittest.TestCase):
             json.dump({"p1/2": {"name": "NFL 02: 4pm Eagles at Giants", "day": "2026-12-03"}}, f)
         self.assertEqual(list(events._read_names()), ["p1/2"])
 
+    def test_a_write_is_read_back_whatever_the_files_stamp(self):
+        events._write_names({"p1/1": {"name": "A", "day": "2026-12-03"}})
+        st = os.stat(names_path())
+        events._read_names()
+        events._write_names({"p1/1": {"name": "B", "day": "2026-12-03"}})       # same size
+        os.utime(names_path(), ns=(st.st_atime_ns, st.st_mtime_ns))              # a coarse clock: the same stamp
+        self.assertEqual(events._read_names()["p1/1"]["name"], "B")
+
     def test_new_name_records_today(self):
         with at(3):
             self.assertEqual(events.seen_day("p1", "10", "LIVE EVENT 04 - 8pm UFC", "America/Chicago"),
