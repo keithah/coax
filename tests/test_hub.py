@@ -344,12 +344,12 @@ class HubTests(unittest.TestCase):
         s.close()
 
     def test_an_mpeg_ts_session_never_fails_over_onto_a_provider_live_elsewhere(self):
-        # tsloop reaches every backup by its own tuned route, so p2 (live by B) is no backup for it.
-        cfg = config([provider("p1", 2), provider("p2", 2)],
+        # tsloop reaches every stream by its own tuned route, so p2 (live by B) is not in its own failover list.
+        cfg = config([provider("p1", 2, fmt="ts"), provider("p2", 2, fmt="ts")],
                      [channel(1, [("p1", "a"), ("p2", "b")]), channel(2, [("p2", "c")])])
         h, _ = make(cfg)
         s = h.open("uuid-1", "ip", "ua")
-        s.fmt = "ts"
+        self.assertEqual(s.fmt, "ts")
         t = h.open("uuid-2", "ip", "ua")
         t.egress_socks = "B:1080"
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
@@ -507,6 +507,62 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
         s.close()
+
+
+class CrossEngineFailoverTest(unittest.TestCase):
+    """An engine fails over only to streams it can play itself; the hub switches engines for the others."""
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    NO_BACKUP = "[tsloop] no new video for 20s (timeout); no backup stream on this channel, so staying on this feed"
+
+    def test_an_engine_gets_its_own_format_only_up_to_the_first_other_one(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1), provider("p3", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")]), channel(2, [("p2", "d"), ("p1", "e")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(s.fmt, "ts")
+        # The HLS stream b ranks before c: the engine stops at it, and the hub switches to it when a dies.
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        h._mark_bad_locked(("p2", "b"))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/c"], "a failed HLS stream does not stop it")
+        t = h.open("uuid-2", "ip", "ua")
+        self.assertEqual(t.fmt, "hls")
+        self.assertEqual(h.backup_urls(2), ["fake://p2/l1/d"], "hlsloop never gets (and probes) a tuner stream")
+        t.close()
+        s.close()
+
+    def test_no_backup_it_can_play_switches_to_the_other_engine(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        s._watch(self.NO_BACKUP)
+        self.assertTrue(wait_for(lambda: eng.count() == 2))
+        self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
+        self.assertEqual((s.cur_key, s.fmt, s.provider_id), (("p2", "b"), "hls", "p2"))
+        self.assertTrue(h._is_bad("p1", "a"), "the stream it left is tried last for a while")
+        self.assertTrue(wait_for(lambda: {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()} ==
+                                 {("p1", "l1"): 0, ("p2", "l1"): 1}), "the old line is released once its engine is dead")
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
+    def test_passthrough_never_switches_engines(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
+                     transcode="off")
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        s._watch(self.NO_BACKUP)
+        time.sleep(0.5)
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
 
 
 class RankedFailoverTest(unittest.TestCase):
