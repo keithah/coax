@@ -620,6 +620,27 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("news", {"guide": "gracenote_xmltv"})
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
 
+    def test_number_of_a_lineup_removed_from_the_dvr_is_freed(self):
+        self.syncer.stop()
+        def second_lineup(cfg):
+            cfg["lineups"].append({"id": "news", "name": "News", "guide": "per-channel", "channels": [2],
+                                   "dvr": dict(cfg["lineups"][0]["dvr"], key="coaxnews", name="News")})
+        self.store.update(second_lineup)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        def drop_cable(cfg):
+            del cfg["lineups"][0]["dvr"]
+        self.store.update(drop_cable)
+        self.syncer.sync_all()                 # cable's 101 freed with its source
+        def take(cfg):                         # a new channel on 101; news's own channel keeps its number
+            cfg["channels"].append(dict(cfg["channels"][1], id=3, uuid="u-3", number="101", name="BBC"))
+            cfg["next_channel_id"] = 4
+            cfg["lineups"][1]["channels"].append(3)
+        self.store.update(take)
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
     def test_unreadable_guide_state_starts_empty(self):
         self.syncer.stop()
         for bad in ('{"owed": 5}', "[1, 2]", "not json", '{"freed": [1]}'):

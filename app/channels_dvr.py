@@ -523,9 +523,12 @@ class Syncer:
             return
         if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
             return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
-        for lineup_id in list(self.baseline):
-            if lineup_id not in lineups:
-                self.baseline.pop(lineup_id, None)
+        with self.lock:
+            for lineup_id in list(self.baseline):
+                if lineup_id not in lineups:
+                    gone = self.baseline.pop(lineup_id, None) or {}
+                    # Its numbers are freed: another lineup's channel landing on one gets its old programs.
+                    self._freed.update(_owners(gone.get("numbers") or {}))
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
         # answer. The five-minute tick never does: nothing it could find is new.
@@ -730,7 +733,7 @@ class Syncer:
     def _other_numbers(self, lineup_id, numbers):
         """{channel id: number} the other DVR lineups last had, for channels not in this lineup's numbers."""
         others = {}
-        for other, snap in self.baseline.items():
+        for other, snap in list(self.baseline.items()):
             if other != lineup_id:
                 others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items() if cid not in numbers)
         return others
