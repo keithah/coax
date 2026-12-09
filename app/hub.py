@@ -889,9 +889,9 @@ class Hub:
                     if not self._is_bad(*old):
                         self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
                 pid, sid = str(target[0].get("id")), target[1]
-                self._health("switched", session.channel_id, old, (pid, sid))
                 self.switch(session.channel_id, session.instance, pid, sid,
                             "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid))
+                self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not switch to a backup that needs a new engine: %s", session.name, exc)
             except Exception:  # noqa: BLE001 - a background thread never takes coax down
