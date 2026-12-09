@@ -567,7 +567,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         fn = re.search(r"^function plural\(.*?^}\n", js, re.S | re.M).group(0) + fn
         stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                  "const icon = () => '';"
-                 "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml` };"
+                 "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml`, hdhr: (l) => `/hdhr/${l}` };"
                  "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
         return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
 

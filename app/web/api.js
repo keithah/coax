@@ -101,6 +101,7 @@ export const routes = {
   // Output URLs (not JSON) shown on the Lineups page.
   outputM3u: (lineup) => `/output/m3u/${enc(lineup)}.m3u`,
   outputXmltv: (lineup) => `/output/xmltv/${enc(lineup)}.xml`,
+  hdhr: (lineup) => `/hdhr/${enc(lineup)}`,
 };
 
 export class ApiError extends Error {
@@ -167,6 +168,8 @@ export const api = {
   addUser: (name, password) => post("/api/users", { name, password }),
   setUserPassword: (name, password) => put(`/api/users/${encodeURIComponent(name)}`, { password }),
   deleteUser: (name) => del(`/api/users/${encodeURIComponent(name)}`),
+  newAppPassword: (name) => post(`/api/users/${encodeURIComponent(name)}/app-password`, {}),
+  revokeAppPassword: (name) => del(`/api/users/${encodeURIComponent(name)}/app-password`),
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   tunnel: () => get("/api/tunnel"),
   saveTunnel: (body) => put("/api/tunnel", body),

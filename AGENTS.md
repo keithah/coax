@@ -36,6 +36,16 @@ app/
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
   jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
+  xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
+                     each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
+                     anything on the home network; remotely an account's app password (users.json "app", SHA-256
+                     of a 16-character random password, auth.Users.new_app_password/check_app; never the account
+                     password, which would sit in every app URL; FailLimit on failures, audit login_failed and
+                     watch). POST/DELETE /api/users/<name>/app-password
+  hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
+                     device.xml (the first lineup switched on also at the root); TunerCount from the provider line
+                     limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
+                     per lineup switched on, LAN only, valid HDHomeRun device ids); no SSDP
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
@@ -111,7 +121,9 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
    `/internal/channels/<id>` (uuid for the DVR viewer buffer).
-6. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
+6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
+   (`server.h_xc_live` -> `h_stream`), HDHomeRun clients (Plex) through the lineup's `/stream/<uuid>.ts`.
+7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)
 
@@ -904,7 +916,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
   `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
-  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499`).
+  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499,65001`), and UDP 65001 for HDHomeRun discovery.
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f
   compose.override.yaml pull coax && ... up -d --no-deps coax`.

@@ -154,6 +154,33 @@ def listed_channels(config, lineup_id):
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
+def unique_numbers(numbers, keep=bool):
+    """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
+    whole part in the list, so no two channels share one. For outputs that need a number on every channel."""
+    top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    seen, out = set(), []
+    for n in numbers:
+        whole, dot, frac = n.partition(".")
+        key = (int(whole) if whole.isdigit() else whole, frac)   # "01" and "1" are one number
+        if keep(n) and key not in seen:
+            seen.add(key)
+        else:
+            top += 1
+            n = str(top)
+        out.append(n)
+    return out
+
+
+def numbered(config, lineup_id):
+    """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
+    number numbers its channels in its own order from there; else a channel keeps its own number ("" for none)."""
+    entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
+    start = find_lineup(config, lineup_id).get("start_number")
+    start = start if isinstance(start, int) and not isinstance(start, bool) else None
+    return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
+            for ch, position, name in entries]
+
+
 def sends_station(lineup, ch):
     """The station id the M3U sends for a channel in a lineup (tvc-guide-stationid), "" for none. A lineup's guide
     decides: always (when the channel has a station id) for gracenote and both, never for xmltv, and for per-channel
@@ -188,9 +215,7 @@ def m3u(config, lineup_id):
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-    start = lineup.get("start_number")
-    start = start if isinstance(start, int) and not isinstance(start, bool) else None
-    for ch, position, name in _entries(config, lineup_id):
+    for ch, number, name in numbered(config, lineup_id):
         coax_id = f"coax-{ch['id']}"
         attrs = [
             ("channel-id", coax_id),
@@ -198,8 +223,7 @@ def m3u(config, lineup_id):
             ("tvg-name", name),
             ("tvg-logo", ch.get("logo") or ""),
             ("group-title", ch.get("group") or ""),
-            # A lineup with a start number numbers its channels in its own order from there.
-            ("channel-number", str(start + position - 1) if start is not None else (ch.get("number") or "")),
+            ("channel-number", number),
         ]
         station_id = sends_station(lineup, ch)
         if station_id:

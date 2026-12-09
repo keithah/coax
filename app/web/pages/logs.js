@@ -67,7 +67,7 @@ export function auditRow(r) {
     : r.event === "login_failed" ? `as ${r.name || "?"}` : "";
   const bad = r.event === "login_failed" || (r.event === "change" && Number(r.status) >= 400);
   return `<tr><td class="mono small nowrap">${esc(new Date(r.at).toLocaleString())}</td><td>${esc(who || "")}</td>
-    <td class="mono small">${esc(from || "")}${r.via === "tunnel" ? ' <span class="badge">tunnel</span>' : ""}</td>
+    <td class="mono small">${esc(from || "")}${r.via === "tunnel" ? ' <span class="badge">tunnel</span>' : ""}${r.via_app ? ' <span class="badge">IPTV app</span>' : ""}</td>
     <td><span class="badge ${bad ? "badge-warn" : ""}">${esc(EVENT[r.event] || r.event)}</span></td><td class="mono small">${esc(what)}</td></tr>`;
 }
 

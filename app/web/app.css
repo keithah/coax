@@ -1199,12 +1199,12 @@ body.watch-only .shell { padding-left: 0; }
 .login-brand .wm-light { display: none; }
 [data-theme="light"] .login-brand .wm-dark { display: none; }
 [data-theme="light"] .login-brand .wm-light { display: block; }
-.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
 @media (max-width: 600px) {   /* the name gets its own line, the buttons go under it */
-  .line-row.ac-row { grid-template-columns: auto 1fr; }
-  .ac-row .ac-name { grid-column: 1 / -1; }
-  .ac-row [data-acdel] { justify-self: end; }
+  .line-row.ac-row { display: flex; flex-wrap: wrap; gap: 8px; }   /* buttons wrap when they do not fit */
+  .ac-row .ac-name { flex-basis: 100%; }
+  .ac-row [data-acdel] { margin-left: auto; }
 }
 .nowrap { white-space: nowrap; }
 @media (max-width: 900px) { .who { justify-content: center; padding: 0 0 6px; } .who-name, .who-label { display: none; } }

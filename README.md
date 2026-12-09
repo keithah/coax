@@ -122,6 +122,8 @@ Channel names, providers and logos below are made up for the demo.
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
   collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
   to it.
+- **IPTV apps and Plex**: an Xtream Codes login for TiviMate and similar apps, and each lineup as an HDHomeRun
+  tuner for Plex Live TV. See [Settings reference](#settings-reference).
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **A Guide page** to find where something is on: one grid and one search across your channels, Channels DVR and
@@ -176,6 +178,7 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server. Plex apps connect here. Unused until Plex is switched on in coax Settings
+      - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
@@ -404,6 +407,33 @@ EMBY_FOLDER=
 # taken, and then set the same name in the endpoints' own .env.
 # Default: coax-egress
 EGRESS_NETWORK=
+
+
+# ----- COMPOSE_FILE (HDHomeRun discovery, Linux only) ------------------------------------------------
+# Lets Plex and other HDHomeRun apps find coax by themselves, like real HDHomeRun hardware. Without it
+# they find coax only when you type its address. Save docker-compose.discovery.yml next to
+# docker-compose.yml, remove the # in front of the line below, and set DISCOVERY_PARENT and
+# DISCOVERY_BROADCAST. Every docker compose command in this folder then uses both files. Needs Linux
+# (not Docker Desktop on a Mac or Windows). Keep it commented out otherwise: an empty COMPOSE_FILE stops
+# docker compose. Portainer stacks and Unraid's Compose Manager ignore it (see the README).
+#COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml
+
+
+# ----- DISCOVERY_PARENT (HDHomeRun discovery, Linux only) --------------------------------------------
+# The host's network card on your LAN, for docker-compose.discovery.yml. "ip route" shows it after "dev"
+# on the default line, for example eth0 or enp3s0. Unused without that file.
+# Default: none
+DISCOVERY_PARENT=
+
+
+# ----- DISCOVERY_BROADCAST (HDHomeRun discovery, Linux only) -----------------------------------------
+# Your LAN's broadcast address, for docker-compose.discovery.yml. Copy it, do not work it out:
+# "ip -4 addr show eth0" (your DISCOVERY_PARENT card) prints it after "brd", for example 192.168.1.255.
+# coax's listen-only card takes it as its only address, so it hears the searches of apps on a Mac too.
+# The card never answers ARP, so a wrong value cannot take another device's address; discovery just
+# stays off. Unused without that file.
+# Default: none
+DISCOVERY_BROADCAST=
 ```
 
 </details>
@@ -422,6 +452,99 @@ EGRESS_NETWORK=
 | `PLEX_PORT`, `PLEX_IDENTITY_PORT` | `32499`, `33400` | The port Plex apps use for coax, and the `coax-plex` admin page. |
 | `PLEX_CLAIM` | empty | A claim token from [plex.tv/claim](https://www.plex.tv/claim), only if Connect to Plex in coax Settings cannot claim the server. |
 | `JELLYFIN_FOLDER` | `/dev/null` (off) | The folder for coax's `.strm` files, mounted into Jellyfin too. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
+| `COMPOSE_FILE`, `DISCOVERY_PARENT`, `DISCOVERY_BROADCAST` | unset, empty, empty | Optional, Linux only. HDHomeRun discovery: see below. |
+
+
+**HDHomeRun discovery (optional, Linux only).** Apps look for HDHomeRun tuners two ways: a broadcast on UDP port
+65001, which every HDHomeRun app sends, and SSDP (UDP 1900), the UPnP search Plex also sends. On Docker's bridge
+network neither works: the broadcast reaches coax but its answer is lost on the way back, and the SSDP search never
+reaches coax. So the apps list coax only when you type its address. `docker-compose.discovery.yml` fixes that: it
+gives coax a second, listen-only network card on your LAN (macvlan) whose only address is your LAN's broadcast
+address. That way it hears every kind of search, to 255.255.255.255 (apps on Linux and Windows), to the LAN's
+broadcast address (apps on a Mac) and to the SSDP group, takes no free address on your LAN and changes no other
+connection: the answer goes out the normal way, from the host's address. Save it next to `docker-compose.yml`, and
+in `.env` remove the `#` in front of `COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml`, set
+`DISCOVERY_PARENT` to the host's LAN card (`ip route` shows it after `dev` on the default line, for example `eth0`)
+and `DISCOVERY_BROADCAST` to the LAN's broadcast address (`ip -4 addr show eth0` prints it after `brd`, for example
+`192.168.1.255`). Then `docker compose up -d`. If you keep a `docker-compose.override.yml`, add it to
+`COMPOSE_FILE` too. With a VPN, use `docker-compose.vpn-discovery.yml` instead (see
+[Run it with a VPN](#run-it-with-a-vpn-gluetun)).
+
+A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file goes in by hand there, with
+`DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` set in the tool's environment variables:
+
+- **Unraid's Compose Manager:** paste the whole file into the stack's override file (*Edit Stack*, then the
+  override). If the override already has lines, merge the file's `services: coax:` lines into it.
+- **Portainer:** for a stack from a Git repository, add the file under *Additional paths*. For a stack typed into
+  the web editor, merge the file's `services: coax:` lines into coax's service and add its `networks:` section.
+
+**Channels DVR searches for HDHomeRun tuners too.** coax never answers the Channels DVR set in Settings: it already
+reaches coax through its own M3U source, and an HDHomeRun source would list every channel twice, without coax's
+Gracenote stations and guide. A second Channels DVR that coax does not know may still list coax as a tuner in its
+Sources: remove that source there.
+
+Where it cannot work, type coax's address in the app instead:
+
+- **Docker Desktop on a Mac or Windows:** macvlan needs Linux. Docker Desktop runs containers in a hidden virtual
+  machine, so no card of coax's is ever on your LAN.
+- **A host with a macvlan or ipvlan network for the whole LAN** (Unraid's custom `br0` network, for example):
+  Docker refuses a second network inside the same range ("Pool overlaps with other one on this address space").
+- **An app on the same machine as coax:** a macvlan card does not hear its own host.
+
+The card answers no ARP and announces nothing; the one thing it sends is the usual IGMP join for the SSDP group.
+Tested on Docker 29, with apps on Linux and a Mac finding coax, with and without the VPN. Not tested yet:
+
+- Plex actually adding coax this way (Plex sends the searches and coax answers them, but setup was not run).
+- An app on Windows.
+- Networks whose switches filter multicast (IGMP snooping), where SSDP may not reach coax while UDP 65001 still does.
+- Older Docker or Docker Compose versions.
+- Unraid's Compose Manager and Portainer.
+- A Channels DVR on another machine being ignored.
+
+<details>
+<summary><code>docker-compose.discovery.yml</code></summary>
+
+```yaml
+# HDHomeRun discovery for docker-compose.yml (coax without a VPN), on Linux hosts.
+#
+# Plex and other HDHomeRun apps look for tuners with a broadcast on UDP port 65001. On Docker's bridge network the
+# broadcast reaches coax but its answer is lost on the way back, so apps never list coax by themselves (typing
+# coax's address still works without this file). This file gives coax a second, listen-only network card on your
+# LAN (macvlan) that hears the searches, the UDP 65001 one real tuners answer and SSDP (UDP 1900); the answer goes
+# out the normal way, from the host's address.
+#
+# The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
+# to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
+# group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other connection
+# to coax keeps using the published ports. The Channels DVR set in coax Settings is never answered (it has coax
+# by M3U already).
+#
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
+
+services:
+  coax:
+    networks:
+      discovery:
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
+    sysctls:
+      - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
+
+networks:
+  discovery:
+    driver: macvlan
+    driver_opts:
+      parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
+    ipam:
+      config:
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route
+```
+
+</details>
 
 Open `http://<this-host>:7780` and continue with [First run](#first-run).
 
@@ -457,10 +580,11 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
+      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
-      - FIREWALL_INPUT_PORTS=7780,${PLEX_PORT:-32499} # Lets your LAN in: 7780 for coax's web UI and streams, PLEX_PORT (32499) for coax's Plex server. LAN traffic (Channels DVR, browsers, the Plex apps), not VPN traffic. Leave as is
+      - FIREWALL_INPUT_PORTS=7780,${PLEX_PORT:-32499},65001 # Lets your LAN in: 7780 for coax's web UI and streams, PLEX_PORT (32499) for coax's Plex server, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers, the Plex apps), not VPN traffic. Leave as is
       # ── VPN ─────────────────────────────────────────────────────────────────
       # Set VPN_SERVICE_PROVIDER and VPN_TYPE, then the values your provider's page lists:
       # https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers. Leave the rest empty; Gluetun ignores empty values.
@@ -876,6 +1000,34 @@ SERVER_CITIES=
 
 # One exact server, for example nl-ams-wg-001 (pins the VPN to that server every time)
 SERVER_HOSTNAMES=
+
+
+# ----- COMPOSE_FILE (HDHomeRun discovery, Linux only) ------------------------------------------------
+# Lets Plex and other HDHomeRun apps find coax by themselves, like real HDHomeRun hardware. Without it
+# they find coax only when you type its address. Save docker-compose.vpn-discovery.yml next to
+# docker-compose.vpn.yml, remove the # in front of the line below, and set DISCOVERY_PARENT and
+# DISCOVERY_BROADCAST. Every docker compose command in this folder then uses both files (no -f needed).
+# Needs Linux (not Docker Desktop on a Mac or Windows). Keep it commented out otherwise: an empty
+# COMPOSE_FILE stops docker compose. Portainer stacks and Unraid's Compose Manager ignore it (see the
+# README).
+#COMPOSE_FILE=docker-compose.vpn.yml:docker-compose.vpn-discovery.yml
+
+
+# ----- DISCOVERY_PARENT (HDHomeRun discovery, Linux only) --------------------------------------------
+# The host's network card on your LAN, for docker-compose.vpn-discovery.yml. "ip route" shows it after
+# "dev" on the default line, for example eth0 or enp3s0. Unused without that file.
+# Default: none
+DISCOVERY_PARENT=
+
+
+# ----- DISCOVERY_BROADCAST (HDHomeRun discovery, Linux only) -----------------------------------------
+# Your LAN's broadcast address, for docker-compose.vpn-discovery.yml. Copy it, do not work it out:
+# "ip -4 addr show eth0" (your DISCOVERY_PARENT card) prints it after "brd", for example 192.168.1.255.
+# The listen-only card takes it as its only address, so it hears the searches of apps on a Mac too.
+# The card never answers ARP, so a wrong value cannot take another device's address; discovery just
+# stays off. Unused without that file.
+# Default: none
+DISCOVERY_BROADCAST=
 ```
 
 </details>
@@ -912,6 +1064,71 @@ Everything from the table above applies, plus:
 4. **Ports.** coax shares Gluetun's network, so `HOST_PORT` (and `PLEX_PORT`, for
    [On demand in Plex](#on-demand-in-plex)) is published on the `gluetun` service, and Gluetun's firewall lets
    your LAN in on both (`FIREWALL_INPUT_PORTS`).
+
+5. **HDHomeRun discovery** (optional, Linux only). `docker-compose.vpn-discovery.yml` does for the VPN setup what
+   [`docker-compose.discovery.yml`](#run-it-without-a-vpn) does without one: coax shares Gluetun's network, so
+   the listen-only card goes on the `gluetun` service, and Gluetun's own `/iptables/post-rules.txt` lets the two
+   searches (UDP 65001 and SSDP, UDP 1900) in on every card but the tunnel. The answers go to your LAN the way
+   `LAN_SUBNETS` already allows, never through the VPN. Save it next to `docker-compose.vpn.yml`, and in `.env`
+   remove the `#` in front of `COMPOSE_FILE=docker-compose.vpn.yml:docker-compose.vpn-discovery.yml` and set
+   `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` as described there. With `COMPOSE_FILE` set, run `docker compose
+   up -d` without `-f`. The same limits apply (Linux only, not beside a whole-LAN macvlan network). In Compose
+   Manager or Portainer, add the file the same way, but merge its `services: gluetun:` lines into Gluetun's service
+   (never coax's: coax has no network of its own here) and add both its `networks:` and `configs:` sections; without
+   `configs:` discovery stays off. Its `configs:` needs Docker Compose 2.23.1 or newer.
+
+<details>
+<summary><code>docker-compose.vpn-discovery.yml</code></summary>
+
+```yaml
+# HDHomeRun discovery for docker-compose.vpn.yml (coax with a VPN), on Linux hosts.
+#
+# The same as docker-compose.discovery.yml, for the VPN setup: coax shares Gluetun's network, so the listen-only
+# card goes on the gluetun service, and Gluetun's firewall is told to let the searches in on it. Plex and other
+# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, and SSDP (UDP 1900).
+#
+# The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
+# to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
+# group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other
+# connection keeps using the published ports. The answer goes out to your LAN the way Gluetun already allows
+# (LAN_SUBNETS), never through the VPN. The Channels DVR set in coax Settings is never answered (it has coax by
+# M3U already).
+#
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.vpn.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
+
+services:
+  gluetun:
+    networks:
+      default: {} # Gluetun's usual network, kept
+      discovery:
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
+    sysctls:
+      - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
+    configs:
+      - source: discovery-firewall
+        target: /iptables/post-rules.txt # Gluetun's own way to add firewall rules: it reads this file at start
+
+configs:
+  discovery-firewall:
+    content: |
+      iptables -A INPUT -p udp -m multiport --dports 1900,65001 ! -i tun0 -j ACCEPT
+
+networks:
+  discovery:
+    driver: macvlan
+    driver_opts:
+      parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
+    ipam:
+      config:
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route
+```
+
+</details>
 
 Everything else about Gluetun (options, health checks, troubleshooting) is in the
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki).
@@ -1296,7 +1513,7 @@ docker network create coax
 docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
-  -p 7780:7780 -p 32499:32499 \
+  -p 7780:7780 -p 32499:32499 -p 65001:65001/udp \
   -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
@@ -1333,8 +1550,8 @@ docker network create coax
 
 docker run -d --name coax-gluetun --network coax --restart unless-stopped \
   --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
-  -p 7780:7780 -p 32499:32499 \
-  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,32499 \
+  -p 7780:7780 -p 32499:32499 -p 65001:65001/udp \
+  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,32499,65001 \
   -e VPN_SERVICE_PROVIDER="$VPN_SERVICE_PROVIDER" -e VPN_TYPE=wireguard \
   -e WIREGUARD_PRIVATE_KEY="$WIREGUARD_PRIVATE_KEY" -e WIREGUARD_ADDRESSES="$WIREGUARD_ADDRESSES" \
   -e BLOCK_MALICIOUS=off -e BLOCK_SURVEILLANCE=off -e BLOCK_ADS=off \
@@ -1533,10 +1750,30 @@ no real programs left for (a placeholder or only the channel's own name every ho
 any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
 and its row says so. *Standalone XMLTV sources* is on the same section.
 
-**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
-with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
+**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U, XMLTV and HDHomeRun
+addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
+
+**IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
+server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
+user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
+the login is an account's name with its *app password*: Settings > Access > Accounts > App password makes one and
+shows it once. The account's own password never works here, because an app puts its password in every stream
+address and playlist it saves, and the account's own password can change everything in coax; an app password only
+plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
+listed in Logs > Audit. The app gets every channel of the
+lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
+like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
+catch-up through this.
+
+**Plex (HDHomeRun).** coax shows each lineup as an HDHomeRun tuner for Plex Live TV, or Emby and Jellyfin set up
+with an HDHomeRun tuner. It answers the same network searches real HDHomeRun hardware and tuner emulators do (UDP port 65001 and SSDP), so with
+[HDHomeRun discovery](#run-it-without-a-vpn) set up, Plex's Live TV & DVR > Set up Plex DVR lists every lineup that
+is switched on, named "coax" and the lineup's name. Plex finds the channels and brings its own guide. Without it,
+or if Plex does not list them (Plex on the same machine as coax, or on another network), type coax's address yourself:
+`<coax>:7780` adds the first lineup that is switched on, and `http://<coax>:7780/hdhr/<lineup id>` any lineup (the
+lineup id is in the lineup's M3U address). Home network only.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
@@ -2788,6 +3025,14 @@ from your settings, so they are never in a backup and a restore never brings an 
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
 minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
 
+**App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
+home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
+signs in to coax. Changing the account's password keeps the app password, so the account's TV apps keep working;
+Revoke or Make a new one stops it. Wrong app passwords have their own 10-in-15-minutes limit, so an app still
+retrying an old one never locks the web sign-in. If you change a password because it leaked, revoke the app
+password too. With the free tunnel the address changes every time it restarts, so apps need it typed again; an
+account tunnel keeps its address.
+
 **Cloudflare Tunnel.** coax runs a Cloudflare Tunnel itself, so it can be reached from anywhere without opening a
 port on your router and without another container. Turn it on in Settings > Access > Tunnel (it needs at least
 one account first):
@@ -2804,8 +3049,8 @@ one account first):
   permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
-coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in, wherever it
-comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
+coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in (an IPTV
+app's Xtream Codes requests with an app password instead), wherever it comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
 Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
 access is down while the VPN is.
 
@@ -2837,8 +3082,11 @@ never updates itself; updating is a deliberate step:
 1. Read the release notes in the first post of the [coax thread](https://community.getchannels.com/t/47483) on the Channels DVR forum.
 2. Back up `./data` (it is small), or press *Back up now* in Settings.
 3. On `TAG=latest`, just pull. If you froze a version, change `TAG` in `.env` to the new one.
-4. `docker compose pull && docker compose up -d` (add `-f docker-compose.vpn.yml` for the VPN setup).
-5. Check the version at the bottom of the sidebar in the web UI (above the page on a phone, or the first lines
+4. Compare your saved `docker-compose.yml` (and `docker-compose.vpn.yml`) with the ones in this README and copy
+   over any new lines. A feature can need one: HDHomeRun discovery needs the `65001:65001/udp` port, and on the
+   VPN setup `65001` in Gluetun's `FIREWALL_INPUT_PORTS`. Your `.env` stays as it is.
+5. `docker compose pull && docker compose up -d` (add `-f docker-compose.vpn.yml` for the VPN setup).
+6. Check the version at the bottom of the sidebar in the web UI (above the page on a phone, or the first lines
    of `docker logs coax`).
 
 Gluetun is deliberately not pinned: it is your VPN and firewall, so `docker compose pull` keeps its security
