@@ -52,11 +52,13 @@ function render() {
   list.innerHTML = providers.map(cardHtml).join("");
 }
 
-// Priority: move a provider one place up or down and save the new order.
+// Priority: move a provider one place up or down and save the new order. One save at a time, so the order saved last
+// is the order shown.
+let moving = false;
 async function move(p, step) {
   const i = providers.indexOf(p), j = i + step;
-  if (j < 0 || j >= providers.length) return;
-  const prev = providers.slice();
+  if (moving || j < 0 || j >= providers.length) return;
+  moving = true;
   [providers[i], providers[j]] = [providers[j], providers[i]];
   render();
   $(`[data-id="${CSS.escape(p.id)}"] [data-act="${step < 0 ? "up" : "down"}"]`, root)?.focus();
@@ -64,9 +66,10 @@ async function move(p, step) {
     await api.reorderProviders(providers.map((x) => x.id));
     invalidate("providers");
   } catch (e) {
-    providers = prev;
-    render();
     toastError("Could not save the new order", e);
+    await load();   // show the order the server kept
+  } finally {
+    moving = false;
   }
 }
 
