@@ -952,6 +952,7 @@ class ConfigStore:
                                              self.get().get("next_channel_id", 1))
             new_cfg["next_provider_id"] = max(int(new_cfg.get("next_provider_id") or 0),
                                               self.get().get("next_provider_id", 1))
+            _rename_plex_source(new_cfg)    # a backup from before that id was refused must still restore
             new_cfg = fill_defaults(new_cfg)
             validate(new_cfg)
             self._write(new_cfg)

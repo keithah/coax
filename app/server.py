@@ -4165,8 +4165,8 @@ class Handler(BaseHTTPRequestHandler):
                            if signed_in else str(exc))
 
     def _plex_leave_sidecar(self, signed_in=False):
-        """Disconnect while coax serves no Plex server: a sidecar claimed earlier is marked disconnected, so the
-        guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
+        """Disconnect while coax serves no Plex server, or has no identity URL for it: a sidecar claimed earlier is
+        marked disconnected, so the guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
         taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
         written is said (500): the guide would go on reading with the sidecar's token."""
         from app.plexserver import connect
@@ -4186,7 +4186,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "to its data folder (%s)."
                            % ("The Plex sign-in was forgotten, but t" if signed_in else "T",
                               exc.strerror or type(exc).__name__))
-        log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")
+        log.info("Plex: Disconnect without a Plex server to ask: its sidecar is no longer used")
         return True
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).

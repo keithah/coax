@@ -379,9 +379,7 @@ class Connector:
             resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
                                  token=identity.online_token)
         except Refused:
-            if not aside:
-                raise
-            resp = None     # put aside earlier and its token no longer works: it was removed in the account
+            resp = None     # its token no longer works: it was removed in the Plex account by hand
         try:
             device = resp and next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
                                     if d.get("clientIdentifier") == identity.machine_id), None)

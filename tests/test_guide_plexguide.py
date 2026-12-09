@@ -898,6 +898,23 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in loaded["xmltv_sources"]], ["x2", "x1"])
         self.assertEqual(loaded["channels"][0]["guide"]["xmltv_provider"], "x2")
 
+    def test_a_backup_with_such_a_source_can_still_be_restored(self):
+        old = self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}})
+        with tempfile.TemporaryDirectory() as folder:
+            store = appconfig.ConfigStore(os.path.join(folder, "config.json"))
+            store.load()
+            restored = store.replace(old)
+        self.assertEqual([s["id"] for s in restored["xmltv_sources"]], ["x1"])
+
+    def test_a_stored_url_source_called_plex_is_left_as_it_is(self):
+        cfg = self.cfg({"id": plexguide.ENRICH, "name": "Feed", "url": "http://feed.invalid/x.xml"})
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            with open(path, "w") as handle:
+                json.dump(cfg, handle)
+            loaded = appconfig.ConfigStore(path).load()
+        self.assertEqual([s["id"] for s in loaded["xmltv_sources"]], [plexguide.ENRICH])
+
 
 if __name__ == "__main__":
     unittest.main()

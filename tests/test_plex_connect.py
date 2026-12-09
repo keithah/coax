@@ -282,11 +282,12 @@ class ConnectTest(unittest.TestCase):
         self.assertFalse(connect.still_listed(self.data))
         self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
 
-    def test_a_refused_token_still_fails_a_disconnect_of_a_sidecar_in_use(self):
+    def test_a_sidecar_in_use_that_was_removed_in_the_account_by_hand_can_be_disconnected(self):
+        # its token is refused from then on: without this every Disconnect failed and the guide kept the dead token
         self._sidecar_prefs(token="revoked-token")
-        with self.assertRaises(connect.ConnectError):
-            self.connector.disconnect()
-        self.assertEqual(connect.disconnected_machine(self.data), "")
+        self.assertIn("no longer", self.connector.disconnect())
+        self.assertEqual(connect.disconnected_machine(self.data), "m1")
+        self.assertFalse(connect.still_listed(self.data))
 
     def test_advertise_uses_the_sidecars_own_token(self):
         self._sidecar_prefs()
