@@ -134,7 +134,10 @@ def watchers_from(streams, clients, maps):
     for s in streams:
         tuner = s["tuner"]
         cid = (maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel")))
-        name = WATCHING.match(s["activity"]).group(1)
+        # A client's own name can end in "(2)": take the longest known client the text names, else up to the " (".
+        rest = s["activity"].split(" from ", 1)[1]
+        name = max((h for h in by_name if h and (rest == h or rest.startswith(h + " ("))), key=len,
+                   default=WATCHING.match(s["activity"]).group(1))
         c = by_name.get(name) or {}
         if cid is not None:
             out.setdefault(cid, []).append({"name": name, "ip": c.get("local_ip") or c.get("remote_ip") or "",
