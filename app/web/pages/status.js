@@ -275,7 +275,7 @@ function feedsHtml(x) {
     ${s.disabled ? `<span class="badge badge-bad" title="Disabled by you: never played or used as a backup">Disabled</span>` : ""}
     ${s.blocked && !s.disabled ? `<button type="button" class="badge badge-blocked" data-unblock ${at(s, x.channel_id)} data-pop="Blocked for ${esc(timeLeft(s.blocked_until))}" data-pop-sub="${esc((s.block_why ? `Smart Standby blocked it because ${s.block_why}. ` : "") + "Click to unblock it now.")}" data-pop-always>Blocked · ${esc(timeLeft(s.blocked_until))}</button>` : ""}
     <button class="btn btn-sm" data-feed-switch${pt} ${at(s)} ${s.playing || s.disabled ? "disabled" : ""}>Switch</button>
-    <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-feed-off ${at(s)} ${s.disabled ? "checked" : ""}> Disable</label>
+    <label class="f-off" title="${s.borrowed_last ? `The only stream of ${esc(s.borrowed_from_name)}: switch to one of this channel's streams instead` : "A disabled stream is never played or used as a backup"}"><input type="checkbox" data-feed-off ${at(s)} ${s.disabled ? "checked" : ""} ${s.borrowed_last ? "disabled" : ""}> Disable</label>
   </div>`).join("")}</div>`;
 }
 // Drag a stream by its grip to change the channel's order, as in the Streams dialog. Polls leave the card alone

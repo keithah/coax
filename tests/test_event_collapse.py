@@ -192,6 +192,11 @@ class StatusBorrowedTests(unittest.TestCase):
         self.assertEqual(self.hub.feed_disabled(1, "p1", "a"), "switched")
         self.assertEqual(self.calls[0][:4], (1, 0, "p1", "b"))     # not x: Switch only takes the channel's own
 
+    def test_a_borrowed_row_says_when_it_is_its_channels_only_stream(self):
+        self.assertTrue(self.hub._feeds_view(self.cfg, self.session)[-1]["borrowed_last"])
+        self.b["streams"].append({"provider": "p2", "stream_id": "y"})
+        self.assertFalse(self.hub._feeds_view(self.cfg, self.session)[-1]["borrowed_last"])
+
     def test_own_rows_stay_when_the_borrowed_lookup_fails(self):
         with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \
                 self.assertLogs("coax.hub", "ERROR"):

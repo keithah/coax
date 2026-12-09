@@ -1657,7 +1657,9 @@ class Hub:
                                 "stream_id": cur[1], "name": info.get("name", ""), "group": info.get("group", ""),
                                 "disabled": False, "playing": True, "blocked": bool(blk), "blocked_until": blk["until"] if blk else None,
                                 "block_why": blk["why"] if blk else "", "borrowed_from": ref["borrowed_from"],
-                                "borrowed_from_name": owner.get("name") or str(ref["borrowed_from"])})
+                                "borrowed_from_name": owner.get("name") or str(ref["borrowed_from"]),
+                                # the owner's only enabled stream cannot be disabled (the server keeps one on)
+                                "borrowed_last": sum(1 for r in owner.get("streams") or [] if not r.get("disabled")) <= 1})
             return out
         except Exception:  # noqa: BLE001
             log.exception("could not list the streams of channel %s for the Status page", s.channel_id)
