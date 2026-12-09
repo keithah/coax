@@ -1581,6 +1581,8 @@ class Hub:
                    if not r.get("disabled")]
         if cur in enabled:
             return enabled.index(cur) + 1
+        if cur is None:
+            return s.stream_no     # tuning: nothing plays yet
         try:     # a stream borrowed from another channel with the same game: numbered after the channel's own
             from app.guide import events
             lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in events.borrowed(cfg, ch)]
