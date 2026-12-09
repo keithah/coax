@@ -1331,6 +1331,28 @@ def borrowed(config, ch, now=None):
     return out
 
 
+def lent_moved(config, ch, key, now=None):
+    """Whether stream key, borrowed by ch, is known to carry another game now: ch has its game and no enabled channel
+    owning key lists the same game or an unresolved name (a renamed slot not looked up yet is not a moved game).
+    Read from the caches only."""
+    memo = {}
+    now = now or clock()
+    mine = channel_game(config, ch, now, memo)
+    if mine is None:
+        return False
+    for c in config.get("channels") or []:
+        if c is ch or c.get("id") == ch.get("id") or not c.get("enabled", True) or key not in {
+                (str(r.get("provider")), str(r.get("stream_id"))) for r in c.get("streams") or []}:
+            continue
+        game = channel_game(config, c, now, memo)
+        if game is not None and game[1] == mine[1]:
+            return False
+        slot = slot_state(config, c, now) if game is None else None
+        if slot and slot["visible"] and (slot.get("parsed") or {}).get("kind") in ("event", "untimed"):
+            return False
+    return True
+
+
 _NAMES_LOCK = threading.Lock()
 
 

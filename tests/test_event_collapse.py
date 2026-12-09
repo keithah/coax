@@ -107,6 +107,26 @@ class DvrSnapshotTests(unittest.TestCase):
             self.assertIn(2, channels_dvr._snapshot(cfg, "main", output.m3u)["channels"])
             self.assertIn('tvg-id="coax-2"', output.m3u(cfg, "main"))
 
+class LentMovedTests(unittest.TestCase):
+    """Team channel 1 borrows slot 2's stream p1/2: it is left only when slot 2 is known to carry another game."""
+
+    def moved(self, slot2, team1=TEAM):
+        slot = lambda cfg, ch, now=None: slot2 if ch["id"] == 2 else None   # noqa: E731
+        team = lambda cfg, ch, now=None, memo=None: team1 if ch["id"] == 1 else None   # noqa: E731
+        cfg = lineup_config()
+        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
+                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"):
+            return events.lent_moved(cfg, cfg["channels"][0], ("p1", "2"))
+
+    def test_moved_only_when_known(self):
+        self.assertFalse(self.moved(SLOT))                                           # same game
+        self.assertTrue(self.moved(dict(SLOT, game="g2")))                           # another game
+        self.assertTrue(self.moved(dict(SLOT, visible=False, game="")))             # NO EVENT or ended
+        renamed = dict(SLOT, game="", parsed={"kind": "untimed"})
+        self.assertFalse(self.moved(renamed))                                        # renamed, not looked up yet
+        self.assertFalse(self.moved(dict(SLOT, game="g2"), team1=None))              # its own game unknown
+
+
 class BorrowedTests(unittest.TestCase):
     def config(self):
         chans = [
@@ -288,7 +308,11 @@ class BackupOrderTests(unittest.TestCase):
             with mock.patch.object(events, "borrowed", lambda c, ch: []):
                 self.assertEqual(h.backup_streams(1) and None, None)  # the engine's list alone moves nothing
                 self.assertFalse(moved.wait(0.2))
-                h.check_lent(s)                                      # the minute check: the slot moved on
+                with mock.patch.object(events, "lent_moved", return_value=False):
+                    h.check_lent(s)                                  # its slot's new name not looked up yet
+                self.assertFalse(moved.wait(0.2))
+                with mock.patch.object(events, "lent_moved", return_value=True):
+                    h.check_lent(s)                                  # the minute check: the slot moved on
             self.assertTrue(moved.wait(2))
             self.assertEqual(calls[0][:4], (1, 0, "p1", "a"))
             with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \

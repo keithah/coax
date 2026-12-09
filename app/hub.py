@@ -1897,10 +1897,12 @@ class Hub:
             if ch is None or (str(s.cur_key[0]), str(s.cur_key[1])) in {
                     (str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}:
                 return      # on its own stream (nearly always): no game lookup on the stream's thread
+            from app.guide import events
             failed = []
             found = list(self._candidates(ch, self._providers(cfg), cfg, failed))
-            if failed:
-                return
+            if failed or not self._lent_gone(s, ch, found) or not events.lent_moved(
+                    cfg, ch, (str(s.cur_key[0]), str(s.cur_key[1]))):
+                return      # same game, a failed lookup, or a name not looked up yet: never a moved game
             with self._lock:
                 if s.closed or not self._lent_gone(s, ch, found):
                     return
