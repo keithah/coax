@@ -411,6 +411,19 @@ def guide_config():
     return cfg
 
 
+class CardPartTests(unittest.TestCase):
+    """A fight card's parts and a multiview are separate programs; a note naming a feed is not."""
+    BASE = "PPV 07: UFC 323 Pantoja vs Asakura %s10/30 6:00 PM ET"
+
+    def test_card_parts_are_separate_programs(self):
+        keys = {parse(self.BASE % part)["key"] for part in
+                ("", "(Early Prelims) ", "(Prelims) ", "(Main Card) ", "(Multiview) ")}
+        self.assertEqual(len(keys), 5)
+
+    def test_feed_notes_still_share_one(self):
+        self.assertEqual(parse(self.BASE % "")["key"], parse(self.BASE % "(Broadcast) ")["key"])
+
+
 class TeamNameTests(unittest.TestCase):
     def test_names(self):
         same = events._same_team

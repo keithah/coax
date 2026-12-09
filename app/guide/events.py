@@ -182,7 +182,10 @@ _TRAIL_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
 # Broadcast", "In-Arena", "FOX") name a feed, and every feed shares one listing.
 LANGUAGE = (r"espa[nñ]ol|spanish|french|fran[cç]ais|portugu[eê]se?|portugu[eê]s|deutsch|german|italiano|italian|"
             r"arabic")
-DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s)\b" % LANGUAGE, re.I)
+# A fight card's parts are separate programs too: early prelims, prelims, main card, and a multiview of the card.
+CARD_PART = r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view"
+DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s|%s)\b" % (CARD_PART, LANGUAGE),
+                      re.I)
 _LANGUAGE = re.compile(r"\b(?:%s)\b" % LANGUAGE, re.I)
 # A time of day with no date: "1pm Ravens at Bills", "SNF 8:20pm Eagles at Commanders", "Phillies vs Marlins 7:05 PM".
 _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
