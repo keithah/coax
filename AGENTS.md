@@ -395,7 +395,8 @@ channels (the channels list marks them `event`, the UI shows "XMLTV · event" an
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
 coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
-which includes `24/7`, and in a slot group `BARE_SLOT`, a label and number alone), ended (`OVERTIME`, 1 h, past the
+which includes `24/7`, and in a slot group `BARE_SLOT`, a label and a padded number, "PPV 07", or a bare
+"EVENT 26"; "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
 end; team channels the same), later day, no catalog name. `entries` fills the hour after an airing's stop with its
 title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
