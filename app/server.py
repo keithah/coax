@@ -1201,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
             state = self.app.tunnel.status()
         elif conf.get("mode") != "off":
             state = {"state": "error", "url": "",
-                     "error": "The tunnel is not running: coax could not open its tunnel port %d (see Logs)" % TUNNEL_PORT}
+                     "error": "The tunnel is not running: coax could not open its tunnel port %d, or cloudflared could not start (see Logs)" % TUNNEL_PORT}
         else:
             state = {"state": "off", "url": "", "error": ""}
         return dict(conf, state=state["state"], url=state.get("url", ""), error=state.get("error", ""),

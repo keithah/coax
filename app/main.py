@@ -236,13 +236,10 @@ def main(argv=None):
         log.error("cannot listen on the tunnel port %d: %s; remote access through the tunnel is off",
                   servermod.TUNNEL_PORT, exc)
     try:
-        if tunnel is None:
-            raise RuntimeError("no tunnel port")
-        app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
-        store.listeners.append(app.tunnel.on_config)
-        app.tunnel.apply()
-    except RuntimeError:
-        app.tunnel = None
+        if tunnel is not None:
+            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
+            store.listeners.append(app.tunnel.on_config)
+            app.tunnel.apply()
     except Exception:  # noqa: BLE001 - coax works without remote access
         log.exception("Cloudflare Tunnel failed to start")
         app.tunnel = None
