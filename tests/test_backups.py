@@ -121,6 +121,20 @@ class SuggestTests(unittest.TestCase):
                          [("3", "same name"), ("1", "same Gracenote station")])
         self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
 
+    def test_short_name_equal_only_through_filler_is_weak(self):
+        # From a dry run over 1,439 real channel names: these four were the only pairs demoted, all other channels.
+        cats = {"p2": catalog(("1", "NFL Network", "Sports", ""), ("2", "US: NBA TV", "Sports", ""),
+                              ("3", "Gusto TV", "Food", ""), ("4", "US: Fox Business", "News", ""))}
+        for name, sid in [("NFL Channel", "1"), ("The NBA Channel", "2"), ("NHL", None)]:
+            out = [r for r in backups.suggest(channel(name), cats) if r["stream_id"] == sid]
+            self.assertEqual([(r["reason"], r["sure"], r["score"] < 0.85) for r in out],
+                             [("same name apart from Channel, Network or TV", False, True)] if sid else [], name)
+        cats["p2"]["streams"] += [{"stream_id": "5", "name": "Golf Channel", "group": "Sports", "tvg_id": ""},
+                                  {"stream_id": "6", "name": "US: CW", "group": "Ent", "tvg_id": ""}]
+        for name, sid in [("Gusto", "3"), ("FOX Business Network", "4"), ("The Golf Channel", "5"), ("The CW", "6")]:
+            self.assertEqual([(r["stream_id"], r["reason"]) for r in backups.suggest(channel(name), cats)][:1],
+                             [(sid, "same name")], name)
+
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)
         self.assertEqual(keys(out), [("p2", "f")])

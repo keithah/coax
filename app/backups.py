@@ -38,6 +38,7 @@ SCORE_SAME_NAME = 1.0
 SCORE_CALL_SIGN = 0.97
 SCORE_SAME_TVG = 0.95
 SCORE_TVG_OTHER_NUMBER = 0.6
+SCORE_FILLER_ONLY = 0.6
 SCORE_SIMILAR_MAX = 0.85
 QUALITY_STEP = 0.005  # tiny penalty per quality rank so better feeds sort first within a reason
 
@@ -99,6 +100,14 @@ def similarity(a, b):
     return max(r, j)
 
 
+def filler_only(a, b):
+    """Described names equal only through CHANNEL, NETWORK or TV, on one short word: "NHL" is not NHL Network,
+    "NFL Channel" is not NFL Network ("Gusto TV" and "Fox Business Network" are the same channel)."""
+    kind = FILLER - {"THE"}             # "The CW" is the CW
+    return (a["key"] == b["key"] and len(a["key"]) == 1 and len(a["compact"]) <= 4
+            and a["words"] & kind != b["words"] & kind)
+
+
 def names_agree(a, b):
     """A shared word, or a rename that keeps the start ("MS NOW" and "MSNBC", never "FX" and "FOX")."""
     return bool(set(a["key"]) & set(b["key"])) or (
@@ -136,7 +145,11 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
             if hit:
                 why, sure = f"same call sign {hit}", True
         elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
-            why, sure = "same name", True
+            same = [r for r in refs if d["key"] == r["key"] or d["compact"] == r["compact"]]
+            if all(filler_only(r, d) for r in same):
+                why = "same name apart from Channel, Network or TV"
+            else:
+                why, sure = "same name", True
         elif st["_tvg"] and st["_tvg"] in ref_tvgs:
             # Providers reuse one dummy guide ID on unrelated channels (CBS and KUNP), so the names must agree too.
             if not same_nums:
@@ -185,6 +198,8 @@ def _score(why, best, q):
         base = SCORE_SAME_TVG
     elif why.startswith("same guide ID"):
         base = SCORE_TVG_OTHER_NUMBER
+    elif why.startswith("same name apart"):
+        base = SCORE_FILLER_ONLY
     else:
         base = SCORE_SIMILAR_MAX * (best or 0.0)
     return round(max(0.0, min(1.0, base - QUALITY_STEP * q)), 3)
