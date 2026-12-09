@@ -1840,7 +1840,7 @@ class Hub:
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
                 # The same choice a tune makes: unblocked before blocked, then not recently failed, then saved order.
-                ranked = sorted(self._candidates(ch, providers, cfg),
+                ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
                                 key=lambda sp: (self._blocked(ch.get("id"), sp),
                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
                 nxt = next(((st, p) for st, p in ranked if p.get("enabled", True) and not st.get("borrowed_from")
