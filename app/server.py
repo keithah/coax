@@ -733,8 +733,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/auth/me", "h_auth_me"),
         ("GET", r"/api/users", "h_users_list"),
         ("POST", r"/api/users", "h_users_add"),
-        ("PUT", r"/api/users/([^/]{1,200})", "h_users_password"),
-        ("DELETE", r"/api/users/([^/]{1,200})", "h_users_delete"),
+        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password"),   # 64 characters, up to 9 bytes each encoded
+        ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete"),
         ("GET", r"/api/audit", "h_audit"),
         ("GET", r"/api/tunnel", "h_tunnel_get"),
         ("PUT", r"/api/tunnel", "h_tunnel_put"),

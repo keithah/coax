@@ -6,6 +6,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.parse
 from unittest import mock
 
 from tests.test_server_api import ApiTestCase
@@ -260,6 +261,14 @@ class SecondReviewTests(AuthServerTests):
                                                                      "base_url": "http://127.0.0.1:7780"}})
         self.assertEqual(status, 400, data)
         self.assertIn("7781", data["error"])
+
+    def test_longest_unicode_name_can_be_managed(self):
+        name = "\u754c" * 64   # Users.add allows 64 characters; encoded in the URL that is 576
+        self.app.users.add(name, "s3cret-pass")
+        path = "/api/users/" + urllib.parse.quote(name)
+        self.assertEqual(self.raw("PUT", path, {"password": "new-password"})[0], 200)
+        self.assertEqual(self.raw("DELETE", path)[0], 200)
+        self.assertEqual(self.app.users.list(), [])
 
     def test_a_stored_tunnel_port_still_starts(self):
         cfg = configmod.default_config()   # refused on save only: a config already on 7781 must not keep coax down
