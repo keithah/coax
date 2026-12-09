@@ -254,6 +254,15 @@ class SecondReviewTests(AuthServerTests):
         self.assertEqual(status, 401)
         self.assertEqual(self.app.sessions.items, {})
 
+    def test_failed_sign_in_never_records_unknown_names(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            self.login(name="my-actual-password")
+            self.login(name="Keith", password="wrong-pass")
+        rows = self.entries("login_failed", 2)
+        self.assertEqual(sorted(r.get("name") for r in rows), ["(unknown)", "Keith"])
+        self.assertNotIn("my-actual-password", json.dumps(rows))
+
 
 if __name__ == "__main__":
     unittest.main()

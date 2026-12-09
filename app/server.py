@@ -1131,7 +1131,9 @@ class Handler(BaseHTTPRequestHandler):
         self.app.fails.failed(ip)   # counted before the slow check, so parallel guesses count too
         name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
         if not name:
-            self._audit("login_failed", name=str(body.get("name") or ""))
+            # Only a real account's name: a password typed into the name field never reaches the log.
+            known = self.app.users.find_name(body.get("name"))
+            self._audit("login_failed", name=known or "(unknown)")
             raise ApiError(401, "Wrong user name or password.")
         self.app.fails.clear(ip)
         self.user = name
