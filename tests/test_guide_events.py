@@ -457,6 +457,13 @@ class FillerNameTests(unittest.TestCase):
         # A feed's name beside the card part is still the same main card.
         cards = {parse(base % note)["key"] for note in ("(Main Card) ", "(ESPN+ Main Card) ", "(Main Card - PPV) ")}
         self.assertEqual(len(cards), 1)
+        self.assertEqual(len({events.game_key("espn:1", [n]) for n in ("Main Card", "ESPN+ Main Card")}), 1)
+
+    def test_other_notes_stay_whole(self):
+        # Two events of one day that differ only past the distinct word are still two programs.
+        one = parse("PPV 05: Wimbledon (Women's Singles Final) 10/30 9:00 AM ET")["key"]
+        two = parse("PPV 06: Wimbledon (Women's Doubles Final) 10/30 9:00 AM ET")["key"]
+        self.assertNotEqual(one, two)
 
 
 class TeamNameTests(unittest.TestCase):

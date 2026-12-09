@@ -193,6 +193,20 @@ CARD_PART = (r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-
 DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s|%s)\b" % (CARD_PART, LANGUAGE),
                       re.I)
 _LANGUAGE = re.compile(r"\b(?:%s)\b" % LANGUAGE, re.I)
+_CARD_PART = re.compile(r"\b(?:%s)\b" % CARD_PART, re.I)
+
+
+def _distinct_notes(notes):
+    """The notes that make another program, as id parts: a card part is its part alone ("(ESPN+ Main Card)" and
+    "(Main Card)" are one main card on two feeds); any other note whole ("Women's Singles Final" and "Women's
+    Doubles Final" are two events)."""
+    out = set()
+    for n in notes:
+        if not DISTINCT.search(n):
+            continue
+        part = _CARD_PART.search(n)
+        out.add(_key(part.group(0)) if part else _key(n))
+    return sorted(out)
 # A time of day with no date: "1pm Ravens at Bills", "SNF 8:20pm Eagles at Commanders", "Phillies vs Marlins 7:05 PM".
 _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
 _NIGHT = r"(?:(?:snf|mnf|tnf|sunday night|monday night|thursday night)\s+)?"
@@ -295,8 +309,7 @@ def _identity(league, label, day, body, notes, game=""):
     the notes that make it a different event, and the schedule's game id when there is one (two games of a
     doubleheader share everything else)."""
     sides = sorted(_key(side) for side in _SIDES.split(body)) if _SIDES.search(body) else [_key(body)]
-    # The distinct words only: "(ESPN+ Main Card)" and "(Main Card)" are one main card on two feeds.
-    other = sorted({_key(m.group(0)) for n in notes for m in DISTINCT.finditer(n)})
+    other = _distinct_notes(notes)
     key = "|".join([league or _key(label), day.isoformat()] + sides + other + (["game:" + game] if game else []))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
@@ -1827,7 +1840,7 @@ def game_key(game_id, notes=()):
     """The episode id of a real game: the same game is one listing on every channel that carries it (a team
     channel, a slot, another provider's slot), and one recording. Notes that make it another program (a language,
     a fight card's part) keep it apart."""
-    other = sorted(_key(n) for n in notes if DISTINCT.search(n))
+    other = _distinct_notes(notes)
     return hashlib.sha1("|".join([game_id] + other).encode("utf-8")).hexdigest()[:16]
 
 
