@@ -1502,6 +1502,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- HDHomeRun emulation (app/hdhr.py), one device per lineup
     def h_hdhr(self, lineup_id, name, root=False):
+        if self.via != "local":    # a tuner on the home network only, even for a signed-in visitor from outside
+            raise ApiError(401, "HDHomeRun is for the home network")
         hd = lazy("app.hdhr")
         cfg = self.app.store.get()
         lineup = find_lineup(cfg, lineup_id)

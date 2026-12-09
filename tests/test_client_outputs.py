@@ -111,9 +111,9 @@ class XcOutputTests(unittest.TestCase):
         status = {"url": "https://tv.example.com"}
         self.app.tunnel = type("T", (), {"status": lambda _self: status})()
 
-        def far(method, path):     # through the Cloudflare Tunnel, from somewhere else
+        def far(method, path, body=None, **headers):     # through the Cloudflare Tunnel, from somewhere else
             conn = http.client.HTTPConnection("127.0.0.1", tunnel.server_address[1], timeout=10)
-            conn.request(method, path, headers={"CF-Connecting-IP": "203.0.113.9"})
+            conn.request(method, path, body=body, headers=dict(headers, **{"CF-Connecting-IP": "203.0.113.9"}))
             res = conn.getresponse()
             raw = res.read()
             conn.close()
@@ -124,6 +124,17 @@ class XcOutputTests(unittest.TestCase):
             self.assertEqual(far("GET", path)[0], 401, path)
         self.assertEqual(far("GET", "/player_api.php?username=Keith&password=s3cret-pass")[1], {"user_info": {"auth": 0}})
         self.assertEqual(far("GET", "/live/Keith/nope/1.ts/../../index.html")[0], 302)   # not an XC path: sign in
+        # Signed in through the tunnel, HDHomeRun is still refused: it is a tuner for the home network.
+        conn = http.client.HTTPConnection("127.0.0.1", tunnel.server_address[1], timeout=10)
+        conn.request("POST", "/api/auth/login", body=json.dumps({"name": "Keith", "password": "s3cret-pass"}),
+                     headers={"CF-Connecting-IP": "203.0.113.9", "Content-Type": "application/json"})
+        res = conn.getresponse()
+        res.read()
+        conn.close()
+        cookie = (res.getheader("Set-Cookie") or "").split(";")[0]
+        self.assertEqual(far("GET", "/api/auth/me", Cookie=cookie)[0], 200)
+        for path in ("/discover.json", "/hdhr/main/lineup.json"):
+            self.assertEqual(far("GET", path, Cookie=cookie)[0], 401, path)
         # The app password routes (open at home), then the app password through the tunnel.
         status_, made = self.raw("POST", "/api/users/keith/app-password")
         self.assertEqual((status_, made["apps"]), (200, ["Keith"]))
