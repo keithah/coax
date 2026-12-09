@@ -342,7 +342,10 @@ that also finished its guide download counts, so a failed pass retries whole. A 
 (`_force_due`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
 leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
 place). A number its channel left is remembered (`_freed`, per lineup, in memory) until the next full refresh,
-so another channel taking it in a later pass counts too.
+so another channel taking it in a later pass counts too. Known limits: numbers are compared per lineup, so a
+number one coax lineup leaves and another takes is not seen; an owed refresh and freed numbers are in memory, so a
+restart in between drops them (the DVR's own scheduled guide fetch then fixes it); `guide_forced` is in the sync
+result but not shown on the lineup card.
 Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and

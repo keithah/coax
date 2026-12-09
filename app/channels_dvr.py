@@ -575,7 +575,8 @@ class Syncer:
             return self._due is not None or self._running > 0
 
     def sync_now(self, lineup_id):
-        """Refresh the DVR source and download its guide right away. Returns the result dict."""
+        """Refresh the DVR source and download its guide right away, plus the whole DVR guide refresh when a channel
+        number moved or one is owed. Returns the result dict."""
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
         with self._state_lock:
