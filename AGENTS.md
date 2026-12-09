@@ -270,7 +270,7 @@ threads). `hlsloop.py` is the recommended path.
   writer keeps feeding it (within the lead cap), because a GPU encoder holds a few seconds.
 - **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start.
 - **Recordings:** extends coax recordings in Channels DVR by the delay plus 45 s (max 3 min); job files in
-  `cache/*-jobs-<channel>.json`.
+  `cache/*-jobs-<channel>.json`, read by both engines (one extension per job across an engine switch).
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
   N switches, Ns keepalive`. The hub saves it to history and uses it for credit and the Unsteady badge.
 

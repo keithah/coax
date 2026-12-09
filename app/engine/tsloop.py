@@ -106,6 +106,21 @@ def iapi(path):
     r = requests.get(IAPI + path, headers={"Accept": "application/json"}, timeout=5)
     r.raise_for_status()
     return r.json()
+
+def jobs_load(d, chid):
+    # Recordings already extended on this channel, by either engine: a switch to the other engine must not take an
+    # extended Duration for the original and extend it again. A job in both files keeps its first record.
+    og = {}
+    for e in ("hlsloop", "tsloop"):
+        try:
+            jd = json.load(open(os.path.join(d, "%s-jobs-%s.json" % (e, chid))))
+        except Exception:
+            continue
+        for a, b in (jd.items() if isinstance(jd, dict) else ()):
+            if isinstance(b, list) and len(b) == 2 and isinstance(b[1], (int, float)) and (a not in og or b[1] < og[a][1]):
+                og[a] = b
+    return og
+
 FF = shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 s = requests.Session()
 # The endpoint this stream started on (COAX_PROXY, set by the hub at tune time from app/egress.py). A live
@@ -930,11 +945,7 @@ def watch():
             ad = min(int(rv + PM), 180)
             now_ = time.time()
             if og is None:
-                try:
-                    og = json.load(open(JF))
-                    og = {a: b for a, b in og.items() if isinstance(b, list) and len(b) == 2}
-                except Exception:
-                    og = {}
+                og = jobs_load(os.path.dirname(JF), chid)
 
             def wog():
                 nonlocal og

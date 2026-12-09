@@ -191,6 +191,27 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('JF += "/%s-jobs-%%s.json" %% chid' % name, src)
                 self.assertNotIn('("/data" if', src)
 
+    def test_both_engines_share_the_record_of_extended_recordings(self):
+        # After a switch to the other engine, the job's original Duration comes from whichever engine saw it first,
+        # so an extended job is not extended again. Files written before the change are the same files.
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                self.assertIn("og = jobs_load(os.path.dirname(JF), chid)", engine_source(name))
+                ns = extract(name, {"jobs_load"}, base_namespace())
+                with tempfile.TemporaryDirectory() as d:
+                    self.assertEqual(ns["jobs_load"](d, "7"), {})
+                    with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
+                        json.dump({"j1": [3600, 100.0], "j2": [1800, 50.0], "bad": [1], "j4": [60, "x"]}, f)
+                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3600, 100.0], "j2": [1800, 50.0]})
+                    with open(os.path.join(d, "hlsloop-jobs-7.json"), "w") as f:
+                        json.dump({"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]}, f)
+                    self.assertEqual(ns["jobs_load"](d, "7"),
+                                     {"j1": [3600, 100.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
+                        f.write("{broken")
+                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    self.assertEqual(ns["jobs_load"](d, "8"), {})
+
     def test_state_file_takes_session_suffix(self):
         for name in ENGINES:
             with self.subTest(engine=name):
