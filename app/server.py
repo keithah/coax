@@ -1368,7 +1368,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def h_stream(self, uuid):
+    def h_stream(self, uuid, on_tuned=None):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
@@ -1378,6 +1378,8 @@ class Handler(BaseHTTPRequestHandler):
             if full:
                 return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
+        if on_tuned is not None:
+            on_tuned()
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
@@ -1415,7 +1417,11 @@ class Handler(BaseHTTPRequestHandler):
         Raises ApiError when it is not."""
         if self.via == "local":
             return
+        if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL
+            raise ApiError(401, "away from home, Xtream Codes goes through the Cloudflare Tunnel")
         ip = self.client_address[0]
+        # Not attempt(): an app sends many correct requests at once, which attempt() would count until one clears
+        # them. A wrong one is counted; guessing 16 random characters gets nowhere in the gap.
         if self.app.xc_fails.blocked(ip):
             raise ApiError(429, "too many failed sign-ins")
         name = self.app.users.check_app(username, password)   # fast: app passwords are long and random
@@ -1436,6 +1442,8 @@ class Handler(BaseHTTPRequestHandler):
         """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
         if self.server.tunnel:
             base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
+            if not base.strip():
+                raise ApiError(503, "the Cloudflare Tunnel has no address yet; try again once it is connected")
         else:
             base = self.app.store.get()["server"].get("base_url") or ""
         if not base.strip():
@@ -1485,11 +1493,12 @@ class Handler(BaseHTTPRequestHandler):
         ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
         if ch is None:
             raise ApiError(404, "no such channel")
-        if self.via != "local" and self.command != "HEAD":
-            self._audit("watch", channel=ch.get("name") or str(ch["id"]), via_app=True)
         if self.command == "HEAD":
             return self._send_bytes(200, b"", "video/mp2t", head_only=True)
-        return self.h_stream(ch["uuid"])
+        if self.via == "local":
+            return self.h_stream(ch["uuid"])
+        return self.h_stream(ch["uuid"], on_tuned=lambda: self._audit(   # a tune that got no line is no play
+            "watch", channel=ch.get("name") or str(ch["id"]), via_app=True))
 
     # -- HDHomeRun emulation (app/hdhr.py), one device per lineup
     def h_hdhr(self, lineup_id, name, root=False):

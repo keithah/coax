@@ -47,6 +47,15 @@ class XcOutputTests(unittest.TestCase):
         guide.CACHE_DIR = self.saved
         shutil.rmtree(self.dir)
 
+    def raw(self, method, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        conn.request(method, path, body=b"{}" if method in ("POST", "PUT") else None,
+                     headers={"Content-Type": "application/json"})
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        return res.status, json.loads(raw) if raw and res.getheader("Content-Type", "").startswith("application/json") else raw
+
     def get(self, path):
         conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
         conn.request("GET", path)
@@ -92,24 +101,57 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(self.get("/live/u/p/99.ts")[0], 404)
 
     def test_remote_needs_app_password(self):
+        from app import audit
         self.app.users.add("Keith", "s3cret-pass")
-        with mock.patch.object(auth, "is_local_ip", return_value=False):
-            # The account's own password never works here: it would sit in every app URL and playlist.
-            self.assertEqual(self.get("/player_api.php?username=Keith&password=s3cret-pass")[1], {"user_info": {"auth": 0}})
-            self.assertEqual(self.get("/live/Keith/s3cret-pass/1.ts")[0], 401)
-            self.assertEqual(self.get("/live/Keith/nope/1.ts/../../index.html")[0], 302)   # not an XC path: sign in
-            app = self.app.users.new_app_password("keith")
-            self.assertEqual(self.get("/player_api.php?username=keith&password=%s" % app)[1]["user_info"]["auth"], 1)
-            self.assertEqual(self.get("/get.php?username=Keith&password=%s" % app)[0], 200)
-            self.assertEqual(self.get("/xmltv.php?username=Keith&password=%s" % app)[0], 200)
-            self.assertEqual(self.get("/live/Keith/%s/1.ts" % app)[0], 200)
-            self.assertEqual(self.get("/api/users")[0], 401)       # it never signs in to coax itself
-            self.app.users.revoke_app_password("Keith")
+        tunnel = servermod.make_server(self.app, "127.0.0.1", 0, tunnel=True)
+        threading.Thread(target=tunnel.serve_forever, daemon=True).start()
+        self.addCleanup(tunnel.server_close)
+        self.addCleanup(tunnel.shutdown)
+        status = {"url": "https://tv.example.com"}
+        self.app.tunnel = type("T", (), {"status": lambda _self: status})()
+
+        def far(method, path):     # through the Cloudflare Tunnel, from somewhere else
+            conn = http.client.HTTPConnection("127.0.0.1", tunnel.server_address[1], timeout=10)
+            conn.request(method, path, headers={"CF-Connecting-IP": "203.0.113.9"})
+            res = conn.getresponse()
+            raw = res.read()
+            conn.close()
+            return res.status, json.loads(raw) if res.getheader("Content-Type", "").startswith("application/json") else raw
+        # The account's own password never works here: it would sit in every app URL and playlist.
+        for path in ("/get.php?username=Keith&password=s3cret-pass", "/xmltv.php?username=Keith&password=s3cret-pass",
+                     "/live/Keith/s3cret-pass/1.ts"):
+            self.assertEqual(far("GET", path)[0], 401, path)
+        self.assertEqual(far("GET", "/player_api.php?username=Keith&password=s3cret-pass")[1], {"user_info": {"auth": 0}})
+        self.assertEqual(far("GET", "/live/Keith/nope/1.ts/../../index.html")[0], 302)   # not an XC path: sign in
+        # The app password routes (open at home), then the app password through the tunnel.
+        status_, made = self.raw("POST", "/api/users/keith/app-password")
+        self.assertEqual((status_, made["apps"]), (200, ["Keith"]))
+        app = made["password"]
+        self.assertEqual(self.raw("POST", "/api/users/nobody/app-password")[0], 404)
+        info = far("GET", "/player_api.php?username=keith&password=%s" % app)[1]
+        self.assertEqual((info["user_info"]["auth"], info["server_info"]["url"]), (1, "tv.example.com"))
+        self.assertIn(b"https://tv.example.com/live/Keith/", far("GET", "/get.php?username=Keith&password=%s" % app)[1])
+        self.assertEqual(far("GET", "/xmltv.php?username=Keith&password=%s" % app)[0], 200)
+        self.assertEqual(far("GET", "/live/Keith/%s/1.ts" % app)[0], 200)
+        self.assertEqual(far("HEAD", "/live/Keith/%s/1.ts" % app)[0], 200)
+        self.assertEqual(far("GET", "/api/users")[0], 401)            # it never signs in to coax itself
+        rows = audit.read(self.store.data_dir, 50)
+        watches = [(r["user"], r["channel"], r.get("via_app")) for r in rows if r["event"] == "watch"]
+        self.assertEqual(watches, [("Keith", "One", True)])            # one play; the HEAD probe is none
+        failed = [(r["name"], r.get("via_app")) for r in rows if r["event"] == "login_failed"]
+        self.assertEqual(failed, [("Keith", True)] * 4)                # the account password, four times
+        self.assertTrue(all(app not in json.dumps(r) and "s3cret" not in json.dumps(r) for r in rows))
+        status["url"] = ""                                             # the tunnel is still starting
+        self.assertEqual(far("GET", "/get.php?username=Keith&password=%s" % app)[0], 503)
+        status["url"] = "https://tv.example.com"
+        with mock.patch.object(auth, "is_local_ip", return_value=False):   # port 7780 from outside: no
             self.assertEqual(self.get("/live/Keith/%s/1.ts" % app)[0], 401)
-            for _ in range(10):
-                self.get("/get.php?username=Keith&password=guess")
-            self.assertEqual(self.get("/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
-            self.assertFalse(self.app.fails.blocked("127.0.0.1"))   # an app's retries never lock the web sign-in
+        self.assertEqual(self.raw("DELETE", "/api/users/Keith/app-password")[1], {"apps": []})
+        self.assertEqual(far("GET", "/live/Keith/%s/1.ts" % app)[0], 401)
+        for _ in range(10):
+            far("GET", "/get.php?username=Keith&password=guess")
+        self.assertEqual(far("GET", "/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
+        self.assertFalse(self.app.fails.blocked("203.0.113.9"))   # an app's retries never lock the web sign-in
 
     def test_hdhr(self):
         def lines(*limits, cap=0, kind="xtream"):
