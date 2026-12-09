@@ -718,8 +718,7 @@ class Syncer:
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"], self._freed,
-                                                   self._other_numbers(lineup_id, new["numbers"]))
+                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -730,13 +729,14 @@ class Syncer:
             self.results[lineup_id] = result
             return copy.deepcopy(result)
 
-    def _other_numbers(self, lineup_id, numbers):
-        """{channel id: number} the other DVR lineups last had, for channels not in this lineup's numbers."""
+    def _moved(self, lineup_id, was, now):
+        """Whether this lineup's numbers moved or took a number someone left, against its own last numbers, the
+        freed ones and the other DVR lineups' last numbers (DVR numbers are one space). Call under self.lock."""
         others = {}
         for other, snap in list(self.baseline.items()):
             if other != lineup_id:
-                others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items() if cid not in numbers)
-        return others
+                others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items() if cid not in now)
+        return _renumbered(was, now, self._freed, others)
 
     def add(self, lineup_id, opts):
         """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
@@ -749,9 +749,7 @@ class Syncer:
                                        "source_updated": True}
             # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
             # numbers another lineup has or left.
-            now = self.baseline[lineup_id]["numbers"]
-            moved = _renumbered((before or {}).get("numbers") or {}, now, self._freed,
-                                self._other_numbers(lineup_id, now))
+            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
