@@ -326,7 +326,7 @@ LONG_PREFIX = re.compile(r"^\s*[A-Z][A-Z0-9 ]{0,14}\|\s*")   # "NFL TEAMS|", "US
 # "(WABC)", "KTLA-DT", or the whole name ("US| WNYC").
 EXPLICIT_CALLSIGN = re.compile(
     r"\(((?:[KW][A-Z]{2,3}|C[A-Z]{3}))(?:-(?:DT\d*|TV|CD|LD))?\)"      # a C call sign has four letters:
-    r"|\b((?:[KW][A-Z]{2,3}|C[A-Z]{3}))-(?:DT\d*|TV|CD|LD)\b"         # "(CBS)" is a network, not a station
+    r"|\b([KWC][A-Z]{2,3})-(?:DT\d*|TV|CD|LD)\b"                     # "(CBS)" is a network; "CKY-DT" is a station
     r"|^\s*(?:[A-Z]{2,4}\s*[:|]\s*)?([KW][A-Z]{2,3})\s*$"
 )
 # Curated equivalences, applied to both channel names and Gracenote names.

@@ -250,6 +250,7 @@ class BulkSuggestTests(GracenoteTestBase):
         m = gracenote.Matcher([st("16365", "CBS Sports Network", "CBSSN"), st("1", "", "KPIXDT"), st("2", "", "KPIXD2")])
         self.assertIsNone(gracenote.explicit_callsign("KHSL (CBS) News 12 Redding CA"))
         self.assertEqual(gracenote.explicit_callsign("CTV Toronto (CFTO)"), "CFTO")
+        self.assertEqual(gracenote.explicit_callsign("CTV Winnipeg CKY-DT"), "CKY")
         status, best, _, _ = m.match("KHSL (CBS) News 12 Redding CA")
         self.assertNotEqual(status, gracenote.MATCHED)
         status, best, cands, _ = m.match("CBS 5 (KPIX)")                 # the station's own feeds still found
