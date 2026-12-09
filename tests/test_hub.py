@@ -533,6 +533,18 @@ class CrossEngineFailoverTest(unittest.TestCase):
         t.close()
         s.close()
 
+    def test_an_mpeg_ts_backup_on_another_route_is_not_reached_by_the_tuned_route(self):
+        from app import egress as egressmod
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1, fmt="ts")], [channel(1, [("p1", "a"), ("p2", "b")])])
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "direct", "assignments": {"p2": "warp"},
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertIsNone(s.egress_socks)
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"], "p2 must leave by its VPN, which tsloop cannot do")
+        s.close()
+
     def test_no_backup_it_can_play_switches_to_the_other_engine(self):
         cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
         h, eng = make(cfg)

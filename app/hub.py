@@ -350,7 +350,7 @@ class Session:
                 break
         if "no backup stream" in line and "staying on this feed" in line:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
-            # other format, which needs a new engine.
+            # other format (or, for MPEG-TS, on another route), which needs a new engine.
             self.hub._engine_stuck(self)
         m = REF.search(line)
         if m:
@@ -698,7 +698,6 @@ class Hub:
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
-        self._ts_skips = set()          # (channel id, provider id) already logged as left out for an MPEG-TS session
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
@@ -1396,17 +1395,7 @@ class Hub:
         except Exception:  # noqa: BLE001
             fc = False
         if fc:
-            # FastChannels is reached direct, always. tsloop reaches its backups by its own route, so an FC stream
-            # is no backup for a TS session tuned through an endpoint.
-            if str(getattr(own, "fmt", "") or "").lower() == "ts" and (own.egress_socks or ""):
-                return None
-            return ""
-        if str(getattr(own, "fmt", "") or "").lower() == "ts":
-            # The MPEG-TS engine reaches every backup by its own tuned route. So a provider playing elsewhere by
-            # another route is no backup for it (None: leave it out), and every other one goes by that route.
-            own_route = own.egress_socks or ""
-            live = self._live_egress_locked(pid, exclude=own)
-            return None if live is not NO_LIVE and (live or "") != own_route else own_route
+            return ""   # FastChannels is reached direct, always
         if str(pid) == str(own.provider_id):
             return self._home_route_locked(own)
         live = self._live_egress_locked(pid)
@@ -1431,9 +1420,10 @@ class Hub:
         returned with its URL: a separate shared map read after the call could be replaced by another request in
         between, and the engine would then get the wrong route, or none.
 
-        An engine plays only its own format. So the engine gets the playing stream plus the streams it can play that
-        rank before the first one it cannot; that one is the hub's to switch to (`_engine_stuck`), so the channel's
-        order holds across engines. Returns [] unless exactly one session runs the channel."""
+        An engine plays only its own format, and tsloop reaches every stream by its own tuned route. So the engine
+        gets the playing stream plus the streams it can play that rank before the first one it cannot; that one is
+        the hub's to switch to (`_engine_stuck`), so the channel's order holds across engines. Returns [] unless
+        exactly one session runs the channel."""
         own, _cfg, plan = self._failover_plan(channel_id)
         if own is None:
             return []
@@ -1465,7 +1455,7 @@ class Hub:
     def _failover_plan(self, channel_id):
         """(session, config, plan): every usable stream of the channel in failover order for its one session, as
         (provider, line, stream id, route, reach, bad, playing). `reach`: the session's engine can play it itself
-        (same format). (None, config, []) unless exactly one session runs it.
+        (same format; for MPEG-TS also the same route). (None, config, []) unless exactly one session runs it.
 
         Streams on the running session's provider use the session's own line. A stream on another provider is
         included only if that provider has a free line right now; nothing is reserved, because the engine reads
@@ -1517,14 +1507,6 @@ class Hub:
                     continue
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
-                if route is None:
-                    # An MPEG-TS session cannot reach this provider by its own route while that provider plays
-                    # elsewhere by another one; said once per tune so a thin failover list is explained.
-                    if (own.channel_id, pid) not in self._ts_skips:
-                        self._ts_skips.add((own.channel_id, pid))
-                        log.info("[%s] backups on %s left out: it is playing by another route and this MPEG-TS "
-                                 "stream cannot change route", own.name, provider.get("name") or pid)
-                    continue
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
                 if pid == own.provider_id:
                     line = next((l for l in lines if l.get("id") == own.line_id), None)
@@ -1534,7 +1516,9 @@ class Hub:
                         next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
                 if line is not None:
                     key = (str(pid), str(stream.get("stream_id")))
-                    reach = ts.get(key, False) == own_ts
+                    # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
+                    # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
+                    reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
                     plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
         return own, cfg, plan
 
