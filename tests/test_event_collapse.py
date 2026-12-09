@@ -172,6 +172,14 @@ class StatusBorrowedTests(unittest.TestCase):
         self.assertEqual([(r["stream_id"], r["playing"], r.get("borrowed_from_name")) for r in rows],
                          [("a", False, None), ("x", True, "NFL 04")])
 
+    def test_one_lookup_per_poll_for_the_badge_and_the_list(self):
+        real, calls = events.borrowed, []
+        with mock.patch.object(events, "borrowed", lambda cfg, ch: calls.append(1) or real(cfg, ch)):
+            memo = {}
+            self.hub._stream_no(self.cfg, self.session, memo)
+            self.hub._feeds_view(self.cfg, self.session, memo)
+        self.assertEqual(len(calls), 1)
+
     def test_disabling_it_on_its_channel_moves_the_viewer_back_to_its_own(self):
         self.b["streams"][0]["disabled"] = True      # saved by the endpoint before the hub is told
         self.assertEqual(self.hub.feed_disabled(2, "p2", "x"), "switched")

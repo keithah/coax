@@ -1572,7 +1572,15 @@ class Hub:
         except (OSError, ValueError, TypeError):
             return None
 
-    def _stream_no(self, cfg, s):
+    @staticmethod
+    def _lent(cfg, ch, memo):
+        """events.borrowed for the channel, asked once per Status poll and session (memo: a dict)."""
+        if "refs" not in memo:
+            from app.guide import events
+            memo["refs"] = events.borrowed(cfg, ch)
+        return memo["refs"]
+
+    def _stream_no(self, cfg, s, memo=None):
         """Which enabled stream plays, in the channel's current order (1 = main), for the card's badge. Worked out
         from the stream playing now, so a tune that skipped a blocked main, a drag or a promotion cannot leave
         the badge stale."""
@@ -1585,15 +1593,14 @@ class Hub:
         if cur is None:
             return s.stream_no     # tuning: nothing plays yet
         try:     # a stream borrowed from another channel with the same game: numbered after the channel's own
-            from app.guide import events
-            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in events.borrowed(cfg, ch)]
+            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in Hub._lent(cfg, ch, {} if memo is None else memo)]
             if cur in lent:
                 return len(enabled) + lent.index(cur) + 1
         except Exception:  # noqa: BLE001 - the badge falls back to the engine's count
             pass
         return s.stream_no
 
-    def _feeds_view(self, cfg, s):
+    def _feeds_view(self, cfg, s, memo=None):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""
         try:
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None) or {}
@@ -1625,8 +1632,7 @@ class Hub:
                             "blocked_until": blk["until"] if blk else None, "block_why": blk["why"] if blk else ""})
             if cur and not any(f["playing"] for f in out):
                 # A backup borrowed from another channel with the same game: shown playing, with that channel.
-                from app.guide import events
-                ref = next((r for r in events.borrowed(cfg, ch)
+                ref = next((r for r in Hub._lent(cfg, ch, {} if memo is None else memo)
                             if (str(r.get("provider")), str(r.get("stream_id"))) == cur), None)
                 if ref is not None:
                     owner = next((c for c in cfg.get("channels") or []
@@ -1845,6 +1851,7 @@ class Hub:
         for s in sessions:
             up = max(now - s.started_at, 0.001)
             proc = s.proc
+            lent = {}   # the channel's borrowed streams, looked up at most once for the badge and the list
             out.append({
                 "channel_id": s.channel_id, "uuid": s.uuid, "instance": s.instance, "channel": s.name, "state": "running",
                 "provider_id": s.provider_id, "provider": s.provider_name,
@@ -1857,9 +1864,9 @@ class Hub:
                 "speed": {"slow": s.slow, "since": s.slow_since,
                           "reserve": self._live_reserve(s) if self._live_reserve(s) is not None else s.reserve,
                           "empty": s.reserve_empty},
-                "stream_no": self._stream_no(cfg, s),
+                "stream_no": self._stream_no(cfg, s, lent),
                 "input": s.input_fmt,
-                "feeds": self._feeds_view(cfg, s),
+                "feeds": self._feeds_view(cfg, s, lent),
                 "degraded": s.degraded,
                 "events": list(s.events),
                 "engine_pid": proc.pid if proc is not None and proc.poll() is None else None,
