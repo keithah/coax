@@ -1683,8 +1683,9 @@ class Handler(BaseHTTPRequestHandler):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
             # The dialog hides these, so values left from another type (an Xtream provider switched over) must not
             # cap it, point the guide elsewhere or leave its one group unselected (Auto-match would never see it).
+            # Later edits keep the user's selection, "Select none" included.
             provider["format"], provider["max_streams"], provider["xmltv_url"] = "ts", 0, ""
-            if (existing or {}).get("type") != "hdhomerun" or not provider.get("groups"):
+            if (existing or {}).get("type") != "hdhomerun":
                 provider["groups"] = ["HDHomeRun"]
             keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
             provider["lines"] = keep if (existing or {}).get("type") == "hdhomerun" and keep \

@@ -62,6 +62,16 @@ class ServerTests(ApiTestCase):
         self.assertEqual((stored["max_streams"], stored["groups"], stored["xmltv_url"]), (0, ["HDHomeRun"], ""))
 
 
+class GroupsKeptTests(ApiTestCase):
+    def test_an_empty_group_selection_survives_later_edits(self):
+        status, data, _ = self.request("POST", "/api/providers", HD)
+        self.assertEqual(status, 200, data)
+        self.store.update(lambda cfg: cfg["providers"][0].update(groups=[]) or True)   # "Select none", saved
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"], {"enabled": False})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(self.store.get()["providers"][0]["groups"], [])
+
+
 def config(transcode, streams):
     return {"transcode": transcode, "server": {"base_url": "http://coax:7780"},
             "providers": [{"id": "hd", "type": "hdhomerun", "server": "http://192.168.1.50"},
