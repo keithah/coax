@@ -176,6 +176,7 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server. Plex apps connect here. Unused until Plex is switched on in coax Settings
+      - 65001:65001/udp # HDHomeRun discovery: Plex finds each lineup as a tuner, like real HDHomeRun hardware. Apps always ask on 65001, so leave as is
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
@@ -457,10 +458,11 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
+      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason: Plex finds each lineup as a tuner, like real HDHomeRun hardware. Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
-      - FIREWALL_INPUT_PORTS=7780,${PLEX_PORT:-32499} # Lets your LAN in: 7780 for coax's web UI and streams, PLEX_PORT (32499) for coax's Plex server. LAN traffic (Channels DVR, browsers, the Plex apps), not VPN traffic. Leave as is
+      - FIREWALL_INPUT_PORTS=7780,${PLEX_PORT:-32499},65001 # Lets your LAN in: 7780 for coax's web UI and streams, PLEX_PORT (32499) for coax's Plex server, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers, the Plex apps), not VPN traffic. Leave as is
       # ── VPN ─────────────────────────────────────────────────────────────────
       # Set VPN_SERVICE_PROVIDER and VPN_TYPE, then the values your provider's page lists:
       # https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers. Leave the rest empty; Gluetun ignores empty values.
@@ -1296,7 +1298,7 @@ docker network create coax
 docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
-  -p 7780:7780 -p 32499:32499 \
+  -p 7780:7780 -p 32499:32499 -p 65001:65001/udp \
   -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
   -v "$PWD/coax-plex/config:/plex-identity:ro" \
@@ -1333,8 +1335,8 @@ docker network create coax
 
 docker run -d --name coax-gluetun --network coax --restart unless-stopped \
   --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
-  -p 7780:7780 -p 32499:32499 \
-  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,32499 \
+  -p 7780:7780 -p 32499:32499 -p 65001:65001/udp \
+  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,32499,65001 \
   -e VPN_SERVICE_PROVIDER="$VPN_SERVICE_PROVIDER" -e VPN_TYPE=wireguard \
   -e WIREGUARD_PRIVATE_KEY="$WIREGUARD_PRIVATE_KEY" -e WIREGUARD_ADDRESSES="$WIREGUARD_ADDRESSES" \
   -e BLOCK_MALICIOUS=off -e BLOCK_SURVEILLANCE=off -e BLOCK_ADS=off \
@@ -1540,9 +1542,12 @@ like a Channels DVR tune, so they use your provider lines the same way. Live cha
 catch-up through this.
 
 **Plex (HDHomeRun).** coax shows each lineup as an HDHomeRun tuner for Plex Live TV, or Emby and Jellyfin set up
-with an HDHomeRun tuner. In Plex, set up Live TV & DVR, choose to enter the device address yourself, and type
-`http://<coax>:7780/hdhr/<lineup id>` (the lineup id is in the lineup's M3U address). Plex finds the channels and
-brings its own guide. Home network only.
+with an HDHomeRun tuner. It answers the same network search real HDHomeRun hardware does (UDP port 65001, published
+in the compose files), so in Plex, Live TV & DVR > Set up Plex DVR lists every lineup that is switched on, named
+"coax" and the lineup's name. Plex finds the channels and brings its own guide. If Plex does not list them (Plex
+runs in Docker on a bridge network, or on another network than coax), type coax's address yourself:
+`<coax>:7780` adds the first lineup that is switched on, and `http://<coax>:7780/hdhr/<lineup id>` any lineup (the
+lineup id is in the lineup's M3U address). Home network only.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).

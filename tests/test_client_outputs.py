@@ -115,8 +115,56 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0, cap=4)]}), 6)
         self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0)]}), hdhr.UNLIMITED_TUNERS)
         self.assertEqual(hdhr.tuner_count({"providers": [dict(lines(0), enabled=False), lines(1)]}), 1)
+        _, root = self.get("/discover.json")                 # typed without a path: the first lineup switched on
+        self.assertEqual((root["BaseURL"], root["LineupURL"]), ("http://coax:7780", "http://coax:7780/lineup.json"))
+        self.assertEqual(root["DeviceID"], self.get("/hdhr/main/discover.json")[1]["DeviceID"])
+        self.assertEqual(len(self.get("/lineup.json")[1]), 2)
+        self.assertIn(b"<URLBase>http://coax:7780</URLBase>", self.get("/device.xml")[1])
         with mock.patch.object(auth, "is_local_ip", return_value=False):
             self.assertEqual(self.get("/hdhr/ev/discover.json")[0], 401)
+            self.assertEqual(self.get("/discover.json")[0], 401)
+
+    def test_hdhr_discovery(self):
+        import socket
+        import struct
+        import threading
+        from app import hdhr
+        lookup = (0xA, 0x5, 0xF, 0x6, 0x7, 0xC, 0x1, 0xB, 0x9, 0x2, 0x8, 0xD, 0x4, 0x3, 0xE, 0x0)
+        for lid in ("main", "ev", "x" * 40):               # libhdhomerun's hdhomerun_discover_validate_device_id
+            n, c = int(hdhr.device_id(lid), 16), 0
+            for i in range(8):
+                nib = (n >> (28 - 4 * i)) & 0xF
+                c ^= lookup[nib] if i % 2 == 0 else nib
+            self.assertEqual(c, 0, lid)
+        # the request libhdhomerun sends: one device type, tuner; no device id
+        request = hdhr.frame(hdhr.DISCOVER_REQ, bytes([1, 4]) + struct.pack(">I", 1))
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        threading.Thread(target=hdhr.serve, args=(sock, self.store.get), daemon=True).start()
+        client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        client.settimeout(2)
+        try:
+            client.sendto(request, sock.getsockname())
+            got = [hdhr.parse(client.recvfrom(2048)[0]) for _ in range(2)]   # main and ev; off is switched off
+        finally:
+            client.close()
+            sock.close()
+        kinds, tags = zip(*got)
+        self.assertEqual(set(kinds), {hdhr.DISCOVER_RPY})
+        self.assertEqual([t[hdhr.TAG_BASE_URL] for t in tags], [b"http://coax:7780/hdhr/main", b"http://coax:7780/hdhr/ev"])
+        self.assertEqual(tags[1][hdhr.TAG_LINEUP_URL], b"http://coax:7780/hdhr/ev/lineup.json")
+        self.assertEqual(tags[0][hdhr.TAG_DEVICE_ID].hex().upper(), hdhr.device_id("main"))
+        self.assertEqual(tags[0][hdhr.TAG_DEVICE_TYPE], struct.pack(">I", 1))
+        cfg = self.store.get()
+        ev = struct.pack(">I", int(hdhr.device_id("ev"), 16))
+        by_id = hdhr.frame(hdhr.DISCOVER_REQ, bytes([0x2D, 8]) + struct.pack(">II", 5, 1) + bytes([2, 4]) + ev)
+        self.assertEqual(len(hdhr.replies(cfg, by_id)), 1)                       # multi type, one device id
+        self.assertEqual(hdhr.replies(cfg, hdhr.frame(hdhr.DISCOVER_REQ, bytes([1, 4]) + struct.pack(">I", 5))), [])
+        self.assertEqual(hdhr.replies(cfg, request[:-1] + b"x"), [])            # bad CRC
+        long_tag = hdhr._tlv(0x2A, b"a" * 300)                                  # two-byte length round trip
+        self.assertEqual(hdhr.parse(hdhr.frame(3, long_tag))[1][0x2A], b"a" * 300)
+        cfg["server"]["base_url"] = ""
+        self.assertEqual(hdhr.replies(cfg, request), [])                         # no Base URL, no reply
 
     def test_xmltv_merged(self):
         def write(lineup, body):

@@ -54,6 +54,7 @@ OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/log
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
+HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -781,6 +782,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/xmltv\.php", "h_xc_xmltv"),
         ("GET", XC_LIVE, "h_xc_live"),
         ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr"),
+    ("GET", HDHR_ROOT, "h_hdhr_root"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
@@ -982,7 +984,8 @@ class Handler(BaseHTTPRequestHandler):
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/", "/hdhr/")):
+                                                                                    "/output/", "/vod/", "/hdhr/")) \
+                        and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
@@ -1471,7 +1474,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.h_stream(ch["uuid"])
 
     # -- HDHomeRun emulation (app/hdhr.py), one device per lineup
-    def h_hdhr(self, lineup_id, name):
+    def h_hdhr(self, lineup_id, name, root=False):
         hd = lazy("app.hdhr")
         cfg = self.app.store.get()
         lineup = find_lineup(cfg, lineup_id)
@@ -1480,13 +1483,19 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, "Set the Base URL in coax Settings first")
         if name == "lineup.json":
             return hd.lineup_json(self.app.with_provider_numbers(cfg) if lineup.get("sort") == "provider" else cfg,
-                                  lineup_id, base)
+                                  lineup["id"], base)
         if name == "lineup_status.json":
             return hd.LINEUP_STATUS
         if name == "device.xml":
-            body = hd.device_xml(cfg, lineup, base).encode("utf-8")
+            body = hd.device_xml(cfg, lineup, base, root).encode("utf-8")
             return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
-        return hd.discover(cfg, lineup, base)
+        return hd.discover(cfg, lineup, base, root)
+
+    def h_hdhr_root(self, name):
+        first = lazy("app.hdhr").enabled_lineups(self.app.store.get())
+        if not first:
+            raise ApiError(404, "no lineup is switched on")
+        return self.h_hdhr(first[0]["id"], name, root=True)
 
     def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""

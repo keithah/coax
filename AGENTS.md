@@ -40,7 +40,9 @@ app/
                      each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
                      anything on the home network, a coax account remotely (FailLimit, audit login_failed)
   hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
-                     device.xml; TunerCount from the provider line limits (10 when any is unlimited). No SSDP
+                     device.xml (the first lineup switched on also at the root); TunerCount from the provider line
+                     limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
+                     per lineup switched on, LAN only, valid HDHomeRun device ids); no SSDP
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input

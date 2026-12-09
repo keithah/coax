@@ -227,6 +227,10 @@ def main(argv=None):
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    try:   # Plex and other apps find each lineup as an HDHomeRun tuner on the LAN
+        importlib.import_module("app.hdhr").start(store)
+    except Exception:  # noqa: BLE001 - live TV works without discovery
+        log.exception("HDHomeRun discovery failed to start")
     try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
         tunnel = servermod.make_server(app, "127.0.0.1", servermod.TUNNEL_PORT, tunnel=True)  # cloudflared runs beside coax
         threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
