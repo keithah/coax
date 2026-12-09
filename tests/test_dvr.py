@@ -611,6 +611,16 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
 
+    def test_new_source_on_a_number_another_lineup_has_refreshes_the_dvr_guide(self):
+        def news(cfg):
+            cfg["lineups"].append({"id": "news", "name": "News", "guide": "per-channel", "channels": [2]})
+            cfg["channels"][1]["number"] = "101"          # cable's CNN has 101
+        self.store.update(news)
+        self.wait_idle()
+        self.fake.requests.clear()
+        self.syncer.add("news", {"guide": "gracenote_xmltv"})
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
     def test_two_lineups_renumbered_in_one_pass_get_one_refresh_after_both_reloads(self):
         self.syncer.stop()
         def second_lineup(cfg):

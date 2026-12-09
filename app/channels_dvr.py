@@ -715,12 +715,8 @@ class Syncer:
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                others = {}
-                for other, snap in self.baseline.items():
-                    if other != lineup_id:
-                        others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items()
-                                      if cid not in new["numbers"])
-                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"], self._freed, others)
+                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"], self._freed,
+                                                   self._other_numbers(lineup_id, new["numbers"]))
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -731,6 +727,14 @@ class Syncer:
             self.results[lineup_id] = result
             return copy.deepcopy(result)
 
+    def _other_numbers(self, lineup_id, numbers):
+        """{channel id: number} the other DVR lineups last had, for channels not in this lineup's numbers."""
+        others = {}
+        for other, snap in self.baseline.items():
+            if other != lineup_id:
+                others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items() if cid not in numbers)
+        return others
+
     def add(self, lineup_id, opts):
         """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
         with self.lock:
@@ -740,9 +744,11 @@ class Syncer:
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
-            # A new numbering mode or start number on an existing source renumbers it in the DVR.
-            moved = before is not None and _renumbered(before.get("numbers") or {},
-                                                       self.baseline[lineup_id]["numbers"], self._freed)
+            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
+            # numbers another lineup has or left.
+            now = self.baseline[lineup_id]["numbers"]
+            moved = _renumbered((before or {}).get("numbers") or {}, now, self._freed,
+                                self._other_numbers(lineup_id, now))
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
