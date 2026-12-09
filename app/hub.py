@@ -1144,7 +1144,7 @@ class Hub:
             return None, False
         providers = self._providers(cfg)
         cands = sorted(self._candidates(channel_cfg, providers, cfg),
-                       key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
+                       key=lambda sp: (self._blocked(channel_cfg.get("id"), sp), bool(sp[0].get("borrowed_from")),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
@@ -1519,7 +1519,7 @@ class Hub:
                 # then stays on its own stream.
                 return None, cfg, []
             own = mine[0]
-            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
+            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp), bool(sp[0].get("borrowed_from")),
                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]

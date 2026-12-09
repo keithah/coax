@@ -239,6 +239,20 @@ class BackupOrderTests(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_a_tune_opens_an_own_stream_that_failed_lately_before_a_borrowed_one(self):
+        import time
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h._bad[("p1", "a")] = [time.monotonic() + 60, 1]
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+            try:
+                self.assertEqual(str(s.stream_id), "a")
+            finally:
+                s.close()
 
 if __name__ == "__main__":
     unittest.main()
