@@ -361,6 +361,58 @@ class LookupFixTests(unittest.TestCase):
         self.assertEqual([s["station_id"] for s in gracenote.deep_search(CDVR, "Channel Not Available", search_fn=fake)],
                          [])
 
+    def test_call_sign_in_a_name(self):
+        for name, call in [("CBS 2 WCBS New York", ("WCBS", False)), ("NBC WNBC New York", ("WNBC", False)),
+                           ("NBC 41 (KSHB)", ("KSHB", True)), ("US| WNYC", ("WNYC", True)), ("MTV", (None, False)),
+                           ("WWE Network", (None, False)), ("FOX WWE", (None, False)), ("KBO League", (None, False)),
+                           ("Nat Geo WILD", (None, False)), ("NBC WEST", (None, False))]:
+            self.assertEqual(gracenote.name_callsign(name), call, name)
+        wcbs = dict(self.st("10098", "WCBS", "WCBS", outside=False), affiliate="CBS")
+        wnbc = dict(self.st("10991", "WNBC", "WNBC", outside=False), affiliate="NBC")
+        war = dict(self.st("5", "WAR", "WAR", outside=False), affiliate="")
+        news = self.st("2", "CBS News New York", "CBSNNY", outside=False)
+        m = gracenote.Matcher([wcbs, wnbc, war, news])
+        self.assertEqual(m.match("CBS 2 WCBS New York")[:2], ("matched", wcbs))
+        self.assertEqual(m.match("US: NBC WNBC")[:2], ("matched", wnbc))
+        # A capital word beside a network is only a hint: station WAR is no FOX affiliate.
+        self.assertNotEqual(m.match("FOX WAR STORIES 4K")[1], war)
+        self.assertEqual(gracenote.deep_queries("NBC 41 (KSHB)")[0], "KSHB")
+
+    def test_tvg_id_call_sign_must_fit_the_named_network(self):
+        wabc = dict(self.st("10003", "WABC", "WABC", outside=False), affiliate="ABC")
+        wnbc = dict(self.st("10991", "WNBC", "WNBC", outside=False), affiliate="NBC")
+        kunp = dict(self.st("9", "KUNP", "KUNP", outside=False), affiliate="")
+        m = gracenote.Matcher([wabc, wnbc, kunp])
+        self.assertNotEqual(m.match("NBC 4", tvg_id="WABC-DT.us")[1], wabc)
+        self.assertEqual(m.match("ABC 7", tvg_id="WABC-DT.us")[:2], ("matched", wabc))
+        self.assertEqual(m.match("WNBC", tvg_id="WABC-DT.us")[1], wnbc)            # the name's own call sign wins
+        self.assertEqual(m.match("Channel 7", tvg_id="WABC-DT.us")[1], wabc)        # no network named: trusted
+        self.assertNotEqual(m.match("US: CBS 4K", tvg_id="KUNP-DT.us")[1], kunp)
+        fs1 = self.st("82547", "Fox Sports 1", "FS1", outside=False)
+        kttv = dict(self.st("10", "KTTV", "KTTV", outside=False), affiliate="FOX")
+        wfut = dict(self.st("11", "WFUT", "WFUT", outside=False), affiliate="UNIMAS")
+        m2 = gracenote.Matcher([fs1, kttv, wfut])
+        self.assertEqual(m2.match("Fox Sports 1", tvg_id="KTTV-DT.us")[1], fs1)    # the exact name wins
+        self.assertEqual(m2.match("FOX 11", tvg_id="KTTV-DT.us")[1], kttv)
+        self.assertNotEqual(m2.match("Univision 41", tvg_id="WFUT-DT.us")[1], wfut)
+        result = gracenote._suggest_with(m, "NBC 4", "", "WABC-DT.us", 10, False, None)
+        self.assertNotIn("call sign", " ".join(c["reason"] for c in result["candidates"]))
+        # Out of market: the station's own record is checked, in or out of the lineups.
+        outside_wnbc, outside_wabc = dict(wnbc, outside=True), dict(wabc, outside=True)
+        self.assertIn("call sign WNBC", gracenote._candidate("NBC 4 New York", outside_wnbc, "WNBC", None, False)["reason"])
+        self.assertNotIn("call sign", gracenote._candidate("NBC 4", outside_wabc, "WABC", None, False)["reason"])
+
+    def test_call_sign_is_searched_first(self):
+        asked = []
+        kshb = self.st("20434", "KSHB", "KSHBDT")
+
+        def fake(url, q):
+            asked.append(q)
+            return [dict(kshb)] if q == "KSHB" else []
+        found = gracenote.global_candidates(CDVR, "NBC 41 (KSHB)", gracenote.Matcher({}), search_fn=fake)
+        self.assertEqual(asked[0], "KSHB")
+        self.assertEqual([s["station_id"] for s in found], ["20434"])
+
     def test_streaming_and_network_records_rank_last_on_a_tie(self):
         # Real Gracenote records: the streaming-only "NHL" and FOX's national record, which has no schedule.
         records = [dict(self.st("133288", "NHL", "NHL"), type="Streaming"),
