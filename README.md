@@ -2739,7 +2739,7 @@ do everything (there are no roles). Until there is at least one account, nobody 
 an account's password or deleting it signs that person out everywhere. Accounts are kept in `users.json`, apart
 from your settings, so they are never in a backup and a restore never brings an old account or password back.
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
-minutes.
+minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
 
 **Cloudflare Tunnel.** coax runs a Cloudflare Tunnel itself, so it can be reached from anywhere without opening a
 port on your router and without another container. Turn it on in Settings > Access > Tunnel (it needs at least
@@ -2752,7 +2752,8 @@ one account first):
   dashboard (My Profile > API Tokens) with *Account > Cloudflare Tunnel > Edit*, *Zone > Zone > Read* and *Zone > DNS > Edit*
   for the domain, paste it, type the hostname (for example `coax.example.com`) and press **Test**, which checks the token
   and the hostname without changing anything. **Connect** creates a tunnel named `coax-<hostname>` (or reuses it),
-  points it at coax and adds the DNS record. coax never replaces a DNS record that is already there; without DNS
+  points it at coax and adds the DNS record. coax never changes a DNS record it did not create (its own record is
+  pointed at the new tunnel if the tunnel was replaced); without DNS
   permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
@@ -2771,6 +2772,7 @@ Tailscale the video never touches Cloudflare.
 
 **Audit.** Logs > Audit lists every sign-in, failed sign-in, sign-out, change (anything that saves, switches or
 deletes, with the address that was used and its result) and Watch play, with the user and where they came from.
+Sign-ins turned away by the 10-wrong-passwords limit are not listed one by one.
 Requests from your network show as `local`, with the device's name when it has one. Request contents (which can
 hold provider passwords) are never written. The log is `audit.jsonl` in the data folder; past 5 MB it starts over
 and keeps the previous file as `audit.jsonl.1`.

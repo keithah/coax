@@ -56,8 +56,10 @@ automatic user `local`.
   172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fc00::/7, fe80::/10, or 100.64.0.0/10 (Tailscale, CGNAT).
   Everything else is remote. A Tailscale subnet router rewrites the source to its LAN address, which is still local.
 - **Tunnel port 7781:** always remote. Hard-coded, listens inside the container only, never published in a
-  compose file. The real client IP for the audit and the rate limit is `CF-Connecting-IP` here. Only cloudflared
-  can reach this port, so the header can be trusted on it.
+  compose file. The real client IP for the audit and the rate limit is `CF-Connecting-IP` here. It listens on
+  loopback, so only processes in coax's own network namespace (cloudflared, and in the VPN compose anything sharing
+  Gluetun's) can reach it; any of them could set `CF-Connecting-IP` and change the address in the audit and the rate
+  limit. It cannot skip sign-in: every request on this port needs a session.
 - **Caveat (README):** do not port-forward 7780 to the internet. Docker normally keeps the public source IP (gated),
   but a host whose Docker NAT shows its own gateway address would make the internet look local. Use the tunnel or
   Tailscale.

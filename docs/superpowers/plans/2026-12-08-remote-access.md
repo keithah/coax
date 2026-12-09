@@ -162,6 +162,9 @@ instead), `read(data_dir, limit=500) -> [dict]` newest first, reading `.1` too w
 
 ### Task 6: Compose, `.env` examples, README
 
+> **Superseded.** coax runs cloudflared itself (Settings > Access > Tunnel, `app/tunnel.py`); no compose service
+> is added. A separate cloudflared container could not reach 7781 anyway: coax binds it to loopback.
+
 **Files:** Modify `docker-compose.yml`, `docker-compose.vpn.yml`, `.env.example` and `.env.vpn.example` (whichever
 exist for these two files), `README.md`; Test `tests/test_readme_embeds.py` (existing).
 
