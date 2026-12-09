@@ -254,6 +254,12 @@ class SecondReviewTests(AuthServerTests):
         self.assertEqual(status, 401)
         self.assertEqual(self.app.sessions.items, {})
 
+    def test_main_port_cannot_be_the_tunnel_port(self):
+        status, data, _ = self.raw("PUT", "/api/config", {"server": {"port": servermod.TUNNEL_PORT,
+                                                                     "base_url": "http://127.0.0.1:7780"}})
+        self.assertEqual(status, 400, data)
+        self.assertIn("7781", data["error"])
+
     def test_failed_sign_in_never_records_unknown_names(self):
         self.app.users.add("Keith", "s3cret-pass")
         with remote():

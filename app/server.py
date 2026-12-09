@@ -1199,6 +1199,9 @@ class Handler(BaseHTTPRequestHandler):
         conf = configmod.mask(self.app.store.get())["tunnel"]
         if self.app.tunnel is not None:
             state = self.app.tunnel.status()
+        elif conf.get("mode") != "off":
+            state = {"state": "error", "url": "",
+                     "error": "The tunnel is not running: coax could not open its tunnel port %d (see Logs)" % TUNNEL_PORT}
         else:
             state = {"state": "off", "url": "", "error": ""}
         return dict(conf, state=state["state"], url=state.get("url", ""), error=state.get("error", ""),

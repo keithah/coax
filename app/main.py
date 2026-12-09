@@ -232,11 +232,17 @@ def main(argv=None):
         threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
                          name="tunnel-port").start()
     except OSError as exc:
-        log.error("cannot listen on the tunnel port %d: %s", servermod.TUNNEL_PORT, exc)
+        tunnel = None   # cloudflared must never point at a port coax does not hold: no tunnel at all
+        log.error("cannot listen on the tunnel port %d: %s; remote access through the tunnel is off",
+                  servermod.TUNNEL_PORT, exc)
     try:
+        if tunnel is None:
+            raise RuntimeError("no tunnel port")
         app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
         store.listeners.append(app.tunnel.on_config)
         app.tunnel.apply()
+    except RuntimeError:
+        app.tunnel = None
     except Exception:  # noqa: BLE001 - coax works without remote access
         log.exception("Cloudflare Tunnel failed to start")
         app.tunnel = None

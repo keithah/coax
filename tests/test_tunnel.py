@@ -246,6 +246,14 @@ class TunnelApiTests(ApiTestCase):
         self.store.replace(old)
         self.assertEqual((self.saved()["mode"], self.saved()["tunnel_token"]), ("account", "tun-secret-1"))
 
+    def test_status_without_port_says_why(self):
+        self.app.users.add("helper", "longpassword")
+        self.store.update(lambda c: c["tunnel"].update(mode="free"))
+        self.app.tunnel = None   # main could not open 7781, so it never started cloudflared
+        data = self.request("GET", "/api/tunnel")[1]
+        self.assertEqual(data["state"], "error")
+        self.assertIn("7781", data["error"])
+
     def test_tunnel_secrets_redacted_from_logs(self):
         from app import hub
         cfg = configmod.default_config()

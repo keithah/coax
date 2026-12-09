@@ -449,6 +449,8 @@ def validate(cfg):
     _int_in(plex.get("port"), 1, 65535, "plex.port")
     if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
+    # 7781 is the tunnel port, where every request signs in; the main port there would let tunnel visitors in as local
+    _require(server["port"] != 7781, "server.port cannot be 7781: that is coax's tunnel port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
     _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
     if plex["enabled"]:
