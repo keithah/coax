@@ -277,6 +277,11 @@ class BackupOrderTests(unittest.TestCase):
             s = h.open("uuid-1", "ip", "ua")
         try:
             s.cur_key = ("p1", "x")                                  # failed over to the slot's stream
+            with mock.patch.object(events, "borrowed", return_value=lent) as lookup:
+                s.cur_key = ("p1", "a")
+                h.check_lent(s)                                      # on its own stream: nothing looked up
+                s.cur_key = ("p1", "x")
+            self.assertEqual(lookup.call_count, 0)
             with mock.patch.object(events, "borrowed", lambda c, ch: lent):
                 h.check_lent(s)
             self.assertFalse(moved.wait(0.2))                        # same game: stays

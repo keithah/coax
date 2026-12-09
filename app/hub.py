@@ -1894,8 +1894,9 @@ class Hub:
                 return
             cfg = self._config()
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
-            if ch is None:
-                return
+            if ch is None or (str(s.cur_key[0]), str(s.cur_key[1])) in {
+                    (str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}:
+                return      # on its own stream (nearly always): no game lookup on the stream's thread
             failed = []
             found = list(self._candidates(ch, self._providers(cfg), cfg, failed))
             if failed:
