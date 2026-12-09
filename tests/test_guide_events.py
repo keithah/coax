@@ -448,6 +448,7 @@ class FillerNameTests(unittest.TestCase):
         self.assertEqual(p("ESPN+ 12", {"espn+"})["kind"], "idle")
         self.assertIsNone(p("ESPN+ 12", ()))                        # alone it could be an event: listed
         self.assertNotEqual((p("UFC 323", {"espn+"}) or {}).get("kind"), "idle")
+        self.assertNotEqual((p("UFC 323", {"ufc"}) or {}).get("kind"), "idle")   # slots are numbered 1 to 99
 
     def test_slot_labels_are_counted_from_the_group(self):
         streams = [{"group": "ESPN+", "name": n} for n in ("ESPN+ 01: Lakers at Celtics 7pm", "ESPN+ 02", "ESPN+ 03",
@@ -462,6 +463,7 @@ class FillerNameTests(unittest.TestCase):
 
     def test_24_7_is_an_empty_slot(self):
         self.assertEqual(self.kind("PPV 07: 24/7"), "idle")
+        self.assertEqual(self.kind("24/7"), "idle")
 
     def test_an_event_is_still_an_event(self):
         self.assertEqual(self.kind("EVENT 26: UFC 323 Main Card"), "untimed")
@@ -475,6 +477,9 @@ class FillerNameTests(unittest.TestCase):
         cards = {parse(base % note)["key"] for note in ("(Main Card) ", "(ESPN+ Main Card) ", "(Main Card - PPV) ")}
         self.assertEqual(len(cards), 1)
         self.assertEqual(len({events.game_key("espn:1", [n]) for n in ("Main Card", "ESPN+ Main Card")}), 1)
+        # Another distinct word beside the card part is another program.
+        self.assertEqual(len({parse(base % note)["key"] for note in ("(Main Card) ", "(Spanish Main Card) ",
+                                                                    "(Women's Main Card) ")}), 3)
 
     def test_other_notes_stay_whole(self):
         # Two events of one day that differ only past the distinct word are still two programs.

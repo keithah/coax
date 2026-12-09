@@ -199,15 +199,18 @@ _CARD_PART = re.compile(r"\b(?:%s)\b" % CARD_PART, re.I)
 
 
 def _distinct_notes(notes):
-    """The notes that make another program, as id parts: a card part is its part alone ("(ESPN+ Main Card)" and
-    "(Main Card)" are one main card on two feeds); any other note whole ("Women's Singles Final" and "Women's
-    Doubles Final" are two events)."""
+    """The notes that make another program, as id parts. A note with a card part keeps its distinct words only
+    ("(ESPN+ Main Card)" and "(Main Card)" are one main card on two feeds; "(Spanish Main Card)" and "(Women's Main
+    Card)" are others); any other note counts whole ("Women's Singles Final" and "Women's Doubles Final" are two
+    events)."""
     out = set()
     for n in notes:
         if not DISTINCT.search(n):
             continue
-        part = _CARD_PART.search(n)
-        out.add(_key(part.group(0)) if part else _key(n))
+        if _CARD_PART.search(n):
+            out.add(" ".join(_key(m.group(0)) for m in DISTINCT.finditer(n)))
+        else:
+            out.add(_key(n))
     return sorted(out)
 # A time of day with no date: "1pm Ravens at Bills", "SNF 8:20pm Eagles at Commanders", "Phillies vs Marlins 7:05 PM".
 _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
@@ -340,10 +343,12 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=())
     """
     name = _clean(name)
     if group_zone is not None:
+        if PLACEHOLDER.match(name):
+            return {"label": "", "slot": "", "league": None, "kind": "idle"}   # "24/7" or "NO EVENT" as the whole name
         bare = BARE_SLOT.match(name)
         if bare:
             label, num = bare.group("label").strip(), bare.group("num")
-            if num.startswith("0") or _PLAIN_LABEL.match(label) or label.lower() in slot_labels:
+            if num.startswith("0") or _PLAIN_LABEL.match(label) or (len(num) <= 2 and label.lower() in slot_labels):
                 return {"label": label, "slot": num, "league": _league(label), "kind": "idle"}
     m = SLOT.match(name)
     if m:
