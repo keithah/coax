@@ -158,6 +158,9 @@ own while the DVR is connected:
 - **Proxy errors.** Both engines note the last HTTP 407 (`PXE`, a response hook). A stream that fails, or a
   backup that does not answer, within 30 s of one is logged "... during provider proxy errors": the hub still
   tries it last for a while (`_bad`) but does not report `dead` to Smart Standby, since the whole line hiccuped.
+  An engine with no backup it can play logs "no backup stream on this channel" and no failed line; the hub's
+  engine switch then reports `dead` before `switched` itself, unless the engine first logged "this feed's
+  failure is not held against it" (proxy errors, or TS short connections).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.

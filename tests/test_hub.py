@@ -586,6 +586,45 @@ class CrossEngineFailoverTest(unittest.TestCase):
         r.stop()
         self.assertTrue(r.finished.wait(10))
 
+    def _charged(self, *lines):
+        """Feed the engine lines, wait for the engine switch, return what Smart Standby was told."""
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, eng = make(cfg)
+        calls = []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                calls.append(("problem", key, kind))
+
+            def switched(self, ch, old, new, *a):
+                calls.append(("switched", old, new))
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        for line in lines:
+            s._watch(line)
+        self.assertTrue(wait_for(lambda: any(c[0] == "switched" for c in calls)))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+        return calls
+
+    def test_an_engine_switch_for_a_failed_stream_is_charged_like_a_takeover(self):
+        self.assertEqual(self._charged(self.NO_BACKUP),
+                         [("problem", ("p1", "a"), "dead"), ("switched", ("p1", "a"), ("p2", "b"))])
+
+    def test_an_engine_switch_during_proxy_errors_or_short_connections_is_not_charged(self):
+        for marker in ("[tsloop] this feed's failure is not held against it (provider proxy errors)",
+                       "[tsloop] this feed's failure is not held against it (short connections)"):
+            self.assertEqual(self._charged(marker, self.NO_BACKUP), [("switched", ("p1", "a"), ("p2", "b"))])
+
     def test_passthrough_never_switches_engines(self):
         cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
                      transcode="off")

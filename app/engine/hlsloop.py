@@ -947,6 +947,8 @@ def handoff(why, depth=None, fl=None):
     if len(fl) < 2:
         if not stalled:
             ost = got
+            if mono() - PXE[0] < 30:   # as on the failed line: the hub does not charge a switch for it
+                log("this feed's failure is not held against it (provider proxy errors)")
             log(why + "; no backup stream on this channel, so staying on this feed")
         stalled = True
         got = mono()
@@ -1782,6 +1784,8 @@ while not gone():
                 if len(fl) > 1:
                     handoff(why, lost, fl)
                     continue
+                if mono() - PXE[0] < 30:
+                    log("this feed's failure is not held against it (provider proxy errors)")
                 log(why + "; no backup stream on this channel, so staying on this feed")
         rb = mono() + w
         time.sleep(w)

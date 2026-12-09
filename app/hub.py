@@ -237,6 +237,7 @@ class Session:
         self.cur_key = (provider.get("id"), str(stream.get("stream_id")))  # the stream playing now
         self.degraded = False       # last 10-minute status showed repeated failovers or long keepalive
         self.stuck_on = None        # the stream the engine last said it stays on for lack of a backup
+        self.stuck_free = False     # the engine said the failure it stays on for is not the stream's fault
         self.dead_retunes = 0       # retunes in a row without real video
         self.spawns = 0
         self._pos = 0               # bytes sent mod 188, so injected null packets stay aligned
@@ -349,11 +350,16 @@ class Session:
             if pattern.search(line):
                 self.hub._health("problem", self.channel_id, self.cur_key, kind)
                 break
+        if "failure is not held against it" in line:
+            self.stuck_free = True
         if "no backup stream" in line and "staying on this feed" in line:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
             # other format (or, for MPEG-TS, on another route), which needs a new engine.
             self.stuck_on = self.cur_key
-            self.hub._engine_stuck(self)
+            # "On this channel": the engine logged no failed line (that line charges a stream), so a switch charges it.
+            charge = "on this channel" in line and not self.stuck_free
+            self.stuck_free = False
+            self.hub._engine_stuck(self, charge)
         m = REF.search(line)
         if m:
             if "switching to stream" in line:
@@ -871,11 +877,12 @@ class Hub:
         strikes = (self._bad.get(key) or [0, 0])[1]
         self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
 
-    def _engine_stuck(self, session):
+    def _engine_stuck(self, session, charge=False):
         """The engine's failover found no stream it can play itself. With transcoding on (the passthrough plan holds
         only the playing stream), switch to the next usable stream in the channel's order that needs a new engine,
         the way Switch does: old line held until the old engine is dead, the output timeline continued, no backoff.
-        Off the log thread: stopping the engine can take seconds while it still writes to that log."""
+        Off the log thread: stopping the engine can take seconds while it still writes to that log. charge: the switch
+        counts in Smart Standby as a takeover of a dead stream (no failed line from the engine charged it already)."""
         with self._lock:
             if session.closed or getattr(session, "auto_switching", False):
                 return
@@ -899,6 +906,8 @@ class Hub:
                 pid, sid = str(target[0].get("id")), target[1]
                 self.switch(session.channel_id, session.instance, pid, sid,
                             "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid))
+                if charge:
+                    self._health("problem", session.channel_id, old, "dead")
                 self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not switch to a backup that needs a new engine: %s", session.name, exc)
