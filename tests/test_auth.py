@@ -106,6 +106,14 @@ class FailLimitTests(unittest.TestCase):
         self.assertFalse(limit.blocked("9.9.9.9"))
 
 
+class FailAttemptTests(unittest.TestCase):
+    def test_attempt_checks_and_counts_at_once(self):
+        limit = auth.FailLimit()
+        with mock.patch.object(auth.time, "monotonic", return_value=1000.0):
+            self.assertEqual([limit.attempt("1.2.3.4") for _ in range(auth.FAIL_LIMIT + 2)],
+                             [True] * auth.FAIL_LIMIT + [False, False])
+
+
 class FailKeyTests(unittest.TestCase):
     def test_ipv6_keyed_on_64(self):
         self.assertEqual(auth.FailLimit.key("2001:db8:1:2::5"), auth.FailLimit.key("2001:db8:1:2:ffff::9"))

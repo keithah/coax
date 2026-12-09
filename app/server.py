@@ -1124,11 +1124,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_auth_login(self):
         body = self._body_object()
         ip = self.client_address[0]
-        if self.app.fails.blocked(ip):
-            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         if self.app.users.empty():
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
-        self.app.fails.failed(ip)   # counted before the slow check, so parallel guesses count too
+        if not self.app.fails.attempt(ip):   # checked and counted at once, before the slow check
+            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
         if not name:
             # Only a real account's name: a password typed into the name field never reaches the log.

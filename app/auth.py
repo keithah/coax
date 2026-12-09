@@ -240,6 +240,18 @@ class FailLimit:
         with self.lock:
             return len(self._recent(ip, time.monotonic())) >= FAIL_LIMIT
 
+    def attempt(self, ip):
+        """Check and count one try in one step, so parallel tries cannot pass the limit together."""
+        key, now = self.key(ip), time.monotonic()
+        with self.lock:
+            times = self._recent(key, now)
+            if len(times) >= FAIL_LIMIT:
+                return False
+            if len(self.fails) > 4096:   # many addresses: forget the stale ones so memory stays bounded
+                self.fails = {k: v for k, v in self.fails.items() if now - v[-1] < FAIL_WINDOW}
+            self.fails[key] = times + [now]
+        return True
+
     def failed(self, ip):
         ip = self.key(ip)
         now = time.monotonic()
