@@ -197,9 +197,11 @@ class EngineFilesTest(unittest.TestCase):
         for name in ENGINES:
             with self.subTest(engine=name):
                 self.assertIn("og = jobs_load(os.path.dirname(JF), chid)", engine_source(name))
-                ns = extract(name, {"jobs_load"}, base_namespace())
+                logged = []
+                ns = extract(name, {"jobs_load"}, dict(base_namespace(), log=logged.append))
                 with tempfile.TemporaryDirectory() as d:
                     self.assertEqual(ns["jobs_load"](d, "7"), {})
+                    self.assertEqual(logged, [], "no file yet is a first run, not a problem")
                     with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
                         json.dump({"j1": [3600, 100.0], "j2": [1800, 50.0], "bad": [1], "j4": [60, "x"]}, f)
                     self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3600, 100.0], "j2": [1800, 50.0]})
@@ -210,7 +212,11 @@ class EngineFilesTest(unittest.TestCase):
                     with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
                         f.write("{broken")
                     self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    self.assertEqual(len(logged), 1)
+                    self.assertIn("tsloop", logged[0])
+                    self.assertNotRegex(logged[0], r"extended by \d+s|offline placeholder|failed|stream error")
                     self.assertEqual(ns["jobs_load"](d, "8"), {})
+                    self.assertEqual(len(logged), 1)
 
     def test_state_file_takes_session_suffix(self):
         for name in ENGINES:

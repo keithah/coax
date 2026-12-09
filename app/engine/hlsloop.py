@@ -115,7 +115,10 @@ def jobs_load(d, chid):
     for e in ("hlsloop", "tsloop"):
         try:
             jd = json.load(open(os.path.join(d, "%s-jobs-%s.json" % (e, chid))))
-        except Exception:
+        except FileNotFoundError:
+            continue
+        except Exception as x:
+            log("recording history of the %s engine is unreadable (%s); its recordings may be lengthened twice" % (e, x))
             continue
         for a, b in (jd.items() if isinstance(jd, dict) else ()):
             if isinstance(b, list) and len(b) == 2 and isinstance(b[1], (int, float)) and (a not in og or b[1] < og[a][1]):
