@@ -290,6 +290,19 @@ class ResolveTests(Base):
             state = events.slot_state(cfg, cfg["channels"][0], over)
         self.assertEqual((state["visible"], state["game"], state["title"]), (True, "", ""))
 
+    def test_a_soccer_game_found_on_espn_runs_soccers_length(self):
+        # A "PPV" label names no league; ESPN's soccer board gives the game, so it runs 2 h like a team channel's.
+        kickoff = NOW + datetime.timedelta(hours=2)
+        soccer = {"id": "77", "league": "Premier League", "name": "Chelsea at Arsenal", "start": kickoff,
+                  "teams": [("Chelsea", ""), ("Arsenal", "")], "sides": ["Chelsea", "Arsenal"], "logo": "", "place": "",
+                  "genre": "Soccer", "path": "soccer/eng.1"}
+        guide_ = events.Guide({}, now=NOW, espn=events.Espn(offline=True))
+        guide_.espn._day = lambda day: [soccer]
+        p = events.parse("PPV 01: 3pm Chelsea vs Arsenal", events.zoneinfo.ZoneInfo("America/New_York"), NOW,
+                         group_zone=events.zoneinfo.ZoneInfo("America/New_York"))
+        game = events._find(p, p["sides"], guide_, NOW)
+        self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.SOCCER_HOURS))
+
     def test_fingerprint_follows_espns_id_arriving(self):
         slot("NFL 03: 49ers vs Seahawks")
         cfg = config("http://dvr.test:8089")
