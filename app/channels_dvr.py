@@ -641,7 +641,6 @@ class Syncer:
                     self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
-                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"])
                 if guide_changed:
                     if rebuilt is None:
                         rebuilt = []
@@ -658,6 +657,8 @@ class Syncer:
                     result["guide_started"] = bool(result["guide_lineup"])
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
+                # Only for a pass that got this far: a failed one is retried whole, renumber included.
+                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)

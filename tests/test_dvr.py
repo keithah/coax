@@ -445,6 +445,19 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertEqual(self.fake.calls(), [("POST", "/providers/m3u/sources/coaxcable/refresh")])
 
+    def test_failed_guide_download_does_not_refresh_the_dvr_guide(self):
+        """The pass is retried whole, so the global refresh waits for the pass that succeeds."""
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+            cfg["channels"][0]["guide"]["station_id"] = "10143"    # guide change: a lineup download too
+        with mock.patch.object(dvr, "download_guide", side_effect=dvr.DvrError("down")):
+            self.store.update(renumber)
+            self.wait_idle()
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
     def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
         def renumber(cfg):
             cfg["channels"][0]["number"] = "150"

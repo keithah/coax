@@ -337,7 +337,8 @@ Channels DVR files guide programs under the channel number: after a renumber a G
 fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 8, 2026). So the snapshot keeps
 each channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering
 is `ignore`), and a pass in which a channel moved or a number got another channel (`_renumbered`; an empty or shared
-number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). A failed refresh is owed
+number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). Only a pass
+that also finished its guide download counts, so a failed pass retries whole. A failed refresh is owed
 (`_force_due`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
 leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
 place). A number freed in one pass and taken in a later one is not caught.
