@@ -18,7 +18,9 @@ services:
   coax:
     networks:
       discovery:
-        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
     sysctls:
       - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
 
@@ -27,6 +29,7 @@ networks:
     driver: macvlan
     driver_opts:
       parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
     ipam:
       config:
-        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}/32 # One address and no gateway: coax's traffic keeps its normal route
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route

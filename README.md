@@ -426,10 +426,11 @@ DISCOVERY_PARENT=
 
 
 # ----- DISCOVERY_BROADCAST (HDHomeRun discovery, Linux only) -----------------------------------------
-# Your LAN's broadcast address, for docker-compose.discovery.yml: the last address of the LAN. "ip route"
-# shows the LAN on the line with your card, for example 192.168.1.0/24, whose broadcast address is
-# 192.168.1.255 (with /24, the first three numbers and 255). coax's listen-only card takes it as its only
-# address, so it hears the searches of apps on a Mac too. Unused without that file.
+# Your LAN's broadcast address, for docker-compose.discovery.yml. Copy it, do not work it out:
+# "ip -4 addr show eth0" (your DISCOVERY_PARENT card) prints it after "brd", for example 192.168.1.255.
+# coax's listen-only card takes it as its only address, so it hears the searches of apps on a Mac too.
+# The card never answers ARP, so a wrong value cannot take another device's address; discovery just
+# stays off. Unused without that file.
 # Default: none
 DISCOVERY_BROADCAST=
 ```
@@ -462,7 +463,7 @@ address (apps on a Mac), takes no free address on your LAN and changes no other 
 the normal way, from the host's address. Save it next to `docker-compose.yml`, and in `.env` remove the `#` in
 front of `COMPOSE_FILE=docker-compose.yml:docker-compose.discovery.yml`, set `DISCOVERY_PARENT` to the host's LAN
 card (`ip route` shows it after `dev` on the default line, for example `eth0`) and `DISCOVERY_BROADCAST` to the
-LAN's broadcast address (for a `192.168.1.0/24` LAN, `192.168.1.255`). Then `docker compose up -d`. If you keep a
+LAN's broadcast address (`ip -4 addr show eth0` prints it after `brd`, for example `192.168.1.255`). Then `docker compose up -d`. If you keep a
 `docker-compose.override.yml`, add it to `COMPOSE_FILE` too. A tool that names the compose file itself (a
 Portainer stack, Unraid's Compose Manager) ignores `COMPOSE_FILE`: there, copy the file's `networks` and `sysctls`
 lines into the stack or its override file.
@@ -496,7 +497,9 @@ services:
   coax:
     networks:
       discovery:
-        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
     sysctls:
       - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
 
@@ -505,9 +508,10 @@ networks:
     driver: macvlan
     driver_opts:
       parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
     ipam:
       config:
-        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255}/32 # One address and no gateway: coax's traffic keeps its normal route
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route
 ```
 
 </details>
