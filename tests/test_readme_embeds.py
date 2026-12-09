@@ -27,7 +27,7 @@ class ReadmeEmbedsTest(unittest.TestCase):
         self.assertEqual(sorted(n for n, _ in found),
                          sorted(["docker-compose.yml", ".env.example", "docker-compose.vpn.yml", ".env.vpn.example",
                                  "docker-compose.endpoints.yml", ".env.endpoints.example",
-                                 "docker-compose.discovery.yml"]))
+                                 "docker-compose.discovery.yml", "docker-compose.vpn-discovery.yml"]))
         for name, text in found:
             with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
                 self.assertEqual(text, fh.read(), "README embed of %s differs from the file" % name)

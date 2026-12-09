@@ -465,7 +465,8 @@ in `.env` remove the `#` in front of `COMPOSE_FILE=docker-compose.yml:docker-com
 `DISCOVERY_PARENT` to the host's LAN card (`ip route` shows it after `dev` on the default line, for example `eth0`)
 and `DISCOVERY_BROADCAST` to the LAN's broadcast address (`ip -4 addr show eth0` prints it after `brd`, for example
 `192.168.1.255`). Then `docker compose up -d`. If you keep a `docker-compose.override.yml`, add it to
-`COMPOSE_FILE` too.
+`COMPOSE_FILE` too. With a VPN, use `docker-compose.vpn-discovery.yml` instead (see
+[Run it with a VPN](#run-it-with-a-vpn-gluetun)).
 
 A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file goes in by hand there, with
 `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` set in the tool's environment variables:
@@ -569,7 +570,7 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
-      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address (type it in Plex). Apps always ask on 65001, so leave as is
+      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
@@ -989,6 +990,34 @@ SERVER_CITIES=
 
 # One exact server, for example nl-ams-wg-001 (pins the VPN to that server every time)
 SERVER_HOSTNAMES=
+
+
+# ----- COMPOSE_FILE (HDHomeRun discovery, Linux only) ------------------------------------------------
+# Lets Plex and other HDHomeRun apps find coax by themselves, like real HDHomeRun hardware. Without it
+# they find coax only when you type its address. Save docker-compose.vpn-discovery.yml next to
+# docker-compose.vpn.yml, remove the # in front of the line below, and set DISCOVERY_PARENT and
+# DISCOVERY_BROADCAST. Every docker compose command in this folder then uses both files (no -f needed).
+# Needs Linux (not Docker Desktop on a Mac or Windows). Keep it commented out otherwise: an empty
+# COMPOSE_FILE stops docker compose. Portainer stacks and Unraid's Compose Manager ignore it (see the
+# README).
+#COMPOSE_FILE=docker-compose.vpn.yml:docker-compose.vpn-discovery.yml
+
+
+# ----- DISCOVERY_PARENT (HDHomeRun discovery, Linux only) --------------------------------------------
+# The host's network card on your LAN, for docker-compose.vpn-discovery.yml. "ip route" shows it after
+# "dev" on the default line, for example eth0 or enp3s0. Unused without that file.
+# Default: none
+DISCOVERY_PARENT=
+
+
+# ----- DISCOVERY_BROADCAST (HDHomeRun discovery, Linux only) -----------------------------------------
+# Your LAN's broadcast address, for docker-compose.vpn-discovery.yml. Copy it, do not work it out:
+# "ip -4 addr show eth0" (your DISCOVERY_PARENT card) prints it after "brd", for example 192.168.1.255.
+# The listen-only card takes it as its only address, so it hears the searches of apps on a Mac too.
+# The card never answers ARP, so a wrong value cannot take another device's address; discovery just
+# stays off. Unused without that file.
+# Default: none
+DISCOVERY_BROADCAST=
 ```
 
 </details>
@@ -1025,6 +1054,68 @@ Everything from the table above applies, plus:
 4. **Ports.** coax shares Gluetun's network, so `HOST_PORT` (and `PLEX_PORT`, for
    [On demand in Plex](#on-demand-in-plex)) is published on the `gluetun` service, and Gluetun's firewall lets
    your LAN in on both (`FIREWALL_INPUT_PORTS`).
+
+5. **HDHomeRun discovery** (optional, Linux only). `docker-compose.vpn-discovery.yml` does for the VPN setup what
+   [`docker-compose.discovery.yml`](#run-it-without-a-vpn) does without one: coax shares Gluetun's network, so
+   the listen-only card goes on the `gluetun` service, and Gluetun's own `/iptables/post-rules.txt` lets the two
+   searches (UDP 65001 and SSDP, UDP 1900) in on every card but the tunnel. The answers go to your LAN the way
+   `LAN_SUBNETS` already allows, never through the VPN. Save it next to `docker-compose.vpn.yml`, and in `.env`
+   remove the `#` in front of `COMPOSE_FILE=docker-compose.vpn.yml:docker-compose.vpn-discovery.yml` and set
+   `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` as described there. With `COMPOSE_FILE` set, run `docker compose
+   up -d` without `-f`. The same limits apply (Linux only, Compose Manager and Portainer by hand).
+
+<details>
+<summary><code>docker-compose.vpn-discovery.yml</code></summary>
+
+```yaml
+# HDHomeRun discovery for docker-compose.vpn.yml (coax with a VPN), on Linux hosts.
+#
+# The same as docker-compose.discovery.yml, for the VPN setup: coax shares Gluetun's network, so the listen-only
+# card goes on the gluetun service, and Gluetun's firewall is told to let the searches in on it. Plex and other
+# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, and SSDP (UDP 1900).
+#
+# The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
+# to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
+# group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other
+# connection keeps using the published ports. The answer goes out to your LAN the way Gluetun already allows
+# (LAN_SUBNETS), never through the VPN. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one,
+# remove that source and keep coax's M3U source (see the README).
+#
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.vpn.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
+
+services:
+  gluetun:
+    networks:
+      default: {} # Gluetun's usual network, kept
+      discovery:
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
+    sysctls:
+      - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
+    configs:
+      - source: discovery-firewall
+        target: /iptables/post-rules.txt # Gluetun's own way to add firewall rules: it reads this file at start
+
+configs:
+  discovery-firewall:
+    content: |
+      iptables -A INPUT -p udp -m multiport --dports 1900,65001 ! -i tun0 -j ACCEPT
+
+networks:
+  discovery:
+    driver: macvlan
+    driver_opts:
+      parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
+    ipam:
+      config:
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route
+```
+
+</details>
 
 Everything else about Gluetun (options, health checks, troubleshooting) is in the
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki).

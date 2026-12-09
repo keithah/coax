@@ -1,0 +1,45 @@
+# HDHomeRun discovery for docker-compose.vpn.yml (coax with a VPN), on Linux hosts.
+#
+# The same as docker-compose.discovery.yml, for the VPN setup: coax shares Gluetun's network, so the listen-only
+# card goes on the gluetun service, and Gluetun's firewall is told to let the searches in on it. Plex and other
+# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, and SSDP (UDP 1900).
+#
+# The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
+# to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
+# group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other
+# connection keeps using the published ports. The answer goes out to your LAN the way Gluetun already allows
+# (LAN_SUBNETS), never through the VPN. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one,
+# remove that source and keep coax's M3U source (see the README).
+#
+# Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
+# .env.vpn.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
+# Windows. This file needs no editing.
+
+services:
+  gluetun:
+    networks:
+      default: {} # Gluetun's usual network, kept
+      discovery:
+        ipv4_address: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}
+        driver_opts:
+          com.docker.network.endpoint.sysctls: net.ipv4.conf.IFNAME.arp_ignore=8 # Listen-only, this card only: never answer ARP, so even a mistyped DISCOVERY_BROADCAST cannot take a device's address
+    sysctls:
+      - net.ipv4.conf.all.rp_filter=2 # The answer leaves by another card than the question came in on; a strict host default would drop the question
+    configs:
+      - source: discovery-firewall
+        target: /iptables/post-rules.txt # Gluetun's own way to add firewall rules: it reads this file at start
+
+configs:
+  discovery-firewall:
+    content: |
+      iptables -A INPUT -p udp -m multiport --dports 1900,65001 ! -i tun0 -j ACCEPT
+
+networks:
+  discovery:
+    driver: macvlan
+    driver_opts:
+      parent: ${DISCOVERY_PARENT:?set DISCOVERY_PARENT to the host network card on your LAN, for example eth0} # The host's LAN card (ip route shows it after "dev" on the default line)
+      com.docker.network.advertise_addr_nmsgs: "0" # Never announce the address on the LAN when coax starts
+    ipam:
+      config:
+        - subnet: ${DISCOVERY_BROADCAST:?set DISCOVERY_BROADCAST to your LAN's broadcast address, for example 192.168.1.255 (ip -4 addr shows it after brd)}/32 # One address and no gateway: coax's traffic keeps its normal route
