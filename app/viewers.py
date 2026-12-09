@@ -90,12 +90,13 @@ def dvr_watchers(cfg, lineup_ids, start=None):
     if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip() or not devices:
         return {}
     with _lock:
-        go = time.time() - _dvr["at"] >= DVR_TTL and not _dvr["busy"]
+        age = time.time() - _dvr["at"]
+        go = age >= DVR_TTL and not _dvr["busy"]
         if go:
             _dvr["busy"] = True
     if go:
         (start or _dvr_start)(cfg, list(devices))
-    return _dvr["watchers"]
+    return _dvr["watchers"] if age < 3 * DVR_TTL else {}   # Status reopened: yesterday's viewers are no one
 
 
 def _dvr_start(cfg, devices):

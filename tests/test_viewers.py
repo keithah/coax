@@ -49,6 +49,9 @@ class ViewerTests(unittest.TestCase):
         want = {2: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}]}
         self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want)
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
+        viewers._dvr["at"] -= 3 * viewers.DVR_TTL                                 # Status was closed for a while
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: None), {})
+        viewers._dvr.update(at=viewers.time.time(), busy=False)
         self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0), {})   # DVR down: no one named
         self.assertEqual(viewers.dvr_watchers({"channels_dvr": {"url": ""}}, ["main"], start=started.append), {})
 
