@@ -1240,14 +1240,8 @@ def collapse(games, mode):
 
 def channel_game(config, ch, now=None, memo=None):
     """(kind, game key) of an event channel listed right now with a real game, else None. memo as in team_state."""
-    tag, stream = _event_stream(config, ch)
-    kind = (tag or {}).get("kind")
     now = now or clock()
-    if kind == "slots":
-        return slot_game(_slot(config, ch, tag, stream, now))
-    if kind == "teams":
-        return team_game(_team(config, ch, tag, stream, now, {} if memo is None else memo))
-    return None
+    return slot_game(slot_state(config, ch, now)) or team_game(team_state(config, ch, now, memo))
 
 
 def borrowed(config, ch, now=None):
