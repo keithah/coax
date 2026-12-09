@@ -1405,8 +1405,8 @@ with the same commands; everything coax keeps is in `data`.
    Saved backups follow the **provider priority**, the order of the Providers page (move a provider with the
    up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
    lower ones, so with an HDHomeRun first, FastChannels second and IPTV last, a local channel plays from the
-   antenna and fails over to FastChannels, then IPTV (failover from an HDHomeRun needs transcoding on; see
-   [HDHomeRun](#hdhomerun)). Streams you ordered by hand
+   antenna and fails over to FastChannels, then IPTV (failover from an HDHomeRun needs transcoding on, and the
+   picture stops for a few seconds while coax changes engines; see [HDHomeRun](#hdhomerun)). Streams you ordered by hand
    keep their order.
 6. **Guide.** Each channel uses one guide source, never two:
    - **Gracenote**: coax searches Channels DVR's station database and suggests the best match with a
@@ -1750,8 +1750,8 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 
 **Transcoding decides the route.**
 
-- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup without a hiccup, because every feed leaves coax in the same format.
-- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. coax does not proxy the tuner in passthrough, because a switch from its MPEG-2 to a backup's H.264 mid-stream can freeze the player.
+- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The reserve the tuner's stream had built up is not carried over, so the backup plays from its own join point. The same happens the other way, from an HLS stream to an HDHomeRun backup.
+- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
 
 **Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
 
