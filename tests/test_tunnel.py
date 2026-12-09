@@ -158,6 +158,15 @@ class TunnelTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(self.runs(), [])
 
+    def test_status_does_not_wait_for_a_stop(self):
+        t = self.start(mode="off")
+        with t._lock:   # as while apply() kills an old cloudflared
+            out = []
+            th = __import__("threading").Thread(target=lambda: out.append(t.status()))
+            th.start()
+            th.join(1)
+            self.assertEqual(len(out), 1)
+
     def test_missing_binary_is_one_error(self):
         with self.assertLogs("coax.tunnel", "ERROR") as logs:
             self.t = tunnelmod.Tunnel(FakeStore({"mode": "free"}), binary=os.path.join(self.dir, "nope"))

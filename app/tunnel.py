@@ -42,7 +42,7 @@ class Tunnel:
 
     def on_config(self, old_cfg, new_cfg):
         runs = lambda cfg: {k: ((cfg or {}).get("tunnel") or {}).get(k) for k in ("mode", "tunnel_token")}
-        if runs(old_cfg) != runs(new_cfg):   # the API token and hostname alone never restart a running tunnel
+        if runs(old_cfg) != runs(new_cfg):   # a new API token alone never restarts it (a new hostname clears the token)
             self.apply()
 
     # -- control
@@ -101,8 +101,7 @@ class Tunnel:
 
     def status(self):
         conf = self._conf()
-        with self._lock:
-            out = dict(self._state)
+        out = dict(self._state)   # no lock: apply() holds it for seconds while it stops cloudflared
         out["mode"] = conf.get("mode") or "off"
         out["hostname"] = conf.get("hostname") or ""
         if out["mode"] == "account" and out["state"] == "connected" and out["hostname"]:
