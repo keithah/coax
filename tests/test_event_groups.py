@@ -663,6 +663,10 @@ class TeamTests(unittest.TestCase):
             events.entries(cfg, "L", guide=Listed({}, espn=events.Espn(offline=True)))
         self.assertTrue(self.state("Arsenal", hour=18)["visible"])     # 23:00 UTC: Gracenote still has it on
         self.assertFalse(self.state("Arsenal", hour=20)["visible"])    # 01:00 UTC: past its stop and overtime
+        # ESPN moves the game a day (same id): the old airing no longer decides; listed by tomorrow's schedule.
+        moved = dict(BOARDS[("soccer/eng.1", "20261203")][0], start=datetime.datetime(2026, 12, 4, 20, tzinfo=UTC))
+        with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [], ("soccer/eng.1", "20261204"): [moved]}):
+            self.assertTrue(self.state("Arsenal", day=4, hour=16)["visible"])   # 21:00 UTC Dec 4: on
 
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")

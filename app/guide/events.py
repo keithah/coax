@@ -1537,9 +1537,11 @@ def team_aired(g):
     with _RESOLVED_MEMO_LOCK:
         entry = _read_resolved_locked(_team_aired_path(), _team_aired_memo, "the team game airings").get(team_game_id(g))
     try:
-        return (datetime.datetime.fromisoformat(entry["start"]), datetime.datetime.fromisoformat(entry["stop"]))
+        start, stop = datetime.datetime.fromisoformat(entry["start"]), datetime.datetime.fromisoformat(entry["stop"])
     except (KeyError, TypeError, ValueError):
         return None
+    # A game ESPN moved since (a flex, a postponement) keeps its id: the old airing is not this game's any more.
+    return (start, stop) if abs((start - g["start"]).total_seconds()) <= MATCH_HOURS * 3600 else None
 
 
 def _keep_team_aired(found, now):
