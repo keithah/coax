@@ -222,9 +222,6 @@ class AddTests(DvrTestCase):
         self.add(guide="gracenote_xmltv")
         puts = [c for c in self.fake.calls() if c[0] == "PUT" and c[1].startswith("/dvr/lineups/")]
         self.assertEqual(puts, [("PUT", "/dvr/lineups/XMLTV-coaxcable"), ("PUT", "/dvr/lineups/X-M3U")])
-        original = self.fake.answer
-        self.fake.answer = lambda m, path, body: (500, {}) if path.endswith("/X-M3U") else original(m, path, body)
-        self.assertEqual(dvr.download_guide(self.store.get(), "cable"), "XMLTV-coaxcable")   # its failure fails nothing
         before = len(self.fake.calls())
         dvr.download_guide(self.store.get(), "cable", stations=False)                        # event slots only
         self.assertNotIn(("PUT", "/dvr/lineups/X-M3U"), self.fake.calls()[before:])
@@ -469,6 +466,7 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
+        self.assertIn(("PUT", "/dvr/lineups/X-M3U"), calls)          # a full rebuild: the stations' programs too
         self.assertEqual(len(self.xmltv_calls), 1)   # one rebuild for both lineups
         self.assertEqual(self.events_calls, [])
 
@@ -487,6 +485,7 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
+        self.assertNotIn(("PUT", "/dvr/lineups/X-M3U"), calls)       # event slots only: the stations are left alone
         self.assertEqual(len(self.events_calls), 1)  # one events-only rebuild for both lineups
         self.assertEqual(self.xmltv_calls, [])
 

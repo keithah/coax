@@ -201,12 +201,9 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
         _call(cfg, "PUT", "/dvr/lineups/%s" % dvr_lineup, timeout=REFRESH_TIMEOUT)
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
         # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
-        # Not for a change of event slots only (stations=False), and never a reason to fail the sync.
+        # Not for a change of event slots only (stations=False). A failure fails the sync, so it is tried again.
         if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
-            try:
-                _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
-            except DvrError as exc:
-                log.warning("Channels DVR station guide download did not start: %s", exc.message)
+            _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
 
 
