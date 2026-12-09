@@ -254,6 +254,7 @@ class XcOutputTests(unittest.TestCase):
         self.assertIn("Main two", text)
         self.assertNotIn("Events two", text)
         self.assertIn("Three &amp; co", text)
+        self.assertLess(text.rindex("<channel "), text.index("<programme "))   # XMLTV: channels first
         # A damaged first guide: what was sent of coax-2 is not sent again from the next lineup.
         with open(xmltv.guide_path("main"), "w", encoding="utf-8") as f:
             f.write((GUIDE % '  <channel id="coax-2"><display-name>Two</display-name></channel>\n'

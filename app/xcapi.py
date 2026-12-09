@@ -109,9 +109,9 @@ class _Gone(Exception):
 
 def write_xmltv(config, write):
     """xmltv.php: the lineups' cached guides as one document, each channel's elements from the first lineup that
-    lists it. write(bytes) is called in pieces."""
+    lists it. Every channel goes before any programme, as XMLTV requires. write(bytes) is called in pieces."""
     write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
-    done = set()      # coax-<id> taken from an earlier lineup
+    owner = {}        # coax-<id> -> the first lineup that lists it; a damaged guide keeps what it already claimed
 
     def send(data):   # an app that hangs up ends the whole document, not just this lineup's guide
         try:
@@ -119,24 +119,23 @@ def write_xmltv(config, write):
         except OSError as exc:
             raise _Gone from exc
 
+    lineups = [lineup for lineup in config.get("lineups") or [] if lineup.get("enabled", True) is not False]
     try:
-        for lineup in config.get("lineups") or []:
-            if lineup.get("enabled", True) is False:
-                continue
-            mine = set()
-            try:
-                for _event, elem in ET.iterparse(xmltv.guide_path(lineup.get("id"))):
-                    if elem.tag not in ("channel", "programme"):
-                        continue
-                    ref = elem.get("id") if elem.tag == "channel" else elem.get("channel")
-                    if ref not in done:
-                        mine.add(ref)
-                        elem.tail = "\n"
-                        send(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
-                    elem.clear()
-            except (OSError, ValueError, ET.ParseError):
-                pass      # no guide written for this lineup yet, or a damaged one: what was sent of it stays its
-            done |= mine  # so a later lineup never sends those channels again
+        for tag in ("channel", "programme"):   # each guide is read once per tag
+            for lineup in lineups:
+                lid = lineup.get("id")
+                try:
+                    for _event, elem in ET.iterparse(xmltv.guide_path(lid)):
+                        if elem.tag not in ("channel", "programme"):
+                            continue
+                        if elem.tag == tag:
+                            ref = elem.get("id") if tag == "channel" else elem.get("channel")
+                            if owner.setdefault(ref, lid) == lid:
+                                elem.tail = "\n"
+                                send(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
+                        elem.clear()
+                except (OSError, ValueError, ET.ParseError):
+                    pass      # no guide written for this lineup yet, or a damaged one
     except _Gone as gone:
         raise gone.__cause__
     write(b"</tv>\n")
