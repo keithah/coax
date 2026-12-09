@@ -69,6 +69,7 @@ START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN s
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
 ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
+OVERTIME = datetime.timedelta(hours=1)   # a game stays listed this long past its expected end (overtime, delays)
 
 # League words in slot labels, with what Gracenote calls their airings, the genre, and how long a game runs.
 LEAGUES = {
@@ -163,7 +164,9 @@ _STATUS = re.compile(r"^(?:live|next|end|ended|upcoming|soon|replay)$", re.I)
 _QUALITY = re.compile(r"^(?:(?:\d+k|[fu]?hd|sd|raw|hevc|vip|exclusive|all|multi|\d{3,4}p)\s*)+$", re.I)
 PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|streams?)(?: scheduled| today)?|"
                          r"offline|off ?air|not scheduled|no schedule|tba|tbd|to be announced|coming soon|"
-                         r"stand ?by|(?:channel |event |stream )?will be updated.*)\.?$", re.I)
+                         r"stand ?by|(?:channel |event |stream )?will be updated.*|24/7)\.?$", re.I)
+# In a slot group, a slot label and number with nothing after ("EVENT 26", "PPV 07") is an empty slot.
+BARE_SLOT = re.compile(r"^" + _LABEL + r"\s*\(?(?P<num>\d{1,3})\)?$", re.I)
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
                     r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
@@ -183,7 +186,8 @@ _TRAIL_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
 LANGUAGE = (r"espa[nñ]ol|spanish|french|fran[cç]ais|portugu[eê]se?|portugu[eê]s|deutsch|german|italiano|italian|"
             r"arabic")
 # A fight card's parts are separate programs too: early prelims, prelims, main card, and a multiview of the card.
-CARD_PART = r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view"
+CARD_PART = (r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view|weigh[\s-]?ins?"
+             r"|press\s+conference|countdown|embedded")
 DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s|%s)\b" % (CARD_PART, LANGUAGE),
                       re.I)
 _LANGUAGE = re.compile(r"\b(?:%s)\b" % LANGUAGE, re.I)
@@ -317,6 +321,11 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None):
     start is at most ROLL_HOURS after it, is the next day's ("1am" seen at 10pm is tonight's 1am).
     """
     name = _clean(name)
+    if group_zone is not None:
+        bare = BARE_SLOT.match(name)
+        if bare:
+            return {"label": bare.group("label").strip(), "slot": bare.group("num"),
+                    "league": _league(bare.group("label")), "kind": "idle"}
     m = SLOT.match(name)
     if m:
         label, slot, rest = m.group("label").strip(), m.group("num"), m.group("rest").strip(" -|:")
@@ -1039,7 +1048,7 @@ def _slot(config, ch, tag, stream, now, names=None):
         end = start + datetime.timedelta(hours=hours)
         state["end"] = end
         today = start.astimezone(zone).date() == now.astimezone(zone).date()
-        state["visible"] = now < end and (start <= now or today)
+        state["visible"] = now < end + OVERTIME and (start <= now or today)
         return state
     if parsed is None or kind == "untimed":
         state["visible"] = True   # a slot name that does not say NO EVENT: something is on
@@ -1158,7 +1167,7 @@ def _team(config, ch, tag, stream, now, memo):
     state.update(status="none", visible=False)
     for g in mine:
         end = team_end(g, league)
-        if now >= end:
+        if now >= end + OVERTIME:
             continue
         today = g["start"].astimezone(zone).date() == now.astimezone(zone).date()
         if g["start"] <= now or today:
@@ -1765,7 +1774,14 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             _text(elem, "team-id", tid, system="tms")
         programs.append(_order(elem))
         if stop < until:
-            programs.append(_program(cid, max(stop, hour), until, nothing, logo=logo))
+            # The channel stays listed for OVERTIME past the game's end: its title covers that hour, so a game
+            # running long is not called over. No episode id, so nothing records it on its own.
+            tail = min(stop + OVERTIME, until)
+            if tail > hour:
+                programs.append(_program(cid, max(stop, hour), tail, airing["title"], airing["name"],
+                                         airing["image"] or logo))
+            if tail < until:
+                programs.append(_program(cid, max(tail, hour), until, nothing, logo=logo))
     return channels, programs
 
 

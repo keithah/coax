@@ -394,8 +394,10 @@ channels (the channels list marks them `event`, the UI shows "XMLTV · event" an
 `slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
-coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle, ended,
-later day, no catalog name. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
+coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
+which includes `24/7`, and in a slot group `BARE_SLOT`, a label and number alone), ended (`OVERTIME`, 1 h, past the
+end; team channels the same), later day, no catalog name. `entries` fills the hour after an airing's stop with its
+title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
 or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no

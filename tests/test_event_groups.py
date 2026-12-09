@@ -258,8 +258,10 @@ class SlotStateTests(unittest.TestCase):
         self.assertTrue(self.visible("LIVE EVENT 04 - 8pm UFC"))
 
     def test_ended_hidden(self):
-        # NFL games run 3.5 h: an 8am game ends 11:30am, so at noon it is gone.
-        self.assertFalse(self.visible("NFL 02: 8am Ravens at Bills"))
+        # NFL games run 3.5 h: an 8am game ends 11:30am and stays listed an hour more for overtime, so at 1pm it
+        # is gone.
+        self.assertFalse(self.visible("NFL 02: 8am Ravens at Bills", hour=13))
+        self.assertTrue(self.visible("NFL 02: 8am Ravens at Bills", hour=12))
         self.assertTrue(self.visible("NFL 02: 8am Ravens at Bills", hour=11))
 
     def test_airing_past_midnight_shown(self):
@@ -482,7 +484,7 @@ class SlotGuideTests(unittest.TestCase):
         with finder(streams):
             with at_ny(3, 9):
                 on = events.fingerprint(cfg, "L")
-            with at_ny(3, 12):
+            with at_ny(3, 13):
                 off = events.fingerprint(cfg, "L")
         self.assertNotEqual(on, off)
         self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
@@ -615,9 +617,10 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.state("Arsenal", hour=18)["status"], "none")
 
     def test_team_airing_past_midnight_shown(self):
-        # Yesterday's (Eastern) 22:30 NBA game runs 3 h: still on at 00:30, over at 02:00.
+        # Yesterday's (Eastern) 22:30 NBA game runs 3 h, plus an hour of overtime: still on at 02:00, over at 03:00.
         self.assertTrue(self.state("Lakers", day=3, hour=0, league="basketball/nba")["visible"])
-        self.assertFalse(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
+        self.assertTrue(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
+        self.assertFalse(self.state("Lakers", day=3, hour=3, league="basketball/nba")["visible"])
 
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")

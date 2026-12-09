@@ -2049,8 +2049,9 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   was already over when the name appeared, and comes round again within 12 hours, is the next day's: `1am` posted
   at 10pm is tonight's 1am, not last night's.
 - **Slots show up only when something is on.** The M3U lists a slot only when it has an event today (by coax's
-  own time zone) or one airing now. `NO EVENT`, finished events, events on a later day and slots with no name
-  are left out, so Channels DVR shows the ones worth looking at. A name coax cannot read, or one with no time
+  own time zone) or one airing now. `NO EVENT`, `24/7`, a bare slot number (`EVENT 26`), finished events, events
+  on a later day and slots with no name are left out, so Channels DVR shows the ones worth looking at. A game
+  stays listed an hour past its expected end (overtime, delays), and its guide entry's title covers that hour. A name coax cannot read, or one with no time
   (`NFL Game Pass 03: Bills`), is listed, because something is probably on. A slot that is left out keeps its
   channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
   (`NFL Game Pass 01`) rather than the event. Until the provider's channel list has been fetched once, the
