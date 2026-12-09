@@ -291,11 +291,14 @@ class BackupOrderTests(unittest.TestCase):
         h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
         moved = threading.Event()
         calls = []
-        h.switch = lambda *a: calls.append(a) or moved.set()
+        switch = h.switch
+        h.switch = lambda *a, **k: calls.append(a) or moved.set()
         lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
         with mock.patch.object(events, "borrowed", lambda c, ch: lent):
             s = h.open("uuid-1", "ip", "ua")
         try:
+            with self.assertRaises(LookupError):            # a new connection on the channel is not this session
+                switch(1, 0, "p1", "a", "moved", session=object())
             s.cur_key = ("p1", "x")                                  # failed over to the slot's stream
             with mock.patch.object(events, "borrowed", return_value=lent) as lookup:
                 s.cur_key = ("p1", "a")

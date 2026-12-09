@@ -1922,7 +1922,8 @@ class Hub:
             target = self._best_own(ch, self._providers(cfg))
             if target is not None:
                 self.switch(s.channel_id, s.instance, target[0], target[1],
-                            "Stream %s no longer carries this game; switched to stream %s" % (s.cur_key[1], target[1]))
+                            "Stream %s no longer carries this game; switched to stream %s" % (s.cur_key[1], target[1]),
+                            session=s)
         except (LookupError, ValueError) as exc:
             log.warning("[%s] could not leave a borrowed stream whose game moved on: %s", s.name, exc)
         except Exception:  # noqa: BLE001 - a background move never takes the hub down
