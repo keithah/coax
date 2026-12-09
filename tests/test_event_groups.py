@@ -649,6 +649,21 @@ class TeamTests(unittest.TestCase):
         self.assertTrue(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
         self.assertFalse(self.state("Lakers", day=3, hour=3, league="basketball/nba")["visible"])
 
+    def test_team_listed_through_gracenotes_airing(self):
+        # Gracenote airs the 20:00 UTC game until 23:30; the schedule's 2 h plus overtime would end it at 23:00.
+        class Listed(events.Guide):
+            def match(self, p):
+                return {"program": "EP9", "title": "Premier League Soccer", "event": "Chelsea at Arsenal",
+                        "summary": "", "image": "", "genres": [], "categories": [], "live": True, "new": True,
+                        "start": datetime.datetime(2026, 12, 3, 20, tzinfo=UTC),
+                        "stop": datetime.datetime(2026, 12, 3, 23, 30, tzinfo=UTC)}
+        self.addCleanup(lambda: os.path.exists(events._team_aired_path()) and os.remove(events._team_aired_path()))
+        cfg, streams = team_config(["Arsenal"])
+        with finder(streams), at_ny(3, 12), boards():
+            events.entries(cfg, "L", guide=Listed({}, espn=events.Espn(offline=True)))
+        self.assertTrue(self.state("Arsenal", hour=18)["visible"])     # 23:00 UTC: Gracenote still has it on
+        self.assertFalse(self.state("Arsenal", hour=20)["visible"])    # 01:00 UTC: past its stop and overtime
+
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")
         self.assertEqual((state["visible"], state["status"], state["game"]), (True, "unknown_team", None))

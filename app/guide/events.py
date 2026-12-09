@@ -1227,13 +1227,14 @@ def _team(config, ch, tag, stream, now, memo):
     zone = _zone(config)
     state.update(status="none", visible=False)
     for i, g in enumerate(mine):
-        end = team_end(g, league)
+        aired = team_aired(g)       # Gracenote's airing, when a guide build matched it: the guide entry's times
+        start, end = aired if aired else (g["start"], team_end(g, league))
         if now >= end + OVERTIME:
             continue
         if now >= end and any(o["start"] <= now for o in mine[i + 1:]):
             continue     # in its overtime hour, but the next game (a doubleheader's second) has started
-        today = g["start"].astimezone(zone).date() == now.astimezone(zone).date()
-        if g["start"] <= now or today:
+        today = start.astimezone(zone).date() == now.astimezone(zone).date()
+        if start <= now or today:
             state.update(visible=True, game=g, status="game", end=end)
         break     # the earliest game not over decides: on today, or on a later day
     if not state["visible"] and filled and not filled_sides:
@@ -1501,22 +1502,67 @@ def _read_resolved():
         return _read_resolved_locked(path)
 
 
-def _read_resolved_locked(path):
+def _read_resolved_locked(path, memo=None, what="the resolved slot games"):
+    memo = _resolved_memo if memo is None else memo
     try:
         st = os.stat(path)
     except OSError:
         return {}
     stamp = (path, st.st_mtime_ns, st.st_size)
-    if _resolved_memo["stamp"] != stamp:
+    if memo["stamp"] != stamp:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             data = data if isinstance(data, dict) else {}
         except (OSError, ValueError) as exc:
-            log.warning("could not read the resolved slot games (%s)", exc)
+            log.warning("could not read %s (%s)", what, exc)
             data = {}
-        _resolved_memo.update(stamp=stamp, data=data)
-    return _resolved_memo["data"]
+        memo.update(stamp=stamp, data=data)
+    return memo["data"]
+
+
+_team_aired_memo = {"stamp": None, "data": {}}
+_TEAM_AIRED_LOCK = threading.Lock()
+
+
+def _team_aired_path():
+    from app import guide
+    return os.path.join(guide.cache_dir(), "event-team-airings.json")
+
+
+def team_aired(g):
+    """(start, stop) of Gracenote's airing of a team game, as the last guide build matched it (cache only), or None.
+    A team channel is listed by it, so the M3U and the guide entry agree when Gracenote's times are not the
+    schedule's."""
+    with _RESOLVED_MEMO_LOCK:
+        entry = _read_resolved_locked(_team_aired_path(), _team_aired_memo, "the team game airings").get(team_game_id(g))
+    try:
+        return (datetime.datetime.fromisoformat(entry["start"]), datetime.datetime.fromisoformat(entry["stop"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _keep_team_aired(found, now):
+    """Store the Gracenote times a guide build matched ({team_game_id: (start, stop)}), dropping games that ended
+    more than RESOLVE_BACK ago."""
+    if not found:
+        return
+    with _TEAM_AIRED_LOCK:
+        with _RESOLVED_MEMO_LOCK:
+            old = _read_resolved_locked(_team_aired_path(), _team_aired_memo, "the team game airings")
+        kept = {k: v for k, v in old.items() if not _stale(v, now)}
+        kept.update({k: {"start": a.isoformat(), "stop": b.isoformat()} for k, (a, b) in found.items()})
+        if kept == old:
+            return
+        from app.providers import catalog
+        path = _team_aired_path()
+        with _RESOLVED_MEMO_LOCK:
+            catalog.atomic_write_json(path, kept)
+            try:
+                st = os.stat(path)
+                _team_aired_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=kept)
+            except OSError:
+                _team_aired_memo.update(stamp=None, data={})
 
 
 def _stale(game, now):
@@ -1853,7 +1899,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     zone = _zone(config)
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
-    warned = set()
+    warned, aired = set(), {}
     for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
         nothing = "No game today" if team is not None else "No event scheduled"
         if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
@@ -1863,6 +1909,8 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         airing = None
         if team is not None:
             airing = _team_airing(team, guide, zone, ch.get("logo") or "") if team["game"] else None
+            if team.get("aired"):
+                aired[team_game_id(team["game"])] = team["aired"]
         elif p is not None and state is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
             airing = game_airing(p, state["resolved"], guide, zone)
         elif p is not None and p["kind"] not in ("idle", "untimed"):
@@ -1925,6 +1973,10 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
                                          airing["image"] or logo))
             if tail < until:
                 programs.append(_program(cid, max(tail, hour), until, nothing, logo=logo))
+    try:
+        _keep_team_aired(aired, now)
+    except Exception:  # noqa: BLE001 - the listing falls back to the schedule's length
+        log.exception("could not keep the team game airings")
     return channels, programs
 
 
@@ -1960,6 +2012,7 @@ def _team_airing(team, guide, zone, logo):
          "label": key or "", "start": g["start"]}
     found = guide.match(p) if len(p["sides"]) == 2 else None
     if found is not None:
+        team["aired"] = (found["start"], found["stop"])    # kept by entries for the team's listing (team_aired)
         game.update(source="gracenote", id=found["program"], title=found["title"] or game["title"],
                     name=found["event"] or name, summary=found["summary"], image=found["image"] or game["image"],
                     start=found["start"], stop=found["stop"],

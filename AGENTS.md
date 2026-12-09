@@ -434,7 +434,8 @@ which includes `24/7`, also as the whole name in a slot group; and in a slot gro
 alone, when the number is padded ("PPV 07"), the label says nothing ("EVENT 26"), or the label is the group's slot
 label (`slot_labels`: five or more streams numbered 1 to 99) and the number has at most two digits ("ESPN+ 12");
 "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
-end; team channels the same), later day, no catalog name. `entries` fills the hour after an airing's stop with its
+end; team channels the same, by Gracenote's airing when a guide build matched it: `entries` keeps the matched
+start and stop in `cache/event-team-airings.json`, read by `team_aired` in `_team`), later day, no catalog name. `entries` fills the hour after an airing's stop with its
 title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
