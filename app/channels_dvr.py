@@ -230,22 +230,24 @@ def _numbers(text, start):
     return out
 
 
-def _owners(numbers):
-    """{number: channel id} for the numbers exactly one channel has. An empty number, or one several channels share,
-    belongs to nobody, so it never counts as taken over."""
+def _owners(pairs):
+    """{number: channel id} from (channel id, number) pairs, for the numbers exactly one channel has. An empty number,
+    or one several channels share, belongs to nobody, so it never counts as taken over. A channel may hold several
+    numbers (one per lineup)."""
     owners = {}
-    for cid, num in numbers.items():
-        owners.setdefault(num, []).append(cid)
-    return {num: cids[0] for num, cids in owners.items() if num != "" and len(cids) == 1}
+    for cid, num in pairs:
+        owners.setdefault(num, set()).add(cid)
+    return {num: next(iter(cids)) for num, cids in owners.items() if num != "" and len(cids) == 1}
 
 
 def _renumbered(was, now, freed, others=None):
     """Whether a channel moved, or a number got another channel (the DVR keeps the old programs on the number).
     freed ({number: channel id}, kept by the caller until a full guide refresh) remembers numbers their channel
     left, so another channel taking one in a later pass counts too; it is brought up to date here. others: the
-    numbers the other lineups last had (DVR numbers are one space), for a number moving between lineups."""
-    was_at = _owners(was)
-    owner = {**freed, **_owners(others or {}), **was_at}
+    (channel id, number) pairs the other lineups last had (DVR numbers are one space), for a number moving between
+    lineups."""
+    was_at = _owners(was.items())
+    owner = {**freed, **_owners(others or ()), **was_at}
     moved = any(was.get(cid, num) != num or owner.get(num, cid) != cid for cid, num in now.items())
     taken = set(now.values())
     freed.update((num, cid) for num, cid in was_at.items() if num not in taken)
@@ -528,7 +530,7 @@ class Syncer:
                 if lineup_id not in lineups:
                     gone = self.baseline.pop(lineup_id, None) or {}
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
-                    self._freed.update(_owners(gone.get("numbers") or {}))
+                    self._freed.update(_owners((gone.get("numbers") or {}).items()))
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
         # answer. The five-minute tick never does: nothing it could find is new.
@@ -734,10 +736,8 @@ class Syncer:
     def _moved(self, lineup_id, was, now):
         """Whether this lineup's numbers moved or took a number someone left, against its own last numbers, the
         freed ones and the other DVR lineups' last numbers (DVR numbers are one space). Call under self.lock."""
-        others = {}
-        for other, snap in list(self.baseline.items()):
-            if other != lineup_id:
-                others.update((cid, num) for cid, num in (snap.get("numbers") or {}).items() if cid not in now)
+        others = [(cid, num) for other, snap in list(self.baseline.items()) if other != lineup_id
+                  for cid, num in (snap.get("numbers") or {}).items() if cid not in now]
         return _renumbered(was, now, self._freed, others)
 
     def add(self, lineup_id, opts):

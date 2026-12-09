@@ -620,6 +620,12 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("news", {"guide": "gracenote_xmltv"})
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
 
+    def test_channel_in_two_lineups_keeps_both_numbers(self):
+        # CNN is 101 in cable and 201 in news: a third lineup's channel on 101 lands on CNN's old programs.
+        self.syncer.baseline = {"cable": {"numbers": {"coax-1": "101"}}, "news": {"numbers": {"coax-1": "201"}}}
+        self.assertTrue(self.syncer._moved("sports", {}, {"coax-3": "101"}))
+        self.assertFalse(self.syncer._moved("sports", {}, {"coax-3": "301"}))
+
     def test_number_of_a_lineup_removed_from_the_dvr_is_freed(self):
         self.syncer.stop()
         def second_lineup(cfg):
