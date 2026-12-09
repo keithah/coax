@@ -91,6 +91,9 @@ class Base(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
         events._resolved_memo.update(stamp=None, data={})
+        clock = at(NOW)       # the fixture's games are in Dec 2026: a real clock would make them stale later
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def run_resolve(self, when=NOW, dvr_airings=None):
         get_json, calls = boards()
