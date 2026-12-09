@@ -131,6 +131,11 @@ class CloudflareTests(unittest.TestCase):
         self.assertTrue(out["dns"])
         self.assertFalse(any(c[0] != "GET" for c in self.cf.calls), "Test only reads")
 
+    def test_distinct_hostnames_get_distinct_tunnels(self):
+        self.assertNotEqual(cloudflare.tunnel_name("a.b.example.com"), cloudflare.tunnel_name("a-b.example.com"))
+        self.assertNotEqual(cloudflare.tunnel_name("a--b.example.com"), cloudflare.tunnel_name("a-b.example.com"))
+        self.assertEqual(cloudflare.tunnel_name("coax.example.com"), "coax-coax-example-com")
+
     def test_test_bad_token_and_unknown_zone(self):
         self.assertFalse(cloudflare.test("wrong", "coax.example.com")["ok"])
         out = cloudflare.test(TOKEN, "coax.other.org")

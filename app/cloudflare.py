@@ -61,7 +61,8 @@ def _zone(token, hostname):
 
 
 def tunnel_name(hostname):
-    return "coax-" + hostname.replace(".", "-")
+    # Dashes doubled, then dots as dashes: a.b.example.com and a-b.example.com must never share a tunnel.
+    return "coax-" + hostname.replace("-", "--").replace(".", "-")
 
 
 def target(tunnel_id):

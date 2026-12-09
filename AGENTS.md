@@ -762,8 +762,8 @@ coax on every exit.
   `PUT /api/config` drops `tunnel`. `api_token` and `tunnel_token` are masked in GET and redacted from logs.
 - `app/cloudflare.py` (account mode, stdlib HTTP, `API` overridable for tests): `test(token, hostname)` only reads
   (zone by longest suffix, token verify, tunnel and DNS read access, a record in the way); `connect(token, hostname,
-  saved)` reuses the saved tunnel, else one named `coax-<hostname dashes>`, else creates it; sets ingress hostname ->
-  `http://127.0.0.1:7781` plus `http_status:404`; adds a proxied CNAME to `<id>.cfargotunnel.com` (`dns`: created,
+  saved)` reuses the saved tunnel, else one named `coax-<hostname>` (dashes doubled, dots as dashes), else creates
+  it; sets ingress hostname -> `http://127.0.0.1:7781` plus `http_status:404`; adds a proxied CNAME to `<id>.cfargotunnel.com` (`dns`: created,
   exists, updated when coax's own record (`dns_record_id`) still names a replaced tunnel, conflict when another
   record is there (never changed), manual when DNS cannot be edited or the domain cannot be seen, with the record).
   `ConfigStore.replace` (restore) keeps the stored `tunnel`.
