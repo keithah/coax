@@ -92,6 +92,16 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual(keys(out), [("p2", "e")])
         self.assertEqual(out[0]["reason"], "same guide ID")
 
+    def test_shared_dummy_guide_id_is_not_sure(self):
+        # A real lineup put one dummy guide ID on CBS, NBC Sports Chicago and a local independent station.
+        cats = {"p1": catalog(("1", "US: CBS 4K", "4K", "StreamingOnThisService.bossdummy")),
+                "p2": catalog(("a", "IND-KUNP", "Locals", "StreamingOnThisService.bossdummy"),
+                              ("b", "CBS FHD", "Locals", "StreamingOnThisService.bossdummy"))}
+        out = backups.suggest(channel("CBS 4K", ("p1", "1")), cats)
+        self.assertEqual([(r["stream_id"], r["reason"], r["sure"]) for r in out],
+                         [("b", "same name", True), ("a", "same guide ID, different name", False)])
+        self.assertLess(out[1]["score"], 0.85)  # below the Channels page's pre-check
+
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)
         self.assertEqual(keys(out), [("p2", "f")])

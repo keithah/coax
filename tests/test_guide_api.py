@@ -530,7 +530,9 @@ class BackupTest(GuideApiCase):
 
     def test_same_guide_id_is_likely(self):
         cid = self.channel("The Trash Report", number="1", guide=XMLTV)
-        self.assertEqual(self.targets("1"), [(cid, "1", "The Trash Report", "same guide ID")])
+        self.assertEqual(self.targets("1"), [(cid, "1", "The Trash Report", "same guide ID, different name")])
+        cid = self.channel("Raccoon News", number="2", guide=XMLTV)
+        self.assertEqual(self.targets("1")[0], (cid, "2", "Raccoon News", "same name"))
 
     def test_numbers_are_those_on_the_page(self):
         cid = self.channel("Raccoon News", number="9")

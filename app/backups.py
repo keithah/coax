@@ -96,6 +96,13 @@ def similarity(a, b):
     return max(r, j)
 
 
+def names_agree(a, b):
+    """A shared word, or names alike enough to be a rename ("MS NOW" and "MSNBC")."""
+    return bool(set(a["key"]) & set(b["key"])) or (
+        bool(a["compact"] and b["compact"])
+        and difflib.SequenceMatcher(None, a["compact"], b["compact"]).ratio() >= 0.5)
+
+
 def find_backups(ref_names, ref_tvgs, current_ids, streams):
     """[(stream, reason, sure, best)] for other feeds of this channel, best first.
 
@@ -128,7 +135,13 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
         elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
             why, sure = "same name", True
         elif st["_tvg"] and st["_tvg"] in ref_tvgs:
-            why, sure = ("same guide ID", True) if same_nums else ("same guide ID, different number", False)
+            # Providers reuse one dummy guide ID on unrelated channels (CBS and KUNP), so the names must agree too.
+            if not same_nums:
+                why = "same guide ID, different number"
+            elif any(names_agree(r, d) for r in refs):
+                why, sure = "same guide ID", True
+            else:
+                why = "same guide ID, different name"
         elif same_nums:
             best = max(similarity(r, d) for r in refs)
             need = SIMILAR_SHORT if min(len(d["compact"]), len(refs[0]["compact"])) < 6 else SIMILAR
