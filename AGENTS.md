@@ -739,7 +739,12 @@ coax on every exit.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
   so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change or
-  account delete. `FailLimit`: 10 failed sign-ins per address in 15 minutes, then 429. Unknown names still run scrypt.
+  account delete (`Users.login` makes the session under the users lock only if the hash is still the one checked).
+  `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
+  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check), then 429.
+  Unknown names still run scrypt, and `login_failed` records a name only when it is a real account. `_cookie`
+  splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
+  main starts no tunnel when 7781 cannot be bound.
 - Audit (`audit.record`): `login`, `login_failed`, `logout`, `change` (every routed POST/PUT/DELETE except the two
   auth routes, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
   the first chunk). Never a body, query string, cookie or header. `GET /api/audit` adds `host` for local rows.
@@ -759,7 +764,9 @@ coax on every exit.
   (zone by longest suffix, token verify, tunnel and DNS read access, a record in the way); `connect(token, hostname,
   saved)` reuses the saved tunnel, else one named `coax-<hostname dashes>`, else creates it; sets ingress hostname ->
   `http://127.0.0.1:7781` plus `http_status:404`; adds a proxied CNAME to `<id>.cfargotunnel.com` (`dns`: created,
-  exists, conflict when another record is there (never changed), manual when DNS cannot be edited, with the record).
+  exists, updated when coax's own record (`dns_record_id`) still names a replaced tunnel, conflict when another
+  record is there (never changed), manual when DNS cannot be edited or the domain cannot be seen, with the record).
+  `ConfigStore.replace` (restore) keeps the stored `tunnel`.
   `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
 
 ## Web UI (app/web)
