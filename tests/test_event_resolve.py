@@ -90,7 +90,7 @@ class Base(unittest.TestCase):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
-        events._resolved_memo.update(mtime=None, data={})
+        events._resolved_memo.update(stamp=None, data={})
 
     def run_resolve(self, when=NOW, dvr_airings=None):
         get_json, calls = boards()
@@ -214,6 +214,64 @@ class ResolveTests(Base):
         self.run_resolve()                                          # writes the answer
         os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
         self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))
+
+    def resolve_with(self, airings, when=NOW, zone="America/New_York"):
+        get_json, _calls = boards()
+        cfg = config("http://dvr.test:8089")
+        cfg["providers"][0]["event_groups"]["Events"]["zone"] = zone
+        g_json, _ = dvr(airings)
+        with at(when):
+            events.resolve(cfg, now=when, guide=events.Guide(
+                cfg, get_json=g_json, now=when, espn=events.Espn(get_json=get_json, fresh=events.RESOLVE_RETRY)))
+        return cfg
+
+    def test_espn_id_only_for_the_same_airing(self):
+        # The Gracenote airing (5 PM Eastern) and ESPN's game (8 PM) are both near a 6:30 PM name, but are not one game.
+        early = dict(AIRING, ProgramID="EP0002", Time=int((KICKOFF - datetime.timedelta(hours=3)).timestamp()))
+        slot("NFL 03: 6:30pm 49ers vs Seahawks")
+        self.resolve_with([early])
+        game = events.resolved_game("p1", "10", "NFL 03: 6:30pm 49ers vs Seahawks")
+        self.assertEqual((game["game_id"], game["place"]), ("gracenote:EP0002", ""))
+
+    def test_live_airing_wins_over_a_replay_of_another_game(self):
+        replay = dict(AIRING, ProgramID="EP0003", Tags=[], Time=int((NOW + datetime.timedelta(hours=1)).timestamp()))
+        slot("NFL 03: 49ers vs Seahawks")
+        self.resolve_with([AIRING, replay])
+        game = events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")
+        self.assertEqual((game["source"], game["id"], game["game_id"]), ("gracenote", "EP0001", "espn:401"))
+
+    def test_correcting_the_groups_zone_asks_again(self):
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        self.resolve_with([])
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 8pm 49ers vs Seahawks"))
+        self.resolve_with([], zone="America/Los_Angeles")           # 8 PM Pacific: three hours after the game
+        self.assertIsNone(events.resolved_game("p1", "10", "NFL 03: 8pm 49ers vs Seahawks"))
+
+    def test_slot_listed_while_its_resolved_airing_runs(self):
+        # Gracenote airs it 9 PM to 12:30 AM Eastern; the name says 8 PM (NFL length 3.5 h would end at 11:30 PM).
+        late = dict(AIRING, Time=int((KICKOFF + datetime.timedelta(hours=1)).timestamp()))
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        cfg = self.resolve_with([late])
+        when = KICKOFF + datetime.timedelta(hours=5, minutes=15)         # 1:15 AM Eastern, in the overtime hour
+        with at(when):
+            self.assertTrue(events.slot_state(cfg, cfg["channels"][0], when)["visible"])
+
+    def test_fingerprint_follows_espns_id_arriving(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config("http://dvr.test:8089")
+        g_json, _ = dvr([AIRING])
+
+        def down(url):
+            raise OSError("timed out")
+        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
+            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, get_json=g_json, now=NOW,
+                                                            espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
+        with at(NOW):
+            before = events.fingerprint(cfg, "main")
+        later = NOW + datetime.timedelta(hours=3)
+        self.run_resolve(later, dvr_airings=[AIRING])
+        with at(later):
+            self.assertNotEqual(events.fingerprint(cfg, "main"), before)
 
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")

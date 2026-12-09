@@ -1098,8 +1098,8 @@ def _slot(config, ch, tag, stream, now, names=None):
         state["game"] = game_key(game["game_id"], parsed["notes"])
     if kind == "event":
         hours = LEAGUES[parsed["league"]][2] if parsed.get("league") in LEAGUES else GENERIC_HOURS
-        start = parsed["start"]
-        end = start + datetime.timedelta(hours=hours)
+        start = game["start"] if game is not None else parsed["start"]       # a resolved game's own airing
+        end = (game or {}).get("stop") or start + datetime.timedelta(hours=hours)
         state["end"] = end
         today = start.astimezone(zone).date() == now.astimezone(zone).date()
         state["visible"] = now < end + OVERTIME and (start <= now or today)
@@ -1579,6 +1579,9 @@ def _pick(sides, games, teams_of):
     return next(iter(hits.values())) if len(hits) == 1 else None
 
 
+AIRING_NEAR = datetime.timedelta(hours=1)   # a Gracenote airing and an ESPN game this close are one game
+
+
 def _near(p, start, now):
     """Whether a game starting at start can be the one the name means."""
     if p["kind"] == "untimed":
@@ -1600,15 +1603,25 @@ def _find(p, sides, guide, now):
     programs = {}
     for g in airings:
         programs.setdefault(g["program"], g)
-    gracenote = _pick(sides, list(programs.items()), lambda g: g["teams"])
+    # A live airing wins over a replay of another game of the same teams; two live matches stay ambiguous.
+    live = [(k, g) for k, g in programs.items() if g["live"]]
+    live_hits = [item for item in live if _pick(sides, [item], lambda g: g["teams"]) is not None]
+    if len(live_hits) == 1:
+        gracenote = live_hits[0][1]
+    elif live_hits:
+        gracenote = None
+    else:
+        gracenote = _pick(sides, list(programs.items()), lambda g: g["teams"])
     espn = _espn_find(p, sides, guide, now)
     if gracenote is not None:
         g = gracenote
+        # ESPN's id and place only for the same airing: two games of the same teams can both be near the name.
+        same = espn is not None and abs(espn["start"] - g["start"]) <= AIRING_NEAR
         return {"source": "gracenote", "id": g["program"], "title": g["title"], "name": g["event"] or p["event"],
-                "place": espn["place"] if espn else "", "summary": g["summary"], "image": g["image"],
+                "place": espn["place"] if same else "", "summary": g["summary"], "image": g["image"],
                 "start": g["start"], "stop": g["stop"],
                 "categories": list(dict.fromkeys(g["genres"] + g["categories"])), "live": g["live"],
-                "new": g["new"], "game_id": "espn:" + espn["id"] if espn else "gracenote:" + g["program"]}
+                "new": g["new"], "game_id": "espn:" + espn["id"] if same else "gracenote:" + g["program"]}
     if espn is None:
         return None
     g = espn
@@ -1649,7 +1662,9 @@ def resolve(config, now=None, guide=None):
             kept, due = {}, []
             for key, name, p, sides in todo:
                 entry = stored.get(key)
-                if isinstance(entry, dict) and entry.get("name") == name:
+                when = p["start"].isoformat() if p.get("start") else ""
+                # The same name read at another time (the group's zone was corrected) is a new question.
+                if isinstance(entry, dict) and entry.get("name") == name and entry.get("when", when) == when:
                     try:
                         tried = datetime.datetime.fromisoformat(entry["at"])
                     except (KeyError, TypeError, ValueError):
@@ -1682,7 +1697,8 @@ def resolve(config, now=None, guide=None):
                             found += 1      # new, or a Gracenote-only match that now has ESPN's id
                         game = dict(game, start=game["start"].isoformat(),
                                     stop=game["stop"].isoformat() if game.get("stop") else None)
-                    kept[key] = {"name": name, "at": now.isoformat(), "game": game}
+                    kept[key] = {"name": name, "at": now.isoformat(), "game": game,
+                                 "when": p["start"].isoformat() if p.get("start") else ""}
             if kept != stored:
                 from app.providers import catalog
                 path = _resolved_path()
@@ -1774,7 +1790,7 @@ def fingerprint(config, lineup_id):
         game = (state or {}).get("resolved") or {}
         out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
                     state["visible"] if state is not None else True, state is not None, text,
-                    "%s:%s" % (game["source"], game["id"]) if game else ""))
+                    game.get("game_id") or ("%s:%s" % (game["source"], game["id"]) if game else "")))
     return out
 
 
