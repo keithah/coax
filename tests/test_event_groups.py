@@ -102,6 +102,17 @@ class SeenDayTests(unittest.TestCase):
         if os.path.exists(names_path()):
             os.remove(names_path())
 
+    def test_file_read_once_until_it_changes(self):
+        events.seen_day("p1", "1", "NFL 01: 1pm Ravens at Bills", "America/New_York")
+        events._read_names()
+        with mock.patch("json.load", side_effect=AssertionError("read again")):
+            first = events._read_names()
+            first["p1/9"] = {"name": "x"}           # the caller's copy: the kept one is untouched
+            self.assertNotIn("p1/9", events._read_names())
+        with open(names_path(), "w", encoding="utf-8") as f:
+            json.dump({"p1/2": {"name": "NFL 02: 4pm Eagles at Giants", "day": "2026-12-03"}}, f)
+        self.assertEqual(list(events._read_names()), ["p1/2"])
+
     def test_new_name_records_today(self):
         with at(3):
             self.assertEqual(events.seen_day("p1", "10", "LIVE EVENT 04 - 8pm UFC", "America/Chicago"),

@@ -1286,19 +1286,32 @@ def _names_path():
     return os.path.join(guide.cache_dir(), "event-names.json")
 
 
+_names_memo = {"stamp": None, "data": {}}
+
+
 def _read_names():
-    """{"<provider>/<stream_id>": {"name", "day"}}; a missing or damaged file is an empty one."""
+    """{"<provider>/<stream_id>": {"name", "day"}}; a missing or damaged file is an empty one. Read again only when
+    the file changed (a tune's backup list reads it once per slot channel); a fresh copy for the caller to change."""
+    path = _names_path()
     try:
-        with open(_names_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return data
-        raise ValueError("not an object")
+        st = os.stat(path)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         log.warning("could not read the slot names file (%s); starting fresh", exc)
         return {}
+    stamp = (path, st.st_mtime_ns, st.st_size)
+    if _names_memo["stamp"] != stamp:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError) as exc:
+            log.warning("could not read the slot names file (%s); starting fresh", exc)
+            data = {}
+        _names_memo.update(stamp=stamp, data=data)
+    return dict(_names_memo["data"])
 
 
 def _note(names, provider_id, stream_id, name, zone):
