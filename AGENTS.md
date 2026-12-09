@@ -87,7 +87,7 @@ changed server-side only through `App.edit_held` (bumps `rev`, so an open page t
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
@@ -725,6 +725,49 @@ coax on every exit.
 - **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
   `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series
   outside `keep` (the Channels DVR sync passes the provider's whole series list), so no caller drops another's.
+
+## Remote access (app/auth.py, app/audit.py, server.Handler._dispatch)
+
+- Two listeners on one `App`: 7780 (`server.port`) and `TUNNEL_PORT` 7781 (`make_server(..., tunnel=True)`, started
+  by `main` on 127.0.0.1; a bind failure there is logged and the main port still serves). 7781 is for the built-in
+  cloudflared only and never published.
+- `Handler._identify` runs first in `_dispatch`. On 7780 a request is local when `auth.is_local_ip` of the socket
+  address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale); no header is
+  read. Local requests are user `local` and never see a cookie check. Every 7781 request is remote. A remote request
+  without a valid `coax_session` cookie gets 401 (API and app paths) or a 302 to `/login.html?next=` (page loads),
+  except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and brand, `/healthz`, `/api/auth/*`).
+- On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
+  so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
+- Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change or
+  account delete (`Users.login` makes the session under the users lock only if the hash is still the one checked).
+  `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
+  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check), then 429.
+  Unknown names still run scrypt, and `login_failed` records a name only when it is a real account. `_cookie`
+  splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
+  main starts no tunnel when 7781 cannot be bound.
+- Audit (`audit.record`): `login`, `login_failed`, `logout`, `change` (every routed POST/PUT/DELETE except the two
+  auth routes, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
+  the first chunk). Never a body, query string, cookie or header. `GET /api/audit` adds `host` for local rows.
+- UI: `login.html`/`login.js` (plain fetch; `safeNext` keeps only same-site paths), `api.js` sends any non-auth
+  401 to the sign-in page, the sidebar shows the user and Sign out when remote, Settings > Access manages
+  accounts, Logs > Audit lists the log.
+- cloudflared is in the image (Dockerfile, pinned by version and SHA-256 per architecture, `cloudflared --version`
+  in the smoke run); no compose service. coax starts it itself (Settings > Access > Tunnel).
+- `app/tunnel.py` `Tunnel` (`app.tunnel`, a config listener): config key `tunnel` (`mode` off/free/account,
+  `api_token`, `hostname`, and Connect's `account_id`, `zone_id`, `tunnel_id`, `tunnel_token`, `dns_record_id`).
+  Free runs `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:7781` and reads the trycloudflare.com address
+  from its output; account runs `tunnel --no-autoupdate run` with `TUNNEL_TOKEN` in the child's env only. Own process
+  group, killed by PID (whole group) before any restart or mode change, backoff 5 s doubling to 60 s, `HOME` a temp
+  dir. `GET`/`PUT /api/tunnel` (refuses on while no account exists; a new hostname clears Connect's fields);
+  `PUT /api/config` drops `tunnel`. `api_token` and `tunnel_token` are masked in GET and redacted from logs.
+- `app/cloudflare.py` (account mode, stdlib HTTP, `API` overridable for tests): `test(token, hostname)` only reads
+  (zone by longest suffix, token verify, tunnel and DNS read access, a record in the way); `connect(token, hostname,
+  saved)` reuses the saved tunnel, else one named `coax-<hostname>` (dashes doubled, dots as dashes), else creates
+  it; sets ingress hostname -> `http://127.0.0.1:7781` plus `http_status:404`; adds a proxied CNAME to `<id>.cfargotunnel.com` (`dns`: created,
+  exists, updated when coax's own record (`dns_record_id`) still names a replaced tunnel, conflict when another
+  record is there (never changed), manual when DNS cannot be edited or the domain cannot be seen, with the record).
+  `ConfigStore.replace` (restore) keeps the stored `tunnel`.
+  `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
 
 ## Web UI (app/web)
 

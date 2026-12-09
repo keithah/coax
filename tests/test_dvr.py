@@ -217,6 +217,12 @@ class AddTests(DvrTestCase):
         self.assertTrue(lineup["dvr"]["added_at"])
         self.assertIn('tvc-guide-stationid="10142"', output.m3u(self.store.get(), "cable"))
 
+    def test_stations_beside_xmltv_also_refresh_the_dvrs_station_lineup(self):
+        self.fake.lineups["M3U-coaxcable"] = "XMLTV-coaxcable"      # how the DVR lists a source with an XMLTV guide
+        self.add(guide="gracenote_xmltv")
+        puts = [c for c in self.fake.calls() if c[0] == "PUT" and c[1].startswith("/dvr/lineups/")]
+        self.assertEqual(puts, [("PUT", "/dvr/lineups/XMLTV-coaxcable"), ("PUT", "/dvr/lineups/X-M3U")])
+
     def test_request_sequence_and_user_agent(self):
         result = self.add(guide="gracenote")
         calls = self.fake.calls()
@@ -368,6 +374,7 @@ class SyncerTests(DvrTestCase):
             ("POST", "/providers/m3u/sources/coaxcable/refresh"),
             ("GET", "/dvr/lineups"),
             ("PUT", "/dvr/lineups/X-coaxcable"),
+            ("PUT", "/dvr/lineups/X-M3U"),            # both lineup: the stations' programs are kept there
         ])
         self.assertEqual(len(self.xmltv_calls), 1)   # both lineup: XMLTV rebuilt first
         self.assertTrue(self.syncer.last_result("cable")["guide_started"])

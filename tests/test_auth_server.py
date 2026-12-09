@@ -1,0 +1,296 @@
+"""Sign-in, the tunnel port and the audit log, against the real HTTP server."""
+import http.client
+import json
+import os
+import threading
+import time
+import types
+import unittest
+import urllib.parse
+from unittest import mock
+
+from tests.test_server_api import ApiTestCase
+from app import audit
+from app import auth
+from app import config as configmod
+from app import server as servermod
+
+
+def remote():
+    """Every connecting address counts as outside the home network."""
+    return mock.patch.object(auth, "is_local_ip", return_value=False)
+
+
+class AuthServerTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tunnel = None
+
+    def tearDown(self):
+        if self.tunnel:
+            self.tunnel.shutdown()
+            self.tunnel.server_close()
+        super().tearDown()
+
+    def start_tunnel(self):
+        self.tunnel = servermod.make_server(self.app, "127.0.0.1", 0, tunnel=True)
+        threading.Thread(target=self.tunnel.serve_forever, daemon=True).start()
+        return self.tunnel.server_address[1]
+
+    def raw(self, method, path, body=None, headers=None, port=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=10)
+        data = json.dumps(body).encode() if body is not None else None
+        hdrs = dict({"Content-Type": "application/json"} if data else {}, **(headers or {}))
+        conn.request(method, path, body=data, headers=hdrs)
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        payload = json.loads(raw) if res.getheader("Content-Type", "").startswith("application/json") else raw
+        return res.status, payload, res
+
+    def login(self, name="Keith", password="s3cret-pass", port=None, headers=None):
+        status, data, res = self.raw("POST", "/api/auth/login", {"name": name, "password": password}, headers, port)
+        cookie = (res.getheader("Set-Cookie") or "").split(";")[0]
+        return status, data, res, cookie
+
+    def entries(self, event=None, at_least=0):
+        # A change is audited right after its answer is sent, so wait a moment for its line.
+        for _ in range(50):
+            rows = [r for r in audit.read(self.store.data_dir) if event is None or r["event"] == event]
+            if len(rows) >= at_least:
+                return rows
+            time.sleep(0.02)
+        return rows
+
+    def test_local_never_checked(self):
+        status, _, _ = self.raw("GET", "/api/config", headers={"Cookie": "coax_session=bogus"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "local": True, "accounts": False})
+
+    def test_remote_needs_session(self):
+        with remote():
+            status, data, _ = self.raw("GET", "/api/config")
+            self.assertEqual(status, 401)
+            self.assertIn("error", data)
+            status, _, res = self.raw("GET", "/")
+            self.assertEqual(status, 302)
+            self.assertEqual(res.getheader("Location"), "/login.html?next=%2F")
+            for path in ("/healthz", "/login.html", "/login.js", "/app.css", "/brand/coax-icon.svg",
+                         "/vendor/fonts/InterVariable.woff2"):
+                self.assertEqual(self.raw("GET", path)[0], 200, path)
+            self.assertEqual(self.raw("GET", "/stream/abc.ts")[0], 401)
+            self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "local": False, "accounts": False})
+            status, data, _, _ = self.login()
+            self.assertEqual(status, 403)
+            self.assertIn("Settings", data["error"])
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            status, data, _, cookie = self.login("keith")
+            self.assertEqual((status, data), (200, {"user": "Keith"}))
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 200)
+            self.assertEqual(self.raw("GET", "/api/auth/me", headers={"Cookie": cookie})[1]["user"], "Keith")
+            self.assertEqual(self.raw("POST", "/api/auth/logout", headers={"Cookie": cookie})[0], 200)
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
+        self.assertEqual([r["event"] for r in self.entries() if r["event"] != "change"], ["logout", "login"])
+
+    def test_forwarding_headers_ignored_on_main_port(self):
+        with remote():
+            for header in ("X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"):
+                self.assertEqual(self.raw("GET", "/api/config", headers={header: "192.168.1.2"})[0], 401)
+
+    def test_tunnel_port_always_remote(self):
+        port = self.start_tunnel()
+        self.app.users.add("Keith", "s3cret-pass")
+        self.assertEqual(self.raw("GET", "/api/config", port=port)[0], 401)
+        _, _, _, cookie = self.login(port=port)
+        self.assertEqual(self.raw("GET", "/api/config", port=port, headers={"Cookie": cookie})[0], 200)
+        self.assertEqual(self.raw("GET", "/internal/channels/1", port=port, headers={"Cookie": cookie})[0], 403)
+        self.login(password="wrong-pass", port=port, headers={"CF-Connecting-IP": "203.0.113.9"})
+        self.login(password="wrong-pass", port=port, headers={"CF-Connecting-IP": "not an address"})
+        failed = self.entries("login_failed")
+        self.assertEqual((failed[1]["ip"], failed[1]["via"]), ("203.0.113.9", "tunnel"))
+        self.assertEqual(failed[0]["ip"], "127.0.0.1")
+
+    def test_cookie_flags(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            res = self.login()[2]
+        flags = res.getheader("Set-Cookie")
+        self.assertIn("HttpOnly", flags)
+        self.assertIn("SameSite=Lax", flags)
+        self.assertNotIn("Secure", flags)
+        res = self.login(port=self.start_tunnel())[2]
+        self.assertIn("Secure", res.getheader("Set-Cookie"))
+
+    def test_rate_limit(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            for _ in range(auth.FAIL_LIMIT):
+                self.assertEqual(self.login(password="wrong-pass")[0], 401)
+            self.assertEqual(self.login()[0], 429)
+
+    def test_password_change_and_delete_end_sessions(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "other-pass")
+        with remote():
+            cookie = self.login()[3]
+            sam = self.login("Sam", "other-pass")[3]
+            self.assertEqual(self.raw("PUT", "/api/users/Keith", {"password": "new-password"},
+                                      headers={"Cookie": sam})[0], 200)
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
+            self.assertEqual(self.raw("DELETE", "/api/users/Sam", headers={"Cookie": sam})[0], 200)
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": sam})[0], 401)
+
+    def test_user_routes(self):
+        self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
+        self.assertEqual(self.raw("GET", "/api/users")[1], {"users": ["Keith"]})
+        status, data, _ = self.raw("POST", "/api/users", {"name": "keith", "password": "s3cret-pass"})
+        self.assertEqual(status, 400)
+        self.assertIn("already", data["error"])
+        self.assertEqual(self.raw("POST", "/api/users", {"name": "Sam", "password": "short"})[0], 400)
+        self.assertEqual(self.raw("DELETE", "/api/users/nobody")[0], 404)
+
+    def test_change_audited_without_body(self):
+        status, _, _ = self.raw("PUT", "/api/config?x=1", {"timezone": "America/New_York"})
+        self.assertEqual(status, 200)
+        entry = self.entries("change", 1)[0]
+        self.assertEqual((entry["user"], entry["via"], entry["method"], entry["path"], entry["status"]),
+                         ("local", "local", "PUT", "/api/config", 200))
+        self.assertNotIn("America/New_York", json.dumps(entry))
+        self.raw("PUT", "/api/providers/nope", {"name": "x"})
+        self.assertEqual(self.entries("change", 2)[0]["status"], 404)
+
+    def test_users_never_in_config_or_backup(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
+        import io
+        import tarfile
+        from app import snapshots
+        info = snapshots.create(self.store)
+        with tarfile.open(fileobj=io.BytesIO(snapshots.read(self.store, info["name"]))) as tar:
+            names = tar.getnames()
+            text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
+        self.assertNotIn("users.json", names)
+        self.assertNotIn(b"scrypt$", text)
+
+    def test_audit_route(self):
+        audit.record(self.store.data_dir, "login", "Keith", "203.0.113.9", "tunnel")
+        status, data, _ = self.raw("GET", "/api/audit?limit=5")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["entries"][0]["user"], "Keith")
+
+    def test_watch_audited(self):
+        done = threading.Event()
+        done.set()
+        watch = types.SimpleNamespace(pipe=types.SimpleNamespace(chunks=lambda: iter([b"x" * 10])),
+                                      end=lambda *a: None, done=done, reason=None)
+        self.app._watches = types.SimpleNamespace(play=lambda *a, **k: watch)
+        with mock.patch.object(servermod.Handler, "_watch_target",
+                               lambda self: ("r", "f", "t", "Raccoon Network HD")):
+            status, _, _ = self.raw("GET", "/api/watch?row=1")
+        self.assertEqual(status, 200)
+        entry = self.entries("watch")[0]
+        self.assertEqual((entry["user"], entry["channel"]), ("local", "Raccoon Network HD"))
+
+
+class ReviewFixTests(AuthServerTests):
+    def test_static_prefix_cannot_climb_out(self):
+        with remote():
+            for path in ("/brand/../index.html", "/brand/%2e%2e/pages/settings.js", "/vendor/fonts/../../api.js"):
+                self.assertIn(self.raw("GET", path)[0], (302, 401), path)
+
+    def test_padded_name_still_ends_sessions(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+        self.assertEqual(self.raw("PUT", "/api/users/%20Keith", {"password": "new-password"})[0], 200)
+        with remote():
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
+
+    def test_session_of_missing_account_refused(self):
+        token = self.app.sessions.create("Ghost")
+        with remote():
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": "coax_session=" + token})[0], 401)
+
+    def test_ipv6_rotation_is_one_client(self):
+        port = self.start_tunnel()
+        self.app.users.add("Keith", "s3cret-pass")
+        for i in range(auth.FAIL_LIMIT):
+            self.login(password="wrong-pass", port=port, headers={"CF-Connecting-IP": "2001:db8:1:2::%x" % (i + 1)})
+        status = self.login(port=port, headers={"CF-Connecting-IP": "2001:db8:1:2:ffff::1"})[0]
+        self.assertEqual(status, 429)
+
+
+class SecondReviewTests(AuthServerTests):
+    def test_session_survives_an_odd_cookie_before_it(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+            for before in ('pref={"necessary":true}', "x=a b", 'q="open'):
+                status, data, _ = self.raw("GET", "/api/auth/me", headers={"Cookie": "%s; %s" % (before, cookie)})
+                self.assertEqual(data["user"], "Keith", before)
+
+    def test_me_refreshes_the_cookie(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+            _, _, res = self.raw("GET", "/api/auth/me", headers={"Cookie": cookie})
+        refreshed = res.getheader("Set-Cookie") or ""
+        self.assertTrue(refreshed.startswith(cookie + ";"), refreshed)
+        self.assertIn("Max-Age=%d" % (auth.SESSION_DAYS * 86400), refreshed)
+        self.assertIn("HttpOnly", refreshed)
+        self.assertIsNone(self.raw("GET", "/api/auth/me")[2].getheader("Set-Cookie"))   # local: no cookie
+
+    def test_password_change_during_sign_in_leaves_no_session(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        real = auth.verify_password
+
+        def slow_check(password, stored):   # the password changes while the old one is being checked
+            ok = real(password, stored)
+            if password == "s3cret-pass":
+                self.app.users.set_password("Keith", "brand-new-pass")
+                self.app.sessions.end_user("Keith")
+            return ok
+        with remote(), mock.patch.object(auth, "verify_password", slow_check):
+            status, _, _, cookie = self.login()
+        self.assertEqual(status, 401)
+        self.assertEqual(self.app.sessions.items, {})
+
+    def test_main_port_cannot_be_the_tunnel_port(self):
+        status, data, _ = self.raw("PUT", "/api/config", {"server": {"port": servermod.TUNNEL_PORT,
+                                                                     "base_url": "http://127.0.0.1:7780"}})
+        self.assertEqual(status, 400, data)
+        self.assertIn("7781", data["error"])
+
+    def test_longest_unicode_name_can_be_managed(self):
+        name = "\u754c" * 64   # Users.add allows 64 characters; encoded in the URL that is 576
+        self.app.users.add(name, "s3cret-pass")
+        path = "/api/users/" + urllib.parse.quote(name)
+        self.assertEqual(self.raw("PUT", path, {"password": "new-password"})[0], 200)
+        self.assertEqual(self.raw("DELETE", path)[0], 200)
+        self.assertEqual(self.app.users.list(), [])
+
+    def test_sign_out_from_home_ends_the_session(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            _, _, _, cookie = self.login()
+        self.assertEqual(self.raw("POST", "/api/auth/logout", headers={"Cookie": cookie})[0], 200)   # now local
+        self.assertEqual(self.app.sessions.items, {})
+
+    def test_a_stored_tunnel_port_still_starts(self):
+        cfg = configmod.default_config()   # refused on save only: a config already on 7781 must not keep coax down
+        cfg["server"].update(port=servermod.TUNNEL_PORT, base_url="http://127.0.0.1:7781")
+        configmod.validate(cfg)
+
+    def test_failed_sign_in_never_records_unknown_names(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            self.login(name="my-actual-password")
+            self.login(name="Keith", password="wrong-pass")
+        rows = self.entries("login_failed", 2)
+        self.assertEqual(sorted(r.get("name") for r in rows), ["(unknown)", "Keith"])
+        self.assertNotIn("my-actual-password", json.dumps(rows))
+
+
+if __name__ == "__main__":
+    unittest.main()

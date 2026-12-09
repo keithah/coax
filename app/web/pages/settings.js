@@ -1,6 +1,6 @@
-// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
+// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, VOD (Plex, Jellyfin, Emby), VPN, Access (accounts, Cloudflare Tunnel).
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
 
 const PRESETS = [
@@ -22,6 +22,7 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
+  ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
 ];
 let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
@@ -90,6 +91,7 @@ export async function mount(el) {
   render();
 }
 export function unmount() {
+  clearTimeout(tunnelTimer);
   stopConnect(); connect = null;
   if (jfc?.timer) clearTimeout(jfc.timer);   // a Quick Connect code shown here ends with the page
   jfc = null;
@@ -232,7 +234,7 @@ function drawRail() {
 
 function render() {
   const d = draft;
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. From outside your home network and Tailscale, coax asks for a sign-in (Access).</p></div></div>
   <div class="set-layout">
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
@@ -332,6 +334,11 @@ function render() {
           <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
+
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. Every account can change everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+      <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
+      <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
     <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
       <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
@@ -946,6 +953,7 @@ function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
     const t = e.target;
+    if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
     if (t.dataset.k) {
       draft[t.dataset.k] = t.type === "range" || t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.xf) {
@@ -1228,4 +1236,161 @@ function wireExtra() {
     }
   });
   loadBackups();
+  loadAccounts();
+  loadTunnel();
 }
+
+// ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+async function loadAccounts() {
+  const el = $("#acList", root);
+  if (!el) return;
+  try {
+    const { users } = await api.users();
+    el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
+      <div class="ac-name">${esc(u)}</div>
+      <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
+      : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
+  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function accountDialog(name) {
+  const m = openModal({
+    title: name ? `New password for ${name}` : "Add account",
+    body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
+      ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
+      <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
+      <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
+      <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
+    foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
+  });
+  const err = (t) => { const e = $("#acErr", m.el); e.textContent = t; e.hidden = !t; };
+  const save = async () => {
+    const pass = $("#acPass", m.el).value, again = $("#acPass2", m.el).value;
+    if (pass !== again) return err("The two passwords differ.");
+    if (pass.length < 8) return err("Passwords need at least 8 characters.");
+    try {
+      if (name) await api.setUserPassword(name, pass);
+      else await api.addUser($("#acName", m.el).value.trim(), pass);
+      m.close();
+      toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
+      loadAccounts();
+      if (!name) tunnelAccounts();   // the first account unlocks the tunnel
+    } catch (e) { err(e.message); }
+  };
+  $("[data-acsave]", m.el).addEventListener("click", save);
+  $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+// ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
+let tunnelTimer = null;
+const TN_STATE = { connected: ["badge-ok", "Connected"], starting: ["badge-info", "Starting"], restarting: ["badge-warn", "Restarting"],
+  error: ["badge-bad", "Error"], "not connected": ["badge-warn", "Not connected"], off: ["", "Off"] };
+
+export function tunnelStatus(d) {
+  const [cls, label] = TN_STATE[d.state] || ["", d.state];
+  const url = d.url ? ` <a href="${esc(d.url)}" target="_blank" rel="noopener" class="tn-url">${esc(d.url)}</a>` : "";
+  const why = d.error ? `<p class="faint small">${esc(d.error)}</p>` : "";
+  return `<div class="tn-status"><span class="badge ${cls}"><span class="dot"></span>${esc(label)}</span>${url}</div>${why}`;
+}
+
+export function tunnelForm(d, mode = d.mode) {
+  const opt = (v, text) => `<option value="${v}" ${mode === v ? "selected" : ""}>${text}</option>`;
+  const free = mode === "free" ? `<p class="faint small">A random trycloudflare.com address that changes every time coax or the tunnel restarts. Cloudflare offers it for testing, with no uptime promise.</p>` : "";
+  const account = mode === "account" ? `
+    <div class="field"><label for="tnToken">Cloudflare API token</label><input class="input" id="tnToken" type="password" autocomplete="off" spellcheck="false" value="${esc(d.api_token || "")}"><span class="hint">My Profile &gt; API Tokens in the Cloudflare dashboard, with Account &gt; Cloudflare Tunnel &gt; Edit, Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit.</span></div>
+    <div class="field"><label for="tnHost">Hostname</label><input class="input" id="tnHost" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="coax.example.com" value="${esc(d.hostname || "")}"></div>` : "";
+  const noAccounts = !d.accounts && mode !== "off" ? `<p class="faint small">Add an account above first.</p>` : "";
+  return `<div class="field"><label for="tnMode">Tunnel</label><select class="input" id="tnMode">${opt("off", "Off")}${opt("free", "Free (random address)")}${opt("account", "Your Cloudflare account")}</select></div>
+    ${free}${account}${noAccounts}
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-tnsave ${!d.accounts && mode !== "off" ? "disabled" : ""}>Save</button>${mode === "account" ? `
+      <button type="button" class="btn btn-sm" data-tntest>Test</button><button type="button" class="btn btn-sm" data-tnconnect ${d.accounts ? "" : "disabled"}>Connect</button>` : ""}</div>
+    <div id="tnResult" class="faint small" role="status"></div>
+    <div id="tnStatus">${tunnelStatus(d)}</div>`;
+}
+
+export function tunnelResult(r) {   // what Test or Connect found, in a sentence; a record to add by hand in full
+  const rec = r.record && r.dns !== "created" && r.dns !== "exists"
+    ? `<div class="mono small" style="overflow-wrap:anywhere">CNAME ${esc(r.record.name)} &rarr; ${esc(r.record.content)} (proxied)</div>` : "";
+  return `<p>${esc(r.message || "")}</p>${rec}`;
+}
+
+// An account was added or deleted: redraw with the new lock state but the mode and values typed meanwhile.
+export function tunnelRefresh(el, d) {
+  const val = (id) => $(id, el)?.value;
+  const mode = val("#tnMode") || d.mode;
+  const typed = { api_token: val("#tnToken") ?? d.api_token, hostname: val("#tnHost") ?? d.hostname };
+  el.innerHTML = tunnelForm({ ...d, ...typed }, mode);
+}
+
+async function tunnelAccounts() {
+  const el = $("#tnBody", root);
+  if (!el) return;
+  try {
+    const d = await api.tunnel();
+    el.dataset.saved = JSON.stringify(d);
+    tunnelRefresh(el, d);
+  } catch { /* the next visit shows it */ }
+}
+
+async function loadTunnel() {
+  const el = $("#tnBody", root);
+  if (!el) return;
+  try {
+    const d = await api.tunnel();
+    el.innerHTML = tunnelForm(d);
+    el.dataset.saved = JSON.stringify(d);
+    watchTunnel(d);
+  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function watchTunnel(d) {   // refresh only the status line: often while it starts, now and then while it runs
+  clearTimeout(tunnelTimer);
+  const wait = ["starting", "restarting"].includes(d.state) ? 2000 : d.state === "connected" ? 15000 : 0;
+  if (!wait) return;
+  tunnelTimer = setTimeout(async () => {
+    const el = $("#tnStatus", root);
+    if (!el || !root.isConnected) return;
+    try { const n = await api.tunnel(); el.innerHTML = tunnelStatus(n); watchTunnel(n); } catch { /* next load shows it */ }
+  }, wait);
+}
+
+document.addEventListener("change", (e) => {
+  if (!root || !root.isConnected || e.target.id !== "tnMode") return;
+  const el = $("#tnBody", root);
+  el.innerHTML = tunnelForm(JSON.parse(el.dataset.saved || "{}"), e.target.value);
+});
+
+document.addEventListener("click", async (e) => {
+  if (!root || !root.isConnected) return;
+  const c = e.target.closest("[data-tntest], [data-tnconnect]");
+  if (c && root.contains(c)) {
+    const body = { api_token: $("#tnToken", root).value, hostname: $("#tnHost", root).value.trim() };
+    const out = $("#tnResult", root);
+    try {
+      if (c.dataset.tntest != null) { out.innerHTML = tunnelResult(await busy(c, () => api.testTunnel(body))); return; }
+      const r = await busy(c, () => api.connectTunnel(body));
+      await loadTunnel();
+      $("#tnResult", root).innerHTML = tunnelResult(r);
+    } catch (err) { out.innerHTML = `<p>${esc(err.message)}</p>`; }
+    return;
+  }
+  const s = e.target.closest("[data-tnsave]");
+  if (s && root.contains(s)) {
+    const body = { mode: $("#tnMode", root).value };
+    if ($("#tnToken", root)) body.api_token = $("#tnToken", root).value;
+    if ($("#tnHost", root)) body.hostname = $("#tnHost", root).value.trim();
+    try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
+    return;
+  }
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel]");
+  if (!t || !root.contains(t)) return;
+  if (t.dataset.acdel != null) {
+    const name = t.dataset.acdel;
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
+    if (!ok) return;
+    try { await api.deleteUser(name); loadAccounts(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
+    return;
+  }
+  accountDialog(t.dataset.acpass ?? null);
+});

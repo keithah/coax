@@ -86,6 +86,23 @@ RUN set -eux; \
     filters="$(ffmpeg -hide_banner -filters)"; \
     for f in deinterlace_vaapi scale_vaapi bwdif_cuda scale_cuda; do echo "$filters" | grep -q " $f "; done
 
+# cloudflared: coax runs Cloudflare Tunnel itself for remote access (Settings > Access > Tunnel).
+# Pinned by version and SHA-256 per architecture; bump all three together.
+ARG CLOUDFLARED=2026.11.2
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha=56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf ;; \
+      arm64) sha=04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281 ;; \
+      *) echo "unsupported architecture $arch"; exit 1 ;; \
+    esac; \
+    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
+      "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED}/cloudflared-linux-${arch}" \
+      /usr/local/bin/cloudflared; \
+    echo "$sha  /usr/local/bin/cloudflared" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/cloudflared; \
+    cloudflared --version
+
 # NVIDIA Container Toolkit settings (read by the container runtime, not by coax): expose all GPUs and the
 # driver libraries needed for NVENC/NVDEC. They do nothing on hosts without an NVIDIA GPU.
 ENV NVIDIA_VISIBLE_DEVICES=all \

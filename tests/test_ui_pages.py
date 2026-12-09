@@ -23,6 +23,22 @@ def run(script):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class LoginNextTests(unittest.TestCase):
+    def test_next_stays_on_this_server(self):
+        login = os.path.join(PAGES, "..", "login.js")
+        with open(login, encoding="utf-8") as f:
+            fn = re.search(r"^export function safeNext\(.*?^}\n", f.read(), re.S | re.M).group(0)
+        cases = ["?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
+                 "?next=%2F%5Cevil.example", "?next=https%3A%2F%2Fevil.example", "?next=%2F%09%2Fevil.example", ""]
+        got = run("const location = { origin: 'http://coax.local' };" + fn.replace("export ", "")
+                  + "console.log(JSON.stringify(%s.map((q) => new URL(safeNext(q), 'http://coax.local').origin + '|' + safeNext(q))))"
+                  % json.dumps(cases))
+        for case, out in zip(cases, got):
+            self.assertTrue(out.startswith("http://coax.local|"), (case, out))
+        self.assertTrue(got[0].endswith("/#/settings"), got[0])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
     def test_a_plex_conversion_card_says_converting_not_original_format(self):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
@@ -74,6 +90,25 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("10.9.9.9", got[1])
         self.assertNotIn("undefined", got[1])
         self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
+        named = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
+            live, watchers=[{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}])))
+        self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
+        self.assertIn("AppleTV14,1 · tvOS 27", named)
+        self.assertNotIn("10.9.9.9", named)
+
+    def test_status_card_lists_only_the_playing_stream_until_opened(self):
+        js = source("status.js")
+        feeds = re.search(r"^function feedsHtml\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = "const esc = (s) => String(s); const icon = () => ''; const timeLeft = () => '';"
+        s = lambda i, **k: {"provider": "p", "provider_name": "P", "stream_id": str(i), "name": "S%d" % i, **k}
+        got = run(stubs + feeds + "console.log(JSON.stringify([%s, %s, %s].map((f) => feedsHtml({channel_id: 1, feeds: f}))))"
+                  % (json.dumps([s(1), s(2, playing=True), s(3)]), json.dumps([s(1), s(2)]), json.dumps([s(1, playing=True)])))
+        self.assertIn('class="feeds collapsed"', got[0])
+        self.assertIn("2 more", got[0])
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[0]), ["", " cur", ""])   # the playing one stays
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[1]), [" cur", ""])       # nothing playing yet: the first
+        self.assertNotIn("collapsed", got[2])                                            # one stream: nothing to open
+        self.assertNotIn("data-feeds-toggle", got[2])
 
     def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
         js = source("status.js")

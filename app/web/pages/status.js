@@ -154,6 +154,7 @@ function drawSessions(sessions, plays = []) {
     const focused = focusOf(card);
     card.innerHTML = inner;
     card._html = inner;
+    showFeeds(card);
     refocus(card, focused);   // the card is redrawn every poll; keep the grip or button the user is on
     // Reopen the list before restoring its scroll: setting scrollTop forces a layout, and with the list still
     // closed the page is briefly shorter, so a page scrolled to the bottom got pulled up.
@@ -165,16 +166,26 @@ function drawSessions(sessions, plays = []) {
   for (const card of [...el.querySelectorAll(".session-card")]) if (!keep.has(card.dataset.key)) card.remove();
 }
 const openEvents = new Map();
+const openFeeds = new Set();   // cards whose other streams are shown; a card starts with only the playing one
+function showFeeds(card) {
+  const list = card.querySelector(".feeds"), t = card.querySelector("[data-feeds-toggle]");
+  if (!t) return;
+  const open = openFeeds.has(card.dataset.key);
+  list.classList.toggle("collapsed", !open);
+  t.setAttribute("aria-expanded", open);
+}
 const FOCUS_ROLES = ["data-feed-drag", "data-feed-switch", "data-feed-off", "data-unblock"];
 function focusOf(card) {
   const a = document.activeElement;
   if (!a || !card.contains(a)) return null;
+  if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   const role = FOCUS_ROLES.find((r) => a.hasAttribute(r));
   const row = a.closest(".feed");
   return role && row ? { role, p: row.dataset.p, s: row.dataset.s } : null;
 }
 function refocus(card, f) {
   if (!f) return;
+  if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   const row = [...card.querySelectorAll(".feed")].find((r) => r.dataset.p === f.p && r.dataset.s === f.s);
   row?.querySelector(`[${f.role}]`)?.focus({ preventScroll: true });   // never pull a scrolled page back to the card
 }
@@ -212,7 +223,8 @@ function stopChannelButton(x) {
 function cardInner(x, key) {
   {
     const h = history.get(key) || [];
-    const clients = x.clients || [];
+    // The people watching through Channels DVR when it names them, else whoever is connected to coax (the DVR itself).
+    const clients = x.watchers?.length ? x.watchers : x.clients || [];
     const state = (x.state || "live").toLowerCase();
     return `<div class="head">${logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title">${esc(x.channel || `Channel ${x.channel_id}`)}</div>
         <div class="faint small ellip">${esc(x.provider || x.provider_id || "")}${x.line ? ` · ${esc(x.line)}` : ""}</div></div>
@@ -223,12 +235,12 @@ function cardInner(x, key) {
         <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
+      ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip viewer-chip" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${c.device || c.platform ? ` <span class="faint">${esc([c.device, c.platform].filter(Boolean).join(" · "))}</span>` : ""}</span>` : ""}<span><span class="num">${esc(c.ip)}</span>${c.connected ? ` <span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>${viewerAbout(c.host, c.location)}</span></span>`).join("")}</div>` : ""}
       <div class="row row-wrap" style="gap:6px">${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${fmtHtml(x)}
       ${feedsHtml(x)}
       ${eventsHtml(x)}
-      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x)}</span></div>
-      ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip viewer-chip" title="${esc(c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="viewer-who"><span><span class="num">${esc(c.ip)}</span>${c.connected ? ` <span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>${viewerAbout(c.host, c.location)}</span></span>`).join("")}</div>` : ""}`;
+      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x)}</span></div>`;
   }
 }
 function tcBadge(x) {
@@ -249,7 +261,11 @@ function feedsHtml(x) {
   const tc = x.transcode || {};
   const pt = !tc.on && (!tc.profile || tc.profile === "off") ? " data-pt" : "";   // passthrough: Switch warns first
   const at = (s) => `data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-p="${esc(s.provider)}" data-s="${esc(s.stream_id)}" data-n="${esc(s.name || "Stream " + s.stream_id)}" data-g="${esc(s.group || "")}" data-pn="${esc(s.provider_name)}"`;
-  return `<div class="feeds"><div class="stat-label">Streams for this channel</div>${f.map((s, i) => `<div class="feed${s.playing ? " playing" : ""}${s.disabled ? " off" : ""}" ${at(s)}>
+  const cur = Math.max(0, f.findIndex((s) => s.playing));   // the row that stays when the list is collapsed
+  const head = f.length > 1
+    ? `<button type="button" class="stat-label feeds-toggle" data-feeds-toggle aria-expanded="false">Streams for this channel<span class="faint">· ${f.length - 1} more</span>${icon("chevron")}</button>`
+    : `<div class="stat-label">Streams for this channel</div>`;
+  return `<div class="feeds${f.length > 1 ? " collapsed" : ""}">${head}${f.map((s, i) => `<div class="feed${i === cur ? " cur" : ""}${s.playing ? " playing" : ""}${s.disabled ? " off" : ""}" ${at(s)}>
     <button type="button" class="drag-handle" data-feed-drag aria-label="Move ${esc(s.name || "stream " + s.stream_id)}, Alt plus arrow keys" title="Drag to change the order">${icon("grip")}</button>
     <span class="ord num">${i + 1}</span>
     <span class="f-main" data-pop="${esc(s.name || "Stream " + s.stream_id)}" data-pop-sub="${esc(`${s.provider_name}${s.group ? " · " + s.group : ""} · stream ${s.stream_id}`)}"><span class="ellip f-name">${esc(s.name || "Stream " + s.stream_id)}</span><span class="faint small ellip">${esc(s.provider_name)}${s.group ? ` · ${esc(s.group)}` : ""} · <span class="num">${esc(s.stream_id)}</span></span></span>
@@ -354,6 +370,12 @@ async function onStop(b) {
 async function onFeedClick(e) {
   const st = e.target.closest("[data-stop]");
   if (st) return onStop(st);
+  const tg = e.target.closest("[data-feeds-toggle]");
+  if (tg) {
+    const card = tg.closest(".session-card"), key = card.dataset.key;
+    if (!openFeeds.delete(key)) openFeeds.add(key);
+    return showFeeds(card);
+  }
   const u = e.target.closest("[data-unblock]");
   if (u) {
     if (u.disabled) return;

@@ -210,6 +210,51 @@ class SuggestTests(GracenoteTestBase):
 
 
 class BulkSuggestTests(GracenoteTestBase):
+    def test_the_station_whose_call_sign_is_the_name_leads_its_regional_feeds(self):
+        # Gracenote's real answer for "ESPN 2": regional feeds share the name; the US one is "ESPN2", call sign ESPN2.
+        rows = [("37747", "ESPN2MX", "ESPN 2", ["es"]), ("10180", "ESP2ME", "ESPN 2", ["en"]),
+                ("63212", "ESP2LN", "ESPN 2", ["en"]), ("12444", "ESPN2", "ESPN2", ["en"]),
+                ("103359", "ESPN2AZ", "ESPN2", ["en-AU"])]
+        fake = lambda url, q: [gracenote._station({"stationId": a, "callSign": b, "name": c, "bcastLangs": d}, outside=True)
+                               for a, b, c, d in rows]
+        for name in ("ESPN 2", "US: ESPN 2 HD"):
+            out = gracenote.suggest(name, cdvr_url="http://x", index={}, search_fn=fake)
+            self.assertEqual(out["candidates"][0]["station_id"], "12444", name)
+            self.assertEqual(out["status"], "review")                       # outside your lineups: never a sure match
+            self.assertIn("share this name", out["candidates"][0]["doubt"])
+            self.assertIn("Auto-match region", out["candidates"][0]["doubt"])   # no region set: say how to fix it
+            regional = next(c for c in out["candidates"] if c["station_id"] == "10180")
+            self.assertEqual(regional["confidence"], 0.6)                    # a same-named regional feed: a guess
+
+    def test_a_saved_station_outside_your_lineups_is_doubted_only_with_a_surer_one(self):
+        st = lambda sid, name, call: dict(gracenote._station({"stationId": sid, "callSign": call, "name": name}), lineups=["X"])
+        m = gracenote.Matcher([st("12444", "ESPN2", "ESPN2"), st("1", "News A", "NWSA"), st("2", "News A", "NWSB")])
+        self.assertIn("ESPN2 (ESPN2, 12444)", gracenote.saved_doubt(m, "ESPN 2", "10180"))
+        self.assertEqual(gracenote.saved_doubt(m, "ESPN 2", "12444"), "")          # in your lineups
+        self.assertEqual(gracenote.saved_doubt(m, "ESPN8 The Ocho", "161567"), "")  # outside, nothing surer
+        self.assertEqual(gracenote.saved_doubt(m, "News A", "999"), "")            # two share the name: no claim
+
+    def test_a_lone_station_outside_your_lineups_is_not_doubted_unless_foreign(self):
+        fake = lambda langs: lambda url, q: [gracenote._station(
+            {"stationId": "7", "callSign": "BRVVLT", "name": "Bravo Vault", "bcastLangs": langs}, outside=True)]
+        doubt = lambda langs: gracenote.suggest("Bravo Vault", cdvr_url="http://x", index={"stations": {"1": dict(
+            gracenote._station({"stationId": "1", "callSign": "ZZZ", "name": "Zzz"}), lineups=["X"])}},
+            search_fn=fake(langs))["candidates"][0]["doubt"]
+        self.assertEqual(doubt(["en"]), "")
+        self.assertIn("UK feed", doubt(["en-GB"]))
+
+    def test_a_network_in_parentheses_is_not_a_call_sign(self):
+        # "KHSL (CBS) News 12 Redding CA" was a sure match for CBS Sports Network: "(CBS)" read as a call sign, and
+        # CBSSN was the only call sign starting with it.
+        st = lambda sid, name, call: dict(gracenote._station({"stationId": sid, "callSign": call, "name": name}), lineups=["X"])
+        m = gracenote.Matcher([st("16365", "CBS Sports Network", "CBSSN"), st("1", "", "KPIXDT"), st("2", "", "KPIXD2")])
+        self.assertIsNone(gracenote.explicit_callsign("KHSL (CBS) News 12 Redding CA"))
+        self.assertEqual(gracenote.explicit_callsign("CTV Toronto (CFTO)"), "CFTO")
+        status, best, _, _ = m.match("KHSL (CBS) News 12 Redding CA")
+        self.assertNotEqual(status, gracenote.MATCHED)
+        status, best, cands, _ = m.match("CBS 5 (KPIX)")                 # the station's own feeds still found
+        self.assertEqual({c["call_sign"] for c in cands}, {"KPIXDT", "KPIXD2"})
+
     def test_bulk_keeps_order_and_ids(self):
         channels = [{"id": 1, "name": "CNN"}, {"id": 2, "name": "ESPN HD"},
                     {"id": 3, "name": "Zzqx"}]

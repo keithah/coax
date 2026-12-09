@@ -11,6 +11,7 @@ import copy
 import email.utils
 import importlib
 import inspect
+import ipaddress
 import json
 import select
 import socket
@@ -24,6 +25,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from app import audit
+from app import auth as authmod
 from app import config as configmod
 from app import ondemand
 from app import viewers
@@ -45,6 +48,11 @@ STREAM_CHUNK_TIMEOUT = 60
 ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
+# What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
+OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout")
+OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -234,6 +242,10 @@ class App:
         self.log_buffer = log_buffer or LOG_BUFFER
         self.catalogs = CatalogCache(store.data_dir)
         self.started = time.time()
+        self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
+        self.sessions = authmod.Sessions(store.data_dir)
+        self.fails = authmod.FailLimit()
+        self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
         self.refreshing = set()
@@ -716,6 +728,18 @@ class Handler(BaseHTTPRequestHandler):
     # Routes: (method, regex, handler name). Groups become string arguments.
     ROUTES = [
         ("GET", r"/healthz", "h_healthz"),
+        ("POST", r"/api/auth/login", "h_auth_login"),
+        ("POST", r"/api/auth/logout", "h_auth_logout"),
+        ("GET", r"/api/auth/me", "h_auth_me"),
+        ("GET", r"/api/users", "h_users_list"),
+        ("POST", r"/api/users", "h_users_add"),
+        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password"),   # 64 characters, up to 9 bytes each encoded
+        ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete"),
+        ("GET", r"/api/audit", "h_audit"),
+        ("GET", r"/api/tunnel", "h_tunnel_get"),
+        ("PUT", r"/api/tunnel", "h_tunnel_put"),
+        ("POST", r"/api/tunnel/test", "h_tunnel_test"),
+        ("POST", r"/api/tunnel/connect", "h_tunnel_connect"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
@@ -843,6 +867,52 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.debug("%s %s", self.address_string(), fmt % args)
 
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok and self.server.tunnel:
+            # Behind the tunnel the socket is cloudflared's; CF-Connecting-IP is the visitor (only cloudflared can
+            # reach this port), so Status, Watch, on demand and the audit all see the real address.
+            real = (self.headers.get("CF-Connecting-IP") or "").strip()
+            try:
+                self.client_address = (str(ipaddress.ip_address(real)), self.client_address[1])
+            except ValueError:
+                pass
+        return ok
+
+    def send_response(self, code, message=None):
+        self.status_sent = code
+        super().send_response(code, message)
+
+    def _identify(self):
+        """Who is asking: local (LAN, Tailscale, loopback on the main port; no header is read) or a signed-in
+        account. Sets self.user (None when not signed in) and self.via."""
+        if self.server.tunnel:
+            self.via = "tunnel"
+        elif authmod.is_local_ip(self.client_address[0]):
+            self.via, self.user = "local", "local"
+            return
+        else:
+            self.via = "remote"
+        user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
+        # A session whose account is gone (deleted while it signed in) is no session.
+        self.user = user if user and user in self.app.users.list() else None
+
+    def _cookie(self, name):
+        # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
+        # drop coax_session behind another site's cookie on the same domain.
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            key, sep, value = part.strip().partition("=")
+            if sep and key == name:
+                return value.strip().strip('"') or None
+        return None
+
+    def _session_cookie(self, token):
+        return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
+            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel else "")
+
+    def _audit(self, event, **fields):
+        audit.record(self.app.store.data_dir, event, self.user or "-", self.client_address[0], self.via, **fields)
+
     # -- dispatch
     def do_GET(self):
         self._dispatch("GET")
@@ -864,7 +934,21 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith("/api/")
+        self.user, self.via, self.status_sent, routed = None, "local", None, False
         try:
+            self._identify()
+            # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
+            is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
+                urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
+            if self.user is None and not is_open:
+                if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
+                                                                                    "/output/", "/vod/")):
+                    self.send_response(302)
+                    self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    return self.end_headers()
+                raise ApiError(401, "sign in first")
             if method in ("POST", "PUT", "DELETE"):
                 self._refuse_cross_site()
             lookup = "GET" if method == "HEAD" else method
@@ -876,8 +960,10 @@ class Handler(BaseHTTPRequestHandler):
                 path_matched = True
                 if route_method != lookup:
                     continue
-                if path.startswith("/internal/") and self.client_address[0] not in LOCAL_ADDRESSES:
+                if path.startswith("/internal/") and (self.server.tunnel or
+                                                      self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
+                routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
                 if method == "HEAD" and name == "h_stream":
                     uuid = match.group(1)
                     ok = any(str(c.get("uuid")) == uuid and c.get("enabled", True)
@@ -913,6 +999,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_error(500, "internal error", is_api)
             except DISCONNECT_ERRORS:
                 pass
+        finally:
+            if routed:
+                self._audit("change", method=method, path=path, status=self.status_sent)
 
     def _own_origin(self, origin):
         """True when a browser's Origin is this server: the address it asked for, or the Base URL (behind a proxy
@@ -1031,6 +1120,155 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(200, body, content_type, headers, head_only=head_only)
 
     # ------------------------------------------------------------ plain routes
+    # -- sign-in, accounts, audit
+    def h_auth_login(self):
+        body = self._body_object()
+        ip = self.client_address[0]
+        if self.app.users.empty():
+            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        if not self.app.fails.attempt(ip):   # checked and counted at once, before the slow check
+            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
+        if not name:
+            # Only a real account's name: a password typed into the name field never reaches the log.
+            known = self.app.users.find_name(body.get("name"))
+            self._audit("login_failed", name=known or "(unknown)")
+            raise ApiError(401, "Wrong user name or password.")
+        self.app.fails.clear(ip)
+        self.user = name
+        self._audit("login")
+        cookie = self._session_cookie(token)
+        body = json.dumps({"user": name}).encode("utf-8")
+        self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
+
+    def h_auth_logout(self):
+        token = self._cookie(authmod.COOKIE)
+        if token:   # also from home: a page signed in from outside can be open on the LAN later
+            self.app.sessions.end(token)
+            self._audit("logout")
+        self._send_bytes(200, b"{}", "application/json; charset=utf-8", {
+            "Cache-Control": "no-store", "Set-Cookie": "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % authmod.COOKIE})
+
+    def h_auth_me(self):
+        body = {"user": self.user, "local": self.via == "local", "accounts": not self.app.users.empty()}
+        token = self._cookie(authmod.COOKIE) if self.user and self.via != "local" else None
+        if not token:
+            return body
+        # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
+        self._send_bytes(200, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8",
+                         {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
+
+    def h_users_list(self):
+        return {"users": self.app.users.list()}
+
+    def _users_call(self, fn, *args):
+        try:
+            return fn(*args)
+        except ValueError as exc:
+            raise (not_found if "no account" in str(exc) else bad_request)(str(exc))
+
+    def h_users_add(self):
+        body = self._body_object()
+        self._users_call(self.app.users.add, body.get("name"), body.get("password"))
+        return {"users": self.app.users.list()}
+
+    def h_users_password(self, name):
+        name = urllib.parse.unquote(name)
+        self.app.sessions.end_user(self._users_call(self.app.users.set_password, name,
+                                                    self._body_object().get("password")))
+        return {"users": self.app.users.list()}
+
+    def h_users_delete(self, name):
+        name = urllib.parse.unquote(name)
+        self.app.sessions.end_user(self._users_call(self.app.users.delete, name))
+        return {"users": self.app.users.list()}
+
+    def h_audit(self):
+        try:
+            limit = max(1, min(int(self.query.get("limit") or 500), 5000))
+        except ValueError:
+            raise bad_request("limit must be a number")
+        rows = audit.read(self.app.store.data_dir, limit)
+        for row in rows:
+            if row.get("via") == "local":
+                row["host"] = viewers.describe(row.get("ip")).get("host")
+        return {"entries": rows}
+
+    def h_tunnel_get(self):
+        conf = configmod.mask(self.app.store.get())["tunnel"]
+        if self.app.tunnel is not None:
+            state = self.app.tunnel.status()
+        elif conf.get("mode") != "off":
+            state = {"state": "error", "url": "",
+                     "error": "The tunnel is not running: coax could not open its tunnel port %d, or cloudflared could not start (see Logs)" % TUNNEL_PORT}
+        else:
+            state = {"state": "off", "url": "", "error": ""}
+        return dict(conf, state=state["state"], url=state.get("url", ""), error=state.get("error", ""),
+                    accounts=not self.app.users.empty())
+
+    def h_tunnel_put(self):
+        body = self._body_object()
+        mode = body.get("mode")
+        if mode not in configmod.TUNNEL_MODES:
+            raise bad_request("mode must be off, free or account")
+        if mode != "off" and self.app.users.empty():
+            raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
+        hostname = self._tunnel_host(body)
+        token = body.get("api_token")
+
+        def mutate(cfg):
+            t = cfg["tunnel"]
+            t["mode"] = mode
+            if "hostname" in body and hostname != t.get("hostname"):
+                t["hostname"] = hostname
+                for key in configmod.TUNNEL_CONNECT:   # Connect's tunnel and record were for the old name
+                    t[key] = ""
+            if isinstance(token, str) and token != configmod.MASK:
+                t["api_token"] = token.strip()
+        self.app.store.update(mutate)
+        return self.h_tunnel_get()
+
+    @staticmethod
+    def _tunnel_host(body, required=False):
+        hostname = str(body.get("hostname") or "").strip().lower().rstrip(".")
+        if (hostname or required) and not configmod.HOSTNAME_RE.fullmatch(hostname):
+            raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
+        return hostname
+
+    def _tunnel_token(self, body):
+        token = str(body.get("api_token") or "").strip()
+        if token == configmod.MASK:
+            token = self.app.store.get()["tunnel"].get("api_token", "")
+        if not token:
+            raise bad_request("Paste a Cloudflare API token first")
+        return token
+
+    def h_tunnel_test(self):
+        """Check a token and hostname (unsaved values; the mask means the saved token). Changes nothing."""
+        body = self._body_object()
+        hostname = self._tunnel_host(body, required=True)
+        return lazy("app.cloudflare").test(self._tunnel_token(body), hostname)
+
+    def h_tunnel_connect(self):
+        """Create or reuse the tunnel and DNS record in the user's account, save it all and switch to account mode."""
+        body = self._body_object()
+        if self.app.users.empty():
+            raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
+        hostname = self._tunnel_host(body, required=True)
+        token = self._tunnel_token(body)
+        cf = lazy("app.cloudflare")
+        saved = self.app.store.get()["tunnel"]
+        try:
+            result = cf.connect(token, hostname, saved if saved.get("hostname") == hostname else {})
+        except cf.CloudflareError as exc:
+            raise bad_request(str(exc))
+
+        def mutate(cfg):
+            cfg["tunnel"].update(mode="account", api_token=token, hostname=hostname,
+                                 **{k: result[k] for k in configmod.TUNNEL_CONNECT})
+        self.app.store.update(mutate)
+        return dict(self.h_tunnel_get(), dns=result["dns"], record=result["record"], message=result["message"])
+
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
 
@@ -1227,6 +1465,9 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("folder", dest + "_folder"):   # one spelling, so "is it under this folder" checks agree
                     if isinstance(body[dest].get(key), str) and body[dest][key].strip("/"):
                         body[dest][key] = "/" + body[dest][key].strip().strip("/")
+        if server is not None and server.get("port") == TUNNEL_PORT:
+            # Refused on save only: a config already on 7781 still starts (main then runs no tunnel, the card says why).
+            raise bad_request("Port %d is coax's tunnel port, where every request signs in. Pick another." % TUNNEL_PORT)
         if server is not None and "base_url" in server:
             server["base_url"] = fix_url(server["base_url"])
             if not server["base_url"]:
@@ -1238,6 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("unknown time zone %s (use a name like America/New_York)" % tzname)
             body["timezone"] = tzname
         body.pop("timezone_effective", None)
+        body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("plex_available", None)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
@@ -2178,6 +2420,15 @@ class Handler(BaseHTTPRequestHandler):
         for view in views:
             if view["id"] in event:
                 view["event"] = True
+        try:   # flag a saved station that is outside your lineups while one of the same name is in them
+            gracenote = lazy("app.guide.gracenote")
+            matcher = gracenote.cached_matcher(self._countries(None))
+            for view in views if matcher else []:
+                g = view.get("guide") or {}
+                if g.get("mode") == "gracenote" and not view.get("event"):
+                    view["guide_doubt"] = gracenote.saved_doubt(matcher, view.get("name") or "", g.get("station_id"))
+        except Exception as exc:  # noqa: BLE001 - a hint only; the list never depends on it
+            log.warning("channels: guide check failed: %s", exc)
         return {"channels": views, "next_id": cfg["next_channel_id"]}
 
     def h_channel_get(self, channel_id):
@@ -2775,6 +3026,7 @@ class Handler(BaseHTTPRequestHandler):
                 watch.end()
                 raise ApiError(503, "the stream ended before it started", {"reason": watch.reason})
             self._stream_socket()
+            self._audit("watch", channel=name)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
@@ -3808,6 +4060,11 @@ class Handler(BaseHTTPRequestHandler):
         for s in sessions:
             for c in s.get("clients") or []:
                 c.update(viewers.describe(c.get("ip")))
+        # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
+        watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
+        for s in sessions:
+            if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
+                s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
         for p in plays:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
@@ -4088,8 +4345,9 @@ class CoaxHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, app):
+    def __init__(self, address, app, tunnel=False):
         self.app = app
+        self.tunnel = tunnel   # the cloudflared port: every request is remote
         super().__init__(address, Handler)
 
     def server_bind(self):
@@ -4109,5 +4367,5 @@ class CoaxHTTPServer(ThreadingHTTPServer):
         log.exception("unhandled error from %s", client_address[0] if client_address else "?")
 
 
-def make_server(app, host="", port=7780):
-    return CoaxHTTPServer((host, port), app)
+def make_server(app, host="", port=7780, tunnel=False):
+    return CoaxHTTPServer((host, port), app, tunnel)

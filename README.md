@@ -22,9 +22,9 @@ guide.
 It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database
 server. Everything you set lives in one folder, `./data`.
 
-> **LAN only.** coax has no login and no authentication. Your provider passwords are in its config. Never
-> expose port 7780 to the internet (no port forwarding, no public reverse proxy). Use it on your home network,
-> or reach it remotely through a VPN such as Tailscale or WireGuard.
+> **Home network first.** On your LAN and over Tailscale coax asks for no login. From anywhere else it asks
+> for a user name and password, and the supported way in from outside is a Cloudflare Tunnel (see
+> [Remote access](#remote-access)). Your provider passwords are in its config. Never port-forward 7780.
 
 > [!IMPORTANT]
 > **coax is built for HLS. Use a source that offers HLS.** Most of what keeps playback smooth depends on it:
@@ -68,6 +68,7 @@ server. Everything you set lives in one folder, `./data`.
   - [AMD](#amd)
   - [NVIDIA](#nvidia)
   - [Unraid](#unraid)
+- [Remote access](#remote-access)
 - [Updating](#updating)
 - [Data folder](#data-folder)
   - [Automatic cleanup](#automatic-cleanup)
@@ -2726,6 +2727,60 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
   `NVIDIA_VISIBLE_DEVICES` with the GPU UUID shown in the plugin.
 - Map `/data` to a folder under `/mnt/user/appdata/coax`. Ownership is fixed automatically on start.
 
+## Remote access
+
+coax decides who has to sign in by the address a request comes from. Requests from your home network (the
+private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale
+(100.64.0.0/10) never sign in, exactly as before. Everything else signs in with a user name and password. No
+header a client sends can make a request count as local.
+
+**Accounts.** In Settings > Access, add an account for each person who will help from outside. Every account can
+do everything (there are no roles). Until there is at least one account, nobody can get in from outside. Changing
+an account's password or deleting it signs that person out everywhere. Accounts are kept in `users.json`, apart
+from your settings, so they are never in a backup and a restore never brings an old account or password back.
+A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
+minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
+
+**Cloudflare Tunnel.** coax runs a Cloudflare Tunnel itself, so it can be reached from anywhere without opening a
+port on your router and without another container. Turn it on in Settings > Access > Tunnel (it needs at least
+one account first):
+
+- **Free.** No Cloudflare account. coax gets a random `https://<words>.trycloudflare.com` address and shows it on
+  the card. The address changes every time coax or the tunnel restarts, and Cloudflare offers it for testing, with
+  no uptime promise.
+- **Your Cloudflare account.** A fixed address on your own domain. Create an API token in the Cloudflare
+  dashboard (My Profile > API Tokens) with *Account > Cloudflare Tunnel > Edit*, *Zone > Zone > Read* and *Zone > DNS > Edit*
+  for the domain, paste it, type the hostname (for example `coax.example.com`) and press **Test**, which checks the token
+  and the hostname without changing anything. **Connect** creates a tunnel named `coax-<hostname>` (or reuses it),
+  points it at coax and adds the DNS record. coax never changes a DNS record it did not create (its own record is
+  pointed at the new tunnel if the tunnel was replaced); without DNS
+  permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
+
+The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
+coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in, wherever it
+comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
+Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
+access is down while the VPN is.
+
+**What works from outside.** The whole web UI, saving and Watch in the browser, once signed in. Channels DVR, the
+playlist and guide addresses, stream addresses, *Open in VLC* and on demand files are fetched by apps that cannot
+sign in, so they work on your LAN and over Tailscale only.
+
+**Watching through Cloudflare.** Cloudflare's terms let it limit or switch off a site that serves mostly video
+through its network without one of its paid video products. Watch through the tunnel is at your own risk; over
+Tailscale the video never touches Cloudflare.
+
+**Audit.** Logs > Audit lists every sign-in, failed sign-in, sign-out, change (anything that saves, switches or
+deletes, with the address that was used and its result) and Watch play, with the user and where they came from.
+Sign-ins turned away by the 10-wrong-passwords limit are not listed one by one.
+Requests from your network show as `local`, with the device's name when it has one. Request contents (which can
+hold provider passwords) are never written. The log is `audit.jsonl` in the data folder; past 5 MB it starts over
+and keeps the previous file as `audit.jsonl.1`.
+
+**Do not port-forward 7780.** Docker usually keeps a visitor's public address, which coax would make sign in, but
+some setups show Docker's own private address instead, and then the whole internet would look like your home
+network. Use the tunnel or Tailscale.
+
 ## Updating
 
 coax is built to need as few updates as possible: it is meant to be set up once and left alone, so new
@@ -2755,6 +2810,9 @@ data/
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
+  users.json             sign-in accounts for remote access (mode 0600, password hashes only; not in backups)
+  sessions.json          who is signed in remotely (mode 0600; not in backups)
+  audit.jsonl            sign-ins, changes and Watch plays (audit.jsonl.1 is the one before; not in backups)
   cache/
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
