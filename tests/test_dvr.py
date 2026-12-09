@@ -706,6 +706,14 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
 
+    def test_mark_synced_with_a_failed_playlist_keeps_the_last_numbers(self):
+        before = self.syncer.baseline["cable"]["numbers"]
+        self.assertTrue(before)
+        self.syncer.m3u_func, good = (lambda cfg, lineup_id: 1 / 0), self.syncer.m3u_func
+        self.syncer.mark_synced("cable")
+        self.syncer.m3u_func = good
+        self.assertEqual(self.syncer.baseline["cable"]["numbers"], before)
+
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())

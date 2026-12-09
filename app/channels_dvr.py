@@ -502,7 +502,13 @@ class Syncer:
     def mark_synced(self, lineup_id, cfg=None):
         cfg = cfg or self.store.get()
         with self.lock:
-            self.baseline[lineup_id] = _snapshot(cfg, lineup_id, self.m3u_func)
+            self.baseline[lineup_id] = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
+
+    def _settle(self, lineup_id, snap):
+        """A snapshot whose playlist failed has unknown numbers: it keeps the last known ones."""
+        if snap["numbers"] is None:
+            snap["numbers"] = (self.baseline.get(lineup_id) or {}).get("numbers") or {}
+        return snap
 
     def sync_all(self, tick=False):
         """Compare every DVR lineup with its last synced state and push what changed, then the Channel collections.
@@ -643,7 +649,7 @@ class Syncer:
                       "refreshed": False, "guide_started": False, "source_updated": False}
             try:
                 lineup = _find_lineup(cfg, lineup_id)
-                new = _snapshot(cfg, lineup_id, self.m3u_func)
+                new = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
                 old = self.baseline.get(lineup_id)
                 if old is None and not force:
                     # First sight of this lineup (for example added in another way): just remember it.
@@ -723,8 +729,6 @@ class Syncer:
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                if new["numbers"] is None:
-                    new["numbers"] = old.get("numbers") or {}
                 result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new
             except DvrError as exc:
@@ -754,10 +758,7 @@ class Syncer:
                                        "source_updated": True}
             # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
             # numbers another lineup has or left.
-            was = (before or {}).get("numbers") or {}
-            if self.baseline[lineup_id]["numbers"] is None:
-                self.baseline[lineup_id]["numbers"] = was
-            moved = self._moved(lineup_id, was, self.baseline[lineup_id]["numbers"])
+            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
