@@ -34,6 +34,15 @@ class CollapseTests(unittest.TestCase):
         cfg = configmod.default_config()
         self.assertEqual(cfg["events"], {"prefer": "team"})
 
+    def test_loading_a_config_fixes_events(self):
+        for events_cfg in (None, "x", {}, {"prefer": "nonsense"}):
+            cfg = {} if events_cfg is None else {"events": events_cfg}
+            configmod.fill_defaults(cfg)
+            self.assertEqual(cfg["events"]["prefer"], "team", events_cfg)
+        cfg = {"events": {"prefer": "event", "other": 1}}
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["events"], {"prefer": "event", "other": 1})
+
 
 def lineup_config(prefer="team"):
     chans = [{"id": i, "uuid": "u%d" % i, "name": "Ch %d" % i, "number": str(i), "enabled": True,
