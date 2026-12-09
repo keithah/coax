@@ -2325,7 +2325,7 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   stays listed an hour past its expected end (overtime, delays), and its guide entry's title covers that hour. A name coax cannot read, or one with no time
   (`NFL Game Pass 03: Bills`), is listed, because something is probably on. A slot that is left out keeps its
   channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
-  (`NFL Game Pass 01`) rather than the event. Until the provider's channel list has been fetched once, the
+  (`NFL Game Pass 01`) until coax matches the name to a real game. Until the provider's channel list has been fetched once, the
   slots look like ordinary channels and stay listed.
 - **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
   scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
@@ -2344,7 +2344,8 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   channels* picks the kind: **Team channel** (the default), **Event channel**, or **Both** (one of each). The first
   channel of that kind in lineup order is listed; the others keep their numbers and come back when the game ends.
   Their streams become the listed channel's backups for the game, after its own streams, without being added to
-  it. Prelims, main card and a multiview are different programs and are never folded together. An answer is kept, so a name is asked about once;
+  it. When one plays, the Status card lists it as *From* the channel it belongs to, and its Disable turns it off
+  there, moving anyone watching it back to their channel's own streams. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
   separate programs, so a recording of one never stands in for another.

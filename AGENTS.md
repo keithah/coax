@@ -471,8 +471,10 @@ position. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowe
 streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
 kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
 to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). Settings PUT accepts
-`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set does not subtract collapsed
-channels (the M3U text still changes, so the sync pushes).
+`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set subtracts collapsed channels
+in the M3U's order, so a channel that comes back gets its guide. The Status card lists a borrowed stream that is
+playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
+every session playing a disabled key, on any channel, back to that channel's own streams.
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
