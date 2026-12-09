@@ -123,6 +123,11 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
         if codes:
             # channels with a call sign in their name only match that call sign
             hit = next((c for c in sorted(codes) if c in d["words"]), None)
+            whole = clean(st["name"]).strip()
+            if hit and " " not in whole:
+                from app.guide import match   # here, not at the top: match imports this module
+                if match._call(whole) != hit:
+                    hit = None   # "KTLA-D2", "WCBS-DT2": the station's subchannel, another channel
             if hit:
                 why, sure = f"same call sign {hit}", True
         elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):

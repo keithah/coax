@@ -146,6 +146,8 @@ class TunerCallSignTests(unittest.TestCase):
         self.assertEqual(self.found("ABC", "KABC"), [])                        # WABC is New York, KABC Los Angeles
         self.assertEqual(self.found("CBS 2", "WCBS"), [])                      # WCBS-DT2 is its subchannel
         self.assertEqual(self.found("KTLA", "KTLA"), [("hd", "5.1")])          # not KTLA-D2
+        self.assertEqual(self.found("KTLA 5 (KTLA)"), [("hd", "5.1")])
+        self.assertEqual(self.found("CBS 2 (WCBS)"), [])
 
     def test_subchannel_network_pairs_by_name(self):
         self.assertEqual(self.found("LAFF"), [("hd", "7.2")])
