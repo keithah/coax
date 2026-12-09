@@ -2786,6 +2786,14 @@ from your settings, so they are never in a backup and a restore never brings an 
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
 minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
 
+**App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
+home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
+signs in to coax. Changing the account's password keeps the app password, so the account's TV apps keep working;
+Revoke or Make a new one stops it. Wrong app passwords have their own 10-in-15-minutes limit, so an app still
+retrying an old one never locks the web sign-in. If you change a password because it leaked, revoke the app
+password too. With the free tunnel the address changes every time it restarts, so apps need it typed again; an
+account tunnel keeps its address.
+
 **Cloudflare Tunnel.** coax runs a Cloudflare Tunnel itself, so it can be reached from anywhere without opening a
 port on your router and without another container. Turn it on in Settings > Access > Tunnel (it needs at least
 one account first):
@@ -2802,8 +2810,8 @@ one account first):
   permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
-coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in, wherever it
-comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
+coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in (an IPTV
+app's Xtream Codes requests with an app password instead), wherever it comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
 Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
 access is down while the VPN is.
 
