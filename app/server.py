@@ -1397,18 +1397,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Xtream Codes output (app/xcapi.py)
     def _xc_login(self, username, password):
-        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
-        must be a coax account. Raises ApiError when it is not."""
-        if self.via == "local":
-            return
-        ip = self.client_address[0]
-        if self.app.fails.blocked(ip):
-            raise ApiError(429, "too many failed sign-ins")
-        self.app.fails.failed(ip)   # counted before the slow check, as at sign-in
-        if not self.app.users.check(username, password):
-            self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)")
-            raise ApiError(401, "wrong user name or password")
-        self.app.fails.clear(ip)
+        """Xtream Codes is for the home network only, where any login goes (like every other address there). An
+        IPTV app sends its password in every URL and stores it in playlists, so a coax account (full access to
+        coax) never signs in through it. Raises ApiError elsewhere."""
+        if self.via != "local":
+            raise ApiError(401, "Xtream Codes works on the home network only")
 
     def _xc_config(self):
         cfg = self.app.store.get()
@@ -1417,14 +1410,10 @@ class Handler(BaseHTTPRequestHandler):
         return cfg
 
     def _xc_base(self):
-        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
-        if self.server.tunnel:
-            base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
-        else:
-            base = self.app.store.get()["server"].get("base_url") or ""
-        if not base.strip():
+        base = (self.app.store.get()["server"].get("base_url") or "").strip()
+        if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        return base.strip().rstrip("/")
+        return base.rstrip("/")
 
     def h_xc_api(self):
         xc = lazy("app.xcapi")

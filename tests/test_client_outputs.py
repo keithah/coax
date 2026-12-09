@@ -90,15 +90,14 @@ class XcOutputTests(unittest.TestCase):
         self.assertTrue(body.startswith(b"G" * 188))
         self.assertEqual(self.get("/live/u/p/99.ts")[0], 404)
 
-    def test_remote_needs_account(self):
-        with mock.patch.object(auth, "is_local_ip", return_value=False):
-            self.assertEqual(self.get("/player_api.php?username=Keith&password=nope")[1], {"user_info": {"auth": 0}})
-            self.assertEqual(self.get("/get.php?username=Keith&password=nope")[0], 401)
-            self.assertEqual(self.get("/live/Keith/nope/1.ts")[0], 401)
+    def test_remote_refused(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with mock.patch.object(auth, "is_local_ip", return_value=False):   # home network only, even for an account
+            self.assertEqual(self.get("/player_api.php?username=Keith&password=s3cret-pass")[1], {"user_info": {"auth": 0}})
+            self.assertEqual(self.get("/get.php?username=Keith&password=s3cret-pass")[0], 401)
+            self.assertEqual(self.get("/xmltv.php?username=Keith&password=s3cret-pass")[0], 401)
+            self.assertEqual(self.get("/live/Keith/s3cret-pass/1.ts")[0], 401)
             self.assertEqual(self.get("/live/Keith/nope/1.ts/../../index.html")[0], 302)   # not an XC path: sign in
-            self.app.users.add("Keith", "s3cret-pass")
-            self.assertEqual(self.get("/player_api.php?username=Keith&password=s3cret-pass")[1]["user_info"]["auth"], 1)
-            self.assertEqual(self.get("/live/Keith/s3cret-pass/1.ts")[0], 200)
 
     def test_hdhr(self):
         def lines(*limits, cap=0, kind="xtream"):

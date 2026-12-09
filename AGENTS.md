@@ -37,8 +37,8 @@ app/
   jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
   xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
-                     each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
-                     anything on the home network, a coax account remotely (FailLimit, audit login_failed)
+                     each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Home
+                     network only, any login (a coax account would sit in every app URL and playlist)
   hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
                      device.xml (the first lineup switched on also at the root); TunerCount from the provider line
                      limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
