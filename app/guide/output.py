@@ -136,8 +136,15 @@ def _entries(config, lineup_id):
             name = slot.get("title") or slot["label"] or name
         if team is not None and not team["visible"]:
             continue     # a team channel keeps its own name; hidden with no game today
-        out.append((ch, position, name))
-    return out
+        out.append((ch, position, name, events.slot_game(slot) or events.team_game(team)))
+    # A game on several channels (a team channel, slots, other providers) is listed once, on the kind Settings
+    # prefers; the others keep their numbers and serve as its backups.
+    try:
+        hidden = events.collapse([(ch.get("id"), game) for ch, _p, _n, game in out], events.prefer(config))
+    except Exception as exc:  # noqa: BLE001 - a bug here must not empty the playlist
+        log.warning("event channel collapsing failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
+        hidden = set()
+    return [(ch, position, name) for ch, position, name, _game in out if ch.get("id") not in hidden]
 
 
 def listed_channels(config, lineup_id):

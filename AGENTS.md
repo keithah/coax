@@ -425,6 +425,17 @@ listing on team and slot channels. A resolved slot's M3U and XMLTV name is `stat
 ("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
 includes card parts (early prelims, prelims, main card, multiview).
 
+One listing per game (`config.events.prefer`: "team" default, "event", "both"; `events.prefer`): `output._entries`
+collects `events.slot_game(slot)` / `events.team_game(team)` (kind and `game_key`) for each listed channel and drops
+`events.collapse(games, mode)`: per game key, team keeps the first team channel (else the first slot), event the
+first slot (else the first team channel), both the first of each, in lineup order; dropped channels keep their
+position. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowed(cfg, ch)` after the channel's own
+streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
+kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
+to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). Settings PUT accepts
+`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set does not subtract collapsed
+channels (the M3U text still changes, so the sync pushes).
+
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
 A tag `{"kind": "teams", "league": id}` (league is an ESPN path such as `football/nfl`, or `tsdb:<idLeague>`; the

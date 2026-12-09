@@ -1237,6 +1237,11 @@ class Handler(BaseHTTPRequestHandler):
             if tzname and not lazy("app.tz").valid(tzname):
                 raise bad_request("unknown time zone %s (use a name like America/New_York)" % tzname)
             body["timezone"] = tzname
+        if "events" in body:
+            events_body = body.get("events")
+            if not isinstance(events_body, dict) or events_body.get("prefer") not in configmod.EVENT_PREFER:
+                raise bad_request("events.prefer must be one of: %s" % ", ".join(configmod.EVENT_PREFER))
+            body["events"] = {"prefer": events_body["prefer"]}
         body.pop("timezone_effective", None)
         body.pop("plex_available", None)
         if not configmod.plex_available():

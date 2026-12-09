@@ -1182,6 +1182,87 @@ def visible(config, ch, now=None, memo=None):
     return True
 
 
+def prefer(config):
+    """Which kind of channel lists a game that is on a team channel and an event channel: "team", "event", "both"."""
+    value = (config.get("events") or {}).get("prefer")
+    return value if value in ("team", "event", "both") else "team"
+
+
+def slot_game(state):
+    """("event", game key) for a listed slot carrying a resolved game, else None."""
+    return ("event", state["game"]) if state and state["visible"] and state.get("game") else None
+
+
+def team_game(team):
+    """("team", game key) for a listed team channel with its game today, else None."""
+    if not team or not team["visible"] or team["status"] != "game" or not team.get("game"):
+        return None
+    return "team", game_key(team_game_id(team["game"]))
+
+
+def collapse(games, mode):
+    """The channel ids to leave out so each game is listed once: games is [(channel id, (kind, game key) or None)]
+    in lineup order. mode "team" keeps the first team channel of a game (else its first slot), "event" its first
+    slot (else its first team channel), "both" the first of each kind. Parts of a fight card and other notes that
+    make another program have other keys, so they never collapse together."""
+    by_game = {}
+    for cid, game in games:
+        if game:
+            by_game.setdefault(game[1], []).append((game[0], cid))
+    hidden = set()
+    for chans in by_game.values():
+        teams = [cid for kind, cid in chans if kind == "team"]
+        slots = [cid for kind, cid in chans if kind == "event"]
+        if mode == "event":
+            keep = slots[:1] or teams[:1]
+        elif mode == "both":
+            keep = teams[:1] + slots[:1]
+        else:
+            keep = teams[:1] or slots[:1]
+        hidden.update(cid for _kind, cid in chans if cid not in keep)
+    return hidden
+
+
+def channel_game(config, ch, now=None, memo=None):
+    """(kind, game key) of an event channel listed right now with a real game, else None. memo as in team_state."""
+    tag, stream = _event_stream(config, ch)
+    kind = (tag or {}).get("kind")
+    now = now or clock()
+    if kind == "slots":
+        return slot_game(_slot(config, ch, tag, stream, now))
+    if kind == "teams":
+        return team_game(_team(config, ch, tag, stream, now, {} if memo is None else memo))
+    return None
+
+
+def borrowed(config, ch, now=None):
+    """Stream refs to add after a channel's own as backups: the streams of every other enabled channel carrying the
+    same game right now (same kind first, then the other kind, in config order), never one already on the channel,
+    never a disabled one. Read from the caches only (no network). Never written into the channel."""
+    memo = {}
+    now = now or clock()
+    mine = channel_game(config, ch, now, memo)
+    if mine is None:
+        return []
+    same, other = [], []
+    for c in config.get("channels") or []:
+        if c is ch or c.get("id") == ch.get("id") or not c.get("enabled", True):
+            continue
+        game = channel_game(config, c, now, memo)
+        if game is not None and game[1] == mine[1]:
+            (same if game[0] == mine[0] else other).append(c)
+    have = {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}
+    out = []
+    for c in same + other:
+        for ref in c.get("streams") or []:
+            key = (str(ref.get("provider")), str(ref.get("stream_id")))
+            if ref.get("disabled") or key in have:
+                continue
+            have.add(key)
+            out.append(dict(ref, borrowed_from=c.get("id")))
+    return out
+
+
 _NAMES_LOCK = threading.Lock()
 
 
