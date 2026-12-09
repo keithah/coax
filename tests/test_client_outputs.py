@@ -286,6 +286,28 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(hdhr.parse(hdhr.frame(3, long_tag))[1][0x2A], b"a" * 300)
         cfg["server"]["base_url"] = ""
         self.assertEqual(hdhr.replies(cfg, request), [])                         # no Base URL, no reply
+        # Channels DVR's own tuner search is never answered (it has coax by M3U); others still are
+        self.assertEqual(hdhr.dvr_addresses({"channels_dvr": {"url": "http://127.0.0.1:8089/"}}), {"127.0.0.1"})
+        self.assertEqual(hdhr.dvr_addresses({}), set())
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        threading.Thread(target=hdhr.serve, args=(sock, self.store.get), daemon=True).start()
+        client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        client.settimeout(1)
+        try:
+            for dvr in ("http://192.0.2.7:8089", "http://127.0.0.1:8089"):
+                self.store.update(lambda c, dvr=dvr: (c["server"].update(base_url="http://coax:7780"),
+                                                      c.setdefault("channels_dvr", {}).update(url=dvr)))
+                client.sendto(request, sock.getsockname())
+                if dvr.startswith("http://192.0.2.7"):
+                    self.assertEqual(hdhr.parse(client.recvfrom(2048)[0])[0], hdhr.DISCOVER_RPY)   # another DVR
+                    client.recvfrom(2048)                                                            # ev's reply
+                else:
+                    with self.assertRaises(socket.timeout):
+                        client.recvfrom(2048)
+        finally:
+            client.close()
+            sock.close()
 
     def test_xmltv_merged(self):
         def write(lineup, body):

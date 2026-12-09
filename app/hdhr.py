@@ -9,7 +9,9 @@ import logging
 import socket
 import struct
 import threading
+import time
 import zlib
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 from app.auth import is_local_ip
@@ -168,9 +170,28 @@ def replies(config, request):
     return out
 
 
+_dvr_hosts = {}   # Channels DVR URL host -> (resolved at, its addresses)
+
+
+def dvr_addresses(config):
+    """The addresses of the Channels DVR set in Settings, looked up at most every 5 minutes. coax already
+    reaches it by M3U, so its tuner search is never answered: an HDHomeRun source would list every channel twice."""
+    host = urlsplit(((config.get("channels_dvr") or {}).get("url") or "").strip()).hostname
+    if not host:
+        return set()
+    at, found = _dvr_hosts.get(host, (0, set()))
+    if time.monotonic() - at > 300:
+        try:
+            found = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+        except OSError:
+            found = {host}   # unresolvable now: an address typed as such still matches
+        _dvr_hosts[host] = (time.monotonic(), found)
+    return found
+
+
 def serve(sock, get_config, answer=None):
     """Answer requests on a bound UDP socket (answer(config, data) -> packets; 65001 discover requests by
-    default), from the LAN only, until the socket is closed."""
+    default), from the LAN only and never from Channels DVR, until the socket is closed."""
     answer = answer or replies
     while True:
         try:
@@ -180,7 +201,10 @@ def serve(sock, get_config, answer=None):
         if not is_local_ip(addr[0]):
             continue
         try:
-            for packet in answer(get_config(), data):
+            config = get_config()
+            if addr[0] in dvr_addresses(config):
+                continue
+            for packet in answer(config, data):
                 sock.sendto(packet, addr)
         except Exception:  # noqa: BLE001 - one bad request or a closed path never ends discovery
             log.exception("HDHomeRun discovery reply failed")

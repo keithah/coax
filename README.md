@@ -476,10 +476,10 @@ A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file go
 - **Portainer:** for a stack from a Git repository, add the file under *Additional paths*. For a stack typed into
   the web editor, merge the file's `services: coax:` lines into coax's service and add its `networks:` section.
 
-**Channels DVR searches for HDHomeRun tuners too.** coax already reaches Channels DVR through its own M3U source, so
-if Channels DVR on another machine (or in host networking) now lists coax as an HDHomeRun tuner in its Sources,
-remove that source and keep coax's M3U one: otherwise every channel shows up twice, and the copy without coax's
-Gracenote stations and guide plays through the same provider lines.
+**Channels DVR searches for HDHomeRun tuners too.** coax never answers the Channels DVR set in Settings: it already
+reaches coax through its own M3U source, and an HDHomeRun source would list every channel twice, without coax's
+Gracenote stations and guide. A second Channels DVR that coax does not know may still list coax as a tuner in its
+Sources: remove that source there.
 
 Where it cannot work, type coax's address in the app instead:
 
@@ -507,8 +507,8 @@ Tested on Docker 29.
 # The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
 # to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
 # group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other connection
-# to coax keeps using the published ports. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one, remove that source and
-# keep coax's M3U source (see the README).
+# to coax keeps using the published ports. The Channels DVR set in coax Settings is never answered (it has coax
+# by M3U already).
 #
 # Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
 # .env.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
@@ -1082,8 +1082,8 @@ Everything from the table above applies, plus:
 # to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
 # group. It takes no free address on your LAN, adds no route to it, never answers ARP, and every other
 # connection keeps using the published ports. The answer goes out to your LAN the way Gluetun already allows
-# (LAN_SUBNETS), never through the VPN. Channels DVR searches for HDHomeRun tuners too: if it lists coax as one,
-# remove that source and keep coax's M3U source (see the README).
+# (LAN_SUBNETS), never through the VPN. The Channels DVR set in coax Settings is never answered (it has coax by
+# M3U already).
 #
 # Use it by naming both files in .env (see COMPOSE_FILE, DISCOVERY_PARENT and DISCOVERY_BROADCAST in
 # .env.vpn.example), then run docker compose up -d as usual. macvlan needs Linux: not Docker Desktop on a Mac or
