@@ -50,8 +50,8 @@ def tearDownModule():
 NOW = datetime.datetime(2026, 10, 30, 12, 0, tzinfo=NY)
 
 
-def parse(name, now=NOW):
-    return events.parse(name, NY, now)
+def parse(name, now=NOW, **kw):
+    return events.parse(name, NY, now, **kw)
 
 
 class ParseTests(unittest.TestCase):
@@ -154,6 +154,15 @@ class ParseTests(unittest.TestCase):
         p = parse("MLB 03: Yankees vs Red Sox (09.08 1:00 PM ET) (FOX)", now)
         self.assertEqual((p["event"], p["notes"]), ("Yankees vs Red Sox", ["FOX"]))
         self.assertEqual(p["key"], parse("MLB 05: Red Sox at Yankees @ Sep 8 1:05 PM ET", now)["key"])
+        # A dashed feed note after the schedule (seen on a live NFL Game Pass slot) is a note, not an untimed name.
+        p = parse("NFL Game Pass 05: Dallas Cowboys vs. Seattle Seahawks @ 7 Sep 08:15 PM ET - Special Feed", now,
+                  group_zone=NY)
+        self.assertEqual((p["kind"], p["event"], p["notes"], p["start"]),
+                         ("event", "Dallas Cowboys vs. Seattle Seahawks", ["Special Feed"],
+                          datetime.datetime(2026, 9, 7, 20, 15, tzinfo=NY)))
+        self.assertEqual(p["key"], parse("NFL Game Pass 01: Dallas Cowboys vs. Seattle Seahawks @ 7 Sep 08:15 PM ET",
+                                         now, group_zone=NY)["key"])
+        self.assertEqual(parse("NBA 02: Lakers - Celtics", now, group_zone=NY)["event"], "Lakers - Celtics")
 
     def test_league_is_the_whole_label(self):
         self.assertEqual(parse("USA NBA 03: Hawks vs Cavaliers @ 30 Oct 08:00 PM ET")["league"], "NBA")

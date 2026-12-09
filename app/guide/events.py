@@ -184,6 +184,7 @@ _TIME = (r"(?:(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?|(?P<h24>\d
 SCHEDULE = re.compile(r"^(?P<body>.*?)\s*(?:[@|,-]\s*)?\(?(?:%(wd)s\s+)?%(date)s\)?\s*(?:%(wd)s\s+)?[,@|-]?\s*"
                       r"\(?%(time)s\)?\s*$" % {"wd": _WDAY, "date": _DATE, "time": _TIME}, re.I)
 _TRAIL_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
+_TRAIL_DASH = re.compile(r"\s+[-|]\s+([^-|()@]+?)\s*$")   # "... 08:15 PM ET - Special Feed"
 # Trailing notes that make it another event rather than another feed of the same one: a language (a Spanish
 # broadcast is not the English one), a women's or men's game, game 2 of a doubleheader. Other notes ("Panthers
 # Broadcast", "In-Arena", "FOX") name a feed, and every feed shares one listing.
@@ -370,6 +371,13 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=())
     notes = []
     s = SCHEDULE.match(rest)
     while not s and len(notes) < 3:
+        # "@ 7 Dec 08:15 PM ET - Special Feed": a dashed note, only when a schedule ends just before it.
+        d = _TRAIL_DASH.search(rest)
+        if d and SCHEDULE.match(rest[:d.start()]):
+            notes.insert(0, d.group(1).strip())
+            rest = rest[:d.start()].strip()
+            s = SCHEDULE.match(rest)
+            break
         # "(09.08 1:00 PM ET) (FOX)": a note after the schedule.
         p = _TRAIL_PAREN.search(rest)
         if not p or p.start() == 0:
