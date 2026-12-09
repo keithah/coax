@@ -295,7 +295,8 @@ def _identity(league, label, day, body, notes, game=""):
     the notes that make it a different event, and the schedule's game id when there is one (two games of a
     doubleheader share everything else)."""
     sides = sorted(_key(side) for side in _SIDES.split(body)) if _SIDES.search(body) else [_key(body)]
-    other = [_key(n) for n in notes if DISTINCT.search(n)]
+    # The distinct words only: "(ESPN+ Main Card)" and "(Main Card)" are one main card on two feeds.
+    other = sorted({_key(m.group(0)) for n in notes for m in DISTINCT.finditer(n)})
     key = "|".join([league or _key(label), day.isoformat()] + sides + other + (["game:" + game] if game else []))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 

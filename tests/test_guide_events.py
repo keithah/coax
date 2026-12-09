@@ -454,6 +454,9 @@ class FillerNameTests(unittest.TestCase):
         fight = parse(base % "")["key"]
         for note in ("(Weigh-Ins) ", "(Press Conference) ", "(Countdown) ", "(Embedded) "):
             self.assertNotEqual(parse(base % note)["key"], fight, note)
+        # A feed's name beside the card part is still the same main card.
+        cards = {parse(base % note)["key"] for note in ("(Main Card) ", "(ESPN+ Main Card) ", "(Main Card - PPV) ")}
+        self.assertEqual(len(cards), 1)
 
 
 class TeamNameTests(unittest.TestCase):
