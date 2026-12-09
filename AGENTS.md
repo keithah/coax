@@ -98,7 +98,9 @@ Always change config through `ConfigStore.update(mutate)`: it deep-copies, valid
 listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
-Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
+Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
+guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
+as a renumber anyway), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
