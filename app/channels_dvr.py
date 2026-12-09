@@ -754,7 +754,14 @@ class Syncer:
         """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
         with self.lock:
             before = self.baseline.get(lineup_id)
-            result = add_or_update(self.store, lineup_id, opts)
+            try:
+                result = add_or_update(self.store, lineup_id, opts)
+            except Exception:
+                # A first Add that failed after saving its source: an empty baseline, so the next pass reloads it
+                # and checks its numbers instead of taking it as first seen.
+                if before is None and (_find_lineup(self.store.get(), lineup_id) or {}).get("dvr"):
+                    self.baseline[lineup_id] = {}
+                raise
             self.mark_synced(lineup_id)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],

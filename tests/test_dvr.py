@@ -732,6 +732,21 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all(tick=True)
         self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
 
+    def test_first_add_failing_after_the_source_put_is_reloaded_next_pass(self):
+        def news(cfg):
+            cfg["lineups"].append({"id": "news", "name": "News", "guide": "per-channel", "channels": [2]})
+            cfg["channels"][1]["number"] = "101"          # cable's CNN has 101
+        self.store.update(news)
+        self.wait_idle()
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("busy")):
+            with self.assertRaises(dvr.DvrError):
+                self.syncer.add("news", {"guide": "gracenote_xmltv"})
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        calls = self.fake.calls()
+        self.assertLess(calls.index(("POST", "/providers/m3u/sources/coaxnews/refresh")),
+                        calls.index(("PUT", "/dvr/guide?force=true")))
+
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
