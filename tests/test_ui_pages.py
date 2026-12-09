@@ -464,6 +464,28 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
             "suggested": [{"id": 8, "name": "Cat Courtroom", "station": "Cat Court"}],
             "different": 3, "none": 26, "waiting": 0}
 
+    def asked_tab(self, address):
+        js = source("settings.js")
+        tabs = re.search(r"^const TABS = \[.*?^\];\n", js, re.S | re.M).group(0)
+        fn = re.search(r"^function askedTab\(.*?^}\n", js, re.S | re.M).group(0)
+        return run("const cfg = {}; const location = { hash: %s };" % json.dumps(address) + tabs + fn
+                   + "console.log(JSON.stringify([askedTab(), TABS.map(([id, name]) => id + ':' + name)]))")
+
+    def test_settings_has_a_dvr_section_and_no_vod_one(self):
+        tab, tabs = self.asked_tab("#/settings/dvr")
+        self.assertEqual(tab, "dvr")
+        self.assertIn("dvr:DVR", tabs)
+        self.assertNotIn("vod:VOD", tabs)
+
+    def test_an_old_link_to_the_vod_section_opens_dvr(self):
+        self.assertEqual(self.asked_tab("#/settings/vod")[0], "dvr")
+        self.assertEqual(self.asked_tab("#/settings/VOD")[0], "dvr")
+
+    def test_no_page_links_to_the_old_vod_section(self):
+        for name in ("settings.js", "ondemand.js"):
+            self.assertNotIn("#/settings/vod", source(name), name)
+        self.assertNotIn('data-tab="vod"', source("settings.js"))
+
     def plex_card(self, status, on=True):
         return self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, %s)" % (json.dumps(status), json.dumps(on)))
 
@@ -487,7 +509,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_plex_guide_card_says_what_is_missing(self):
         out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
         self.assertIn("Plex is not connected", out)
-        self.assertIn("#/settings/vod", out)
+        self.assertIn("#/settings/dvr", out)
         self.assertIn("No Auto-match region", out)
         self.assertIn("#/settings/general", out)
 

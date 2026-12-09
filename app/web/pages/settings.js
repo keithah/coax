@@ -1,4 +1,4 @@
-// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, VOD (Plex, Jellyfin, Emby), VPN.
+// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, DVR (Plex, Jellyfin, Emby), VPN.
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -20,10 +20,10 @@ const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
-  ["vod", "VOD", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
+  ["dvr", "DVR", () => (cfg?.plex_available === false ? "Jellyfin, Emby" : "Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
 ];
-let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
+let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod") t = "dvr"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
@@ -106,7 +106,8 @@ function showTab() {
 }
 // The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
 function askedTab() {
-  const t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
+  let t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
+  if (t === "vod") t = "dvr";     // the section's name until it became DVR: a saved link still opens it
   return TABS.some(([id]) => id === t) ? t : null;
 }
 // The open section, remembered for this browser session (plain #/settings opens it again).
@@ -151,7 +152,7 @@ function plexGuideHtml(s, on) {
   const lines = [];
   if (on && s && !s.enabled) lines.push("Save to start. coax then looks for each channel's Plex station after the next guide refresh.");
   if (on && s && s.enabled) {
-    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. <a href="#/settings/vod">Connect Plex</a>.`);
+    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. <a href="#/settings/dvr">Connect Plex</a>.`);
     if (!s.region) lines.push(`No Auto-match region is set, so coax does not know which Plex lineups to read. <a href="#/settings/general">Set one</a>.`);
     const m = s.matched || [], g = s.suggested || [];
     if (m.length) lines.push(`<strong>${plural(m.length, "channel")} matched to a Plex station</strong> (same shows at the same time): ${names(m, (c) => esc(c.name))}.`);
@@ -279,7 +280,7 @@ function render() {
       </div></div></section>
 
 
-    ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="vod"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="dvr"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
@@ -299,7 +300,7 @@ function render() {
         <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
       </div></section>`}
 
-    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <div class="form-grid">
@@ -313,7 +314,7 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card" data-tab="vod"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <div class="form-grid">
@@ -586,7 +587,7 @@ async function disconnectJellyfin() {
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
-  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the VOD badge follows here
+  drawRail();   // the switch changed after the click's own redraw (the request was still out), so the DVR badge follows here
   invalidate("config");
   jfc = null;
   drawJfConnect();
