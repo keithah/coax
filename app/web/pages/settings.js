@@ -1275,6 +1275,7 @@ function accountDialog(name) {
       m.close();
       toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
       loadAccounts();
+      if (!name) loadTunnel();   // the first account unlocks the tunnel
     } catch (e) { err(e.message); }
   };
   $("[data-acsave]", m.el).addEventListener("click", save);
@@ -1325,14 +1326,15 @@ async function loadTunnel() {
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
 
-function watchTunnel(d) {   // while it starts or restarts, refresh only the status line
+function watchTunnel(d) {   // refresh only the status line: often while it starts, now and then while it runs
   clearTimeout(tunnelTimer);
-  if (!["starting", "restarting"].includes(d.state)) return;
+  const wait = ["starting", "restarting"].includes(d.state) ? 2000 : d.state === "connected" ? 15000 : 0;
+  if (!wait) return;
   tunnelTimer = setTimeout(async () => {
     const el = $("#tnStatus", root);
     if (!el || !root.isConnected) return;
     try { const n = await api.tunnel(); el.innerHTML = tunnelStatus(n); watchTunnel(n); } catch { /* next load shows it */ }
-  }, 2000);
+  }, wait);
 }
 
 document.addEventListener("change", (e) => {
@@ -1369,7 +1371,7 @@ document.addEventListener("click", async (e) => {
     const name = t.dataset.acdel;
     const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
     if (!ok) return;
-    try { await api.deleteUser(name); loadAccounts(); } catch (err) { toastError("Delete failed", err); }
+    try { await api.deleteUser(name); loadAccounts(); loadTunnel(); } catch (err) { toastError("Delete failed", err); }
     return;
   }
   accountDialog(t.dataset.acpass ?? null);
