@@ -630,6 +630,23 @@ class SyncerTests(DvrTestCase):
         self.assertTrue(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301", "coax-3": "101"}))
         self.assertFalse(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301"}))
 
+    def test_failed_playlist_keeps_the_last_numbers(self):
+        good = self.syncer.m3u_func
+        def broken(cfg, lineup_id):
+            raise RuntimeError("boom")
+        self.syncer.m3u_func = broken
+        def touch(cfg):
+            cfg["channels"][0]["name"] = "CNN East"
+        self.store.update(touch)
+        self.wait_idle()                     # a pass with no playlist: its numbers are unknown, not gone
+        self.syncer.m3u_func = good
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        self.store.update(renumber)
+        self.fake.requests.clear()
+        self.wait_idle()
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
     def test_number_of_a_lineup_removed_from_the_dvr_is_freed(self):
         self.syncer.stop()
         def second_lineup(cfg):

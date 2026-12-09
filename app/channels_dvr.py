@@ -363,10 +363,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
         guide_fields.append((cid, g.get("mode"), g.get("station_id"), g.get("xmltv_id"), g.get("xmltv_provider")))
+    built = True
     try:
         text = m3u_func(cfg, lineup_id)
     except Exception as exc:  # noqa: BLE001 - a broken playlist must not stop the syncer
-        text = "error: %s" % exc
+        text, built = "error: %s" % exc, False
     try:
         from app.guide import events
         event_entries = events.fingerprint(cfg, lineup_id)
@@ -378,7 +379,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
-            "numbers": _numbers(text, start)}
+            "numbers": _numbers(text, start) if built else None}    # None: unknown, the caller keeps the last
 
 
 def _in_event_group(entry):
@@ -722,6 +723,8 @@ class Syncer:
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
+                if new["numbers"] is None:
+                    new["numbers"] = old.get("numbers") or {}
                 result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new
             except DvrError as exc:
@@ -751,7 +754,10 @@ class Syncer:
                                        "source_updated": True}
             # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
             # numbers another lineup has or left.
-            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
+            was = (before or {}).get("numbers") or {}
+            if self.baseline[lineup_id]["numbers"] is None:
+                self.baseline[lineup_id]["numbers"] = was
+            moved = self._moved(lineup_id, was, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
