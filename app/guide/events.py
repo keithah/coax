@@ -1569,7 +1569,7 @@ def _stale(game, now):
     """A stored game (ISO times) that ended more than RESOLVE_BACK ago, or whose times cannot be read."""
     try:
         when = datetime.datetime.fromisoformat(game.get("stop") or game["start"])
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):     # AttributeError: an entry that is not a dict
         return True
     return when < now - RESOLVE_BACK
 
