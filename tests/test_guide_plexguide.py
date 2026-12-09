@@ -571,6 +571,34 @@ class EnrichTest(PlexGuideTestBase):
         self.assertEqual(self.titles(root, 8), ["From the provider"])
         self.assertEqual({key for key, _ in service.grid_calls()}, {RACCOON})
 
+    def test_a_lineup_that_keeps_its_previous_guide_asks_plex_for_nothing(self):
+        def download(url, dest_path, user_agent=None, provider=None):
+            raise OSError("the provider's guide could not be downloaded")
+
+        from app.guide import plexjob
+        service, later = self.service(), []
+        with mock.patch.multiple(plexguide, fetch=service, clock=lambda: NOW, pause=lambda seconds: None,
+                                 fill_later=lambda source, wanted, done: later.append(wanted)), \
+                mock.patch.object(xmltv, "download", download), mock.patch.object(plexjob, "own_programs", None):
+            summary = xmltv.refresh(self.config())
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertEqual((service.calls, later), ([], []))
+
+    def test_a_channel_with_an_airing_read_from_its_stream_name_keeps_it(self):
+        # event airings came first before the Plex fill existed: it does not take those channels over
+        def entries(config, lineup_id, covered=None, listed=(), guide=None, only=None):
+            program = ET.Element("programme", {"channel": "coax-7", "start": "20261208170000 +0000",
+                                               "stop": "20261208180000 +0000"})
+            ET.SubElement(program, "title").text = "Otters v Raccoons"
+            return [], [program]
+
+        from app.guide import events
+        service = self.service()
+        with mock.patch.object(events, "entries", entries):
+            _, root = self.refresh(service)
+        self.assertEqual(self.titles(root, 7), ["Otters v Raccoons"])
+        self.assertEqual(service.grid_calls(), [])
+
     def test_a_channel_whose_own_guide_came_back_empty_gets_plex_s(self):
         _, root = self.refresh(self.service(), provider_guide="<tv></tv>")
         self.assertEqual(self.titles(root, 8), ["From Plex"])
