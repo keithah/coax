@@ -444,11 +444,17 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
         self.fake.requests.clear()
-        self.store.update(leave)              # the refresh settled it: 101 starts over
+        self.store.update(leave)              # channel 2 leaves 101 and channel 1 takes it back: a takeover
         self.wait_idle()
         self.store.update(come_back)
         self.wait_idle()
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)
+        self.fake.requests.clear()
+        self.store.update(leave)              # that refresh cleared what was freed: channel 1 back on 101 is quiet
+        self.wait_idle()
+        self.store.update(come_back)
+        self.wait_idle()
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
 
     def test_unnumbered_or_shared_numbers_never_refresh_the_dvr_guide(self):
         def two_unnumbered(cfg):
@@ -464,8 +470,8 @@ class SyncerTests(DvrTestCase):
                 cfg["channels"][0]["name"] += "!"
             self.store.update(rename)
             self.wait_idle()
-            if number == "":
-                self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+            forced = self.fake.calls().count(("PUT", "/dvr/guide?force=true"))
+            self.assertEqual(forced, 0 if number == "" else 1)    # moving onto 101 is a renumber, once
         self.fake.requests.clear()
         def rename_again(cfg):
             cfg["channels"][0]["name"] += "!"
@@ -516,6 +522,20 @@ class SyncerTests(DvrTestCase):
         self.store.update(first_leaves)
         self.wait_idle()
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
+    def test_sync_now_refreshes_the_dvr_guide_after_a_renumber_and_pays_an_owed_one(self):
+        self.syncer.stop()
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        self.store.update(renumber)
+        self.fake.requests.clear()
+        self.syncer.sync_now("cable")
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+        self.syncer._force_due = True
+        self.fake.requests.clear()
+        self.syncer.sync_now("cable")
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+        self.assertFalse(self.syncer._force_due)
 
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
