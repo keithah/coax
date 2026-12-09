@@ -270,6 +270,13 @@ class SecondReviewTests(AuthServerTests):
         self.assertEqual(self.raw("DELETE", path)[0], 200)
         self.assertEqual(self.app.users.list(), [])
 
+    def test_sign_out_from_home_ends_the_session(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            _, _, _, cookie = self.login()
+        self.assertEqual(self.raw("POST", "/api/auth/logout", headers={"Cookie": cookie})[0], 200)   # now local
+        self.assertEqual(self.app.sessions.items, {})
+
     def test_a_stored_tunnel_port_still_starts(self):
         cfg = configmod.default_config()   # refused on save only: a config already on 7781 must not keep coax down
         cfg["server"].update(port=servermod.TUNNEL_PORT, base_url="http://127.0.0.1:7781")

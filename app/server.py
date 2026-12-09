@@ -1143,7 +1143,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_auth_logout(self):
         token = self._cookie(authmod.COOKIE)
-        if token and self.via != "local":
+        if token:   # also from home: a page signed in from outside can be open on the LAN later
             self.app.sessions.end(token)
             self._audit("logout")
         self._send_bytes(200, b"{}", "application/json; charset=utf-8", {
