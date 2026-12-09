@@ -109,6 +109,7 @@ class XcOutputTests(unittest.TestCase):
             for _ in range(10):
                 self.get("/get.php?username=Keith&password=guess")
             self.assertEqual(self.get("/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
+            self.assertFalse(self.app.fails.blocked("127.0.0.1"))   # an app's retries never lock the web sign-in
 
     def test_hdhr(self):
         def lines(*limits, cap=0, kind="xtream"):

@@ -249,6 +249,7 @@ class App:
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
         self.fails = authmod.FailLimit()
+        self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
@@ -1415,13 +1416,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.via == "local":
             return
         ip = self.client_address[0]
-        if self.app.fails.blocked(ip):
+        if self.app.xc_fails.blocked(ip):
             raise ApiError(429, "too many failed sign-ins")
         name = self.app.users.check_app(username, password)   # fast: app passwords are long and random
         if not name:
-            self.app.fails.failed(ip)
+            self.app.xc_fails.failed(ip)
             self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
             raise ApiError(401, "wrong user name or app password")
+        self.app.xc_fails.clear(ip)
         self.user = name     # audit rows name the account
 
     def _xc_config(self):
