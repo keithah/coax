@@ -62,9 +62,14 @@ class XcOutputTests(unittest.TestCase):
         _, cats = self.get("/player_api.php?username=u&password=p&action=get_live_categories")
         self.assertEqual([c["category_name"] for c in cats], ["News", "Sports", "Other"])
         _, streams = self.get("/player_api.php?username=u&password=p&action=get_live_streams")
-        # Each channel once, first lineup first; the switched-off lineup adds nothing; "7.1" is not a whole number.
+        # Each channel once, first lineup first; the switched-off lineup adds nothing; "7.1" is not a whole number,
+        # so it gets one above every number used.
         self.assertEqual([(s["stream_id"], s["num"], s["epg_channel_id"]) for s in streams],
-                         [(1, 5, "coax-1"), (2, 6, "coax-2"), (3, 3, "coax-3")])
+                         [(1, 5, "coax-1"), (2, 6, "coax-2"), (3, 8, "coax-3")])
+        from app.guide import output
+        # No number, a number taken earlier, a decimal for XC: each gets a free one (review repro: "" beside "1").
+        self.assertEqual(output.unique_numbers(["", "1", "4.1", "3", "1"]), ["5", "1", "4.1", "3", "6"])
+        self.assertEqual(output.unique_numbers(["", "1", "4.1", "3"], str.isdigit), ["5", "1", "6", "3"])
         sports = cats[1]["category_id"]
         _, only = self.get("/player_api.php?username=u&password=p&action=get_live_streams&category_id=" + sports)
         self.assertEqual([s["name"] for s in only], ["Two"])

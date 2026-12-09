@@ -154,6 +154,21 @@ def listed_channels(config, lineup_id):
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
+def unique_numbers(numbers, keep=bool):
+    """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
+    whole part in the list, so no two channels share one. For outputs that need a number on every channel."""
+    top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    seen, out = set(), []
+    for n in numbers:
+        if keep(n) and n not in seen:
+            seen.add(n)
+        else:
+            top += 1
+            n = str(top)
+        out.append(n)
+    return out
+
+
 def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; else a channel keeps its own number ("" for none)."""

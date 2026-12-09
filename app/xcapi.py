@@ -39,13 +39,14 @@ def categories(config):
 
 
 def live_streams(config, category=None):
-    out = []
-    for index, (ch, number, name) in enumerate(entries(config), 1):
+    rows, out = entries(config), []
+    numbers = output.unique_numbers([number for _ch, number, _name in rows], str.isdigit)   # num is a whole number
+    for (ch, _n, name), number in zip(rows, numbers):
         cat = category_id(_group(ch))
         if category and category != cat:
             continue
         out.append({
-            "num": int(number) if number.isdigit() else index,
+            "num": int(number),
             "name": name, "stream_type": "live", "stream_id": ch["id"],
             "stream_icon": ch.get("logo") or "", "epg_channel_id": "coax-%s" % ch["id"],
             "added": "0", "is_adult": 0, "category_id": cat, "category_ids": [int(cat)],
@@ -84,8 +85,9 @@ def login_info(base, username, password):
 def m3u_plus(config, base, username, password):
     """get.php: the same channels as an M3U, with stream addresses that carry the login."""
     from urllib.parse import quote
-    lines = ["#EXTM3U"]
-    for ch, number, name in entries(config):
+    lines, rows = ["#EXTM3U"], entries(config)
+    numbers = output.unique_numbers([number for _ch, number, _name in rows])
+    for (ch, _n, name), number in zip(rows, numbers):
         attrs = [("tvg-id", "coax-%s" % ch["id"]), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
