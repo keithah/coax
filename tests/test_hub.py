@@ -639,6 +639,16 @@ class CrossEngineFailoverTest(unittest.TestCase):
         r.stop()
         self.assertTrue(r.finished.wait(10))
 
+    def test_a_borrowed_stream_of_the_same_format_is_the_engines_own_backup(self):
+        from unittest import mock
+        from app.guide import events
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p3", 1, fmt="ts")], [channel(1, [("p1", "a")])])
+        h, _ = make(cfg)
+        with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p3", "stream_id": "g", "borrowed_from": 2}]):
+            s = h.open("uuid-1", "ip", "ua")
+            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/g"])
+        s.close()
+
 
 class RankedFailoverTest(unittest.TestCase):
     def test_failover_list_in_score_order_playing_first(self):

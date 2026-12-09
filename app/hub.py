@@ -1484,8 +1484,10 @@ class Hub:
         if channel_cfg is None:
             return None, cfg, []
         providers = self._providers(cfg)
+        # One snapshot for the format map and the plan, borrowed streams included (a game's backups change over time).
+        snap = list(self._candidates(channel_cfg, providers, cfg))
         ts = {}   # outside the lock: the format may need a catalog lookup
-        for stream, provider in self._candidates(channel_cfg, providers):
+        for stream, provider in snap:
             try:
                 from app.providers import stream_format
                 fmt = stream_format(provider, stream) or provider.get("format") or ""
@@ -1502,9 +1504,8 @@ class Hub:
                 # then stays on its own stream.
                 return None, cfg, []
             own = mine[0]
-            cands = sorted(self._candidates(channel_cfg, providers, cfg),
-                           key=lambda sp: (self._blocked(channel_id, sp),
-                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
+                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
