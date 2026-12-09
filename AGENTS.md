@@ -341,7 +341,7 @@ each channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist
 is `ignore`), and a pass in which a channel moved or a number got another channel (`_renumbered`; an empty or shared
 number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). Only a pass
 that also finished its guide download counts, so a failed pass retries whole. A failed refresh is owed
-(`_force_due`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
+(`_owed`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
 leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
 place). A number its channel left is remembered (`_freed`, one map for every lineup, since DVR numbers are one
 space) until the next full refresh, so another channel taking it in a later pass or another lineup counts too.
