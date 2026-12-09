@@ -52,6 +52,9 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+# Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
+XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
+XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -773,6 +776,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
+        ("GET", r"/player_api\.php", "h_xc_api"),
+        ("GET", r"/get\.php", "h_xc_m3u"),
+        ("GET", r"/xmltv\.php", "h_xc_xmltv"),
+        ("GET", XC_LIVE, "h_xc_live"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
@@ -971,6 +978,7 @@ class Handler(BaseHTTPRequestHandler):
             # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
             is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
+            is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
                                                                                     "/output/", "/vod/")):
@@ -1382,6 +1390,84 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    # -- Xtream Codes output (app/xcapi.py)
+    def _xc_login(self, username, password):
+        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
+        must be a coax account. Raises ApiError when it is not."""
+        if self.via == "local":
+            return
+        ip = self.client_address[0]
+        if self.app.fails.blocked(ip):
+            raise ApiError(429, "too many failed sign-ins")
+        self.app.fails.failed(ip)   # counted before the slow check, as at sign-in
+        if not self.app.users.check(username, password):
+            self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)")
+            raise ApiError(401, "wrong user name or password")
+        self.app.fails.clear(ip)
+
+    def _xc_config(self):
+        cfg = self.app.store.get()
+        if any(lu.get("sort") == "provider" for lu in cfg.get("lineups") or []):
+            cfg = self.app.with_provider_numbers(cfg)
+        return cfg
+
+    def _xc_base(self):
+        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
+        if self.server.tunnel:
+            base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
+        else:
+            base = self.app.store.get()["server"].get("base_url") or ""
+        if not base.strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        return base.strip().rstrip("/")
+
+    def h_xc_api(self):
+        xc = lazy("app.xcapi")
+        username, password = self.query.get("username", ""), self.query.get("password", "")
+        try:
+            self._xc_login(username, password)
+        except ApiError as exc:
+            if exc.status != 401:
+                raise
+            return {"user_info": {"auth": 0}}
+        action = self.query.get("action", "")
+        cfg = self._xc_config()
+        if action == "get_live_categories":
+            return xc.categories(cfg)
+        if action == "get_live_streams":
+            return xc.live_streams(cfg, self.query.get("category_id") or None)
+        if action in ("get_short_epg", "get_simple_data_table"):
+            return {"epg_listings": []}
+        if action:
+            return []     # on demand and series: none over this output
+        return xc.login_info(self._xc_base(), username, password)
+
+    def h_xc_m3u(self):
+        username, password = self.query.get("username", ""), self.query.get("password", "")
+        self._xc_login(username, password)
+        text = lazy("app.xcapi").m3u_plus(self._xc_config(), self._xc_base(), username, password)
+        self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
+
+    def h_xc_xmltv(self):
+        self._xc_login(self.query.get("username", ""), self.query.get("password", ""))
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            lazy("app.xcapi").write_xmltv(self._xc_config(), self.wfile.write)
+
+    def h_xc_live(self, username, password, channel_id):
+        self._xc_login(urllib.parse.unquote(username), urllib.parse.unquote(password))
+        ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
+        if ch is None:
+            raise ApiError(404, "no such channel")
+        if self.command == "HEAD":
+            return self._send_bytes(200, b"", "video/mp2t", head_only=True)
+        return self.h_stream(ch["uuid"])
 
     def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""

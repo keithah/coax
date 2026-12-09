@@ -36,6 +36,9 @@ app/
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
   jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
+  xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
+                     each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
+                     anything on the home network, a coax account remotely (FailLimit, audit login_failed)
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
@@ -111,7 +114,9 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
    `/internal/channels/<id>` (uuid for the DVR viewer buffer).
-6. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
+6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
+   (`server.h_xc_live` -> `h_stream`).
+7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)
 

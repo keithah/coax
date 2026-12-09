@@ -120,6 +120,7 @@ Channel names, providers and logos below are made up for the demo.
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
   collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
   to it.
+- **IPTV apps**: an Xtream Codes login for TiviMate and similar apps. See [Settings reference](#settings-reference).
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **A Guide page** to find where something is on: one grid and one search across your channels, Channels DVR and
@@ -1529,6 +1530,13 @@ and its row says so. *Standalone XMLTV sources* is on the same section.
 with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
+
+**IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
+server: the server address is coax's address (`http://<coax>:7780`), with any user name and password on your home
+network, or a coax account (Settings > Access) through the Cloudflare Tunnel. The app gets every channel of the
+lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
+like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
+catch-up through this.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).
