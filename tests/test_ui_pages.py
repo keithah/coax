@@ -216,6 +216,37 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertIn('data-act="up" aria-label="Move FastChannels up in Auto-match priority"', html)
         self.assertIn('data-act="down" aria-label="Move FastChannels down in Auto-match priority"', html)
 
+    def test_a_load_started_before_a_move_never_shows_the_old_order(self):
+        src = source("providers.js")
+        self.assertIn("loadGen = 0", src)   # the harness declares it too
+        fns = "".join(re.search(r, src, re.S | re.M).group(0) for r in (
+            r"^async function load\(.*?^}\n", r"^function render\(.*?^}\n", r"^let moving = false;\nasync function move\(.*?^}\n"))
+        script = """
+let root = {}, providers = [], plexAvailable = false, loadGen = 0;
+const list = { innerHTML: "" };
+const $ = (sel) => (sel === "#pList" ? list : null);
+const CSS = { escape: String }; const cardHtml = (p) => p.id + ","; const emptyState = () => "";
+const toastError = () => {}; const invalidate = () => {}; const loadConfig = async () => ({});
+let server = ["a", "b"]; const waiting = [];
+const api = {
+  listProviders: () => { const snap = server.map((id) => ({ id })); return new Promise((ok) => waiting.push(() => ok(snap))); },
+  reorderProviders: async (ids) => { server = ids; },
+};
+const tick = () => new Promise((ok) => setTimeout(ok, 0));
+""" + fns + """
+(async () => {
+  const first = load(); await tick(); waiting.shift()();     // the page's own load
+  await first;
+  const stale = load(); await tick();                        // a Refresh's load, still waiting with a, b
+  const moved = move(providers[1], -1); await tick();
+  for (let i = 0; i < 20 && waiting.length < 2; i++) await tick();
+  if (waiting.length > 1) waiting.pop()();                   // the move's own load (if any) answers first
+  waiting.shift()(); await stale; await moved; await tick();      // then the stale one
+  console.log(JSON.stringify({ shown: list.innerHTML, ids: providers.map((p) => p.id) }));
+})();"""
+        got = run(script)
+        self.assertEqual(got, {"shown": "b,a,", "ids": ["b", "a"]})
+
     def test_other_cards_have_no_fc_sync_line(self):
         html = self.provider_card(dict(self.fc_provider(), type="xtream"))
         self.assertIn(">Xtream</span>", html)

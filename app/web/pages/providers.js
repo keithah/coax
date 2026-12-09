@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
 import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [], plexAvailable = false;
+let root, providers = [], plexAvailable = false, loadGen = 0;
 
 // Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
 const plexPlace = () => (plexAvailable ? "Plex, " : "");
@@ -29,13 +29,16 @@ export async function mount(el) {
 export function unmount() {}
 
 async function load() {
+  const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
+  let list = [];
   try {
     plexAvailable = (await loadConfig()).plex_available === true;
-    providers = await api.listProviders();
+    list = await api.listProviders();
   } catch (e) {
-    toastError("Could not load providers", e);
-    providers = [];
+    if (gen === loadGen) toastError("Could not load providers", e);
   }
+  if (gen !== loadGen) return;
+  providers = list;
   render();
 }
 
@@ -59,18 +62,21 @@ async function move(p, step) {
   const i = providers.indexOf(p), j = i + step;
   if (moving || j < 0 || j >= providers.length) return;
   moving = true;
+  loadGen++;   // a load started before the move would render the old order
   [providers[i], providers[j]] = [providers[j], providers[i]];
+  const focus = () => $(`[data-id="${CSS.escape(p.id)}"] [data-act="${step < 0 ? "up" : "down"}"]`, root)?.focus();
   render();
-  $(`[data-id="${CSS.escape(p.id)}"] [data-act="${step < 0 ? "up" : "down"}"]`, root)?.focus();
+  focus();
   try {
     await api.reorderProviders(providers.map((x) => x.id));
     invalidate("providers");
   } catch (e) {
     toastError("Could not save the new order", e);
-    await load();   // show the order the server kept
   } finally {
     moving = false;
   }
+  await load();   // the order the server kept
+  focus();
 }
 
 function cardHtml(p) {
