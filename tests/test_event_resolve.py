@@ -288,7 +288,7 @@ class ResolveTests(Base):
         over = KICKOFF + datetime.timedelta(hours=3, minutes=30) + events.OVERTIME
         with at(over):
             state = events.slot_state(cfg, cfg["channels"][0], over)
-        self.assertEqual((state["visible"], state["game"], state["title"]), (True, "", ""))
+        self.assertEqual((state["visible"], state["game"], state["title"], state["resolved"]), (True, "", "", None))
 
     def test_a_soccer_game_found_on_espn_runs_soccers_length(self):
         # A "PPV" label names no league; ESPN's soccer board gives the game, so it runs 2 h like a team channel's.
