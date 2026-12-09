@@ -12,7 +12,7 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
-      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason: Plex finds each lineup as a tuner, like real HDHomeRun hardware. Apps always ask on 65001, so leave as is
+      - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address (type it in Plex). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
