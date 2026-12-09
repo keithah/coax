@@ -60,7 +60,7 @@ Flo, NCAA, "V3", "DKO", "ART"). That leaves 10,602 channels with real schedules.
 | Element | Share of programmes |
 | --- | --- |
 | `title` | 100% |
-| `desc` | 87% (season/episode and air date are often folded into the text, e.g. "S9 E913 — June 20, 2017 - …") |
+| `desc` | 87% (season/episode and air date are often folded into the text, e.g. "S9 E913 - June 20, 2017 - …") |
 | `sub-title` | 18% |
 | `episode-num` | 0.5%, `xmltv_ns` only (no `dd_progid`, no `onscreen`) |
 | `category`, `icon`, `new`, `live`, `previously-shown`, `rating`, `date` | none |
@@ -146,7 +146,7 @@ start time.
 | New / Live / HD / CC tags | 78 | 0 |
 | Original air date | 77 | 0 (sometimes written inside the description) |
 | Release year | 77 | 0 (movie titles lose the year: "Galaxy Quest" against "Galaxy Quest (1999)") |
-| Season and episode number | 53 | 6 (inside the description, "S9 E913 — …") |
+| Season and episode number | 53 | 6 (inside the description, "S9 E913 - …") |
 | Episode title | 40 | 14 |
 | Cast / directors | 57 / 8 | 0 / 0 |
 | Content rating | 52 | 0 |

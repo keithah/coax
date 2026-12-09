@@ -48,8 +48,9 @@ def _rebuild(config, now):
             if provider.get("enabled", True) is False:
                 continue
             pid = provider.get("id")
-            streams = (catalog.load(pid) or {}).get("streams") or []
-            memo["names"] = events.record_names(config, pid)
+            loaded = {}
+            memo["names"] = events.record_names(config, pid, loaded)
+            streams = loaded["streams"] if "streams" in loaded else (catalog.load(pid) or {}).get("streams") or []
             for stream in streams:
                 try:
                     name = logins.text(stream.get("name"))

@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from app import guide
-from app.guide import browse, dvrguide, index, match
+from app.guide import browse, dvrguide, index
 from app.guide.browse import Browser, Filters
 from app.providers import catalog
 from app.server import CatalogCache
@@ -187,6 +187,20 @@ class RowsTest(GuideCase):
                   OTHER + "/coax-7": dvr("2", "Raccoon News")}, [MAIN + "/coax-7", OTHER + "/coax-7"])
         row = self.row("c:7")
         self.assertEqual((row.number, row.dvr_sources, row.favorite, row.collections), ("2", (OTHER,), False, ()))
+        self.assertEqual(row.channel, OTHER + "/coax-7")
+        self.assertEqual(self.keys(source="dvr:" + MAIN), [])
+
+    def test_copy_in_a_switched_off_lineup_is_not_used(self):
+        """Channels DVR keeps a switched-off lineup's channels until its next refresh: the row takes the number,
+        programs and sources of the copy in the lineup that is on."""
+        self.config["lineups"][0]["enabled"] = False
+        for lu in self.config["lineups"]:
+            lu["channels"] = [7]
+        self.config["channels"] = [channel(7, "Raccoon News", guide={"mode": "gracenote", "station_id": "111"})]
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News", favorite=True, collections=["A"]),
+                  OTHER + "/coax-7": dvr("40", "Raccoon News")}, [MAIN + "/coax-7", OTHER + "/coax-7"])
+        row = self.row("c:7")
+        self.assertEqual((row.number, row.dvr_sources, row.favorite, row.collections), ("40", (OTHER,), False, ()))
         self.assertEqual(row.channel, OTHER + "/coax-7")
         self.assertEqual(self.keys(source="dvr:" + MAIN), [])
 
@@ -1459,6 +1473,21 @@ class AiringsTest(GuideCase):
                 for key in entry[hit] if games or all_ else ():
                     self.assertEqual(through(hit, key, games or every(hit)), bool(games), (hit, key))
 
+    def test_episode_numbers_keep_two_episodes_apart(self):
+        """One title on one station with no subtitle: two feeds' different episode numbers are two entries, in any
+        order. A feed without a number still joins one of them, also when it is placed first."""
+        rows = [browse.Row(key="s:p1/%d" % i, kind="stream", name="Row %d" % i, source="xmltv-p%d" % i, channel="c",
+                           station="1") for i in (1, 2, 3)]
+        hits = [("xmltv-p%d" % i, index.Program("c", NOW + i, NOW + HOUR, "Cold Case", "", "", "", "", episode))
+                for i, episode in ((1, ""), (2, "1.4"), (3, "1.5"))]
+        for order in itertools.permutations(hits):
+            got = sorted(sorted(sum(e.values(), [])) for e in self.placed(rows, list(order)))
+            self.assertEqual(len(got), 2, (order, got))
+            self.assertFalse([e for e in got if {"s:p1/2", "s:p1/3"} <= set(e) or e == ["s:p1/1"]], (order, got))
+        hits[2] = ("xmltv-p3", hits[2][1]._replace(episode=".4"))       # the same episode, its season not known
+        self.assertEqual([sorted(sum(e.values(), [])) for e in self.placed(rows, hits)],
+                         [["s:p1/1", "s:p1/2", "s:p1/3"]])
+
     def test_random_shared_guides(self):
         random_ = random.Random(1)
 
@@ -2168,6 +2197,27 @@ class WatchFeedsTest(GuideCase):
         target = self.browser.watch_target("c:7", 2)
         self.assertEqual((target["kind"], target["provider"], target["stream_id"], target["name"]),
                          ("stream", "p2", "9", "Raccoon News"))
+
+    def test_watch_target_by_what_the_feed_is_not_its_place(self):
+        # The dialog showed p2/9 second; another tab moves it and disables another stream before Play.
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p2/9", "p1/2")]
+        self.dvr({MAIN + "/coax-7": dvr("12", "Raccoon News")})
+        pick = {"provider": "p2", "stream_id": "9"}
+        self.assertEqual(self.browser.watch_target("c:7", 0, pick)["provider"], "p2")
+        streams = self.config["channels"][0]["streams"]
+        streams[:] = [streams[2], streams[0], streams[1]]
+        streams[1]["disabled"] = True
+        self.config = dict(self.config)
+        target = self.browser.watch_target("c:7", 0, pick)
+        self.assertEqual((target["provider"], target["stream_id"], target["name"]), ("p2", "9", "Raccoon News"))
+        self.assertEqual(self.browser.watch_target("c:7", 0, {"device": MAIN, "number": "12"})["kind"], "dvr")
+        # Gone: nothing else plays in its place.
+        streams[2]["disabled"] = True
+        self.config = dict(self.config)
+        self.assertIsNone(self.browser.watch_target("c:7", 0, pick))
+        self.assertIsNone(self.browser.watch_target("c:7", 0, {"device": MAIN, "number": "13"}))
+        self.assertIsNone(self.browser.watch_target("c:7", 0, {"provider": "p1", "stream_id": "1"}))
+        self.assertEqual(self.browser.watch_target("c:7", 0)["kind"], "dvr")      # no pick: the default
 
     def test_watch_coax_row_through_the_first_enabled_lineup(self):
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={

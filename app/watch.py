@@ -59,15 +59,22 @@ EXTRA = ("visual_impaired", "hearing_impaired", "comment", "descriptions")
 
 def _canon(code):
     """A language tag as the engines read it (aslots.canon: "spa" for "es" or "esp", "" for "und"). The engine modules
-    import each other by bare name (they run as scripts from app/engine), so that folder goes at the end of the path."""
+    import each other by bare name (they run as scripts from app/engine), so that folder goes at the end of the path.
+    If the module cannot load, the tag is compared as written (lowercased, "und" as untagged): a watch still plays."""
     try:
-        aslots = importlib.import_module("aslots")
-    except ImportError:
-        engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
-        if engine not in sys.path:
-            sys.path.append(engine)
-        aslots = importlib.import_module("aslots")
-    return aslots.canon(code)
+        try:
+            aslots = importlib.import_module("aslots")
+        except ImportError:
+            engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
+            if engine not in sys.path:
+                sys.path.append(engine)
+            aslots = importlib.import_module("aslots")
+        return aslots.canon(code)
+    except Exception as e:
+        log.warning("watch: the engine's language codes could not load (%s); tags are compared as written",
+                    type(e).__name__)
+        text = (code or "").strip().lower()
+        return "" if text == "und" else text
 
 
 def audio_track(tracks, language):
@@ -198,6 +205,9 @@ class Pipe:
         except Exception:
             self.close()
             raise
+        if self._stop.is_set():
+            self._close_source()   # close() could not while this thread was inside the source
+            return
         blob = b"".join(head)
         info = probe(blob)
         info["audio_index"] = audio_track(info.get("audio_tracks") or [], self.language)
@@ -206,9 +216,11 @@ class Pipe:
         self._sent = [blob]
         self._ways = len(self._attempts)
         with self._lock:
-            if self._stop.is_set():
-                return
-            self._launch(0)
+            stopped = self._stop.is_set()
+            if not stopped:
+                self._launch(0)
+        if stopped:
+            self._close_source()
 
     def how(self):
         """How the picture is made: "copied", "converted (GPU)" or "converted (CPU)"; "" before the probe."""
@@ -278,7 +290,10 @@ class Pipe:
                 return
             log.warning("watch ffmpeg way %d exited with %s before any output; trying the next", self._way, code)
             self._off.set()
-            self.feeder.join(5)
+            # The feeder may be inside a slow read of the source: the next way waits for it rather than give up. The
+            # read ends on its own (the hub's and Channels DVR's no-video limits) or on a stop.
+            while self.feeder.is_alive() and not self._stop.is_set():
+                self.feeder.join(0.5)
             with self._lock:
                 if self._stop.is_set() or self.feeder.is_alive():
                     return
@@ -427,6 +442,9 @@ class Watch:
         self.started = time.time()
         self.ended = None           # time.monotonic() when it ended
         self.done = threading.Event()
+        # Clear while its Channels DVR request is out and not yet in the watch's hands: nothing can close it then.
+        self.settled = threading.Event()
+        self.settled.set()
         self._reason = ""
         self._lock = threading.Lock()
 
@@ -524,7 +542,7 @@ class Watches:
                         if watch.ended is not None and now - watch.ended > ENDED_KEEP]:
                 del self._watches[wid]
                 self._seqs.pop(wid, None)
-                self._stopped.pop(wid, None)
+                # Its stops stay (STOPPED_KEEP bounds them): one may be for the next play of the wid, not yet here.
 
     def get(self, wid):
         self._prune()
@@ -554,6 +572,9 @@ class Watches:
     def _replace(self, wid):
         """Stop the running watch with this id and wait until its line is back."""
         old = self.stop(wid)
+        # Its Channels DVR request may still wait for an answer: never send a second one beside it.
+        if old is not None and not old.settled.wait(DVR_CONNECT_TIMEOUT + DVR_READ_TIMEOUT):
+            log.warning("watch: the replaced watch's Channels DVR request has not ended")
         session = old.session if old is not None else None
         hub = self.get_hub()
         if session is None or hub is None:
@@ -597,6 +618,8 @@ class Watches:
             try:
                 self._replace(wid)
                 watch = Watch(wid, kind, seq)
+                if kind == "dvr":
+                    watch.settled.clear()     # before it is listed: a replacement waits for its request
                 if kind == "stream":
                     hub = self.get_hub()
                     if hub is None:
@@ -624,16 +647,22 @@ class Watches:
                 # Its stop can come while it waits for a line above: that stop found only the old watch.
                 stopped = seq is not None and seq <= self._stopped.get(wid, -1)
             if stopped:
+                watch.settled.set()       # its Channels DVR request is never sent
                 watch.end("stopped")
                 raise Refused(409, "this watch was stopped", "stopped")
         try:
             if kind == "dvr":
                 try:
                     source = self.dvr_source(self.get_config(), target["device"], str(target["number"]))
+                    attached = watch.attach(source=source)    # an ended watch closes it here
                 except DvrUnavailable as exc:
                     log.warning("watch: Channels DVR did not answer (%s)", exc)
                     watch.end("dvr")
                     raise Refused(503, "Channels DVR did not answer", "dvr") from None
+                finally:
+                    watch.settled.set()
+                if not attached:
+                    raise Refused(409, "this watch was stopped", "stopped")
             else:
                 source = watch.session.iter_bytes()
             language = str((self.get_config() or {}).get("audio_language") or "")

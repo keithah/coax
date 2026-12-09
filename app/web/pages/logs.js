@@ -1,6 +1,7 @@
-// Logs: live, verbose view of everything coax is doing (engine, hub, providers, guide, DVR sync).
+// Logs: live, verbose view of everything coax is doing (engine, hub, providers, guide, DVR sync), and the Audit
+// view: who signed in, who changed what and who started a Watch play, from where.
 import { api } from "../api.js";
-import { $, esc, icon } from "../ui.js";
+import { $, $$, esc, icon } from "../ui.js";
 
 let root, timer, seq = null, lines = [], follow = true, paused = false;
 const view = { level: "all", source: "all", q: "" };
@@ -13,11 +14,17 @@ export async function mount(el) {
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Diagnostics</div><h1>Logs</h1>
     <p class="sub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
     <div class="page-actions">
+      <div class="seg" role="group" aria-label="View"><button type="button" data-view="log" aria-pressed="true">Log</button><button type="button" data-view="audit" aria-pressed="false">Audit</button></div>
       <button class="btn" data-pause>${icon("pause")}<span>Pause</span></button>
       <button class="btn" data-clear>${icon("trash")}Clear view</button>
       <a class="btn" href="/api/log/download">${icon("download")}Download</a>
     </div></div>
-  <section class="card">
+  <section class="card" id="auditCard" hidden>
+    <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="faint small">Sign-ins, failed sign-ins, changes and Watch plays, newest first. Local is your home network or Tailscale.</span>
+      <button class="btn btn-sm" data-arefresh style="margin-left:auto">${icon("refresh")}Refresh</button></div>
+    <div class="table-wrap" id="audit"></div>
+  </section>
+  <section class="card" id="logCard">
     <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)">
       <label class="search" style="flex:1 1 220px"><span class="sr-only">Filter log</span>${icon("search")}<input class="input input-sm" id="lQ" placeholder="Filter, e.g. a channel name, error, failover"></label>
       <select class="input input-sm" id="lLevel" style="width:auto"><option value="all">All levels</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select>
@@ -37,8 +44,42 @@ export async function mount(el) {
     e.currentTarget.innerHTML = `${icon(paused ? "play" : "pause")}<span>${paused ? "Resume" : "Pause"}</span>`;
     if (!paused) draw();
   };
+  $$("[data-view]", root).forEach((b) => { b.onclick = () => showView(b.dataset.view); });
+  $("[data-arefresh]", root).onclick = drawAudit;
   await poll();
   timer = setInterval(poll, POLL_MS);
+}
+
+function showView(which) {
+  $$("[data-view]", root).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === which)));
+  $("#auditCard", root).hidden = which !== "audit";
+  $("#logCard", root).hidden = which === "audit";
+  $$("[data-pause], [data-clear], a[href='/api/log/download']", root).forEach((b) => { b.hidden = which === "audit"; });
+  if (which === "audit") drawAudit();
+}
+
+const EVENT = { login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out", change: "Change", watch: "Watch" };
+export function auditRow(r) {
+  const who = r.via === "local" ? "local" : r.user;
+  const from = r.host ? `${r.host} (${r.ip})` : r.ip;
+  const what = r.event === "change" ? `${r.method} ${r.path} · ${r.status ?? "?"}`
+    : r.event === "watch" ? r.channel || ""
+    : r.event === "login_failed" ? `as ${r.name || "?"}` : "";
+  const bad = r.event === "login_failed" || (r.event === "change" && Number(r.status) >= 400);
+  return `<tr><td class="mono small nowrap">${esc(new Date(r.at).toLocaleString())}</td><td>${esc(who || "")}</td>
+    <td class="mono small">${esc(from || "")}${r.via === "tunnel" ? ' <span class="badge">tunnel</span>' : ""}</td>
+    <td><span class="badge ${bad ? "badge-warn" : ""}">${esc(EVENT[r.event] || r.event)}</span></td><td class="mono small">${esc(what)}</td></tr>`;
+}
+
+async function drawAudit() {
+  const el = $("#audit", root);
+  if (!el) return;
+  try {
+    const { entries } = await api.audit(500);
+    el.innerHTML = entries.length
+      ? `<table class="table"><thead><tr><th>Time</th><th>User</th><th>From</th><th>Event</th><th>Details</th></tr></thead><tbody>${entries.map(auditRow).join("")}</tbody></table>`
+      : `<p class="faint small" style="padding:16px">Nothing yet.</p>`;
+  } catch (e) { el.innerHTML = `<p class="faint small" style="padding:16px">${esc(e.message)}</p>`; }
 }
 export function unmount() { clearInterval(timer); }
 

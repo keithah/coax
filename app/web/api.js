@@ -71,12 +71,12 @@ export const routes = {
   guideAdd: (p) => `/api/guide/add${qs(p)}`,
   guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
-  // The browser player (pages/watch.js): {row, feed, wid, format} for the stream; a watch's state and its stop by wid.
+  // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
   // {state: "playing" | "ended", reason, how, source: {video, height, fps, audio}}; 404 for an unknown wid
   watchState: (wid) => `/api/watch/${enc(wid)}`,
   watchStop: (wid) => `/api/watch/${enc(wid)}/stop`,
-  // {row, feed}: a one-entry .m3u for VLC
+  // {row, provider and stream_id or device and number}: a one-entry .m3u for VLC
   watchM3u: (p) => `/api/watch.m3u${qs(p)}`,
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
@@ -133,6 +133,10 @@ async function request(method, url, body, { timeout = 30000 } = {}) {
   if (text) {
     try { data = JSON.parse(text); } catch { data = text; }
   }
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    // Signed out (or the session ended): the sign-in page brings the browser back here afterwards.
+    location.href = "/login.html?next=" + encodeURIComponent(location.pathname + location.hash);
+  }
   if (!res.ok) {
     const msg = (data && typeof data === "object" && (data.error || data.message)) || (typeof data === "string" && data.slice(0, 200)) || `${res.status} ${res.statusText}`;
     throw new ApiError(msg, res.status, data);
@@ -156,6 +160,17 @@ export function list(data, key) {
 }
 
 export const api = {
+  me: () => get("/api/auth/me"),
+  logout: () => post("/api/auth/logout", {}),
+  users: () => get("/api/users"),
+  addUser: (name, password) => post("/api/users", { name, password }),
+  setUserPassword: (name, password) => put(`/api/users/${encodeURIComponent(name)}`, { password }),
+  deleteUser: (name) => del(`/api/users/${encodeURIComponent(name)}`),
+  audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
+  tunnel: () => get("/api/tunnel"),
+  saveTunnel: (body) => put("/api/tunnel", body),
+  testTunnel: (body) => post("/api/tunnel/test", body),
+  connectTunnel: (body) => post("/api/tunnel/connect", body),
   getConfig: () => get(routes.config()),
   eventLeagues: () => get(routes.eventLeagues()),
   putConfig: (cfg) => put(routes.config(), cfg),

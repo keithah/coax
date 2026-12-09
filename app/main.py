@@ -227,6 +227,22 @@ def main(argv=None):
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
+        tunnel = servermod.make_server(app, "127.0.0.1", servermod.TUNNEL_PORT, tunnel=True)  # cloudflared runs beside coax
+        threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
+                         name="tunnel-port").start()
+    except OSError as exc:
+        tunnel = None   # cloudflared must never point at a port coax does not hold: no tunnel at all
+        log.error("cannot listen on the tunnel port %d: %s; remote access through the tunnel is off",
+                  servermod.TUNNEL_PORT, exc)
+    try:
+        if tunnel is not None:
+            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
+            store.listeners.append(app.tunnel.on_config)
+            app.tunnel.apply()
+    except Exception:  # noqa: BLE001 - coax works without remote access
+        log.exception("Cloudflare Tunnel failed to start")
+        app.tunnel = None
 
     stopping = threading.Event()
 
@@ -247,6 +263,8 @@ def main(argv=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         httpd.server_close()
+        if app.tunnel is not None:
+            app.tunnel.stop()
         if app.fcsync is not None:
             app.fcsync.stop()
         if app.guide is not None:

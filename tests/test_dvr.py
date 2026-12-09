@@ -217,6 +217,12 @@ class AddTests(DvrTestCase):
         self.assertTrue(lineup["dvr"]["added_at"])
         self.assertIn('tvc-guide-stationid="10142"', output.m3u(self.store.get(), "cable"))
 
+    def test_stations_beside_xmltv_also_refresh_the_dvrs_station_lineup(self):
+        self.fake.lineups["M3U-coaxcable"] = "XMLTV-coaxcable"      # how the DVR lists a source with an XMLTV guide
+        self.add(guide="gracenote_xmltv")
+        puts = [c for c in self.fake.calls() if c[0] == "PUT" and c[1].startswith("/dvr/lineups/")]
+        self.assertEqual(puts, [("PUT", "/dvr/lineups/XMLTV-coaxcable"), ("PUT", "/dvr/lineups/X-M3U")])
+
     def test_request_sequence_and_user_agent(self):
         result = self.add(guide="gracenote")
         calls = self.fake.calls()
@@ -336,6 +342,23 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])
 
+    def test_source_rewrite_with_a_failed_reload_is_tried_again(self):
+        """The count is stored as done only once the source was reloaded, so a failed reload is retried."""
+        self.syncer.stop()
+        def old_source(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+        self.store.update(old_source)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("reload failed")):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "3")
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls()[-2:], [("PUT", "/providers/m3u/sources/coaxcable"),
+                                                  ("POST", "/providers/m3u/sources/coaxcable/refresh")])
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], "6")
+
     def test_source_from_before_the_fixed_count_is_rewritten_at_the_first_tick(self):
         # An upgrade: the stored count is old when coax starts, so no config change comes; the tick rewrites it.
         self.syncer.stop()
@@ -370,6 +393,7 @@ class SyncerTests(DvrTestCase):
             ("POST", "/providers/m3u/sources/coaxcable/refresh"),
             ("GET", "/dvr/lineups"),
             ("PUT", "/dvr/lineups/X-coaxcable"),
+            ("PUT", "/dvr/lineups/X-M3U"),            # both lineup: the stations' programs are kept there
         ])
         self.assertEqual(len(self.xmltv_calls), 1)   # both lineup: XMLTV rebuilt first
         self.assertTrue(self.syncer.last_result("cable")["guide_started"])

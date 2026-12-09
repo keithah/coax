@@ -441,7 +441,7 @@ function guideCell(c, p) {
       ${checkHtml(p.guide.checked, `data-gcheck aria-label="Accept guide suggestion ${esc(name)}"`)}
       <button class="sugg-body" data-act="guide" title="${esc(cand.reason || "")}">
         <span class="sugg-title">${esc(name)} <span class="faint num">${esc(cand.station_id)}</span></span>
-        <span class="row" style="gap:6px">${confidenceHtml(cand.score ?? cand.confidence)}${p.guide.cands.length > 1 ? `<span class="faint small">+${p.guide.cands.length - 1} more</span>` : ""}</span>
+        <span class="row" style="gap:6px">${confidenceHtml(cand.score ?? cand.confidence)}${cand.doubt ? `<span class="badge badge-warn" data-pop="This may be the wrong station" data-pop-sub="${esc(cand.doubt)}" data-pop-always>Check</span>` : ""}${p.guide.cands.length > 1 ? `<span class="faint small">+${p.guide.cands.length - 1} more</span>` : ""}</span>
       </button></div>`;
   }
   if (p && p.guide && !p.guide.cands?.length && !hasGuide(c)) return `${currentGuide(c)}<div class="faint small">No confident match</div>`;
@@ -453,7 +453,7 @@ function currentGuide(c) {
   const mode = g.mode || "none";
   let inner;
   if (mode === "gracenote" && g.station_id) {
-    inner = `<span class="badge badge-accent">GN</span>${stationLabel(g)}${g.confidence != null ? confidenceHtml(g.confidence) : ""}`;
+    inner = `<span class="badge badge-accent">GN</span>${stationLabel(g)}${g.confidence != null ? confidenceHtml(g.confidence) : ""}${c.guide_doubt ? `<span class="badge badge-warn" data-pop="The guide may be wrong" data-pop-sub="${esc(c.guide_doubt)}" data-pop-always>Check</span>` : ""}`;
   } else if (mode === "xmltv" && g.xmltv_id) {
     inner = `<span class="badge badge-info">XMLTV</span><span class="mono small ellip" data-pop="${esc(g.xmltv_id)}" data-pop-sub="XMLTV id">${esc(g.xmltv_id)}</span>`;
   } else {

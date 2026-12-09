@@ -23,12 +23,28 @@ def run(script):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class LoginNextTests(unittest.TestCase):
+    def test_next_stays_on_this_server(self):
+        login = os.path.join(PAGES, "..", "login.js")
+        with open(login, encoding="utf-8") as f:
+            fn = re.search(r"^export function safeNext\(.*?^}\n", f.read(), re.S | re.M).group(0)
+        cases = ["?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
+                 "?next=%2F%5Cevil.example", "?next=https%3A%2F%2Fevil.example", "?next=%2F%09%2Fevil.example", ""]
+        got = run("const location = { origin: 'http://coax.local' };" + fn.replace("export ", "")
+                  + "console.log(JSON.stringify(%s.map((q) => new URL(safeNext(q), 'http://coax.local').origin + '|' + safeNext(q))))"
+                  % json.dumps(cases))
+        for case, out in zip(cases, got):
+            self.assertTrue(out.startswith("http://coax.local|"), (case, out))
+        self.assertTrue(got[0].endswith("/#/settings"), got[0])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
     def test_a_plex_conversion_card_says_converting_not_original_format(self):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
-                 "const fmtBytes = () => ''; const stopVodButton = () => '';")
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const viewerAbout = () => '';")
         play = {"name": "A", "kind": "movie", "client_ip": "192.168.1.9", "provider_id": "p1", "sent": 0}
         got = run(stubs + fn + "console.log(JSON.stringify([vodCardInner(%s, 'k'), vodCardInner(%s, 'k')]))"
                   % (json.dumps(dict(play, converting=True)), json.dumps(play)))
@@ -39,6 +55,60 @@ class UiPageTests(unittest.TestCase):
         self.assertNotIn("Original format", got[0])
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
+
+    def test_live_channels_leave_out_browser_watches(self):
+        js = source("status.js")
+        expr = re.search(r'kpi\("Live channels", fmtInt\((.*?)\), "channels"', js).group(1)
+        got = run("const fmtInt = (n) => n; const sessions = [{}, {kind: 'watch'}, {kind: 'channel'}, {kind: 'watch'}];"
+                  "console.log(JSON.stringify(%s));" % expr)
+        self.assertEqual(got, 2)
+
+    def test_viewers_show_their_host_name_and_place(self):
+        js = source("status.js")
+        about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
+        vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        card = re.search(r"^function cardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
+                 "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
+                 "const logo = () => ''; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
+                 "const fmtHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
+                 "const flag = (cc) => '[' + cc + ']';"
+                 "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
+                 ".filter(Boolean).join(', '); }")
+        place = {"city": "Mountain View", "region": "California", "country": "US"}
+        play = {"name": "A", "kind": "movie", "client_ip": "8.8.8.8", "provider_id": "p1", "sent": 0,
+                "client_host": "dns.google", "client_location": place}
+        live = {"channel_id": 1, "channel": "Cat Courtroom", "clients": [
+            {"ip": "192.168.1.20", "host": "appletv.lan", "location": None},
+            {"ip": "10.9.9.9"}]}
+        got = run(stubs + about + vod + card + "console.log(JSON.stringify([vodCardInner(%s, 'k'), cardInner(%s, 'k'),"
+                  " vodCardInner(%s, 'k')]))" % (json.dumps(play), json.dumps(live),
+                                                 json.dumps({k: v for k, v in play.items() if k.startswith("client_ip") or not k.startswith("client")})))
+        self.assertIn('<span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
+        self.assertIn("appletv.lan", got[1])
+        self.assertIn("10.9.9.9", got[1])
+        self.assertNotIn("undefined", got[1])
+        self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
+        named = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
+            live, watchers=[{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}])))
+        self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
+        self.assertIn("AppleTV14,1 · tvOS 27", named)
+        self.assertNotIn("10.9.9.9", named)
+
+    def test_status_card_lists_only_the_playing_stream_until_opened(self):
+        js = source("status.js")
+        feeds = re.search(r"^function feedsHtml\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = "const esc = (s) => String(s); const icon = () => ''; const timeLeft = () => '';"
+        s = lambda i, **k: {"provider": "p", "provider_name": "P", "stream_id": str(i), "name": "S%d" % i, **k}
+        got = run(stubs + feeds + "console.log(JSON.stringify([%s, %s, %s].map((f) => feedsHtml({channel_id: 1, feeds: f}))))"
+                  % (json.dumps([s(1), s(2, playing=True), s(3)]), json.dumps([s(1), s(2)]), json.dumps([s(1, playing=True)])))
+        self.assertIn('class="feeds collapsed"', got[0])
+        self.assertIn("2 more", got[0])
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[0]), ["", " cur", ""])   # the playing one stays
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[1]), [" cur", ""])       # nothing playing yet: the first
+        self.assertNotIn("collapsed", got[2])                                            # one stream: nothing to open
+        self.assertNotIn("data-feeds-toggle", got[2])
 
     def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
         js = source("status.js")
@@ -684,20 +754,37 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_guide_summary_counts_only_channels_in_the_feed(self):
         s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], channels=3, missing=1, days_ahead=None)])
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
-        self.assertIn("2 channels, 1 not in the feed", out)
+        self.assertIn("2 channels, 1 without real programs", out)
         s["own"][0]["missing"] = 0
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
         self.assertIn("3 channels<", out)
-        self.assertNotIn("not in the feed", out)
+        self.assertNotIn("without real programs", out)
 
     def test_guide_sources_names_channels_missing_from_the_feed(self):
         def src(missing, error=""):
             s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], missing=missing, error=error)])
             return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
-        self.assertIn("1 channel's XMLTV id has no programs in this feed", src(1))
-        self.assertIn("3 channels' XMLTV ids have no programs in this feed", src(3))
-        self.assertNotIn("no programs in this feed", src(0))
-        self.assertNotIn("no programs in this feed", src(2, error="HTTP 500"))
+        self.assertIn("1 channel's XMLTV id has no real programs left in this feed", src(1))
+        self.assertIn("3 channels' XMLTV ids have no real programs left in this feed", src(3))
+        self.assertNotIn("no real programs", src(0))
+        self.assertNotIn("no real programs", src(2, error="HTTP 500"))
+
+    def test_guide_sources_warns_when_its_programs_have_ended(self):
+        def src(**more):
+            s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], days_ahead=None, **more)])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        out = src(ended=True, missing=2)
+        self.assertIn("No programs left in this feed for its channels", out)
+        self.assertNotIn("XMLTV ids have", out)      # one warning, not two
+        self.assertNotIn("No programs left", src(ended=False))
+        self.assertNotIn("No programs left", src(ended=True, error="HTTP 500"))
+
+    def test_guide_sources_says_a_changed_address_updates_at_the_next_refresh(self):
+        def src(changed):
+            s = dict(self.GUIDE, own=[dict(self.GUIDE["own"][0], changed=changed)])
+            return self.guide_fn("guideSourcesHtml", "guideSourcesHtml(%s)" % json.dumps(s))
+        self.assertIn("update at the next guide refresh", src(True))
+        self.assertNotIn("next guide refresh", src(False))
 
     def test_guide_sources_shows_read_age_and_error(self):
         s = dict(self.GUIDE)
@@ -721,10 +808,72 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("http://h:7780/output/xmltv/l2.xml", out)
         self.assertIn("http://h:7780/output/m3u/l2.m3u", out)
 
+    def test_other_players_offer_no_playlist_before_base_url(self):
+        out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', false)" % json.dumps(self.GUIDE))
+        self.assertNotIn("/output/m3u/", out)
+        self.assertIn("http://h:7780/output/xmltv/l1.xml", out)
+        self.assertIn('Set the Base URL in <a href="#/settings/general">General</a>', out)
+        out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', true)" % json.dumps(self.GUIDE))
+        self.assertIn("http://h:7780/output/m3u/l1.m3u", out)
+        self.assertNotIn("Set the Base URL", out)
+        js = source("settings.js")
+        self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)
+
+    def test_other_players_says_when_every_lineup_is_switched_off(self):
+        for off, text in ((2, "Every lineup is switched off."), (0, "No lineups yet.")):
+            s = dict(self.GUIDE, lineups=[], lineups_off=off)
+            self.assertIn(text, self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h')" % json.dumps(s)))
+
     def test_standalone_card_is_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'<section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources')
         self.assertIn('["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"]', js)
+
+    def test_an_older_guide_status_answer_is_dropped(self):
+        js = source("settings.js")
+        fn = re.search(r"^async function loadGuide\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("let root = {}, guideStatus = null, guideFailed = false, guideTurn = 0; const drawn = [];"
+                 "const drawGuide = () => drawn.push([guideStatus, guideFailed]); const asked = [];"
+                 "const api = { guideSources: () => new Promise((resolve, reject) => asked.push({ resolve, reject })) };"
+                 "const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };")
+        got = run(stubs + fn + "(async () => { const one = loadGuide(), two = loadGuide();"
+                  "asked[1].resolve({ own: [] }); await settle(); asked[0].reject(new Error('late')); await one; await two;"
+                  "console.log(JSON.stringify([guideStatus, guideFailed, drawn])); })();")
+        self.assertEqual(got, [{"own": []}, False, [[{"own": []}, False]]])
+
+    def test_opening_settings_again_drops_the_old_guide_status(self):
+        js = source("settings.js")
+        mount = re.search(r"^export async function mount\(.*?^}\n", js, re.S | re.M).group(0)
+        reset = mount.find("guideStatus = null; guideFailed = false; guideTurn++;")
+        self.assertGreater(reset, -1)
+        self.assertLess(reset, mount.find("render();"))     # render() draws the Guide cards
+
+    def test_saving_redraws_the_guide_cards(self):
+        js = source("settings.js")
+        fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
+                     for head in ("const fixUrl", "const urlOk"))
+        fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
+                 "let cfg = { server: { base_url: 'http://old:7780' } };"
+                 "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
+                 " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
+                 " plex: { port: 32499 }, jellyfin: { folder: '', jellyfin_folder: '' }, emby: { folder: '', emby_folder: '' } };"
+                 "const api = { putConfig: async (b) => ({ server: b.server }) };"
+                 "const $ = () => null; const noop = () => {};"
+                 "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
+                 " loadEmbyStatus = noop, tsdbClearHtml = () => '', keyHint = () => '', keySaved = () => false,"
+                 " jfKeySaved = () => false, jfSignedIn = () => false;"
+                 "const toastError = (t, e) => calls.push(['error', String(e)]); const warnAt = (...w) => calls.push(['warn', ...w]);"
+                 "const drawGuide = () => calls.push(['draw', cfg.server.base_url]); const loadGuide = () => calls.push(['load']);")
+        got = run(stubs + fn + "(async () => { const out = [];"
+                  "for (const t of ['general', 'guide']) { tab = t; calls.length = 0; await save(); out.push([...calls]); }"
+                  "console.log(JSON.stringify(out)); })();")
+        self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
+
+    def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
+        js = source("settings.js")
+        self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
+        self.assertNotRegex(js, r'warnAt\("general", "Check XMLTV sources"')
 
 
 if __name__ == "__main__":

@@ -36,12 +36,16 @@ def read(config, call=channels_dvr._call, now=None, between=None):
     if answer and not devices:          # an empty list is a server without a source, this is not
         raise ValueError("Channels DVR answered /devices without a device")
     members = _collections(config, call)
+    kept = _kept_collections(config) if members is None else None
     # Without the field anywhere, nothing says which channels are favorites.
     favorites = any("Favorite" in ch for device in devices for ch in device.get("Channels") or [])
     empty = True        # no channel is enabled
     with index.Writer(SOURCE, now=now, logins=guide.Logins(config), origin=_origin(config)) as writer:
         for device in devices:
-            channels = _channels(device, members, favorites)
+            channels = _channels(device, members or {}, favorites)
+            if kept is not None:        # not read this time: the copy's lists stay
+                for data in channels.values():
+                    data["collections"] = kept.get(_key(data), [])
             enabled = {cid: data for cid, data in channels.items() if data["enabled"]}
             if enabled:
                 empty = False
@@ -77,7 +81,7 @@ def _error(exc):
 
 
 def _collections(config, call):
-    """{channel id: [names of the collections that list it]}. Empty when they cannot be read."""
+    """{channel id: [names of the collections that list it]}. None when they cannot be read."""
     path = "/dvr/collections/channels"
     members = {}
     try:
@@ -89,8 +93,20 @@ def _collections(config, call):
                     names.append(name)
     except Exception as e:  # noqa: BLE001 - the guide is worth having without them
         log.warning("Channel collections not read: %s", _error(e))
-        return {}
+        return None
     return members
+
+
+def _kept_collections(config):
+    """{channel key: its collections} in the copy of this server, for a read that could not get them. Empty without one."""
+    try:
+        if stamp(config) is None:
+            return {}
+        with index.Reader(SOURCE) as reader:
+            return {key: data.get("collections") or [] for key, data in reader.channels().items()}
+    except Exception as e:  # noqa: BLE001 - the guide is worth having without them
+        log.warning("Channel collections of the last copy not read: %s", _error(e))
+        return {}
 
 
 def _station(value):

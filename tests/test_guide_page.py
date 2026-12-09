@@ -53,7 +53,7 @@ const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };
 // The player (pages/watch.js); a test can put another createPlayer in its place.
-let { createPlayer, codecName, logoHtml, headHtml, providerOf } = (() => { %s; return { createPlayer, codecName, logoHtml, headHtml, providerOf }; })();
+let { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } = (() => { %s; return { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent }; })();
 const asked = [];
 const api = {};
 for (const name of ["guide", "guideGrid", "guideAirings", "guideAiring", "guideAddOptions", "guideAdd", "guideBackupTargets", "setChannelStreams", "updateChannel", "guideWatch"])
@@ -188,6 +188,10 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
             self.assertNotIn(" more</button>", html)
         self.assertEqual(re.findall(r'data-program data-row="(.*?)" data-start="(\d+)"', html), [("Tuner:1", str(THREE))])
 
+    def test_on_now_only_while_the_airing_runs(self):
+        for now, on in ((THREE - 60, False), (THREE + 600, True), (SIX - 1, True), (SIX, False), (SIX + 600, False)):
+            self.assertEqual("On now" in self.html("airingHtml", self.airing(1), now=now), on, now)
+
     def test_airing_says_how_many_places_are_left_out(self):
         html = self.html("airingHtml", self.airing(providers=20, counts={"providers": 1234}))
         self.assertRegex(html, r'<button [^>]*data-program data-row="Tuner:1" data-start="%d"[^>]*>and 1,214 more</button>' % THREE)
@@ -285,7 +289,7 @@ S.info.groups = [{ key: "c:Sports ⚽", name: "Sports ⚽", provider: "", picked
 kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2"];
 kept.allGroups = true;
 return [query().groups, filtered()];""")
-        self.assertEqual(json.loads(got[0]), ["c", "p:p1:PPV: 1, 2"])
+        self.assertEqual(json.loads(got[0]), ["c:Sports ⚽", "p:p1:PPV: 1, 2"])
         self.assertTrue(got[1])
         self.assertEqual(self.run_js("return [query().groups, filtered()];"), ["", False])
 
@@ -328,7 +332,8 @@ const picked = JSON.parse(query().groups);
 kept.groups = ["p:p1:Kids"];
 kept.allGroups = true;
 return [all, picked, JSON.parse(query().groups)];""")
-        self.assertEqual(got, [["c", "p:p1", "p:p2"], ["c", "p:p1", "p:p2"], ["p:p1:Kids"]])
+        # Your channels' groups go one by one: "c" would also take in a group added later.
+        self.assertEqual(got, [["p:p1", "p:p2", "c:Sports ⚽"], ["p:p1", "p:p2", "c:Sports ⚽"], ["p:p1:Kids"]])
 
     def test_groups_follow_source(self):
         got = self.run_js(self.GROUPS + """
@@ -337,7 +342,8 @@ kept.source = "provider:p1";
 const one = [sentGroups(), offeredGroups().map((g) => g.key)];
 kept.source = "dvr:HDHR";
 return [...one, sentGroups(), kept.groups.length];""")
-        self.assertEqual(got, [["p:p1:PPV: 1, 2", "c:Sports ⚽"], ["c:Sports ⚽", "p:p1:PPV: 1, 2"], ["c:Sports ⚽"], 3])
+        # A provider as the source shows none of your channels: their groups are not offered, and their ticks wait.
+        self.assertEqual(got, [["p:p1:PPV: 1, 2"], ["p:p1:PPV: 1, 2"], ["c:Sports ⚽"], 3])
 
     def test_unpicked_groups_only_with_all_groups(self):
         got = self.run_js(self.GROUPS + """
@@ -350,7 +356,7 @@ return [before, sentGroups()];""")
     def test_groups_button(self):
         got = self.run_js(self.GROUPS + """
 const before = filtersHtml();
-kept.groups = ["c:Sports ⚽", "p:p2:B"];
+kept.groups = ["c:Sports ⚽", "p:p1:PPV: 1, 2", "p:p2:B"];
 kept.source = "provider:p1";
 return [before, filtersHtml()];""")
         self.assertIn('data-groups aria-pressed="false">Groups</button>', got[0])
@@ -365,9 +371,13 @@ return [before, filtersHtml()];""")
         got = self.run_js(self.GROUPS + """
 kept.groups = ["p:p2:B"];
 saveGroups();
+kept.allGroups = true;
+const before = filtered();
 resetFilters();
-return [kept.groups, stored["coax.guide.groups"] ?? null, kept.source];""")
-        self.assertEqual(got, [[], None, ""])
+return [kept.groups, stored["coax.guide.groups"] ?? null, kept.source, before, kept.allGroups, filtered()];""")
+        # "Include groups I haven't picked" is a filter too: Clear is on for it alone, and turns it off.
+        self.assertEqual(got, [[], None, "", True, False, False])
+        self.assertTrue(self.run_js("kept.allGroups = true; return filtered();"))
 
     def test_storage_failure(self):
         store = "globalThis.localStorage = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() { throw new Error('denied'); } };\nconst stored = {};\n"
@@ -1255,7 +1265,7 @@ const r = %s; S.grid = { values: {}, rows: [r], total: 1, end: true };
 const button = fake({ dataset: { watch: "" } }); button.closest = (s) => (s === "button" ? button : s === "[data-key]" ? { dataset: { key: "c:1" } } : null);
 onClick({ target: button }); answer("guideWatch", %s); await settle();
 return [S.watch.key, asked.map((a) => a.name), plays];""" % (json.dumps(row(show, plays=True)), json.dumps(self.INFO)))
-        self.assertEqual(got, ["c:1", ["guideWatch", "guideAiring"], [{"row": "c:1", "feed": 0, "provider": "One"}]])
+        self.assertEqual(got, ["c:1", ["guideWatch", "guideAiring"], [{"row": "c:1", "feed": {"device": "HDHR", "number": "206"}, "provider": "One"}]])
 
     def test_watch_dialog_has_every_part_in_order(self):
         on = program(THREE, SIX, "Cat Courtroom", "The Missing Tuna")
@@ -1280,7 +1290,7 @@ return { title: m.options.title, body: m.options.body, airing, watch: asked[0].p
                                          r"another channel of One may not get a line\..*One.*Raccoon TV · HD")
         self.assertEqual(re.findall(r">(?:<svg.*?</svg>)?([^<>]+)</(?:button|a)>", parts["buttons"]),
                          ["Play here", "Full screen", "Dock", "Open in new tab", "Open in VLC", "Close"])
-        self.assertIn('href="/api/watch.m3u?row=c%3A1&amp;feed=0" download', parts["buttons"])
+        self.assertIn('href="/api/watch.m3u?row=c%3A1&amp;device=HDHR&amp;number=206" download', parts["buttons"])
         self.assertNotIn("disabled", parts["buttons"])
         self.assertEqual((got["watch"], got["airing"]["row"], got["airing"]["start"]), ("c:1", "c:1", THREE))
         self.assertEqual(got["plays"], [])          # a program opens the dialog without playing
@@ -1383,7 +1393,7 @@ return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(s
         self.assertEqual(got[0], [1, None, None])
         self.assertEqual(got[1], [1, "dock", True])          # the dock plays on
         self.assertEqual(got[2], [2, None, True])
-        self.assertEqual(got[3], [3, [["#/watch/c%3A1?feed=0", "_blank"]]])
+        self.assertEqual(got[3], [3, [["#/watch/c%3A1?device=HDHR&number=206", "_blank"]]])
         self.assertEqual(got[4], [1, 1, None])
 
     def test_watch_a_program_of_the_docked_row_leaves_the_dock_alone(self):
@@ -1429,6 +1439,7 @@ return out;""" % (json.dumps(row(program(THREE, SIX), plays=True)), json.dumps(s
         self.assertEqual(got, [False, True, False, True, False])
         css = read("app.css")
         self.assertRegex(css, r"(?s)@media \(max-width: 600px\) \{[^@]*\.gd-docked \{ padding-bottom: [^}]+\}")
+        self.assertRegex(css, r"(?m)^\.gd-docked \{ padding-bottom: calc\(360px")      # beside the sidebar too (601 to 900 px and wider): the floating dock must not cover the page's last buttons
 
     def test_watch_stats(self):
         got = self.run_js(self.FAKE_PLAYER + """

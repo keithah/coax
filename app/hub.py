@@ -137,6 +137,10 @@ def _learn_secrets(cfg):
     value = str(cfg.get("thesportsdb_key") or "")
     if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)
+    for key in ("api_token", "tunnel_token"):   # the Cloudflare API token and the tunnel's own secret
+        value = str((cfg.get("tunnel") or {}).get(key) or "")
+        if len(value) >= 6:
+            found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg
 
@@ -958,11 +962,18 @@ class Hub:
         pids = {session.provider_id}
         owner = object()
         evicted = False
+        before = None       # (provider, line, address) at the first attempt
         try:
             for attempt in (0, 1):
                 with self._lock:
                     if session.closed:
                         return False
+                    if attempt:
+                        # A Switch during the wait for the watch owns the session's slot and address now: leave them.
+                        if (session.provider_id, session.line_id, session.url) != before:
+                            return False
+                    else:
+                        before = (session.provider_id, session.line_id, session.url)
                     old = (session.provider_id, session.line_id)
                     # This session's own slot must not count against the provider-wide limit when it changes lines.
                     self._drop_locked(session, old)
@@ -980,6 +991,10 @@ class Hub:
                 if attempt or not self._evict_watch(pids, session.name, owner, skip=old):
                     return False
                 evicted = True
+                # The provider's lines may have changed during the wait.
+                provider = self._providers(self._config()).get(session.provider_id)
+                if provider is None:
+                    return False
         finally:
             if evicted:
                 self._done_evicting(pids, owner)
@@ -1536,13 +1551,19 @@ class Hub:
             raise ValueError("that stream's provider is not enabled")
         owner = object()
         evicted = False
+        s = None        # the session found at the first attempt
         try:
             for attempt in (0, 1):
                 with self._lock:
-                    s = next((x for x in self._sessions
-                              if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
-                    if s is None or s.closed:
-                        raise LookupError("this channel is not playing")
+                    if attempt:
+                        # The DVR connection may have left during the wait and a new one taken its instance number.
+                        if s.closed or s not in self._sessions:
+                            raise LookupError("this channel is not playing")
+                    else:
+                        s = next((x for x in self._sessions
+                                  if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
+                        if s is None or s.closed:
+                            raise LookupError("this channel is not playing")
                     same = provider_id == str(s.provider_id)
                     reuse = False
                     if same:

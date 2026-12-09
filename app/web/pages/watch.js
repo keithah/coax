@@ -216,6 +216,11 @@ export function providerOf(feeds, feed) {
   return feed.kind === "stream" ? feed.label : feeds.find((f) => f.kind === "stream")?.label || "";
 }
 
+// What a feed is, for coax to find it again whatever its place now: {provider, stream_id} or {device, number}.
+export function feedIdent(feed) {
+  return feed.kind === "stream" ? { provider: feed.provider, stream_id: feed.stream_id } : { device: feed.device, number: feed.number };
+}
+
 // A signal that aborts after `ms` (AbortSignal.timeout, or a timer where the browser lacks it: Safari before 16).
 function timeoutSignal(ms) {
   if (typeof AbortSignal?.timeout === "function") return AbortSignal.timeout(ms);
@@ -225,7 +230,7 @@ function timeoutSignal(ms) {
 }
 
 // ---------- The player
-// createPlayer() -> {el, video, wid, play({row, feed, provider}), stop(), fullscreen(), stats(), onState(fn), state,
+// createPlayer() -> {el, video, wid, play({row, feed: feedIdent(...), provider}), stop(), fullscreen(), stats(), onState(fn), state,
 // destroy()}. States: "loading", "playing", "ended" (with the reason's text; "" when stopped by hand). play() resolves
 // once the video plays or the watch has ended.
 export function createPlayer() {
@@ -250,6 +255,14 @@ export function createPlayer() {
   el.append(video, msg, unmute);
   unmute.addEventListener("click", () => { video.muted = false; unmute.hidden = true; });
   video.addEventListener("volumechange", () => { if (!video.muted) unmute.hidden = true; });
+  // The picture is on screen: only now is the watch playing (not when its first bytes were handed to the browser).
+  video.addEventListener("playing", () => {
+    const w = cur;
+    if (!w || !w.fed || state.state !== "loading") return;
+    setState("playing");
+    w.ready();
+    describe(w);
+  });
 
   const listeners = new Set();
   let state = { state: "idle", text: "" };
@@ -349,7 +362,7 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      res = await fetch(routes.watch({ row, feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
+      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -396,11 +409,9 @@ export function createPlayer() {
           if (signal.aborted) break;
           feedIn.push(value);
         }
-        if (cur === w && state.state === "loading") {
-          startVideo();
-          setState("playing");
-          w.ready();
-          describe(w);
+        if (cur === w && !w.fed) {
+          w.fed = true;
+          startVideo();   // "playing" is published when the video says it plays (the listener on `video`)
         }
       }
     } catch {
@@ -429,7 +440,7 @@ export function createPlayer() {
     return true;
   }
 
-  async function play({ row, feed = 0, provider = "" } = {}) {
+  async function play({ row, feed = null, provider = "" } = {}) {
     const my = ++gen;
     halt();
     await settled();
@@ -456,7 +467,8 @@ export function createPlayer() {
 
   async function stop() {
     gen++;
-    if (halt()) {
+    // A stop while a replacement waits for the old stop has no running watch (halt() is false) but the old state still shows.
+    if (halt() || state.state === "loading" || state.state === "playing") {
       video.controls = false;   // nothing is left to play: a Play button would do nothing
       setState("ended", "");
     }

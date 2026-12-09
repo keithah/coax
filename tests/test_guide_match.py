@@ -168,6 +168,17 @@ class CountryTest(unittest.TestCase):
         for group, want in [("[Trinidad & Tobago]", "TTO"), ("[UK/UK] Sports", "GBR"), ("[Bosnia & Herzegovina]", "BIH")]:
             self.assertEqual(match.marks("ESPN", group), {want}, group)
 
+    def test_every_country_in_a_trailing_bracket(self):
+        """"&" and "+" join two countries as "/" does, but only when each piece is one ("AT&T" is no Austria)."""
+        stations = match.Stations([channel("200", "ESPN", "ESPN")])
+        for group in ("Sports [US & UK]", "Sports [US + UK]", "Sports [US/UK]"):
+            self.assertEqual(match.marks("ESPN", group), {"USA", "GBR"}, group)
+            self.assertIsNone(stations.find("ESPN", group, allowed={"GBR"}), group)
+            self.assertEqual(stations.find("ESPN", group, allowed={"USA", "GBR"}), ("200", "name"), group)
+        for group, want in (("News [AT&T]", set()), ("Movies [A&E]", set()), ("Kids [Tom & Jerry]", set()),
+                            ("Sports [Trinidad & Tobago]", {"TTO"}), ("Sports [UK & Ireland]", {"GBR", "IRL"})):
+            self.assertEqual(match.marks("ESPN", group), want, group)
+
     def test_ordinary_groups_still_match(self):
         stations = match.Stations([channel("200", "ESPN", "ESPN")])
         for group in ("USA | Sports", "Sports US", "US Locals", "Kids", "Sports | US", "Sports (US)", "Sports (USA)",
@@ -502,6 +513,18 @@ class SameAiringTest(unittest.TestCase):
         self.assertIs(match.same_airing(a, b), want)
         self.assertIs(match.same_airing(b, a), want)
 
+    def test_two_episode_numbers_are_two_episodes(self):
+        """Numbers from the guides' episode-num, not the subtitle: a part both know that differs is another episode."""
+        for want, x, y in ((False, "1.4", "1.5"), (False, ".4", "2.5"), (False, "1.", "2.4"), (True, "1.4", "1.4"),
+                           (True, "1.4", ""), (True, "1.", ".4"), (True, ".4", "1.4"),
+                           # one feed counts seasons, the other numbers them by year: only the episode tells
+                           (True, "42.180", "2026.180"), (False, "42.180", "2026.181"), (False, "2025.4", "2026.4")):
+            a, b = airing(title="Cold Case", station="1"), airing(title="Cold Case", station="1")
+            a.episode, b.episode = x, y
+            with self.subTest(a=x, b=y):
+                self.assertIs(match.same_airing(a, b), want)
+                self.assertIs(match.same_airing(b, a), want)
+
     def test_channels_of_two_countries(self):
         for want, a, b in [(False, ("US| Comedy Central", ""), ("UK| Comedy Central", "")),
                            (False, ("Comedy Central", "US COMEDY"), ("Comedy Central", "UK COMEDY")),
@@ -583,7 +606,11 @@ class SameAiringTest(unittest.TestCase):
                 (False, "Michigan at Ohio", "Michigan at Ohio State Buckeyes"),
                 (False, "New York Jets at Bills", "New York Giants at Bills"),
                 (False, "Ravens at Bills (Live)", "Jets at Bills (Live)"), (False, "Ravens at Bills", "BAL at BUF"),
-                (False, "Ravens at (Live)", "Jets at (Live)"))
+                (False, "Ravens at (Live)", "Jets at (Live)"),
+                (False, "Arsenal at Chelsea (Women)", "Arsenal at Chelsea (Men)"),
+                (False, "Arsenal at Chelsea (Women's) (Live)", "Arsenal at Chelsea, Men"),
+                (True, "Arsenal at Chelsea (Women)", "Arsenal at Chelsea (Women) (Live)"),
+                (True, "Arsenal at Chelsea", "Arsenal at Chelsea (Women)"))
         for want, a, b in ways:
             a, b = dict(title="Football", subtitle=a), dict(title="Football", subtitle=b)
             for same in (dict(station="1"), dict(name="ESPN")):

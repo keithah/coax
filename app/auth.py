@@ -1,0 +1,266 @@
+"""Sign-in for requests from outside the home network: accounts, sessions and a limit on failed sign-ins.
+
+Local means the connecting address is loopback, a private LAN range or Tailscale's 100.64.0.0/10; no header is
+ever read to decide it. Accounts are kept in /data/users.json and sessions in /data/sessions.json (both 0600),
+outside config.json, so they never reach a backup or its download and a restore never brings an old account back.
+"""
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import secrets
+import threading
+import time
+
+from app.config import atomic_write
+
+LOCAL_NETS = [ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+    "fc00::/7", "fe80::/10", "100.64.0.0/10")]
+SESSION_DAYS = 30
+TOUCH_EVERY = 60.0
+FAIL_LIMIT = 10
+FAIL_WINDOW = 900.0
+MIN_PASSWORD = 8
+COOKIE = "coax_session"
+_N, _R, _P = 2 ** 14, 8, 1
+
+
+def is_local_ip(ip):
+    try:
+        addr = ipaddress.ip_address(str(ip or "").split("%")[0])
+    except ValueError:
+        return False
+    if getattr(addr, "ipv4_mapped", None):
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in LOCAL_NETS if net.version == addr.version)
+
+
+def _b64(raw):
+    return base64.b64encode(raw).decode("ascii")
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_N, r=_R, p=_P)
+    return "scrypt$%d$%d$%d$%s$%s" % (_N, _R, _P, _b64(salt), _b64(key))
+
+
+def verify_password(password, stored):
+    try:
+        kind, n, r, p, salt, key = stored.split("$")
+        if kind != "scrypt":
+            return False
+        want = base64.b64decode(key)
+        got = hashlib.scrypt(password.encode("utf-8"), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p),
+                             dklen=len(want))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return hmac.compare_digest(got, want)
+
+
+_DUMMY = hash_password(secrets.token_hex(8))   # an unknown name still costs one scrypt, so timing hides names
+
+
+def _load(path, default):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def _save(path, data):
+    atomic_write(path, json.dumps(data, indent=1).encode("utf-8"))
+
+
+class Users:
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, "users.json")
+        self.lock = threading.Lock()
+
+    def _all(self):
+        data = _load(self.path, [])
+        return [u for u in data if isinstance(u, dict) and u.get("name") and u.get("hash")] if isinstance(data, list) else []
+
+    def _find(self, users, name):
+        key = str(name or "").strip().casefold()
+        return next((u for u in users if u["name"].casefold() == key), None)
+
+    def list(self):
+        return [u["name"] for u in self._all()]
+
+    def empty(self):
+        return not self._all()
+
+    @staticmethod
+    def _check_password(password):
+        if not isinstance(password, str) or len(password) < MIN_PASSWORD:
+            raise ValueError("Passwords need at least %d characters." % MIN_PASSWORD)
+
+    def add(self, name, password):
+        name = str(name or "").strip()
+        if not name or len(name) > 64:
+            raise ValueError("A user name needs 1 to 64 characters.")
+        self._check_password(password)
+        with self.lock:
+            users = self._all()
+            if self._find(users, name):
+                raise ValueError("There is already an account named %s." % name)
+            users.append({"name": name, "hash": hash_password(password)})
+            _save(self.path, users)
+
+    def set_password(self, name, password):
+        self._check_password(password)
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            user["hash"] = hash_password(password)
+            _save(self.path, users)
+        return user["name"]
+
+    def delete(self, name):
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            users.remove(user)
+            _save(self.path, users)
+        return user["name"]
+
+    def check(self, name, password):
+        """The account's stored name when the password is right, else None."""
+        user = self._find(self._all(), name)
+        ok = verify_password(str(password or ""), user["hash"] if user else _DUMMY)
+        return user["name"] if user and ok else None
+
+    def find_name(self, name):
+        user = self._find(self._all(), name)
+        return user["name"] if user else None
+
+    def login(self, name, password, create):
+        """(stored name, create(name)) when the password is right, else (None, None). The slow check runs outside
+        the lock; the session is made under it only if the password is still the one checked, so a password change
+        or delete that lands meanwhile leaves no session behind."""
+        user = self._find(self._all(), name)
+        if not verify_password(str(password or ""), user["hash"] if user else _DUMMY) or not user:
+            return None, None
+        with self.lock:
+            now = self._find(self._all(), user["name"])
+            if not now or now["hash"] != user["hash"]:
+                return None, None
+            return now["name"], create(now["name"])
+
+
+class Sessions:
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, "sessions.json")
+        self.lock = threading.Lock()
+        data = _load(self.path, {})
+        self.items = data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _key(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def _expired(self, item, now):
+        return now - item.get("used", 0) > SESSION_DAYS * 86400
+
+    def _save(self):
+        now = time.time()
+        self.items = {k: v for k, v in self.items.items() if not self._expired(v, now)}
+        _save(self.path, self.items)
+
+    def create(self, user):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.lock:
+            self.items[self._key(token)] = {"user": user, "created": now, "used": now}
+            self._save()
+        return token
+
+    def user_for(self, token):
+        if not token:
+            return None
+        key, now = self._key(token), time.time()
+        with self.lock:
+            item = self.items.get(key)
+            if not item or self._expired(item, now):
+                return None
+            if now - item.get("used", 0) > TOUCH_EVERY:
+                item["used"] = now
+                self._save()
+            return item["user"]
+
+    def end(self, token):
+        with self.lock:
+            if token and self.items.pop(self._key(token), None):
+                self._save()
+
+    def end_user(self, name):
+        key = str(name or "").casefold()
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if str(v.get("user", "")).casefold() != key}
+            self._save()
+
+
+class FailLimit:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.fails = {}   # {ip: [monotonic times]}
+
+    def _recent(self, ip, now):
+        times = [t for t in self.fails.get(ip, []) if now - t < FAIL_WINDOW]
+        if times:
+            self.fails[ip] = times
+        else:
+            self.fails.pop(ip, None)
+        return times
+
+    @staticmethod
+    def key(ip):
+        """One IPv6 client owns a whole /64, so its addresses count as one."""
+        try:
+            addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return str(ip)
+        if addr.version == 6:
+            if addr.ipv4_mapped:
+                return str(addr.ipv4_mapped)
+            return str(ipaddress.ip_network("%s/64" % addr, strict=False))
+        return str(addr)
+
+    def blocked(self, ip):
+        ip = self.key(ip)
+        with self.lock:
+            return len(self._recent(ip, time.monotonic())) >= FAIL_LIMIT
+
+    def attempt(self, ip):
+        """Check and count one try in one step, so parallel tries cannot pass the limit together."""
+        key, now = self.key(ip), time.monotonic()
+        with self.lock:
+            times = self._recent(key, now)
+            if len(times) >= FAIL_LIMIT:
+                return False
+            if len(self.fails) > 4096:   # many addresses: forget the stale ones so memory stays bounded
+                self.fails = {k: v for k, v in self.fails.items() if now - v[-1] < FAIL_WINDOW}
+            self.fails[key] = times + [now]
+        return True
+
+    def failed(self, ip):
+        ip = self.key(ip)
+        now = time.monotonic()
+        with self.lock:
+            if len(self.fails) > 4096:   # many addresses: forget the stale ones so memory stays bounded
+                self.fails = {k: v for k, v in self.fails.items() if now - v[-1] < FAIL_WINDOW}
+            self.fails[ip] = self._recent(ip, now) + [now]
+
+    def clear(self, ip):
+        ip = self.key(ip)
+        with self.lock:
+            self.fails.pop(ip, None)

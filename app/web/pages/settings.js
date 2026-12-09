@@ -1,6 +1,6 @@
-// Settings, in five sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, Outputs (Channels DVR, Plex and its guide data, Jellyfin, Emby: where channels and on demand titles go), VPN.
+// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, Outputs (Channels DVR, Plex and its guide data, Jellyfin, Emby: where channels and on demand titles go), VPN, Access (accounts, Cloudflare Tunnel).
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
 
 const PRESETS = [
@@ -22,12 +22,13 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Jellyfin, Emby" : "Channels DVR, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
+  ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
 ];
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
-let guideStatus = null, guideFailed = false;   // GET /api/guide/sources: the Guide tab's read-only cards
+let guideStatus = null, guideFailed = false, guideTurn = 0;   // GET /api/guide/sources: the Guide tab's read-only cards
 let plexGuide = null;                          // GET /api/guide/plex: what the Plex guide card says under its switch
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
@@ -44,6 +45,8 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 
 export async function mount(el) {
   root = el;
+  // The last visit's guide status is old: show it as being read, and drop a read still on its way.
+  guideStatus = null; guideFailed = false; guideTurn++;
   const asked = askedTab();
   if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
@@ -91,6 +94,7 @@ export async function mount(el) {
   render();
 }
 export function unmount() {
+  clearTimeout(tunnelTimer);
   stopConnect(); connect = null;
   if (jfc?.timer) clearTimeout(jfc.timer);   // a Quick Connect code shown here ends with the page
   jfc = null;
@@ -140,10 +144,12 @@ function goTab(id) {
 }
 // Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {
-  const mine = root;
-  try { guideStatus = await api.guideSources(); guideFailed = false; }
-  catch { guideStatus = null; guideFailed = true; }
-  try { plexGuide = await api.guidePlex(); } catch { plexGuide = null; }
+  const mine = root, turn = ++guideTurn;   // an answer to an older read is dropped: it may come after a newer one
+  let status = null, plex = null;
+  try { status = await api.guideSources(); } catch {}
+  try { plex = await api.guidePlex(); } catch {}
+  if (turn !== guideTurn) return;
+  guideStatus = status; guideFailed = !status; plexGuide = plex;
   if (root === mine) drawGuide();
 }
 // The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
@@ -171,7 +177,8 @@ function plexGuideHtml(s, on) {
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
   set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
-  const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
+  // The saved Base URL: the M3U answers only once one is saved (the XMLTV does not need it).
+  const saved = (cfg?.server?.base_url || "").replace(/\/+$/, ""), base = saved || location.origin.replace(/\/+$/, "");
   if (!guideStatus) {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
     set("#gSummary", `<div class="card-head"><h2>Where your guide comes from</h2></div><div class="card-body"><p class="faint small">${msg}</p></div>`);
@@ -180,7 +187,7 @@ function drawGuide() {
   }
   set("#gSummary", guideSummaryHtml(guideStatus));
   set("#gSources", guideSourcesHtml(guideStatus));
-  set("#gPlayers", otherPlayersHtml(guideStatus, base));
+  set("#gPlayers", otherPlayersHtml(guideStatus, base, !!saved));
 }
 // "1 channel", "2 channels".
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
@@ -195,7 +202,7 @@ function guideSummaryHtml(s) {
   rows.push(dvr.configured
     ? guideRow("Channels DVR", `Gracenote, for ${plural(dvr.stations || 0, "channel")} with a station`, "Configured", !dvr.stations)
     : guideRow("Channels DVR", "Not connected. Channels without their own guide count as No guide.", "", true));
-  const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural((o.channels || 0) - (o.missing || 0), "channel")}${o.missing > 0 ? `, ${o.missing} not in the feed` : ""}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
+  const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural((o.channels || 0) - (o.missing || 0), "channel")}${o.missing > 0 ? `, ${o.missing} without real programs` : ""}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
   if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
@@ -210,21 +217,25 @@ function guideSourcesHtml(s) {
     const read = o.read_at ? fmtAgo(new Date(o.read_at * 1000).toISOString()) : null;
     const note = o.kind === "fastchannels" && o.native === false
       ? `<p class="faint small">Turn on native output in FastChannels for the guide of its Gracenote channels.</p>` : "";
-    const missing = o.missing > 0 && !o.error
-      ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${o.missing === 1 ? "1 channel's XMLTV id has" : `${o.missing} channels' XMLTV ids have`} no programs in this feed</span></p>` : "";
+    const changed = o.changed ? `<p class="faint small">Its address changed: these figures update at the next guide refresh.</p>` : "";
+    const ended = o.ended && !o.error
+      ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>No programs left in this feed for its channels</span></p>` : "";
+    const missing = o.missing > 0 && !o.error && !ended
+      ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${o.missing === 1 ? "1 channel's XMLTV id has" : `${o.missing} channels' XMLTV ids have`} no real programs left in this feed</span></p>` : "";
     const err = o.error ? `<p class="small"><span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px"><span class="dot"></span>${esc(o.error)}</span></p>` : "";
     return `<div class="stack" style="gap:4px"><div class="row" style="gap:12px;justify-content:space-between;flex-wrap:wrap"><strong>${esc(o.name)}</strong><span class="faint small">${esc(GUIDE_KINDS[o.kind] || o.kind)}</span></div>
-      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${err}${missing}${note}</div>`;
+      <div class="faint small">${[read ? `Read ${esc(read)}` : "Not read yet", plural(o.programs || 0, "program"), o.days_ahead == null ? "" : `${plural(o.days_ahead, "day")} ahead`].filter(Boolean).join(" · ")}</div>${changed}${err}${ended}${missing}${note}</div>`;
   }).join("");
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
-function otherPlayersHtml(s, base) {
+function otherPlayersHtml(s, base, baseSet = true) {
   const rows = (s.lineups || []).map((l) => {
     const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id);
     const field = (tag, url) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${tag} URL">${icon("copy")}</button></div>`;
-    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${field("M3U", m3u)}${field("XMLTV", xml)}</div>`;
+    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}</div>`;
   }).join("");
-  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No lineups yet.</p>`}</div>`;
+  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist addresses.`;
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
@@ -251,7 +262,7 @@ function drawRail() {
 
 function render() {
   const d = draft;
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. coax is for your LAN only: never expose it to the internet.</p></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. From outside your home network and Tailscale, coax asks for a sign-in (Access).</p></div></div>
   <div class="set-layout">
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
@@ -358,6 +369,11 @@ function render() {
           <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
+
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. Every account can change everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+      <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
+      <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
     <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
       <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
@@ -978,6 +994,7 @@ function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
     const t = e.target;
+    if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
     if (t.dataset.k) {
       draft[t.dataset.k] = t.type === "range" || t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.xf) {
@@ -1095,7 +1112,7 @@ async function save() {
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("general", "Check XMLTV sources", "Every source needs an http(s) URL.");
+  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
@@ -1188,7 +1205,8 @@ async function save() {
     loadPlexStatus();
     loadJellyfinStatus();
     loadEmbyStatus();
-    if (tab === "guide" || tab === "outputs") loadGuide();   // the Plex guide card says what is saved
+    drawGuide();                          // For other players shows the saved Base URL
+    if (tab === "guide" || tab === "outputs") loadGuide();   // else it is read when the tab opens; outputs: the Plex guide card
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }
@@ -1266,4 +1284,161 @@ function wireExtra() {
     }
   });
   loadBackups();
+  loadAccounts();
+  loadTunnel();
 }
+
+// ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+async function loadAccounts() {
+  const el = $("#acList", root);
+  if (!el) return;
+  try {
+    const { users } = await api.users();
+    el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
+      <div class="ac-name">${esc(u)}</div>
+      <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
+      : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
+  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function accountDialog(name) {
+  const m = openModal({
+    title: name ? `New password for ${name}` : "Add account",
+    body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
+      ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
+      <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
+      <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
+      <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
+    foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
+  });
+  const err = (t) => { const e = $("#acErr", m.el); e.textContent = t; e.hidden = !t; };
+  const save = async () => {
+    const pass = $("#acPass", m.el).value, again = $("#acPass2", m.el).value;
+    if (pass !== again) return err("The two passwords differ.");
+    if (pass.length < 8) return err("Passwords need at least 8 characters.");
+    try {
+      if (name) await api.setUserPassword(name, pass);
+      else await api.addUser($("#acName", m.el).value.trim(), pass);
+      m.close();
+      toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
+      loadAccounts();
+      if (!name) tunnelAccounts();   // the first account unlocks the tunnel
+    } catch (e) { err(e.message); }
+  };
+  $("[data-acsave]", m.el).addEventListener("click", save);
+  $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+// ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
+let tunnelTimer = null;
+const TN_STATE = { connected: ["badge-ok", "Connected"], starting: ["badge-info", "Starting"], restarting: ["badge-warn", "Restarting"],
+  error: ["badge-bad", "Error"], "not connected": ["badge-warn", "Not connected"], off: ["", "Off"] };
+
+export function tunnelStatus(d) {
+  const [cls, label] = TN_STATE[d.state] || ["", d.state];
+  const url = d.url ? ` <a href="${esc(d.url)}" target="_blank" rel="noopener" class="tn-url">${esc(d.url)}</a>` : "";
+  const why = d.error ? `<p class="faint small">${esc(d.error)}</p>` : "";
+  return `<div class="tn-status"><span class="badge ${cls}"><span class="dot"></span>${esc(label)}</span>${url}</div>${why}`;
+}
+
+export function tunnelForm(d, mode = d.mode) {
+  const opt = (v, text) => `<option value="${v}" ${mode === v ? "selected" : ""}>${text}</option>`;
+  const free = mode === "free" ? `<p class="faint small">A random trycloudflare.com address that changes every time coax or the tunnel restarts. Cloudflare offers it for testing, with no uptime promise.</p>` : "";
+  const account = mode === "account" ? `
+    <div class="field"><label for="tnToken">Cloudflare API token</label><input class="input" id="tnToken" type="password" autocomplete="off" spellcheck="false" value="${esc(d.api_token || "")}"><span class="hint">My Profile &gt; API Tokens in the Cloudflare dashboard, with Account &gt; Cloudflare Tunnel &gt; Edit, Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit.</span></div>
+    <div class="field"><label for="tnHost">Hostname</label><input class="input" id="tnHost" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="coax.example.com" value="${esc(d.hostname || "")}"></div>` : "";
+  const noAccounts = !d.accounts && mode !== "off" ? `<p class="faint small">Add an account above first.</p>` : "";
+  return `<div class="field"><label for="tnMode">Tunnel</label><select class="input" id="tnMode">${opt("off", "Off")}${opt("free", "Free (random address)")}${opt("account", "Your Cloudflare account")}</select></div>
+    ${free}${account}${noAccounts}
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-tnsave ${!d.accounts && mode !== "off" ? "disabled" : ""}>Save</button>${mode === "account" ? `
+      <button type="button" class="btn btn-sm" data-tntest>Test</button><button type="button" class="btn btn-sm" data-tnconnect ${d.accounts ? "" : "disabled"}>Connect</button>` : ""}</div>
+    <div id="tnResult" class="faint small" role="status"></div>
+    <div id="tnStatus">${tunnelStatus(d)}</div>`;
+}
+
+export function tunnelResult(r) {   // what Test or Connect found, in a sentence; a record to add by hand in full
+  const rec = r.record && r.dns !== "created" && r.dns !== "exists"
+    ? `<div class="mono small" style="overflow-wrap:anywhere">CNAME ${esc(r.record.name)} &rarr; ${esc(r.record.content)} (proxied)</div>` : "";
+  return `<p>${esc(r.message || "")}</p>${rec}`;
+}
+
+// An account was added or deleted: redraw with the new lock state but the mode and values typed meanwhile.
+export function tunnelRefresh(el, d) {
+  const val = (id) => $(id, el)?.value;
+  const mode = val("#tnMode") || d.mode;
+  const typed = { api_token: val("#tnToken") ?? d.api_token, hostname: val("#tnHost") ?? d.hostname };
+  el.innerHTML = tunnelForm({ ...d, ...typed }, mode);
+}
+
+async function tunnelAccounts() {
+  const el = $("#tnBody", root);
+  if (!el) return;
+  try {
+    const d = await api.tunnel();
+    el.dataset.saved = JSON.stringify(d);
+    tunnelRefresh(el, d);
+  } catch { /* the next visit shows it */ }
+}
+
+async function loadTunnel() {
+  const el = $("#tnBody", root);
+  if (!el) return;
+  try {
+    const d = await api.tunnel();
+    el.innerHTML = tunnelForm(d);
+    el.dataset.saved = JSON.stringify(d);
+    watchTunnel(d);
+  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function watchTunnel(d) {   // refresh only the status line: often while it starts, now and then while it runs
+  clearTimeout(tunnelTimer);
+  const wait = ["starting", "restarting"].includes(d.state) ? 2000 : d.state === "connected" ? 15000 : 0;
+  if (!wait) return;
+  tunnelTimer = setTimeout(async () => {
+    const el = $("#tnStatus", root);
+    if (!el || !root.isConnected) return;
+    try { const n = await api.tunnel(); el.innerHTML = tunnelStatus(n); watchTunnel(n); } catch { /* next load shows it */ }
+  }, wait);
+}
+
+document.addEventListener("change", (e) => {
+  if (!root || !root.isConnected || e.target.id !== "tnMode") return;
+  const el = $("#tnBody", root);
+  el.innerHTML = tunnelForm(JSON.parse(el.dataset.saved || "{}"), e.target.value);
+});
+
+document.addEventListener("click", async (e) => {
+  if (!root || !root.isConnected) return;
+  const c = e.target.closest("[data-tntest], [data-tnconnect]");
+  if (c && root.contains(c)) {
+    const body = { api_token: $("#tnToken", root).value, hostname: $("#tnHost", root).value.trim() };
+    const out = $("#tnResult", root);
+    try {
+      if (c.dataset.tntest != null) { out.innerHTML = tunnelResult(await busy(c, () => api.testTunnel(body))); return; }
+      const r = await busy(c, () => api.connectTunnel(body));
+      await loadTunnel();
+      $("#tnResult", root).innerHTML = tunnelResult(r);
+    } catch (err) { out.innerHTML = `<p>${esc(err.message)}</p>`; }
+    return;
+  }
+  const s = e.target.closest("[data-tnsave]");
+  if (s && root.contains(s)) {
+    const body = { mode: $("#tnMode", root).value };
+    if ($("#tnToken", root)) body.api_token = $("#tnToken", root).value;
+    if ($("#tnHost", root)) body.hostname = $("#tnHost", root).value.trim();
+    try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
+    return;
+  }
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel]");
+  if (!t || !root.contains(t)) return;
+  if (t.dataset.acdel != null) {
+    const name = t.dataset.acdel;
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
+    if (!ok) return;
+    try { await api.deleteUser(name); loadAccounts(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
+    return;
+  }
+  accountDialog(t.dataset.acpass ?? null);
+});

@@ -276,13 +276,22 @@ class Browser:
         line = " \u00b7 ".join(part for part in (row.source_name, logins.text(row.group)) if part)
         return {"name": row.name, "logo": logins.link(row.logo), "line": line, "feeds": _feeds(config, row, logins)}
 
-    def watch_target(self, row_key, index):
-        """A feed of a row with the row's "name", None for an unknown row or feed."""
+    def watch_target(self, row_key, index=0, ident=None):
+        """A feed of a row with the row's "name", None for an unknown row or feed. `ident` names the feed by what it
+        is ({"provider", "stream_id"} or {"device", "number"}), found among the row's feeds as they are now: a feed
+        moved to another place still plays, one disabled or gone is None. Without it the feed at `index` (an older
+        playlist's address)."""
         row = self.row(row_key)
         if row is None or isinstance(index, bool) or not isinstance(index, int) or index < 0:
             return None
         config = self._get_config()
         feeds = _feeds(config, row, guide.Logins(config))
+        if ident:
+            fields = ("provider", "stream_id") if "provider" in ident else ("device", "number")
+            want = tuple(str(ident.get(k) or "") for k in fields)
+            kind = "stream" if fields[0] == "provider" else "dvr"
+            found = next((f for f in feeds if f["kind"] == kind and tuple(str(f[k]) for k in fields) == want), None)
+            return {**found, "name": row.name} if found else None
         return {**feeds[index], "name": row.name} if index < len(feeds) else None
 
     def row(self, key):
@@ -463,7 +472,7 @@ def _matching(rows, words, start, stop):
 
 
 # What match.same_airing compares: a program as one row has it.
-_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries")
+_Member = collections.namedtuple("_Member", "start title subtitle program_id station channel_key countries episode")
 
 
 def _carrier(position, row):
@@ -483,14 +492,16 @@ class _Entry:
         self.named = False      # one names an episode or a game
         self.said = {}          # {program id, or the subtitle without one: the subtitles with it that say something}
         self.ids = {}           # {program id: the subtitles with it that say something}
+        self.episodes = set()   # the episode numbers of the programs (index.episode_number)
         self.best = None        # the program it shows
         self.shown = None       # (source, program) of it, one of hits
         self.first = ()         # start and row position of the first program that may be shown
 
     def agrees(self, other):
         """No episode or game of two entries is another one. With one program id, two subtitles are one program. Two
-        program ids are two programs, unless their subtitles say the same (match.same_airing)."""
-        return all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
+        program ids are two programs, unless their subtitles say the same (match.same_airing). Two episode numbers that
+        differ are two episodes."""
+        return not any(match.other_episode(a, b) for a in self.episodes for b in other.episodes) and all(match.agree(mine | other.said.get(key, set()), theirs | self.said.get(their_key, set()))
                    for key, mine in self.said.items() for their_key, theirs in other.said.items()) and all(
             key == their_key or any(match.same_subtitle(a, b) for a in mine | other.ids.get(key, set())
                                     for b in theirs | self.ids.get(their_key, set()))
@@ -507,6 +518,8 @@ class _Entry:
             self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
         if program.program_id:
             self.ids.setdefault(program.program_id, set()).update([program.subtitle] * match.says(program.subtitle))
+        if program.episode:
+            self.episodes.add(program.episode)
         named = match.names(program.subtitle)
         self.named = self.named or named
         if named or not self.named:
@@ -568,7 +581,7 @@ class _Keys:
 
     def __init__(self, program, carriers):
         def member(*place):
-            return _Member(program.start, program.title, program.subtitle, program.program_id, *place)
+            return _Member(program.start, program.title, program.subtitle, program.program_id, *place, program.episode)
 
         self.text, self.places = {}, {}
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
@@ -1124,6 +1137,8 @@ class _Dvr:
             lineup = lineups.get(data.get("device"))
             cid = str(data.get("id"))
             ours = lineup is not None and cid.startswith("coax-")
+            if ours and lineup.get("enabled", True) is False:
+                continue    # a switched-off lineup's copy, until Channels DVR drops it
             if not data.get("enabled", True):
                 if ours:
                     self.hidden.add(cid)

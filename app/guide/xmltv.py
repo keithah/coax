@@ -301,6 +301,19 @@ class _LineupWriter:
         finally:
             self.discard()
 
+    def absorb(self, stage):
+        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage."""
+        stage.channels.close()
+        stage.programmes.close()
+        for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+            with open(part, encoding="utf-8") as f:
+                shutil.copyfileobj(f, out)
+        self.channel_count += stage.channel_count
+        self.programme_count += stage.programme_count
+        self.listed |= stage.listed
+        self.covered |= stage.covered
+        stage.discard()
+
     def discard(self):
         for f in (self.channels, self.programmes):
             if not f.closed:
@@ -444,7 +457,6 @@ def _refresh(config, sinks):
         writers[lineup_id] = _LineupWriter(folder, lineup_id)
 
     failed = set()
-    torn = {}       # lineup id: providers whose parse failed after writing into it (its old file is kept)
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -478,21 +490,23 @@ def _refresh(config, sinks):
                                 pid, why, len(result["missing"]))
                     continue
                 wanted = needs.get(pid, {})
+                # Each source writes into its own staging files, added to the lineups only once it is read to its end:
+                # a parse that fails partway leaves nothing behind, so a bonus source (FastChannels' programs for a
+                # station) never holds back a lineup, and one the lineup depends on keeps its old file (failed below).
+                stages = {}
                 route = {}
                 for xid, coax_ids in wanted.items():
                     for coax_id in coax_ids:
-                        route[(xid, coax_id)] = [writers[lineup_id] for lineup_id in routes.get((pid, xid, coax_id), ())
-                                                 if lineup_id in writers]
-                before = {lineup_id: (w.channel_count, w.programme_count) for lineup_id, w in writers.items()}
+                        route[(xid, coax_id)] = [
+                            stages.get(lineup_id) or stages.setdefault(lineup_id, _LineupWriter(folder, lineup_id))
+                            for lineup_id in routes.get((pid, xid, coax_id), ()) if lineup_id in writers]
                 try:
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
-                except Exception:
-                    # A lineup it wrote into holds part of its programs, a bonus provider's too: that one keeps its
-                    # old file. One it never wrote into (an answer that is not XML from its first byte) is untouched.
-                    for lineup_id, writer in writers.items():
-                        if (writer.channel_count, writer.programme_count) != before[lineup_id]:
-                            torn.setdefault(lineup_id, set()).add(pid)
-                    raise
+                    for lineup_id, stage in stages.items():
+                        writers[lineup_id].absorb(stage)
+                finally:
+                    for stage in stages.values():
+                        stage.discard()
                 _write_json_atomic(ids_path(pid), {
                     "provider": pid,
                     "fetched_at": _now(),
@@ -521,7 +535,7 @@ def _refresh(config, sinks):
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
         for lineup_id, writer in writers.items():
-            bad = sorted((lineup_providers[lineup_id] & failed) | torn.get(lineup_id, set()))
+            bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
                             lineup_id, ", ".join(bad))
@@ -718,11 +732,10 @@ def _coax_id(xid):
 def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     """Download to a temp file, then parse it. The temp file is always removed.
 
-    If parsing fails partway, fragments already written to the lineup writers are
-    harmless: the caller discards the lineups whose writers this provider wrote into, even those that do not depend
-    on it. The provider's search index is
-    fed from the same parse and added to sinks only when it finishes, for the caller to commit or discard; a
-    failure there never reaches the guide.
+    If parsing fails partway, fragments already written to route's writers are harmless: they are the caller's
+    staging writers for this source, discarded on failure. The provider's search index is fed from the same parse
+    and added to sinks only when it finishes, for the caller to commit or discard; a failure there never reaches the
+    guide.
     """
     from app.guide import index
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
@@ -734,7 +747,16 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
                 # days beyond today are still to read: in the background, and the guide is rebuilt when they are in
                 plexguide.fill_later(provider, list(wanted), _plex_filled)
         else:
-            download(url, tmp, __import__("app").USER_AGENT, provider)
+            try:
+                download(url, tmp, __import__("app").USER_AGENT, provider)
+            except Exception as exc:
+                plain = _fastchannels_plain(provider, url, exc)
+                if not plain:
+                    raise
+                download(plain, tmp, __import__("app").USER_AGENT, provider)
+                from app.providers import fastchannels
+                fastchannels.set_plain_guide(provider, True)
+                url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with open_source(tmp) as stream:
@@ -757,6 +779,15 @@ def _plex_filled(source_id):
     from app.providers import scheduler
     log.info("Plex guide %s: more days are in; the guide is rebuilt next", source_id)
     scheduler.request_guide()
+
+
+def _fastchannels_plain(provider, url, exc):
+    """FastChannels' plain guide when its native one answered 404 (native output switched off since the catalog was
+    last read), else ""."""
+    if (provider.get("type") or "").lower() != "fastchannels":
+        return ""
+    from app.providers import fastchannels
+    return fastchannels.plain_guide_after(provider, url, exc)
 
 
 def _now():

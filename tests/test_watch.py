@@ -267,6 +267,17 @@ class WatchTest(unittest.TestCase):
             with self.subTest(tag=tag, setting=setting):
                 self.assertEqual(watch.audio_track([t("eng"), t(tag)], setting), 1)
 
+    def test_audio_track_without_the_engine_module(self):
+        # If the engine's language module cannot load, a watch still plays: tags are compared as written
+        # (lowercased, "und" as untagged), not a failed watch.
+        t = lambda lang: {"lang": lang, "main": True}   # noqa: E731
+        with mock.patch.object(watch.importlib, "import_module", side_effect=ImportError("no aslots")), \
+                self.assertLogs("coax.watch", level="WARNING"):
+            self.assertEqual(watch.audio_track([t("eng"), t("spa")], "SPA"), 1)
+            self.assertEqual(watch.audio_track([t("und"), t("eng")], "fra"), 0)   # untagged main track
+            self.assertEqual(watch.audio_track([t("eng"), t("und")], "fra"), 0)
+            self.assertEqual(watch.audio_track([t("eng"), t("spa")], ""), 0)
+
     def test_command_maps_the_chosen_audio_track(self):
         info = {"video": "h264", "height": 720, "fps": 25.0, "audio": True, "audio_index": 2}
         cmd = watch.command(info, "cpu", "mp4")
@@ -318,6 +329,65 @@ class WatchTest(unittest.TestCase):
             pipe, data = run_pipe(self.path(), "mp4")
         s, _ = streams(data, self.tmp.name)
         self.assertEqual(s["video"]["codec_name"], "h264")
+
+    def test_next_attempt_waits_for_a_slow_source_read(self):
+        # The first way fails while the feeder waits seconds for the next chunk: the next way still runs.
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=160x120:r=25:d=1", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts",
+                        self.path()], check=True)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        self.assertLess(len(blob), 60000)     # fits a pipe: the failing way never blocks the feeder's write
+
+        def gen():
+            yield blob
+            until = time.monotonic() + 0.5
+            while time.monotonic() < until:
+                time.sleep(0.05)
+                yield b""
+            time.sleep(6.5)                    # longer than the old 5 s wait, within a source's stall limits
+            yield blob
+
+        real, real_attempts = watch.command, watch.attempts
+
+        def fake(info, hw, fmt, n=0, ways=None):
+            return ["/bin/sh", "-c", "sleep 1; exit 3"] if n == 0 else real(info, hw, fmt, n, ways)
+
+        with mock.patch.object(watch, "command", fake), mock.patch.object(watch, "PROBE_SECONDS", 0.2), \
+                mock.patch.object(watch, "attempts", lambda i, h: real_attempts(i, h) * 2):
+            pipe = watch.Pipe(gen(), "ts", "cpu")
+            pipe.start()
+            data = b"".join(pipe.chunks())
+            pipe.close()
+        self.assertEqual(pipe._way, 1)
+        self.assertGreater(len(data), 0)
+
+
+class PipeStartTest(unittest.TestCase):
+    def test_stop_during_the_first_read_closes_the_source(self):
+        # Stop arrives while start() is inside the source: close() cannot close a running generator, so start does.
+        inside, release, done = threading.Event(), threading.Event(), threading.Event()
+
+        def gen():
+            try:
+                inside.set()
+                release.wait(5)
+                yield b"\x47" * 188
+                yield b"\x47" * 188
+            finally:
+                done.set()
+
+        pipe = watch.Pipe(gen(), "mp4", "cpu")
+        starter = threading.Thread(target=pipe.start, daemon=True)
+        starter.start()
+        self.assertTrue(inside.wait(5))
+        pipe.close()
+        self.assertFalse(done.is_set())
+        release.set()
+        starter.join(5)
+        self.assertFalse(starter.is_alive())
+        self.assertIsNone(pipe.proc)
+        self.assertTrue(done.wait(1))
 
 
 if __name__ == "__main__":

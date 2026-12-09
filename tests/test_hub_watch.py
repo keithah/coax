@@ -349,6 +349,28 @@ class HubWatchTests(unittest.TestCase):
         s.close()
         w.stop()
 
+    def test_line_move_leaves_a_switch_made_during_its_wait_alone(self):
+        # The move stops a watch on the provider's other line; while it waits for that watch, a hand Switch moves the
+        # session to another provider. The move must not take a line of the old provider under the new one's id.
+        cfg = config([provider("p1", 1, 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
+        real_wait = h.released_within
+
+        def released_within(holds, timeout):
+            ok = real_wait(holds, timeout)
+            h.switch(1, 0, "p2", "b")
+            return ok
+        h.released_within = released_within
+        self.assertFalse(h._move_line(s))
+        self.assertEqual(w.reason, "taken")
+        self.assertEqual((s.provider_id, s.line_id), ("p2", "l1"))
+        self.assertEqual(s.url, "fake://p2/l1/b")
+        held = {k for k, holders in h._slots.items() if s in holders}
+        self.assertEqual(held, {("p2", "l1")})
+        s.close()
+
     def test_switch_stops_a_watch_on_the_target_provider(self):
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
         h, _ = make(cfg)
@@ -361,6 +383,32 @@ class HubWatchTests(unittest.TestCase):
         self.assertEqual(used, {("p1", "l1"): 0, ("p2", "l1"): 1})
         s.close()
 
+
+    def test_switch_never_moves_a_new_connection_that_took_the_instance_during_its_wait(self):
+        # The Switch stops a watch on the target provider; while it waits, the DVR connection leaves and a new one on
+        # the same channel gets the same instance number. The Switch was for the old one: the new one keeps playing.
+        cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, _ = make(cfg)
+        a = h.open("uuid-1", "ip", "ua")
+        w = h.open_watch("p2", "z", "Cat Court", "ip", "ua")
+        real_wait = h.released_within
+        new = []
+
+        def released_within(holds, timeout):
+            ok = real_wait(holds, timeout)
+            a.close()
+            new.append(h.open("uuid-1", "ip", "ua"))
+            return ok
+        h.released_within = released_within
+        with self.assertRaises(LookupError):
+            h.switch(1, 0, "p2", "b")
+        self.assertEqual(w.reason, "taken")
+        b = new[0]
+        self.assertEqual(b.instance, a.instance)
+        self.assertEqual((b.provider_id, b.line_id, b.stream_id), ("p1", "l1", "a"))
+        used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
+        self.assertEqual(used, {("p1", "l1"): 1, ("p2", "l1"): 0})
+        b.close()
 
 if __name__ == "__main__":
     unittest.main()
