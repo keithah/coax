@@ -133,7 +133,7 @@ def _entries(config, lineup_id):
         if slot is not None:
             if not slot["visible"]:
                 continue
-            name = slot["label"] or name
+            name = slot.get("title") or slot["label"] or name
         if team is not None and not team["visible"]:
             continue     # a team channel keeps its own name; hidden with no game today
         out.append((ch, position, name))

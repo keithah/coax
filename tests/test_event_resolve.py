@@ -83,7 +83,7 @@ def slot(name, sid="10"):
     STREAMS[sid] = {"stream_id": sid, "name": name, "group": "Events"}
 
 
-class ResolveTests(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json"):
@@ -102,6 +102,8 @@ class ResolveTests(unittest.TestCase):
             found = events.resolve(cfg, now=when, guide=g)
         return found, calls, g_calls
 
+
+class ResolveTests(Base):
     def test_untimed_name_resolves_on_espn(self):
         slot("NFL 03: 49ers vs Seahawks")
         found, calls, _ = self.run_resolve()
@@ -158,7 +160,9 @@ class ResolveTests(unittest.TestCase):
         slot("NFL 03: 49ers vs Seahawks")
         found, calls, g_calls = self.run_resolve(dvr_airings=[AIRING])
         game = events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")
-        self.assertEqual((found, game["source"], game["id"], calls), (1, "gracenote", "EP0001", []))
+        # Gracenote's listing, and ESPN's id for the game, so a team channel's copy of it shares one listing.
+        self.assertEqual((found, game["source"], game["id"], game["game_id"], game["place"]),
+                         (1, "gracenote", "EP0001", "espn:401", "Lumen Field, Seattle, WA"))
 
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")
@@ -177,6 +181,44 @@ class ResolveTests(unittest.TestCase):
                          ("NFL Football", "San Francisco 49ers at Seattle Seahawks", "20261214004500 +0000"))
         self.assertIn("Lumen Field", game[0].findtext("desc"))
         self.assertTrue(game[0].findtext("episode-num").startswith("episode/"))
+
+
+class SharedAiringTests(Base):
+    """A game on a team channel and on a slot shows one guide entry and is one listing."""
+
+    def slot_airing(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        self.run_resolve()
+        cfg = config()
+        with at(NOW):
+            _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, espn=events.Espn(offline=True)))
+        return _chans, [p for p in progs if p.findtext("sub-title")][0]
+
+    def test_team_channel_and_slot_share_the_entry(self):
+        _chans, slot_prog = self.slot_airing()
+        g = {"id": "401", "teams": ["San Francisco 49ers", "Seattle Seahawks"], "start": KICKOFF,
+             "place": "Lumen Field, Seattle, WA", "home_logo": "http://logo/sea.png"}
+        team = {"game": g, "league": "football/nfl", "end": KICKOFF + datetime.timedelta(hours=3.5)}
+        airing = events._team_airing(team, events.Guide({}, espn=events.Espn(offline=True)),
+                                     events.zoneinfo.ZoneInfo("America/Los_Angeles"), "")
+        self.assertEqual((airing["title"], airing["name"], airing["desc"], "episode/" + airing["key"]),
+                         (slot_prog.findtext("title"), slot_prog.findtext("sub-title"), slot_prog.findtext("desc"),
+                          slot_prog.findtext("episode-num")))
+
+    def test_description_gives_place_and_local_kickoff(self):
+        _chans, prog = self.slot_airing()
+        self.assertEqual(prog.findtext("desc"),
+                         "San Francisco 49ers at Seattle Seahawks. At Lumen Field, Seattle, WA. Sun Dec 13, 5:00 PM PST.")
+
+    def test_slot_is_named_after_its_game(self):
+        chans, _prog = self.slot_airing()
+        self.assertEqual(chans[0].findtext("display-name"), "NFL: San Francisco 49ers at Seattle Seahawks")
+        from app.guide import output
+        cfg = config()
+        cfg["server"] = {"base_url": "http://coax.test"}
+        with at(NOW):
+            text = output.m3u(cfg, "main")
+        self.assertIn('tvg-name="NFL: San Francisco 49ers at Seattle Seahawks"', text)
 
 
 if __name__ == "__main__":

@@ -648,7 +648,8 @@ class TeamTests(unittest.TestCase):
     def test_doubleheader_games_have_their_own_ids(self):
         one = game("m1", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 17, tzinfo=UTC), league="MLB")
         two = game("m2", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 23, tzinfo=UTC), league="MLB")
-        keys = [events._team_airing({"game": g, "league": "baseball/mlb", "end": g["start"]}, NY, "")["key"]
+        keys = [events._team_airing({"game": g, "league": "baseball/mlb", "end": g["start"]},
+                                    events.Guide({}, espn=events.Espn(offline=True)), NY, "")["key"]
                 for g in (one, two)]
         self.assertNotEqual(keys[0], keys[1])
 

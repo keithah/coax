@@ -1005,7 +1005,7 @@ def _slot(config, ch, tag, stream, now, names=None):
     record_names, holds the first-seen names instead of the file."""
     name = (stream or {}).get("name") or ""
     state = {"visible": False, "label": ch.get("name") or "", "parsed": None, "end": None, "name": name,
-             "resolved": None}
+             "resolved": None, "title": "", "game": ""}
     if not name.strip():
         return state      # the stream is gone or nameless: nothing to show
     try:
@@ -1029,6 +1029,10 @@ def _slot(config, ch, tag, stream, now, names=None):
     kind = (parsed or {}).get("kind")
     if kind == "idle":
         return state
+    game = state["resolved"]
+    if game is not None and kind in ("event", "untimed"):
+        state["title"] = "%s: %s" % (parsed["league"] or parsed["label"], game["name"] or parsed["event"])
+        state["game"] = game_key(game["game_id"], parsed["notes"])
     if kind == "event":
         hours = LEAGUES[parsed["league"]][2] if parsed.get("league") in LEAGUES else GENERIC_HOURS
         start = parsed["start"]
@@ -1343,7 +1347,8 @@ def resolved_game(provider_id, stream_id, name):
         return None
     g = entry["game"]
     try:
-        return dict(g, start=datetime.datetime.fromisoformat(g["start"]),
+        return dict(g, game_id=g.get("game_id") or "%s:%s" % (g["source"], g["id"]),
+                    start=datetime.datetime.fromisoformat(g["start"]),
                     stop=datetime.datetime.fromisoformat(g["stop"]) if g.get("stop") else None)
     except (KeyError, TypeError, ValueError):
         return None
@@ -1423,12 +1428,25 @@ def _find(p, sides, guide, now):
     programs = {}
     for g in airings:
         programs.setdefault(g["program"], g)
-    g = _pick(sides, list(programs.items()), lambda g: g["teams"])
-    if g is not None:
+    gracenote = _pick(sides, list(programs.items()), lambda g: g["teams"])
+    espn = _espn_find(p, sides, guide, now)
+    if gracenote is not None:
+        g = gracenote
         return {"source": "gracenote", "id": g["program"], "title": g["title"], "name": g["event"] or p["event"],
-                "place": "", "summary": g["summary"], "image": g["image"], "start": g["start"], "stop": g["stop"],
+                "place": espn["place"] if espn else "", "summary": g["summary"], "image": g["image"],
+                "start": g["start"], "stop": g["stop"],
                 "categories": list(dict.fromkeys(g["genres"] + g["categories"])), "live": g["live"],
-                "new": g["new"]}
+                "new": g["new"], "game_id": "espn:" + espn["id"] if espn else "gracenote:" + g["program"]}
+    if espn is None:
+        return None
+    g = espn
+    return {"source": "espn", "id": g["id"], "title": g["league"], "name": g["name"], "place": g["place"],
+            "summary": "", "image": g["logo"], "start": g["start"], "stop": None, "categories": [g["genre"]],
+            "live": True, "new": True, "game_id": "espn:" + g["id"]}
+
+
+def _espn_find(p, sides, guide, now):
+    """The one ESPN scoreboard game a slot name means, or None."""
     eastern = zoneinfo.ZoneInfo("America/New_York")
     if p["kind"] == "event":
         days = {p["start"].astimezone(eastern).strftime("%Y%m%d")}
@@ -1441,12 +1459,7 @@ def _find(p, sides, guide, now):
         for g in guide.espn._day(day):
             if _near(p, g["start"], now) and (path is None or g.get("path") in (None, path)):
                 games[g["id"]] = g
-    g = _pick(sides, list(games.items()), lambda g: g["teams"])
-    if g is None:
-        return None
-    return {"source": "espn", "id": g["id"], "title": g["league"], "name": g["name"], "place": g["place"],
-            "summary": "", "image": g["logo"], "start": g["start"], "stop": None, "categories": [g["genre"]],
-            "live": True, "new": True}
+    return _pick(sides, list(games.items()), lambda g: g["teams"])
 
 
 def resolve(config, now=None, guide=None):
@@ -1616,7 +1629,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
                         "more than one" if team["reason"] == "ambiguous" else "no", team["league"])
         airing = None
         if team is not None:
-            airing = _team_airing(team, zone, ch.get("logo") or "") if team["game"] else None
+            airing = _team_airing(team, guide, zone, ch.get("logo") or "") if team["game"] else None
         elif p is not None and state is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
             airing = _resolved_airing(p, state["resolved"], guide, zone)
         elif p is not None and p["kind"] not in ("idle", "untimed"):
@@ -1626,7 +1639,8 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         cid, logo = ch["id"], ch.get("logo") or ""
         if cid not in listed:
             elem = ET.Element("channel", {"id": f"coax-{cid}"})
-            _text(elem, "display-name", state["label"] if state is not None else ch.get("name") or "")
+            _text(elem, "display-name", (state["title"] or state["label"]) if state is not None
+                  else ch.get("name") or "")
             if logo:
                 _text(elem, "icon", None, src=logo)
             channels.append(elem)
@@ -1674,25 +1688,75 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     return channels, programs
 
 
-def _team_airing(team, zone, logo):
-    """A team channel's game as an airing. The id comes from the league, the day, the two sides and the
-    schedule's game id, so the home and the away team's channels share one listing (both read the same league
-    schedule) and the two games of a doubleheader get two."""
+def game_key(game_id, notes=()):
+    """The episode id of a real game: the same game is one listing on every channel that carries it (a team
+    channel, a slot, another provider's slot), and one recording. Notes that make it another program (a language,
+    a fight card's part) keep it apart."""
+    other = sorted(_key(n) for n in notes if DISTINCT.search(n))
+    return hashlib.sha1("|".join([game_id] + other).encode("utf-8")).hexdigest()[:16]
+
+
+def team_game_id(g):
+    """A team schedule game's id in the resolver's form: ESPN's event id, or TheSportsDB's."""
+    gid = str(g.get("id") or "")
+    return gid if gid.startswith("tsdb-") else "espn:" + gid
+
+
+def _team_airing(team, guide, zone, logo):
+    """A team channel's game as an airing, built like a slot's resolved game (game_airing), so a game on a team
+    channel and on a slot shows the same guide entry and shares one listing. Gracenote's listing of it, when
+    Channels DVR's guide has one, gives the title, summary, picture and times."""
     g, league = team["game"], team["league"]
     key = TEAM_LEAGUES.get(league)
     teams = (list(g.get("teams") or []) + ["", ""])[:2]
     name = "%s at %s" % (teams[0], teams[1])
-    if key:
-        title, genre = LEAGUES[key][0], LEAGUES[key][1]
+    sport = league.split("/")[0]
+    genre = LEAGUES[key][1] if key else SPORTS.get(sport, sport.replace("-", " ").capitalize())
+    game = {"source": "espn", "id": str(g.get("id") or ""), "game_id": team_game_id(g),
+            "title": LEAGUES[key][0] if key else g.get("league") or name, "name": name, "place": g.get("place") or "",
+            "summary": "", "image": g.get("home_logo") or "", "start": g["start"], "stop": team["end"],
+            "categories": [genre] if genre else [], "live": True, "new": True}
+    p = {"kind": "event", "sides": [t for t in teams if t], "event": name, "notes": [], "league": key or "",
+         "label": key or "", "start": g["start"]}
+    found = guide.match(p) if len(p["sides"]) == 2 else None
+    if found is not None:
+        game.update(source="gracenote", id=found["program"], title=found["title"] or game["title"],
+                    name=found["event"] or name, summary=found["summary"], image=found["image"] or game["image"],
+                    start=found["start"], stop=found["stop"],
+                    categories=list(dict.fromkeys(found["genres"] + found["categories"])),
+                    live=found["live"], new=found["new"])
+    return game_airing(p, game, guide, zone, logo, team_ids=False)
+
+
+def game_airing(p, game, guide, zone, logo="", team_ids=True):
+    """The airing of a real game (a slot name resolve() matched, or a team channel's scheduled game): Gracenote's
+    title and times when it listed the game, else the league's title as Gracenote writes it ("NFL Football") or the
+    schedule's league; the matchup as the episode; the venue and the kickoff in coax's zone in the description;
+    START_PAD before an unlisted kickoff, for the league's length; the id from game_key."""
+    notes = "".join(" (%s)" % n for n in p["notes"])
+    league = LEAGUES.get(p["league"])
+    title = (game["title"] if game["source"] == "gracenote" else "") or (league[0] if league else "") \
+        or game["title"] or game["name"] or p["event"]
+    name = game["name"] or p["event"]
+    kickoff = game["start"].astimezone(zone)
+    when = kickoff.strftime("%a %b %-d, %-I:%M %p ") + (kickoff.tzname() or "")
+    if game["source"] == "gracenote":
+        start, stop = game["start"], game["stop"]
+        desc = game["summary"] or name
     else:
-        sport = league.split("/")[0]
-        title, genre = g.get("league") or name, SPORTS.get(sport, sport.replace("-", " ").capitalize())
-    return {"title": title, "name": name, "desc": name + (". At " + g["place"] if g.get("place") else ""),
-            "image": g.get("home_logo") or logo, "kickoff": g["start"], "start": g["start"] - START_PAD,
-            "stop": team["end"], "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True,
-            "new": True, "teams": [],
-            "key": _identity(key or league, "", g["start"].astimezone(zone).date(), name, [],
-                             str(g.get("id") or ""))}
+        hours = league[2] if league else GENERIC_HOURS
+        start = game["start"] - START_PAD
+        stop = game["stop"] or game["start"] + datetime.timedelta(hours=hours)
+        desc = name
+    desc = desc.rstrip(".") + (". At " + game["place"] if game.get("place") else "") + ". " + when.strip() + "." + notes
+    ids = guide.team_ids(dict(p, sides=p.get("sides") or _sides(p["event"]))) \
+        if team_ids and game["source"] != "gracenote" else []
+    return {"title": title, "name": name, "desc": desc,
+            "image": game["image"] or logo or guide.espn.logo(p["league"], p), "kickoff": game["start"],
+            "start": start, "stop": stop or start + datetime.timedelta(hours=GENERIC_HOURS),
+            "categories": list(dict.fromkeys([c for c in game["categories"] if c] + list(CATEGORIES))),
+            "live": game["live"], "new": game["new"], "teams": ids,
+            "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
 
 def _airing(p, game, guide, zone):
@@ -1732,28 +1796,8 @@ def _airing(p, game, guide, zone):
 
 
 def _resolved_airing(p, game, guide, zone):
-    """The airing of a slot whose name resolve() matched to a real game: the game's title, matchup, place and
-    times. A name with a date keeps its own episode id; a name with no time gets one from the game's day."""
-    notes = "".join(" (%s)" % n for n in p["notes"])
-    league = LEAGUES.get(p["league"])
-    # Gracenote's own title, else the league's as Gracenote writes it ("NFL Football"), else ESPN's league name.
-    title = (game["title"] if game["source"] == "gracenote" else "") or (league[0] if league else "") \
-        or game["title"] or game["name"] or p["event"]
-    name = game["name"] or p["event"]
-    if game["source"] == "gracenote":
-        start, stop, desc = game["start"], game["stop"], (game["summary"] or name) + notes
-    else:
-        hours = league[2] if league else GENERIC_HOURS
-        start, stop = game["start"] - START_PAD, game["start"] + datetime.timedelta(hours=hours)
-        desc = name + (". At " + game["place"] if game["place"] else "") + notes
-    key = p.get("key") or _identity(p["league"], p["label"], game["start"].astimezone(zone).date(), p["event"],
-                                    p["notes"])
-    return {"title": title, "name": name, "desc": desc,
-            "image": game["image"] or guide.espn.logo(p["league"], p), "kickoff": game["start"], "start": start,
-            "stop": stop or start + datetime.timedelta(hours=GENERIC_HOURS),
-            "categories": list(dict.fromkeys([c for c in game["categories"] if c] + list(CATEGORIES))),
-            "live": game["live"], "new": game["new"], "teams": [] if game["source"] == "gracenote" else
-            guide.team_ids(dict(p, sides=p.get("sides") or _sides(p["event"]))), "key": key}
+    """The airing of a slot whose name resolve() matched to a real game."""
+    return game_airing(p, game, guide, zone)
 
 
 _NOT_A_PROGRAM = re.compile(r"^(?:up next:|no (?:event|game) (?:scheduled|today))", re.I)
@@ -1787,7 +1831,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         ch = {"streams": [{"provider": provider.get("id"), "stream_id": stream.get("stream_id")}]}
         if tag["kind"] == "teams":
             state = _team(config, ch, tag, stream, now, memo)
-            airing = _team_airing(state, zone, logo) if state["game"] else None
+            airing = _team_airing(state, guide, zone, logo) if state["game"] else None
         else:
             state = _slot(config, ch, tag, stream, now, memo.get("names"))
             p = state["parsed"]
@@ -1820,7 +1864,9 @@ def channel_airing(config, ch, now=None, memo=None):
         memo["zone"] = _zone(config)
     state = _team(config, ch, tag, stream, now, memo)
     logo = ch.get("logo") or ""
-    return _shown(_team_airing(state, memo["zone"], logo) if state["game"] else None, logo)
+    if ("guide",) not in memo:
+        memo[("guide",)] = Guide({}, now=now, espn=Espn(offline=True))
+    return _shown(_team_airing(state, memo[("guide",)], memo["zone"], logo) if state["game"] else None, logo)
 
 
 def placed(name, zone, now, start, title, subtitle):

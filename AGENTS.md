@@ -417,9 +417,12 @@ league board only when `ESPN_PATHS` has it). Two sides must both match within `M
 retried after `RESOLVE_RETRY` (2 h). The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
 `cache/espn-days-at.json` within that time from `espn-days.json` instead of ESPN. `_slot` attaches
 `resolved_game(...)` (cache only) as `state["resolved"]`; `entries` and `stream_airing` then build the airing with
-`_resolved_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league
-length, venue in the description; a dated name keeps its own `episode/` id, an untimed one gets one from the game's
-day), and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
+`game_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league length,
+venue and the kickoff in coax's zone in the description; the id is `game_key(game_id, notes)`). `game_id` is ESPN's
+(`espn:<id>`, looked up on the boards even when Gracenote matched) else `gracenote:<program>`; `_team_airing` builds
+a team channel's game the same way (`team_game_id`, Gracenote overlay through `Guide.match`), so one game is one
+listing on team and slot channels. A resolved slot's M3U and XMLTV name is `state["title"]`
+("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
 includes card parts (early prelims, prelims, main card, multiview).
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)

@@ -2064,7 +2064,9 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   scoreboards, the league's own when the label names one. A name with two teams and no time
   (`PPV 07: 49ers vs Seahawks`) matches when exactly one game of those teams falls in that window; a name with one
   team and a time (`NFL 04: Seahawks 8pm`) matches that team's game within 30 minutes of it. A match gives the
-  slot the game's real title, matchup, venue, start and picture. An answer is kept, so a name is asked about once;
+  slot the game's real title, matchup, venue, kickoff in your time zone, start and picture, and names the channel
+  after the game (*NFL: San Francisco 49ers at Seattle Seahawks*). A team channel's game is built the same way, so
+  the same game on a team channel and on a slot shows one guide entry and is one listing and one recording. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
   separate programs, so a recording of one never stands in for another.
