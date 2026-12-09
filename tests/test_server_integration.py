@@ -102,6 +102,39 @@ class RealModules(unittest.TestCase):
         status, got = self.request("GET", "/api/guide/plex")
         self.assertEqual((status, got["enabled"], got["matched"], got["waiting"]), (200, True, [], 0))
 
+    def test_connect_to_plex_works_without_the_plex_server_and_the_guide_uses_it(self):
+        from unittest import mock
+        from app import guide
+        from app.guide import plexguide
+        from tests.test_guide_plexaccount import FakePlexTv
+        tv = FakePlexTv()
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache, True)
+        with mock.patch.object(guide, "CACHE_DIR", cache), mock.patch.object(servermod, "wake_scheduler") as wake, \
+                mock.patch.object(servermod.configmod, "plex_available", lambda: False), \
+                mock.patch("app.plexserver.connect.requests.Session", lambda: tv):
+            self.assertEqual(self.request("GET", "/api/guide/plex")[1]["via"], "")
+            self.assertEqual(self.request("GET", "/api/plex/status")[1]["account"], False)
+            status, started = self.request("POST", "/api/plex/connect", {})
+            self.assertEqual((status, started["pin_id"]), (200, "42"))
+            self.assertEqual(self.request("GET", "/api/plex/connect/42")[1]["state"], "waiting")
+            wake.assert_not_called()
+            tv.token = "tok-account"
+            status, done = self.request("GET", "/api/plex/connect/42")
+            self.assertEqual((status, done["state"]), (200, "done"))
+            wake.assert_called_once_with(guide=True)
+            self.assertEqual(plexguide.account_token(), "tok-account")
+            status, got = self.request("GET", "/api/guide/plex")
+            self.assertEqual((got["connected"], got["via"]), (True, "account"))
+            plex = self.request("GET", "/api/plex/status")[1]
+            self.assertEqual((plex["account"], plex["available"]), (True, False))
+            self.assertNotIn("tok-account", json.dumps(got) + json.dumps(done) + json.dumps(plex))
+            status, out = self.request("POST", "/api/plex/disconnect", {})
+            self.assertEqual(status, 200, out)
+            self.assertEqual(plexguide.account_token(), "")
+            self.assertEqual(self.request("GET", "/api/guide/plex")[1]["via"], "")
+            self.assertEqual(self.request("GET", "/api/guide/plex/signin/42")[0], 404)     # no second sign-in
+
     def test_provider_to_m3u(self):
         server = "http://127.0.0.1:%d" % self.fake.server_address[1]
         status, provider = self.request("POST", "/api/providers", {

@@ -100,6 +100,42 @@ def sidecar_token(config):
         return ""
 
 
+# The Plex sign-in (Connect to Plex, app.guide.plexaccount), kept for the guide: it also works for someone who does
+# not run the Plex server. Its token is kept in the cache folder, readable by coax only, and never in config.json:
+# it is in no backup, no /api/config answer and no log. Losing it only means signing in again.
+def account_path():
+    return os.path.join(guide.cache_dir(), "plex-account.json")
+
+
+def account_token():
+    """The signed-in account's token, or "" when nobody signed in."""
+    kept = _read_json(account_path())
+    return str(kept.get("token") or "") if isinstance(kept, dict) else ""
+
+
+def save_account(token):
+    path = account_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        json.dump({"token": str(token)}, handle)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def forget_account():
+    try:
+        os.remove(account_path())
+    except FileNotFoundError:
+        pass
+
+
+def token(config):
+    """The sign-in the guide reads with: the kept one, else the Plex server's own (a server connected before
+    sign-ins were kept needs no new sign-in). "" without either."""
+    return account_token() or sidecar_token(config)
+
+
 # ----------------------------------------------------------------------
 # Names and files
 # ----------------------------------------------------------------------

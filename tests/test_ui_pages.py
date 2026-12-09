@@ -536,17 +536,30 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "const a = d(); cfg = { plex_available: false }; console.log(JSON.stringify([a, d()]))")
         self.assertEqual(out, ["Channels DVR, Plex, Jellyfin, Emby", "Channels DVR, Jellyfin, Emby"])
 
-    def test_plex_guide_card_points_at_no_plex_card_where_there_is_none(self):
-        status = dict(self.PLEX, connected=False)
-        out = self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, true, false)" % json.dumps(status))
-        self.assertIn("Plex is not connected", out)
-        self.assertNotIn("Plex card above", out)
+    def test_there_is_one_plex_sign_in_on_the_page(self):
+        js = source("settings.js")
+        self.assertEqual(js.count("data-plexconnect>"), 1)
+        for gone in ("data-plexsignin", "data-plexsignout", "guidePlexSignin"):
+            self.assertNotIn(gone, js + source("../api.js"))
+
+    def test_the_plex_card_and_its_sign_in_are_shown_without_the_plex_server(self):
+        _, card = self.card_with("<h2>Plex</h2>")
+        before = source("settings.js").split("<h2>Plex</h2>")[0].rsplit("\n", 1)[1]
+        self.assertNotIn("plex_available", before)
+        connect, server = card.index("data-plexconnect>"), card.index('data-plx="enabled"')
+        guard = card.index("plex_available")
+        self.assertLess(connect, guard)         # the sign-in comes before the part only a Plex server has
+        self.assertLess(guard, server)
 
     def test_the_plex_guide_card_is_shown_without_the_plex_server(self):
-        _, card = self.card_with('id="gPlex"')
+        self.card_with('id="gPlex"')
         before = source("settings.js").split('id="gPlex"')[0].rsplit("\n", 1)[1]
         self.assertNotIn("plex_available", before)
-        self.assertIn("plex_available", card)       # only to say whether there is a Plex card to point at
+
+    def test_plex_guide_card_has_no_sign_in_of_its_own(self):
+        for status in (dict(self.PLEX, connected=False, via=""), dict(self.PLEX, via="account"), None):
+            out = self.plex_card(status)
+            self.assertNotIn("<button", out)
 
     def plex_card(self, status, on=True):
         return self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, %s)" % (json.dumps(status), json.dumps(on)))
@@ -571,7 +584,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_plex_guide_card_says_what_is_missing(self):
         out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
         self.assertIn("Plex is not connected", out)
-        self.assertIn("Connect it in the Plex card above", out)
+        self.assertIn("Press Connect to Plex in the Plex card above", out)
         self.assertNotIn("#/settings/dvr", out)
         self.assertIn("No Auto-match region", out)
         self.assertIn("#/settings/general", out)

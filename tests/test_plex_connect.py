@@ -293,40 +293,83 @@ class FakeService:
 
 
 class ConnectApiTest(ApiTestCase):
-    def test_routes(self):
-        fake = FakeServer()
-        self.addCleanup(fake.server_close)
-        self.addCleanup(fake.shutdown)
-        settings = {"identity_url": fake.url, "identity_dir": self.dir}
-        self.app.plex = FakeService(connect.Connector(lambda: settings, self.dir, plex_tv=fake.url))
+    """The two /api/plex/connect routes are the one Plex sign-in (app.guide.plexaccount): kept for the guide, and
+    setting up the Plex server when there is one."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from app import guide
+        from app import server as servermod
+        cache = os.path.join(self.dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        for patch in (mock.patch.object(guide, "CACHE_DIR", cache),
+                      mock.patch.object(servermod.configmod, "plex_available", lambda: True),
+                      mock.patch.object(servermod, "wake_scheduler")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.fake = FakeServer()
+        self.addCleanup(self.fake.server_close)
+        self.addCleanup(self.fake.shutdown)
+        from app.guide import plexaccount
+        self.app._plex_account = plexaccount.Account(self.dir, plex_tv=self.fake.url, setup=self.app._plex_setup)
+
+    def with_server(self):
+        settings = {"identity_url": self.fake.url, "identity_dir": self.dir}
+        self.app.plex = FakeService(connect.Connector(lambda: settings, self.dir, plex_tv=self.fake.url))
+
+    def sign_in(self):
         status, body, _ = self.request("POST", "/api/plex/connect")
         self.assertEqual(status, 200, body)
         self.assertEqual(body["pin_id"], "4242")
         status, body, _ = self.request("GET", "/api/plex/connect/4242")
         self.assertEqual((status, body["state"]), (200, "waiting"))
-        fake.state["auth"] = USER_TOKEN
+        self.fake.state["auth"] = USER_TOKEN
         status, body, _ = self.request("GET", "/api/plex/connect/4242")
         self.assertEqual((status, body["state"]), (200, "done"), body)
+        return body
+
+    def test_routes(self):
+        from app.guide import plexguide
+        self.with_server()
+        body = self.sign_in()
+        self.assertTrue(self.fake.state["claimed"])                 # the same sign-in set up the server
+        self.assertEqual(plexguide.account_token(), USER_TOKEN)      # and is kept for the guide
+        self.assertNotIn(USER_TOKEN, body["message"])
+
+    def test_routes_without_a_plex_server(self):
+        from app.guide import plexguide
+        self.app.plex = None
+        body = self.sign_in()
+        self.assertIn("Signed in", body["message"])
+        self.assertFalse(self.fake.state["claimed"])
+        self.assertEqual(plexguide.account_token(), USER_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(plexguide.account_token(), "")
+        self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 409)      # nothing to disconnect
 
     def test_disconnect_route(self):
-        fake = FakeServer()
-        self.addCleanup(fake.server_close)
-        self.addCleanup(fake.shutdown)
-        settings = {"identity_url": fake.url, "identity_dir": self.dir}
-        self.app.plex = FakeService(connect.Connector(lambda: settings, self.dir, plex_tv=fake.url))
+        from app.guide import plexguide
+        self.with_server()
         status, body, _ = self.request("POST", "/api/plex/disconnect")
-        self.assertEqual(status, 502, body)   # no sidecar identity yet
+        self.assertEqual(status, 502, body)   # no sidecar identity yet, and no sign-in
+        plexguide.save_account(USER_TOKEN)
         with open(os.path.join(self.dir, "Preferences.xml"), "w") as handle:
             handle.write('<Preferences ProcessedMachineIdentifier="m1" PlexOnlineToken="%s"/>' % SIDECAR_TOKEN)
         status, body, _ = self.request("POST", "/api/plex/disconnect")
         self.assertEqual(status, 200, body)
         self.assertIn("Disconnected", body["message"])
-        self.assertEqual(fake.state["devices"], [("78", "other")])
+        self.assertEqual(self.fake.state["devices"], [("78", "other")])
+        self.assertEqual(plexguide.account_token(), "")              # the sign-in goes with it
 
-    def test_routes_without_plex(self):
-        self.app.plex = None
-        self.assertEqual(self.request("POST", "/api/plex/connect")[0], 503)
-        self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 503)
+    def test_a_sign_in_without_a_sidecar_identity_can_still_be_disconnected(self):
+        from app.guide import plexguide
+        self.with_server()
+        plexguide.save_account(USER_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(plexguide.account_token(), "")
 
 
 if __name__ == "__main__":

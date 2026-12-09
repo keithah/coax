@@ -118,8 +118,11 @@ def status(config):
     titles = {s.get("id"): (s.get("names") or [s.get("call_sign") or ""])[0]
               for s in kept.get("stations") or [] if isinstance(s, dict)}
     results = load()
+    # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in), "server" (the Plex
+    # server's own, connected before sign-ins were kept) or "" (none).
+    via = "account" if plexguide.account_token() else "server" if plexguide.sidecar_token(config) else ""
     out = {"enabled": bool((config.get("plex_guide") or {}).get("enabled")),
-           "connected": bool(plexguide.sidecar_token(config)),
+           "connected": bool(via), "via": via,
            "region": any(plexguide.COUNTRIES.get(str((r or {}).get("country") or "").upper())
                          and str((r or {}).get("postal") or "").strip()
                          for r in (config.get("gracenote") or {}).get("regions") or []),
@@ -151,7 +154,7 @@ def run(config, now=None):
     if not (config.get("plex_guide") or {}).get("enabled") or own_programs is None:
         return 0
     now = plexguide.clock() if now is None else now
-    listed = plexguide.region_stations(config, plexguide.sidecar_token(config), now)
+    listed = plexguide.region_stations(config, plexguide.token(config), now)
     if not listed:
         return 0
     _day, start, stop = _day_span(now)

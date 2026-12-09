@@ -263,6 +263,32 @@ class App:
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
 
     @property
+    def plex_account(self):
+        """The one Plex sign-in, Connect to Plex (app.guide.plexaccount.Account), made when first asked for."""
+        with self._browser_lock:
+            if getattr(self, "_plex_account", None) is None:
+                self._plex_account = lazy("app.guide.plexaccount").Account(
+                    self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup)
+            return self._plex_account
+
+    def _plex_setup(self, token):
+        """Set up the Plex server with a fresh sign-in (claim, name, control libraries): its message, or None where
+        coax serves nothing to Plex (not available, switched off, no identity server URL). May raise ConnectError."""
+        if not configmod.plex_available() or self.plex is None:
+            return None
+        connector = self.plex.connector
+        if not (connector.get_settings() or {}).get("identity_url"):
+            return None
+        message = connector.finish(token)
+        log.info("Plex: Connect finished: %s", message)
+        if connector.on_done is not None:
+            try:
+                connector.on_done()
+            except Exception:  # noqa: BLE001 - the connect itself worked
+                log.exception("Plex: could not look again for the sidecar after Connect")
+        return message
+
+    @property
     def browser(self):
         """app.guide.browse.Browser, what the Guide page shows. Made on first use."""
         with self._browser_lock:
@@ -3593,43 +3619,50 @@ class Handler(BaseHTTPRequestHandler):
         return {"version": VERSION}
 
     def h_plex_status(self):
+        """The Plex server's health, plus `account`: whether a Connect to Plex sign-in is kept (the guide reads with
+        it, with or without a Plex server)."""
+        account = bool(lazy("app.guide.plexguide").account_token())
         if not configmod.plex_available():
-            return {"enabled": False, "available": False, "running": False,
+            return {"enabled": False, "available": False, "running": False, "account": account,
                     "reason": "Plex is off: set PLEX=1 for coax and the coax-plex container"}
         plex = self.app.plex
         if plex is None:
             enabled = bool((self.app.store.get().get("plex") or {}).get("enabled"))
-            return {"enabled": enabled, "running": False, "reason": "the Plex server did not start (see the log)"
-                    if enabled else "switched off in Settings"}
-        return plex.status()
+            return {"enabled": enabled, "running": False, "account": account,
+                    "reason": "the Plex server did not start (see the log)" if enabled else "switched off in Settings"}
+        return dict(plex.status(), account=account)
 
-    def _plex_connector(self):
-        if not configmod.plex_available():
-            raise ApiError(409, "Plex is off: set PLEX=1 for coax and the coax-plex container")
-        if self.app.plex is None:
-            raise ApiError(503, "the Plex server did not start (see the log)")
-        return self.app.plex.connector
-
+    # Connect to Plex is the one Plex sign-in (app.guide.plexaccount): it works without a Plex server, is kept for
+    # the guide, and sets up the Plex server when coax serves one.
     def h_plex_connect(self):
         """Connect to Plex: a plex.tv sign-in for the browser to open ({pin_id, auth_url})."""
         from app.plexserver import connect
         try:
-            return self._plex_connector().start()
+            return self.app.plex_account.start()
         except connect.ConnectError as exc:
             raise ApiError(502, str(exc))
 
     def h_plex_connect_poll(self, pin_id):
-        """The sign-in's progress: {state: waiting|done|error, message}. Once signed in, this call sets up the
-        sidecar (claim, name, control libraries) with the user's token, which is never kept."""
-        return self._plex_connector().poll(pin_id)
+        """The sign-in's progress: {state: waiting|done|error, message}. Once signed in, this call keeps the token,
+        asks for a guide refresh and sets up the sidecar (claim, name, control libraries) where there is one."""
+        return self.app.plex_account.poll(pin_id)
 
     def h_plex_disconnect(self):
-        """Disconnect from Plex: Coax's device leaves the plex.tv account (deleted with the sidecar's own token) and
-        coax stops serving until the next Connect. {message}."""
+        """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
+        leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
+        Connect. {message}."""
         from app.plexserver import connect
+        signed_in = bool(lazy("app.guide.plexguide").account_token())
+        self.app.plex_account.sign_out()
+        if not configmod.plex_available() or self.app.plex is None:
+            if not signed_in:
+                raise ApiError(409, "Plex is not connected")
+            return {"message": "Signed out of Plex."}
         try:
-            return {"message": self._plex_connector().disconnect()}
+            return {"message": self.app.plex.connector.disconnect()}
         except connect.ConnectError as exc:
+            if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
+                return {"message": "Signed out of Plex."}
             raise ApiError(502, str(exc))
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).

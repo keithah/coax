@@ -147,12 +147,12 @@ async function loadGuide() {
 }
 // The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
 // the form, `s.enabled` what is saved.
-function plexGuideHtml(s, on, plexCard = true) {
+function plexGuideHtml(s, on) {
   const names = (list, more) => list.slice(0, 12).map(more).join(", ") + (list.length > 12 ? ` and ${list.length - 12} more` : "");
   const lines = [];
   if (on && s && !s.enabled) lines.push("Save to start. coax then looks for each channel's Plex station after the next guide refresh.");
   if (on && s && s.enabled) {
-    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list.${plexCard ? " Connect it in the Plex card above." : ""}`);
+    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. Press Connect to Plex in the Plex card above.`);
     if (!s.region) lines.push(`No Auto-match region is set, so coax does not know which Plex lineups to read. <a href="#/settings/general">Set one</a>.`);
     const m = s.matched || [], g = s.suggested || [];
     if (m.length) lines.push(`<strong>${plural(m.length, "channel")} matched to a Plex station</strong> (same shows at the same time): ${names(m, (c) => esc(c.name))}.`);
@@ -169,7 +169,7 @@ function plexGuideHtml(s, on, plexCard = true) {
 }
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
-  set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide, cfg?.plex_available !== false));
+  set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
   const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
   if (!guideStatus) {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
@@ -283,8 +283,13 @@ function render() {
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
-    ${cfg?.plex_available === false ? "" : `<section class="card" data-tab="dvr"><div class="card-head"><div><h2>Plex</h2><p class="faint small">coax can serve your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
+    <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
+        <div class="set-connect">
+          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
+          <p class="faint small set-note">A Plex sign-in page opens in a new tab. coax keeps the sign-in to read Plex's guide; Disconnect forgets it.</p>
+        </div>
+        ${cfg?.plex_available === false ? "" : `
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"} title="Older formats like AVI and old MPEG-4 video do not play in every player, and a player that cannot read a file just shows an error. With this on, coax converts them for every Plex app, so they play everywhere. Off by default because converting takes GPU or CPU time."><input type="checkbox" data-plx="convert_old_formats" ${d.plex.convert_old_formats ? "checked" : ""}><span class="track"></span><span>Always convert old formats</span></label>
@@ -296,13 +301,10 @@ function render() {
           <div class="field"><label for="sPlexPort">Port</label><input class="input mono" autocomplete="off" id="sPlexPort" data-plx="port" type="number" min="1" max="65535" value="${esc(d.plex.port)}"><span class="hint">The port Plex apps reach coax on. Must match the published port. coax tells the Plex apps this port with Base URL's host.</span></div>
         </div>
         <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
-        <div class="set-connect">
-          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button class="btn" data-plexdisconnect>Disconnect</button></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
-          <p class="faint small set-note">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
-        </div>
-        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>
-      </div></section>`}
-    <section class="card" data-tab="dvr" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide, cfg?.plex_available !== false)}</section>
+        <p class="faint small">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
+        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>`}
+      </div></section>
+    <section class="card" data-tab="dvr" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
     <section class="card" data-tab="dvr"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
@@ -420,12 +422,18 @@ const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
 const statusError = (e, what) => `<span class="faint">${e?.status === 404 ? `${what} status is not available in this build.` : `Could not read the ${what} status: ${esc(e.message)}`}</span>`;
 // The health of coax's Plex server: running, certificate, connected, its libraries and the metadata progress.
 async function loadPlexStatus() {
-  const el = $("#plexStatus", root);
-  if (!el) return;
+  if (!$("#plexAccount", root)) return;
   let s;
   try { s = await api.plexStatus(); }
-  catch (e) { if ($("#plexStatus", root)) el.innerHTML = statusError(e, "Plex"); return; }
-  if (!$("#plexStatus", root) || !s) return;
+  catch (e) { const at = $("#plexStatus", root) || $("#plexAccount", root); if (at) at.innerHTML = statusError(e, "Plex"); return; }
+  if (!s || !$("#plexAccount", root)) return;
+  // The one sign-in: kept by coax (account), or the Plex server's own from before sign-ins were kept.
+  const signedIn = s.account === true || (s.connected ?? s.claimed) === true;
+  $("#plexAccount", root).innerHTML = badge(signedIn, "Signed in to Plex", "Not signed in");
+  const off = $("[data-plexdisconnect]", root);
+  if (off) off.disabled = !signedIn;
+  const el = $("#plexStatus", root);
+  if (!el) return;
   const parts = [];
   if (s.running != null) parts.push(badge(s.running === true, s.port ? `Serving on port ${s.port}` : "Running", draft.plex.enabled ? "Not running" : "Off"));
   if (s.cert_ok != null) parts.push(badge(s.cert_ok === true, "Certificate found", "No certificate"));
@@ -447,11 +455,9 @@ async function loadPlexStatus() {
   const address = s.advertised ? `<div style="margin-top:6px">Plex apps reach Coax at <span class="mono">${esc(s.advertised)}</span></div>` : "";
   const warn = s.address_warning ? `<div style="margin-top:6px;color:var(--warn)">${esc(s.address_warning)}</div>` : "";
   el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("") || `<span class="faint">No status yet.</span>`}${details}</div>${address}${warn}${msg && !quiet ? `<div class="faint" style="margin-top:6px">${esc(msg)}</div>` : ""}`;
-  const off = $("[data-plexdisconnect]", root);
-  if (off) off.disabled = connected !== true;
 }
 async function disconnectPlex(btn) {
-  const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "Coax leaves your Plex account; the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
+  const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "coax forgets your Plex sign-in and stops reading Plex's guide. If coax serves the Coax server, it leaves your Plex account and the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
   if (!ok) return;
   await busy(btn, async () => {
     try {
@@ -459,7 +465,7 @@ async function disconnectPlex(btn) {
       stopConnect(); connect = null; drawConnect();
       toast("Disconnected from Plex", r?.message || "", "ok");
     } catch (e) { toastError("Could not disconnect from Plex", e); }
-    loadPlexStatus();
+    loadPlexStatus(); loadGuide();
   });
 }
 
@@ -479,14 +485,16 @@ function drawConnect() {
   if (c.state === "waiting") {
     el.innerHTML = `<span class="row" style="gap:6px"><span class="spinner" aria-hidden="true"></span><span>Waiting for you to sign in to Plex${c.url ? ` (<a href="${esc(c.url)}" target="_blank" rel="noopener">open the sign-in page</a>)` : ""}…</span></span>`;
   } else if (c.state === "done") {
-    el.innerHTML = `<span style="color:var(--ok)">${esc(c.message || "Connected. The Coax server is in your Plex account.")}</span>`;
+    el.innerHTML = `<span style="color:var(--ok)">${esc(c.message || "Signed in to Plex.")}</span>`;
   } else {
     el.innerHTML = `<span style="color:var(--bad)">${esc(c.message || "Connecting to Plex failed.")}</span>`;
   }
 }
 async function startConnect() {
-  if (JSON.stringify(draft.plex) !== savedPlex) return toast("Save the settings first", "Connect uses the saved Plex settings.", "warn");
-  if (!cfg.plex?.identity_url) return toast("Plex needs the identity server URL", "Fill it in and save, then connect.", "warn");
+  // The Plex server's settings matter only where coax serves one; the sign-in alone (guide data) needs none.
+  const server = cfg.plex_available !== false;
+  if (server && JSON.stringify(draft.plex) !== savedPlex) return toast("Save the settings first", "Connect uses the saved Plex settings.", "warn");
+  if (server && cfg.plex?.enabled && !cfg.plex?.identity_url) return toast("Plex needs the identity server URL", "Fill it in and save, then connect.", "warn");
   stopConnect();
   connect = { state: "waiting", message: "", url: "", timer: null, until: Date.now() + CONNECT_FOR };
   drawConnect();   // the button is off from the first click: one sign-in at a time
@@ -524,7 +532,7 @@ function pollConnect(c) {
     drawConnect();
     if (c.state === "waiting") { pollConnect(c); return; }
     c.timer = null;
-    if (c.state === "done") { toast("Connected to Plex", "The Coax server is in your Plex account.", "ok"); loadPlexStatus(); }
+    if (c.state === "done") { toast("Connected to Plex", c.message || "", "ok"); loadPlexStatus(); loadGuide(); }
   }, CONNECT_EVERY);
 }
 
@@ -978,7 +986,7 @@ function wire() {
     } else if (t.matches("[data-plexguide]")) {
       draft.plex_guide = t.checked;
       const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
-      if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide, cfg?.plex_available !== false); $("[data-plexguide]", card)?.focus(); }
+      if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {

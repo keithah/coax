@@ -1,0 +1,43 @@
+"""The one Plex sign-in: Connect to Plex.
+
+Everything coax does with Plex uses the same sign-in. It is plex.tv's (app.plexserver.connect.Connector): coax asks
+for a code, the browser signs in on app.plex.tv, coax polls until plex.tv hands over the token. Then:
+
+- the token is kept (plexguide.save_account), because Plex's guide service answers its lineup and station lists
+  only to a signed-in account and the guide is read again every day. This alone needs no container and no setting:
+  somebody with a Plex account who wants its guide data in Kodi or Jellyfin runs no Plex server at all;
+- where coax serves on demand titles to Plex, `setup(token)` sets that server up (claim, name, control libraries).
+
+Disconnect (app.server) forgets the token and takes the server out of the account.
+"""
+import logging
+
+from app.guide import plexguide
+from app.plexserver import connect
+
+log = logging.getLogger("coax.guide")
+
+
+class Account(connect.Connector):
+    """`setup(token)` sets up the Plex server and returns its message, or None when there is no Plex server to set
+    up; it may raise connect.ConnectError. `on_done()` runs once signed in (a guide refresh, so the matching
+    starts), also when the server could not be set up."""
+
+    def __init__(self, data_dir, session=None, on_done=None, setup=None, plex_tv=connect.PLEX_TV):
+        super().__init__(lambda: {}, data_dir, session=session, plex_tv=plex_tv, on_done=on_done)
+        self.setup = setup
+
+    def finish(self, token):
+        plexguide.save_account(token)
+        try:
+            message = self.setup(token) if self.setup is not None else None
+        except connect.ConnectError as exc:
+            if self.on_done is not None:
+                self.on_done()      # poll() only runs it after a clean finish; the sign-in itself worked
+            raise connect.ConnectError("Signed in to Plex, but the Coax server could not be set up: %s" % exc) from None
+        return message or "Signed in to Plex."
+
+    def sign_out(self):
+        """Forget the token. The "coax" device stays listed in the Plex account until removed there."""
+        plexguide.forget_account()
+        log.info("Plex: the kept sign-in was forgotten")

@@ -1224,7 +1224,6 @@ class PlexOffTests(OnDemandApiTests.__bases__[0]):
                                "kind": "movies", "group": "Action", "on": False, "dest": "plex"}})):
             self.assertEqual(self.request("POST", path, body)[0], 400, path)
         self.assertEqual(self.request("GET", "/api/ondemand/titles?view=catalog&keys=1&dest=plex")[0], 400)
-        self.assertEqual(self.request("POST", "/api/plex/connect", {})[0], 409)
         rev = self.request("GET", "/api/ondemand/draft")[1]["rev"]
         status, body, _ = self.request("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {},
                                                                       "plex": {"p1": {"m:1": "add"}}})
