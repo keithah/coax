@@ -13,6 +13,7 @@ DVR endpoints used (all JSON, values are strings):
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
+  PUT  /dvr/guide?force=true                   refresh every guide source (after a renumber, see force_guide)
 
 After each pass the Syncer also brings the Channel collections in line (app/dvr_collections.py).
 """
@@ -207,6 +208,25 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
     return dvr_lineup
 
 
+def force_guide(cfg):
+    """Ask the DVR to refresh every guide source. Channels DVR files programs under the channel number: after a
+    renumber, a Gracenote channel stays empty (its programs show on whoever took its old number) until this call;
+    the lineup's own guide download only heals XMLTV channels (measured on production, AGENTS.md)."""
+    _call(cfg, "PUT", "/dvr/guide?force=true", timeout=REFRESH_TIMEOUT)
+
+
+def _numbers(text, by_position):
+    """{channel-id: the number the DVR gives it} from an M3U: its channel-number, or its place in the playlist when
+    the DVR source ignores the M3U's numbers and counts from its own start number."""
+    out = {}
+    for place, line in enumerate(re.findall(r"^#EXTINF:.*$", text, re.M)):
+        cid = re.search(r'\bchannel-id="([^"]*)"', line)
+        num = re.search(r'\bchannel-number="([^"]*)"', line)
+        if cid:
+            out[cid.group(1)] = place if by_position else (num.group(1) if num else "")
+    return out
+
+
 def status(cfg, lineup_id):
     """{"in_dvr": bool, "source": dict | None, "error": str}. Never raises for DVR problems."""
     _find_lineup(cfg, lineup_id)
@@ -324,8 +344,10 @@ def _snapshot(cfg, lineup_id, m3u_func):
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
+    by_position = (lineup.get("dvr") or {}).get("numbering") == "ignore"
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
-            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url")}
+            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
+            "numbers": _numbers(text, by_position)}
 
 
 def _in_event_group(entry):
@@ -380,6 +402,7 @@ class Syncer:
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
+        self._force_due = False              # a guide refresh after a renumber failed and is owed
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001
@@ -475,9 +498,30 @@ class Syncer:
         if not tick:
             self.resolve(cfg)
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
+        renumbered = []
         for lineup_id in lineups:
-            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick)
+            if (self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}).get("renumbered"):
+                renumbered.append(lineup_id)
+        self._force_guide(cfg, renumbered)
         self._collections(lineups)
+
+    def _force_guide(self, cfg, renumbered):
+        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved. A
+        failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
+        if not (renumbered or self._force_due):
+            return
+        with self.lock:
+            try:
+                force_guide(cfg)
+                self._force_due = False
+                log.info("Channels DVR guide refresh started: channel numbers changed")
+            except DvrError as exc:
+                self._force_due = True
+                log.warning("Channels DVR guide refresh after a renumber failed, tried again next pass: %s",
+                            exc.message)
+            for lineup_id in renumbered:
+                if lineup_id in self.results:
+                    self.results[lineup_id]["guide_forced"] = not self._force_due
 
     def _collections(self, lineups):
         """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
@@ -511,6 +555,7 @@ class Syncer:
             self._running += 1
         try:
             result = self._sync(cfg, lineup_id, force=True)
+            self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
             with self._state_lock:
@@ -586,6 +631,8 @@ class Syncer:
                     self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
+                was = old.get("numbers") or {}
+                result["renumbered"] = any(was[cid] != num for cid, num in new["numbers"].items() if cid in was)
                 if guide_changed:
                     if rebuilt is None:
                         rebuilt = []

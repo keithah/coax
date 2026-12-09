@@ -332,6 +332,13 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
+Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
+(its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
+fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 9). So the snapshot keeps each
+channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering is
+`ignore`), and a pass in which a listed channel's number moved ends with one `force_guide` after every source
+is reloaded (Sync now too). A failed call is owed (`_force_due`) and retried at the next pass; it never fails the
+sync. Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
 downloads the guide.

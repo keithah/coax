@@ -115,6 +115,8 @@ class FakeDvr:
             return 200, self.lineups
         if path.startswith("/dvr/lineups/") and method == "PUT":
             return 200, {}
+        if path == "/dvr/guide?force=true" and method == "PUT":
+            return 200, True
         return 404, {"error": "no route"}
 
     def calls(self):
@@ -400,6 +402,38 @@ class SyncerTests(DvrTestCase):
         ])
         self.assertEqual(len(self.xmltv_calls), 1)   # both lineup: XMLTV rebuilt first
         self.assertTrue(self.syncer.last_result("cable")["guide_started"])
+
+    def test_renumber_refreshes_the_whole_dvr_guide_once(self):
+        """Channels DVR files programs by number: a renumber needs the full guide refresh, after the reload."""
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        self.store.update(renumber)
+        self.wait_idle()
+        self.assertEqual(self.fake.calls(), [("POST", "/providers/m3u/sources/coaxcable/refresh"),
+                                             ("PUT", "/dvr/guide?force=true")])
+        self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
+
+    def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")) as failing:
+            self.store.update(renumber)
+            self.wait_idle()
+        self.assertEqual(failing.call_count, 1)
+        self.assertTrue(self.syncer.last_result("cable")["ok"])
+        self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)          # nothing else changed: only the owed refresh
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_numbers_follow_the_dvr_numbering(self):
+        text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101",A\nhttp://x/1\n'
+                '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
+        self.assertEqual(dvr._numbers(text, False), {"coax-1": "101", "coax-2": "102"})
+        self.assertEqual(dvr._numbers(text, True), {"coax-1": 0, "coax-2": 1})
 
     def switch_on_news(self, cfg):
         cfg["channels"][0]["group"] = "News"
