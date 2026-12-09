@@ -278,17 +278,37 @@ class BackupOrderTests(unittest.TestCase):
         try:
             s.cur_key = ("p1", "x")                                  # failed over to the slot's stream
             with mock.patch.object(events, "borrowed", lambda c, ch: lent):
-                h.backup_streams(1)
+                h.check_lent(s)
             self.assertFalse(moved.wait(0.2))                        # same game: stays
             with mock.patch.object(events, "borrowed", lambda c, ch: []):
-                h.backup_streams(1)                                  # the slot moved on to another game
+                self.assertEqual(h.backup_streams(1) and None, None)  # the engine's list alone moves nothing
+                self.assertFalse(moved.wait(0.2))
+                h.check_lent(s)                                      # the minute check: the slot moved on
             self.assertTrue(moved.wait(2))
             self.assertEqual(calls[0][:4], (1, 0, "p1", "a"))
             with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \
                     self.assertLogs("coax.hub", "ERROR"):
                 calls.clear(); moved.clear()
-                h.backup_streams(1)                                  # a failed lookup is not a moved game
+                h.check_lent(s)                                      # a failed lookup is not a moved game
             self.assertFalse(moved.wait(0.2))
+            s.returning = True
+            s.cur_key = ("p1", "a")                                  # the engine's handoff got there first
+            h._return_home(s)
+            self.assertEqual(calls, [])
+        finally:
+            s.close()
+
+    def test_the_byte_loop_checks_its_borrowed_stream(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        checked = []
+        h.check_lent = checked.append
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            with mock.patch.object(hubmod, "LENT_CHECK", 0.0):
+                next(iter(s.iter_bytes()))
+            self.assertEqual(checked[:1], [s])
         finally:
             s.close()
 

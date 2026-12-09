@@ -56,6 +56,7 @@ STOP_TIMEOUT = 3.0
 STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is startup, not a correction
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
+LENT_CHECK = 60.0          # how often a session on a borrowed stream checks that stream still carries its game
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
@@ -464,6 +465,7 @@ class Session:
             started = time.monotonic()
             last_byte = last_video = None
             last_gone_check = 0.0
+            lent_at = started
             try:
                 fd = proc.stdout.fileno()
                 while True:
@@ -472,6 +474,9 @@ class Session:
                     except (OSError, ValueError):
                         break
                     now = time.monotonic()
+                    if now - lent_at >= LENT_CHECK:
+                        lent_at = now
+                        self.hub.check_lent(self)
                     if not ready:
                         if self._dvr_left():
                             return
@@ -1880,12 +1885,38 @@ class Hub:
             return False        # its own stream (a disabled one is feed_disabled's)
         return cur not in {(str(p.get("id")), str(st.get("stream_id"))) for st, p in found}
 
+    def check_lent(self, s):
+        """Called once a minute (LENT_CHECK) from the session's byte loop: a session playing a stream borrowed from
+        another channel whose game moved on is moved to its channel's best own stream, in the background. A failed
+        lookup never counts as a moved game. Never raises."""
+        try:
+            if not s.cur_key or getattr(s, "returning", False):
+                return
+            cfg = self._config()
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
+            if ch is None:
+                return
+            failed = []
+            found = list(self._candidates(ch, self._providers(cfg), cfg, failed))
+            if failed:
+                return
+            with self._lock:
+                if s.closed or not self._lent_gone(s, ch, found):
+                    return
+                s.returning = True
+            threading.Thread(target=self._return_home, args=(s,), daemon=True, name="coax-return").start()
+        except Exception:  # noqa: BLE001 - the stream keeps playing
+            log.exception("[%s] could not check a borrowed stream's game", s.name)
+
     def _return_home(self, s):
         """Move a session off a borrowed stream whose game moved on, to the channel's best own stream."""
         try:
             cfg = self._config()
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
-            target = self._best_own(ch, self._providers(cfg)) if ch is not None else None
+            mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in (ch or {}).get("streams") or []}
+            if ch is None or not s.cur_key or (str(s.cur_key[0]), str(s.cur_key[1])) in mine:
+                return      # an engine handoff already put it on its own stream
+            target = self._best_own(ch, self._providers(cfg))
             if target is not None:
                 self.switch(s.channel_id, s.instance, target[0], target[1],
                             "Stream %s no longer carries this game; switched to stream %s" % (s.cur_key[1], target[1]))
