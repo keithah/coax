@@ -702,6 +702,41 @@ class ReadDayTest(PlexGuideTestBase):
             plexguide.fill({"id": plexguide.ENRICH}, [OTTER], now=NOW)
         self.assertEqual(len(self.pauses), 1 + 16)      # every read but the very first waited
 
+    # The service's limit is one for everything read here, so a refusal rests every reader.
+    def test_after_a_fill_was_refused_the_matching_job_asks_nothing_for_a_while(self):
+        refused = FakeService({(RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
+        self.build_only(refused)
+        self.fill(refused)
+        calm = FakeService()
+        with self.patched(calm), mock.patch.object(plexguide, "clock", lambda: NOW + 60):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(calm.calls, [])
+        with self.patched(calm), mock.patch.object(plexguide, "clock", lambda: NOW + plexguide.REST + 60):
+            plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(len(calm.calls), 1)
+
+    def test_after_the_matching_job_was_refused_a_fill_asks_nothing_for_a_while(self):
+        refused = FakeService({(CATS, "2026-12-08"): plexguide.Refused("HTTP 429")})
+        with self.patched(refused), mock.patch.object(plexguide, "clock", lambda: NOW):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        calm = FakeService()
+        self.assertEqual(self.fill(calm, now=NOW + 60), 0)
+        self.assertEqual(calm.calls, [])
+        self.assertEqual(self.fill(calm, now=NOW + plexguide.REST + 60), 16)
+
+    def test_after_a_refusal_the_regions_stations_are_not_asked_for_either(self):
+        refused = FakeService({(CATS, "2026-12-08"): plexguide.Refused("HTTP 429")})
+        with self.patched(refused), mock.patch.object(plexguide, "clock", lambda: NOW):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        calm = FakeService()
+        config = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        with self.patched(calm):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=NOW + 60), [])
+        self.assertEqual(calm.calls, [])
+
 
 class EnrichConfigTest(unittest.TestCase):
     def cfg(self, plex_key="", **plex_guide):

@@ -359,6 +359,14 @@ _fills = {}                         # source id -> its fill thread
 _fills_lock = threading.Lock()
 
 
+EVERYONE = "*"                      # in _rest: a refusal rests every reader, the service's limit being one for all
+
+
+def _resting(source_id, now):
+    """Whether nothing may be asked now: after a refusal (anyone's), or after this source's failures in a row."""
+    return now < max(_rest.get(EVERYONE, 0), _rest.get(source_id, 0) if source_id else 0)
+
+
 _turn_lock = threading.Lock()
 _last_read = [None]                 # when the service was last read, by anyone here: the limit is one for all of them
 
@@ -377,8 +385,14 @@ def _turn():
 def read_day(key, day):
     """One station's programs of one UTC day, straight from the service and not stored (the matching job's reads).
     Raises PlexGuideError."""
+    if _resting(None, clock()):
+        raise Refused("resting after a refusal")
     _turn()
-    return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
+    try:
+        return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
+    except Refused:
+        _rest[EVERYONE] = clock() + REST
+        raise
 
 
 # Gracenote's country codes (every one Settings > Auto-match region offers) as the service takes them. Answered
@@ -429,6 +443,8 @@ def region_stations(config, token, now=None):
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
         return []
     try:
+        if _resting(None, now):
+            raise Refused("resting after a refusal")
         stations = {}
         for country, postal in regions:
             _turn()
@@ -443,6 +459,8 @@ def region_stations(config, token, now=None):
         if not stations:
             raise PlexGuideError("no stations for the region")
     except (PlexGuideError, ValueError) as e:
+        if isinstance(e, Refused):
+            _rest[EVERYONE] = max(_rest.get(EVERYONE, 0), now + REST)
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
         return kept["stations"] if same else []
@@ -520,7 +538,7 @@ def _ask(source_id, tasks, now):
     """Read and store the tasks, PACE apart. Returns (asked, failed, stored). A 429 or GIVE_UP failures in a row
     end it and nothing is asked for REST: a guard that asks again at once would be refused again."""
     asked = failed = stored = row = 0
-    if not tasks or now < _rest.get(source_id, 0):
+    if not tasks or _resting(source_id, now):
         return asked, failed, stored
     for key, day in tasks:
         _turn()
@@ -532,7 +550,7 @@ def _ask(source_id, tasks, now):
             row += 1
             refused = isinstance(e, Refused)
             if refused or row >= GIVE_UP:
-                _rest[source_id] = now + REST
+                _rest[EVERYONE if refused else source_id] = now + REST
                 log.warning("Plex guide %s: %s after %d reads; asking no more for %d minutes", source_id,
                             "too many requests" if refused else "%d reads failed in a row (last: %s)" % (row, e),
                             asked, REST // 60)
