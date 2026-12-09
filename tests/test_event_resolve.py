@@ -302,6 +302,12 @@ class ResolveTests(Base):
                          group_zone=events.zoneinfo.ZoneInfo("America/New_York"))
         game = events._find(p, p["sides"], guide_, NOW)
         self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.SOCCER_HOURS))
+        # A scoreboard day kept before boards carried their path: the label's league decides.
+        guide_.espn._day = lambda day: [{k: v for k, v in soccer.items() if k != "path"}]
+        p = events.parse("NFL 01: 3pm Chelsea vs Arsenal", events.zoneinfo.ZoneInfo("America/New_York"), NOW,
+                         group_zone=events.zoneinfo.ZoneInfo("America/New_York"))
+        game = events._find(p, p["sides"], guide_, NOW)
+        self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.LEAGUES["NFL"][2]))
 
     def test_fingerprint_follows_espns_id_arriving(self):
         slot("NFL 03: 49ers vs Seahawks")

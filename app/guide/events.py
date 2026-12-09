@@ -1694,8 +1694,10 @@ def _find(p, sides, guide, now):
     g = espn
     return {"source": "espn", "id": g["id"], "title": g["league"], "name": g["name"], "place": g["place"],
             "summary": "", "image": g["logo"], "categories": [g["genre"]], "start": g["start"],
-            # the length of ESPN's league (soccer 2 h), as a team channel gives the same game
-            "stop": g["start"] + datetime.timedelta(hours=_team_hours(g.get("path") or "")),
+            # the length of ESPN's league (soccer 2 h), as a team channel gives the same game; a scoreboard day
+            # kept before boards carried their path: the label's league
+            "stop": g["start"] + datetime.timedelta(hours=_team_hours(g["path"]) if g.get("path") else
+                                                    LEAGUES[p["league"]][2] if p.get("league") in LEAGUES else GENERIC_HOURS),
             "live": True, "new": True, "game_id": "espn:" + g["id"]}
 
 
