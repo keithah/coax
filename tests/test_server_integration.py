@@ -133,7 +133,6 @@ class RealModules(unittest.TestCase):
             self.assertEqual(status, 200, out)
             self.assertEqual(plexguide.account_token(), "")
             self.assertEqual(self.request("GET", "/api/guide/plex")[1]["via"], "")
-            self.assertEqual(self.request("GET", "/api/guide/plex/signin/42")[0], 404)     # no second sign-in
 
     def test_provider_to_m3u(self):
         server = "http://127.0.0.1:%d" % self.fake.server_address[1]

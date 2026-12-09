@@ -263,7 +263,8 @@ class App:
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
-        self._browser_lock = threading.Lock()
+        self._plex_account = None   # see plex_account
+        self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -294,7 +295,7 @@ class App:
     def plex_account(self):
         """The one Plex sign-in, Connect to Plex (app.guide.plexaccount.Account), made when first asked for."""
         with self._browser_lock:
-            if getattr(self, "_plex_account", None) is None:
+            if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
                     self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup)
             return self._plex_account
