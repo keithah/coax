@@ -625,19 +625,36 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
                 previous = found.get(sid)
                 if not previous or score > previous[0]:
                     found[sid] = (score, st)
-    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), -language_weight(x[1]), x[1]["name"]))
+    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), not call_is_name(name, x[1]),
+                                                   -language_weight(x[1]), x[1]["name"]))
     return [st for _, st in ranked[:limit]]
 
 
+def call_is_name(channel_name, station):
+    """The station's call sign is the channel's whole name ("ESPN 2" and ESPN2). Gracenote gives a network's regional
+    feeds the same name and a longer call sign (ESP2ME, ESPN2MX, ESPN2AZ), so among equal names this is the main one."""
+    call = bare_call(station)
+    return bool(call) and tokens(channel_name) == frozenset([call])
+
+
 def merge_candidates(name, *lists, limit=15):
-    """One ranked list: best similarity first, stations in your lineups before outside ones, then US English."""
+    """One ranked list: best similarity first, stations in your lineups before outside ones, then the station whose
+    call sign is the name, then the one whose call sign the others build on (a network's main feed; its regional
+    feeds add letters), then US English."""
     seen = {}
     for stations in lists:
         for st in stations or []:
             seen.setdefault(st["station_id"], st)
+    calls = [bare_call(st) for st in seen.values()]
+
+    def stem(st):   # how many other candidates' call signs build on this one: COOK under COOKC, MNMT under MNMTSO
+        call = bare_call(st)
+        return sum(1 for c in calls if len(call) >= 3 and len(c) > len(call) and c.startswith(call))
+
     ranked = sorted(seen.values(), key=lambda st: (
         -round(name_score(name, st["name"], bare_call(st)), 2),
-        bool(st.get("outside")), -language_weight(st), -len(st.get("lineups", [])), st["name"]))
+        bool(st.get("outside")), not call_is_name(name, st), -stem(st), -language_weight(st),
+        -len(st.get("lineups", [])), st["name"]))
     return ranked[:limit]
 
 
@@ -668,6 +685,55 @@ def _candidate(channel_name, st, call, best_id):
     out["confidence"] = round(min(score, 1.0), 2)
     out["reason"] = reason
     return out
+
+
+def _doubt(cand, candidates):
+    """Why this candidate may be the wrong station, for the page to flag; "" when nothing says so."""
+    if not cand["outside"]:
+        return ""
+    same = sum(1 for c in candidates if c["outside"] and tokens(c["name"]) == tokens(cand["name"]))
+    if same > 1:
+        return ("%d stations outside your lineups share this name (regional feeds of one network): "
+                "check that this is yours" % same)
+    # A station outside your lineups with the name to itself is normal (free streaming channels are in no cable
+    # lineup): only another country's or language's feed is worth a second look.
+    return "Not in your lineups, a %s" % foreign_label(cand) if foreign_label(cand) else ""
+
+
+def saved_doubt(matcher, channel_name, station_id):
+    """Why a channel's saved station may be wrong: it is not in your lineups while exactly one station that is has
+    this name. "" otherwise (in your lineups, or nothing surer to offer)."""
+    if not station_id or not matcher.stations or str(station_id) in matcher.by_id:
+        return ""
+    status, best, _, _ = matcher.match(channel_name)
+    if status != MATCHED or best is None:
+        return ""
+    return "Station %s is not in your lineups, but %s (%s, %s) is and has this name" % (
+        station_id, best["name"] or best["call_sign"], best["call_sign"], best["station_id"])
+
+
+_cached = {}
+
+
+def cached_matcher(countries, cache_dir=None):
+    """A Matcher over the lineup indexes already on disk for these regions, or None. Reads no network and builds
+    nothing, so a page listing can ask every time; rebuilt only when an index file changes."""
+    paths = [os.path.join(cache_dir or guide.cache_dir(), "gracenote-index-%s.json"
+                          % re.sub(r"[^A-Za-z0-9]", "", f"{c.strip().upper()}_{p.strip()}")) for c, p in countries or []]
+    try:
+        key = tuple((p, os.path.getmtime(p)) for p in paths if os.path.exists(p))
+        if not key:
+            return None
+        if _cached.get("key") != key:
+            stations = {}
+            for p, _ in key:
+                with open(p, encoding="utf-8") as f:
+                    stations.update(json.load(f).get("stations") or {})
+            _cached.update(key=key, matcher=Matcher(stations))
+        return _cached["matcher"]
+    except (OSError, ValueError) as e:
+        log.warning("Could not read the Gracenote lineup index: %s", e)
+        return None
 
 
 def suggest(channel_name, cdvr_url="", tvg_id="", index=None, countries=None,
@@ -712,6 +778,15 @@ def _suggest_with(matcher, channel_name, cdvr_url, tvg_id, limit, wide, search_f
     # Order by the confidence shown to the user (stable, so ties keep the lineup ranking).
     candidates.sort(key=lambda c: -c["confidence"])
     candidates = candidates[:limit]
+    for c in candidates:
+        c["doubt"] = _doubt(c, candidates)
+        if c["doubt"] and not matcher.stations:
+            c["doubt"] += ". Set Settings > Auto-match region so coax knows which stations are yours"
+        # One of several same-named stations outside your lineups is a guess, never 100%: only the network's main
+        # feed (its call sign is the name) keeps its score.
+        if "share this name" in c["doubt"] and not call_is_name(channel_name, c):
+            c["confidence"] = min(c["confidence"], 0.6)
+    candidates.sort(key=lambda c: -c["confidence"])
     if status == UNMATCHED and candidates:
         status, reason = REVIEW, "similar names only"
     if not candidates and status != UNMATCHED:

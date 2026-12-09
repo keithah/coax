@@ -2420,6 +2420,15 @@ class Handler(BaseHTTPRequestHandler):
         for view in views:
             if view["id"] in event:
                 view["event"] = True
+        try:   # flag a saved station that is outside your lineups while one of the same name is in them
+            gracenote = lazy("app.guide.gracenote")
+            matcher = gracenote.cached_matcher(self._countries(None))
+            for view in views if matcher else []:
+                g = view.get("guide") or {}
+                if g.get("mode") == "gracenote" and not view.get("event"):
+                    view["guide_doubt"] = gracenote.saved_doubt(matcher, view.get("name") or "", g.get("station_id"))
+        except Exception as exc:  # noqa: BLE001 - a hint only; the list never depends on it
+            log.warning("channels: guide check failed: %s", exc)
         return {"channels": views, "next_id": cfg["next_channel_id"]}
 
     def h_channel_get(self, channel_id):
