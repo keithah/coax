@@ -1,6 +1,7 @@
 # Teamarr vs coax event channels: research and proposals
 
-Not committed. Proposals only: nothing here is built. Each one needs the maintainer's go.
+Research and proposals, written Dec 8, 2026. The steps the maintainer approved are built; see "Built" below. The rest
+are proposals and each needs the maintainer's go.
 
 **Sources**
 - Teamarr at commit `b31a2c9` (Dec 6, 2026), cloned read-only. Paths are relative to its `teamarr/` package.
@@ -105,7 +106,7 @@ leaves the rest for the next tick.
 - `app/channels_dvr.py`: the tick calls `resolve`; a newly resolved slot changes the fingerprint, which
   triggers `refresh_events`.
 - `app/guide/xmltv.py`: the full refresh resolves too.
-- Tests in `tests/test_events.py` and `tests/test_event_groups.py`: a frozen clock, saved boards, the Pacific
+- Tests in `tests/test_guide_events.py` and `tests/test_event_groups.py`: a frozen clock, saved boards, the Pacific
   example, the miss retry, and a renamed slot.
 
 **Risk: medium.**
@@ -151,7 +152,7 @@ Both build their program from one function, `game_airing(game, notes)`, fed the 
 
 ### R3. One channel per game: team (default), event, or both
 
-**Setting** (decided Dec 8). Settings > Guide, "Games on team and event channels".
+**Setting** (decided Dec 8). Settings > General > Sports schedules, "Games on team and event channels".
 - **Team** (default): one entry per game, a team channel.
 - **Event**: one entry per game, a game channel.
 - **Both**: one team entry and one event entry per game.
@@ -190,7 +191,7 @@ the channel's own streams.
 - `app/output.py`: the hidden losers.
 - `app/hub.py`: `_candidates`.
 - `app/feedhealth.py`: borrowed streams are never promoted.
-- The Settings Guide tab in `app/web/`, and the Status card label.
+- The Sports schedules card in `app/web/pages/settings.js`, and the Status card row.
 - Tests: hub with borrowed backups in an offline end-to-end run, plus M3U collapsing in all three modes.
 
 **Risk: high (hub).**
@@ -207,7 +208,7 @@ the channel's own streams.
 2. Decided Dec 8: the first in lineup order wins; Team is the default; Event and Both are the alternatives; one
    entry per game (two in Both).
 
-### Built (Dec 8-9, branch `claude/teamarr-events-42b79f`, not pushed)
+### Built (Dec 8-9, branch `claude/teamarr-events-42b79f`)
 
 | Step | Commit |
 | --- | --- |
@@ -216,10 +217,10 @@ the channel's own streams.
 | R2 shared airing and slot name | `73391a9` |
 | R3 team/event/both and backups | `cff1b67` |
 | E2 overtime hour, D2 filler names | `217eaf5` |
+| Borrowed stream on the Status card ("From <channel>") | `e398119` |
 
-Still open: the Groups dialog's "names look like another zone" hint, D1 detection, E3 combat lengths, P3, P4, a
-"from <channel>" label for borrowed streams on the Status card, and an offline end-to-end hub run with borrowed
-backups.
+Fixes from three review rounds followed on the same branch. Still open: the Groups dialog's "names look like another
+zone" hint, D1 detection, E3 combat lengths, P3, P4, and an offline end-to-end engine run with borrowed backups.
 
 ### Build order
 
@@ -313,7 +314,7 @@ others, listed in `providers/__init__.py`.
 - *Proposal*: add card segments to `DISTINCT`: early prelims, prelims, main card, and a separate multiview,
   written fresh. A name with no segment note stays the plain event. That fits the setup doc's idea of keeping
   prelims, main card and multiview apart while merging plain feeds.
-- *Files*: `app/guide/events.py` (`DISTINCT`), plus a case in `tests/test_events.py` that fails on today's code.
+- *Files*: `app/guide/events.py` (`DISTINCT`), plus a case in `tests/test_guide_events.py` that fails on today's code.
 - *Risk*: low. Keys change only for names carrying these notes. A Channels DVR pass set by title is unaffected.
 
 **E2. Overtime: a game still on drops out of the M3U (inferred from code)**
@@ -496,7 +497,7 @@ tag and saves.
 - **Combat non-events** (weigh-in, press conference, countdown, embedded): keep them listed (they are real
   programs), but give them their own `DISTINCT` key so they never share an `episode/` id with the fight. Hiding
   them would reverse "never hide what cannot be read". The maintainer can decide that separately.
-- *Files*: `app/guide/events.py` (`SLOT` or `PLACEHOLDER` and `DISTINCT`), `tests/test_events.py`.
+- *Files*: `app/guide/events.py` (`SLOT` or `PLACEHOLDER` and `DISTINCT`), `tests/test_guide_events.py`.
 - *Risk*: low. A slot group whose real event is literally named "24/7" (the old HBO series) would be hidden.
   Accepted as rare.
 
