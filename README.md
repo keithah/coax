@@ -1529,8 +1529,8 @@ no real programs left for (a placeholder or only the channel's own name every ho
 any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
 and its row says so. *Standalone XMLTV sources* is on the same section.
 
-**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U and XMLTV addresses, each
-with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
+**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U, XMLTV and HDHomeRun
+addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
 

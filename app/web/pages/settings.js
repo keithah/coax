@@ -230,13 +230,15 @@ function guideSourcesHtml(s) {
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
 function otherPlayersHtml(s, base, baseSet = true) {
+  const field = (tag, url, label = tag) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${label} URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => {
-    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id);
-    const field = (tag, url) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${tag} URL">${icon("copy")}</button></div>`;
-    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}</div>`;
+    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id), hdhr = `${base}/hdhr/${encodeURIComponent(l.id)}`;
+    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}${baseSet ? field("HDHR", hdhr, "HDHomeRun") : ""}</div>`;
   }).join("");
-  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist addresses.`;
-  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
+  // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
+  const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on. Any user name and password on your home network; a coax account through the Cloudflare Tunnel.</p></div>` : "";
+  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }

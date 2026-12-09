@@ -910,7 +910,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
   `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
-  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499`).
+  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499,65001`), and UDP 65001 for HDHomeRun discovery.
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f
   compose.override.yaml pull coax && ... up -d --no-deps coax`.
