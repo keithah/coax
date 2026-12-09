@@ -667,6 +667,25 @@ class CrossEngineFailoverTest(unittest.TestCase):
             r.stop()
             self.assertTrue(r.finished.wait(10))
 
+    def test_a_backup_with_no_address_does_not_hide_the_next_one(self):
+        # FastChannels can answer with no play address: that HLS stream must not keep the TS backup after it hidden.
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1), provider("p3", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")])])
+        eng = EngineCommand()
+        h = hubmod.Hub(lambda: cfg, engine_command=eng,
+                       stream_url=lambda p, l, sid: "" if sid == "b" else fake_stream_url(p, l, sid))
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        s._watch(self.NO_BACKUP)
+        self.assertTrue(wait_for(lambda: h._is_bad("p2", "b")))
+        self.assertEqual(sorted(h.backup_urls(1)), ["fake://p1/l1/a", "fake://p3/l1/c"])
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")), "the engine reaches c by itself")
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
 
 class RankedFailoverTest(unittest.TestCase):
     def test_failover_list_in_score_order_playing_first(self):

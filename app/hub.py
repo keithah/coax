@@ -67,6 +67,10 @@ REF = re.compile(r"\[ref ([0-9a-f]{8})\]")
 _HSX = re.compile(r"(/live/[^/?]+/[^/?]+/[0-9]+)(?:\.ts)?(?=$|\?)")
 
 
+class NoAddress(ValueError):
+    """Switch could not build the target stream's address (FastChannels with no play address, say)."""
+
+
 def _has_video(chunk, pos):
     """True if the chunk holds any packet that is not a null packet. pos = bytes already sent mod 188."""
     i = (188 - pos) % 188
@@ -895,20 +899,31 @@ class Hub:
                     return
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
-                target = next(((p, sid, reach) for p, _l, sid, _r, reach, bad, playing in plan
-                               if not (bad or playing)), None)
-                if target is None or target[2]:
-                    return
                 old = (str(session.cur_key[0]), str(session.cur_key[1]))
-                with self._lock:
-                    if not self._is_bad(*old):
-                        self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
-                pid, sid = str(target[0].get("id")), target[1]
-                self.switch(session.channel_id, session.instance, pid, sid,
-                            "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid), borrowed=True)
-                if charge:
-                    self._health("problem", session.channel_id, old, "dead")
-                self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
+                for provider, _l, sid, _r, reach, bad, playing in plan:
+                    if bad or playing:
+                        continue
+                    if reach:
+                        return
+                    with self._lock:
+                        if not self._is_bad(*old):
+                            self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
+                    pid = str(provider.get("id"))
+                    try:
+                        self.switch(session.channel_id, session.instance, pid, sid,
+                                    "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
+                                    borrowed=True)
+                    except NoAddress:
+                        # No address now: tried last for a while, so the next stream in the order (the engine's
+                        # own, if it is of its format) is not hidden behind it.
+                        log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
+                        with self._lock:
+                            self._mark_bad_locked((pid, str(sid)))
+                        continue
+                    if charge:
+                        self._health("problem", session.channel_id, old, "dead")
+                    self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
+                    return
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not switch to a backup that needs a new engine: %s", session.name, exc)
             except Exception:  # noqa: BLE001 - a background thread never takes coax down
@@ -1689,7 +1704,7 @@ class Hub:
             if not same and not reuse:
                 with self._lock:
                     self._drop_locked(s, new_key)
-            raise ValueError("could not build that stream's address")
+            raise NoAddress("could not build that stream's address")
         try:
             from app.providers import stream_format
             fmt = stream_format(provider, refs[i]) or provider.get("format") or "hls"
