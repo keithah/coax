@@ -495,14 +495,20 @@ class SyncerTests(DvrTestCase):
     def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
         def renumber(cfg):
             cfg["channels"][0]["number"] = "150"
-        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")) as failing:
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")) as failing, \
+                self.assertLogs("coax.dvr", level="WARNING"):
             self.store.update(renumber)
             self.wait_idle()
         self.assertEqual(failing.call_count, 1)
+        self.syncer.stop()
+        def rename(cfg):
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(rename)
         with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")), \
                 self.assertNoLogs("coax.dvr", level="WARNING"):
-            self.syncer.sync_all(tick=True)      # still failing: retried, not warned again
+            self.syncer.sync_all()               # a rename pass, still failing: retried, not warned again
         self.assertTrue(self.syncer.last_result("cable")["ok"])
+        self.assertFalse(self.syncer.last_result("cable")["guide_forced"])   # still owed after a new result
         self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)          # nothing else changed: only the owed refresh
@@ -528,17 +534,45 @@ class SyncerTests(DvrTestCase):
 
     def test_sync_now_refreshes_the_dvr_guide_after_a_renumber_and_pays_an_owed_one(self):
         self.syncer.stop()
-        def renumber(cfg):
-            cfg["channels"][0]["number"] = "150"
+        def renumber(cfg, number="150"):
+            cfg["channels"][0]["number"] = number
         self.store.update(renumber)
         self.fake.requests.clear()
         self.syncer.sync_now("cable")
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
-        self.syncer._force_due = True
+        self.store.update(lambda cfg: renumber(cfg, "151"))
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")):
+            self.assertFalse(self.syncer.sync_now("cable")["guide_forced"])
         self.fake.requests.clear()
-        self.syncer.sync_now("cable")
+        result = self.syncer.sync_now("cable")         # nothing moved since: only the owed refresh
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
-        self.assertFalse(self.syncer._force_due)
+        self.assertTrue(result["guide_forced"])
+
+    def test_owed_refresh_and_freed_numbers_survive_a_restart(self):
+        self.syncer.stop()
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        self.store.update(renumber)
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("down")):
+            self.syncer.sync_all()
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        def leave(cfg):
+            cfg["lineups"][0]["channels"] = []
+        self.store.update(leave)
+        self.syncer.sync_all()                 # 150 freed
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        def take(cfg):
+            cfg["lineups"][0]["channels"] = [2]
+            cfg["channels"][1]["number"] = "150"
+        self.store.update(take)
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
 
     def test_number_freed_in_one_lineup_and_taken_in_another_refreshes_the_dvr_guide(self):
         self.syncer.stop()
@@ -576,6 +610,34 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
+
+    def test_two_lineups_renumbered_in_one_pass_get_one_refresh_after_both_reloads(self):
+        self.syncer.stop()
+        def second_lineup(cfg):
+            cfg["lineups"].append({"id": "news", "name": "News", "guide": "per-channel", "channels": [2],
+                                   "dvr": dict(cfg["lineups"][0]["dvr"], key="coaxnews", name="News")})
+        self.store.update(second_lineup)
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        def renumber_both(cfg):
+            cfg["channels"][0]["number"] = "150"
+            cfg["channels"][1]["number"] = "151"
+        self.store.update(renumber_both)
+        self.fake.requests.clear()
+        self.syncer.sync_all()
+        calls = self.fake.calls()
+        self.assertEqual(calls.count(("PUT", "/dvr/guide?force=true")), 1)
+        self.assertEqual(calls[-1], ("PUT", "/dvr/guide?force=true"))
+        self.assertIn(("POST", "/providers/m3u/sources/coaxnews/refresh"), calls)
+
+    def test_failed_refresh_on_add_is_owed(self):
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")):
+            self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
+        self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
 
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})

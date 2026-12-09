@@ -19,7 +19,9 @@ After each pass the Syncer also brings the Channel collections in line (app/dvr_
 """
 
 import copy
+import json
 import logging
+import os
 import re
 import threading
 import time
@@ -37,6 +39,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 # plays a stream limit message when a tune finds every line taken (server.STREAM_LIMIT_CLIP).
 TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
+GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
 
 # DVR guide options and how they map to lineup["guide"] in the config.
 GUIDE_OPTIONS = ("gracenote", "xmltv", "gracenote_xmltv")
@@ -428,8 +431,12 @@ class Syncer:
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
-        self._force_due = False              # a guide refresh after a renumber failed and is owed
-        self._freed = {}                     # {number: channel id} left since the last full refresh, every lineup
+        # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
+        # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
+        self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
+        self._owed, self._freed = self._load_guide_state()
+        self._saved_guide_state = self._guide_state()
+        self._refresh_failing = False        # warned for this failing streak already
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001
@@ -533,27 +540,54 @@ class Syncer:
         self._collections(lineups)
 
     def _force_guide(self, cfg, renumbered):
-        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved. A
-        failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
-        if not (renumbered or self._force_due):
+        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved or one
+        is owed. A failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
+        with self.lock:                      # decided under the lock: Sync now and a pass never both send it
+            self._owed.update(renumbered)
+            owed = sorted(self._owed)
+            if owed:
+                try:
+                    force_guide(cfg)
+                    self._owed.clear()
+                    self._freed.clear()      # the DVR guide is rewritten for the channels it has now
+                    self._refresh_failing = False
+                    log.info("Channels DVR guide refresh started: channel numbers changed")
+                except DvrError as exc:
+                    # Warned once per failing streak; the retries every pass stay quiet until one works.
+                    (log.debug if self._refresh_failing else log.warning)(
+                        "Channels DVR guide refresh after a renumber failed, tried again next pass: %s", exc.message)
+                    self._refresh_failing = True
+                for lineup_id in owed:
+                    if lineup_id in self.results:
+                        self.results[lineup_id]["guide_forced"] = not self._owed
+            self._save_guide_state()
+
+    def _guide_state(self):
+        return {"owed": sorted(self._owed), "freed": dict(self._freed)}
+
+    def _load_guide_state(self):
+        try:
+            with open(self._guide_state_path, encoding="utf-8") as f:
+                data = json.load(f)
+            owed = {str(x) for x in data.get("owed") or []}
+            freed = {str(k): str(v) for k, v in (data.get("freed") or {}).items()}
+            return owed, freed
+        except FileNotFoundError:
+            return set(), {}
+        except (OSError, ValueError, AttributeError):
+            log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
+            return set(), {}
+
+    def _save_guide_state(self):
+        state = self._guide_state()
+        if state == self._saved_guide_state:
             return
-        with self.lock:
-            try:
-                force_guide(cfg)
-                self._force_due = False
-                self._freed.clear()          # the DVR guide is rewritten for the channels it has now
-                for result in self.results.values():
-                    if result.get("guide_forced") is False:    # an owed refresh is paid now
-                        result["guide_forced"] = True
-                log.info("Channels DVR guide refresh started: channel numbers changed")
-            except DvrError as exc:
-                # Warned once per failing streak; the retries every pass stay quiet until one works.
-                (log.debug if self._force_due else log.warning)(
-                    "Channels DVR guide refresh after a renumber failed, tried again next pass: %s", exc.message)
-                self._force_due = True
-            for lineup_id in renumbered:
-                if lineup_id in self.results:
-                    self.results[lineup_id]["guide_forced"] = not self._force_due
+        try:
+            from app import config as configmod
+            configmod.atomic_write(self._guide_state_path, json.dumps(state).encode("utf-8"))
+            self._saved_guide_state = state
+        except OSError:
+            log.exception("could not write %s", self._guide_state_path)
 
     def _collections(self, lineups):
         """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
@@ -707,9 +741,9 @@ class Syncer:
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
             # A new numbering mode or start number on an existing source renumbers it in the DVR.
-            if before is not None and _renumbered(before.get("numbers") or {}, self.baseline[lineup_id]["numbers"],
-                                                  self._freed):
-                self._force_guide(self.store.get(), [lineup_id])
+            moved = before is not None and _renumbered(before.get("numbers") or {},
+                                                       self.baseline[lineup_id]["numbers"], self._freed)
+            self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
     def last_result(self, lineup_id):
