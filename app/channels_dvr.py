@@ -499,7 +499,7 @@ class Syncer:
     def _mark_all(self, cfg):
         for lineup in cfg.get("lineups") or []:
             if lineup.get("dvr"):
-                self.baseline[lineup["id"]] = _snapshot(cfg, lineup["id"], self.m3u_func)
+                self.baseline[lineup["id"]] = self._settle(lineup["id"], _snapshot(cfg, lineup["id"], self.m3u_func))
 
     def mark_synced(self, lineup_id, cfg=None):
         cfg = cfg or self.store.get()

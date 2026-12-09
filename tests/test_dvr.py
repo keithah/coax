@@ -706,6 +706,15 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
 
+    def test_failed_playlist_at_startup_is_not_reloaded_again(self):
+        self.syncer.stop()
+        broken = lambda cfg, lineup_id: 1 / 0
+        self.syncer = dvr.Syncer(self.store, m3u_func=broken, xmltv_refresh=self.xmltv_calls.append,
+                                 events_refresh=self.events_calls.append, start=False)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])     # the same broken playlist: nothing changed
+
     def test_mark_synced_with_a_failed_playlist_keeps_the_last_numbers(self):
         before = self.syncer.baseline["cable"]["numbers"]
         self.assertTrue(before)
