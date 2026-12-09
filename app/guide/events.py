@@ -1635,6 +1635,12 @@ def _lookups(config, now):
 
 def _pick(sides, games, teams_of):
     """The one game (by id) whose teams are the sides: both of two sides, or the one side of a one-team name."""
+    hits = _matches(sides, games, teams_of)
+    return next(iter(hits.values())) if len(hits) == 1 else None
+
+
+def _matches(sides, games, teams_of):
+    """{id: game} of the games matching the sides at the closest level any of them matches (_hits)."""
     def match(level):
         found = {}
         for gid, g in games:
@@ -1644,8 +1650,7 @@ def _pick(sides, games, teams_of):
             elif len(sides) == 1 and any(_same_team(sides[0], t[0], level) for t in teams):
                 found[gid] = g
         return found
-    hits = _hits(match)
-    return next(iter(hits.values())) if len(hits) == 1 else None
+    return _hits(match)
 
 
 AIRING_NEAR = datetime.timedelta(hours=1)   # a Gracenote airing and an ESPN game this close are one game
@@ -1673,10 +1678,11 @@ def _find(p, sides, guide, now):
     for g in airings:
         programs.setdefault(g["program"], g)
     # A live airing wins over a replay of another game of the same teams; two live matches stay ambiguous.
+    # Levels over the whole live pool, so "Kansas" takes Kansas over a live Kansas State.
     live = [(k, g) for k, g in programs.items() if g["live"]]
-    live_hits = [item for item in live if _pick(sides, [item], lambda g: g["teams"]) is not None]
+    live_hits = list(_matches(sides, live, lambda g: g["teams"]).values())
     if len(live_hits) == 1:
-        gracenote = live_hits[0][1]
+        gracenote = live_hits[0]
     elif live_hits:
         gracenote = None
     else:

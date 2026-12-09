@@ -243,6 +243,15 @@ class ResolveTests(Base):
         game = events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")
         self.assertEqual((game["source"], game["id"], game["game_id"]), ("gracenote", "EP0001", "espn:401"))
 
+    def test_a_live_exact_team_wins_over_a_live_longer_name(self):
+        def game(pid, a, b):
+            return dict(AIRING, ProgramID=pid, EventTitle="%s at %s" % (a, b),
+                        Raw={"program": {"teams": [{"name": a}, {"name": b}]}})
+        slot("NFL 03: 8pm Kansas")
+        self.resolve_with([game("EP0004", "Kansas", "Duke"), game("EP0005", "Kansas State", "Baylor")])
+        game_ = events.resolved_game("p1", "10", "NFL 03: 8pm Kansas")
+        self.assertEqual(game_ and game_["id"], "EP0004")
+
     def test_correcting_the_groups_zone_asks_again(self):
         slot("NFL 03: 8pm 49ers vs Seahawks")
         self.resolve_with([])
