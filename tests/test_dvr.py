@@ -714,6 +714,24 @@ class SyncerTests(DvrTestCase):
         self.syncer.m3u_func = good
         self.assertEqual(self.syncer.baseline["cable"]["numbers"], before)
 
+    def test_add_failing_after_the_source_put_refreshes_after_the_next_reload(self):
+        # The source carries the new numbering before the reload: the next pass reloads it, then refreshes the guide.
+        opts = {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"}
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("busy")):
+            with self.assertRaises(dvr.DvrError):
+                self.syncer.add("cable", opts)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        calls = self.fake.calls()
+        self.assertLess(calls.index(("POST", "/providers/m3u/sources/coaxcable/refresh")),
+                        calls.index(("PUT", "/dvr/guide?force=true")))
+        self.fake.requests.clear()
+        with mock.patch.object(dvr, "_call", side_effect=dvr.DvrError("down")):     # nothing reached the DVR
+            with self.assertRaises(dvr.DvrError):
+                self.syncer.add("cable", dict(opts, start_number="800"))
+        self.syncer.sync_all(tick=True)
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())

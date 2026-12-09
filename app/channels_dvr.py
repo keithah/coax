@@ -295,6 +295,15 @@ def add_or_update(store, lineup_id, opts):
     payload = source_payload(cfg, lineup_id, opts)
     _call(cfg, "PUT", "/providers/m3u/sources/%s" % key, payload)
     log.info("%s Channels DVR source %s for lineup %s", "updated" if existed else "added", key, lineup_id)
+
+    # Saved once the DVR has it, before the reload: if the reload fails, the next pass sees the new numbering.
+    def save(c):
+        lineup = _find_lineup(c, lineup_id)
+        previous = lineup.get("dvr") or {}
+        lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
+                         "start_number": opts["start_number"], "logos": opts["logos"],
+                         "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    store.update(save)
     refresh_source(cfg, lineup_id)
     dvr_lineup = ""
     try:
@@ -304,13 +313,6 @@ def add_or_update(store, lineup_id, opts):
     if not dvr_lineup:
         log.info("Channels DVR has no guide lineup for %s yet; it will fetch the guide on its own", key)
 
-    def save(c):
-        lineup = _find_lineup(c, lineup_id)
-        previous = lineup.get("dvr") or {}
-        lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
-                         "start_number": opts["start_number"], "logos": opts["logos"],
-                         "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    store.update(save)
     return {"key": key, "name": opts["name"], "created": not existed, "refreshed": True,
             "guide_lineup": dvr_lineup, "guide_started": bool(dvr_lineup),
             "url": payload["url"], "xmltv_url": payload["xmltv_url"]}
@@ -659,7 +661,8 @@ class Syncer:
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
-                playlist_changed = force or old.get("m3u") != new["m3u"]
+                # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
+                playlist_changed = force or old.get("m3u") != new["m3u"] or old.get("numbers") != new["numbers"]
                 # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
                 # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
                 changed_events = set(old.get("events", [])) ^ set(new["events"])
