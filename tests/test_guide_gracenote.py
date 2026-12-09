@@ -361,6 +361,17 @@ class LookupFixTests(unittest.TestCase):
         self.assertEqual([s["station_id"] for s in gracenote.deep_search(CDVR, "Channel Not Available", search_fn=fake)],
                          [])
 
+    def test_streaming_and_network_records_rank_last_on_a_tie(self):
+        # Real Gracenote records: the streaming-only "NHL" and FOX's national record, which has no schedule.
+        records = [dict(self.st("133288", "NHL", "NHL"), type="Streaming"),
+                   dict(self.st("10212", "NHL Network", "FOXNET"), type="Network"),
+                   self.st("58570", "NHL Network", "NHLNET")]
+        fake = lambda url, q: [dict(r) for r in records]
+        found = gracenote.global_candidates(CDVR, "NHL Network", gracenote.Matcher({}), search_fn=fake)
+        self.assertEqual([s["station_id"] for s in found], ["58570", "133288", "10212"])
+        merged = gracenote.merge_candidates("NHL Network", records)
+        self.assertEqual([s["station_id"] for s in merged], ["58570", "133288", "10212"])
+
     def test_nyc_is_new_york(self):
         self.assertEqual(gracenote.tokens("News12+ New York"), gracenote.tokens("News 12+ NYC"))
 

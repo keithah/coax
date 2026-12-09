@@ -353,6 +353,12 @@ def unusable(st):
             or RETIRED.search(st["name"]) or re.search(r"\bDNU\b", st["call_sign"], re.I))
 
 
+def kind_rank(st):
+    """Tiebreak: a streaming-only look-alike ("NHL" for NHL Network) after a real channel, a network record (no
+    schedule of its own) last."""
+    return {"Streaming": 1, "Network": 2}.get(st.get("type"), 0)
+
+
 @functools.lru_cache(maxsize=20000)
 def tokens(text):
     """Order-independent normalized word set for a channel or station name."""
@@ -638,7 +644,7 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
                 previous = found.get(sid)
                 if not previous or score > previous[0]:
                     found[sid] = (score, st)
-    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), not call_is_name(name, x[1]),
+    ranked = sorted(found.values(), key=lambda x: (-round(x[0], 2), kind_rank(x[1]), not call_is_name(name, x[1]),
                                                    -language_weight(x[1]), x[1]["name"]))
     return [st for _, st in ranked[:limit]]
 
@@ -665,7 +671,7 @@ def merge_candidates(name, *lists, limit=15):
         return sum(1 for c in calls if len(call) >= 3 and len(c) > len(call) and c.startswith(call))
 
     ranked = sorted(seen.values(), key=lambda st: (
-        -round(name_score(name, st["name"], bare_call(st)), 2),
+        -round(name_score(name, st["name"], bare_call(st)), 2), kind_rank(st),
         bool(st.get("outside")), not call_is_name(name, st), -stem(st), -language_weight(st),
         -len(st.get("lineups", [])), st["name"]))
     return ranked[:limit]
@@ -939,7 +945,7 @@ def deep_search(cdvr_url, text, limit=40, search_fn=None, workers=6):
         score = name_score(text, st["name"], bare_call(st))
         if score >= 0.3:
             scored.append((score, st))
-    scored.sort(key=lambda x: (-round(x[0], 2), -language_weight(x[1]), x[1]["name"]))
+    scored.sort(key=lambda x: (-round(x[0], 2), kind_rank(x[1]), -language_weight(x[1]), x[1]["name"]))
     out = []
     for score, st in scored[:limit]:
         reason = "deep search"
