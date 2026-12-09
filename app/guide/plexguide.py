@@ -546,6 +546,8 @@ def _ask(source_id, tasks, now):
     began = time.monotonic()        # a long fill runs for minutes: a rest counts from the refusal, not from `now`
     for key, day in tasks:
         if _resting(None, now):     # another reader was refused while this one was reading
+            log.info("Plex guide %s: stopped after %d of %d reads: another reader was refused", source_id, asked,
+                     len(tasks))
             break
         _turn()
         asked += 1

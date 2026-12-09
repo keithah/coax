@@ -24,6 +24,7 @@ failed, never an address that could carry a code.
 
 import logging
 import os
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -56,6 +57,10 @@ NOT_AUTHORIZED_HINT = ("the Plex sidecar refused coax (\"Not authorized\"): star
 
 class ConnectError(Exception):
     pass
+
+
+class Refused(ConnectError):
+    """The token was not accepted (401 or 403)."""
 
 
 class NoSidecar(ConnectError):
@@ -134,9 +139,17 @@ def mark_disconnected(data_dir, machine_id, listed=False):
     next Connect. `listed`: its device could not be taken out of the Plex account."""
     path = _marker(data_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w") as handle:
-        handle.write(machine_id + "\n" + ("listed\n" if listed else ""))
-    os.replace(path + ".tmp", path)
+    handle, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="plex-disconnected.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(machine_id + "\n" + ("listed\n" if listed else ""))
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise
 
 
 def client_id(data_dir):
@@ -274,6 +287,8 @@ class Connector:
             raise ConnectError("%s: no answer (%s)" % (what, exc.__class__.__name__)) from None
         if resp.status_code == 401 and not token:
             raise ConnectError(NOT_AUTHORIZED_HINT)
+        if resp.status_code in (401, 403):
+            raise Refused("%s: the answer was %d" % (what, resp.status_code))
         if resp.status_code not in (200, 201, 204):
             raise ConnectError("%s: the answer was %d" % (what, resp.status_code))
         return resp
@@ -293,9 +308,9 @@ class Connector:
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
         base, identity_dir = self._sidecar()
         did = []
-        # a machine Disconnect took out of the account is claimed again; one only put aside never left it
-        reclaim = (is_disconnected(self.data_dir, tlsmod.read_identity(identity_dir).machine_id)
-                   and not still_listed(self.data_dir))
+        # A machine Disconnect put aside is claimed again whatever it says of itself: it left the account, or it
+        # was only put aside and may have been removed there by hand since (or this is another account).
+        reclaim = is_disconnected(self.data_dir, tlsmod.read_identity(identity_dir).machine_id)
         if reclaim or not self._claimed(base, identity_dir):
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
@@ -372,11 +387,16 @@ class Connector:
         aside = is_disconnected(self.data_dir, identity.machine_id)
         if not identity.online_token or (aside and not still_listed(self.data_dir)):
             return "Coax is not connected to Plex."
-        resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
-                             token=identity.online_token)
         try:
-            device = next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
-                           if d.get("clientIdentifier") == identity.machine_id), None)
+            resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
+                                 token=identity.online_token)
+        except Refused:
+            if not aside:
+                raise
+            resp = None     # put aside earlier and its token no longer works: it was removed in the account
+        try:
+            device = resp and next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
+                                    if d.get("clientIdentifier") == identity.machine_id), None)
         except ET.ParseError:
             raise ConnectError("plex.tv's device list could not be read") from None
         if device:

@@ -262,15 +262,30 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.fake.state["connections"], "http://192.168.1.50:32499")
         self.assertEqual(connect.disconnected_machine(self.data), "")
 
-    def test_connect_after_a_sidecar_was_only_put_aside_uses_it_again_without_a_second_claim(self):
+    def test_connect_after_a_sidecar_was_only_put_aside_claims_it_again(self):
+        # the user may have removed Coax from the account by hand meanwhile, or sign in to another account
         self._sidecar_prefs()
         connect.mark_disconnected(self.data, "m1", listed=True)
-        self.fake.state["claimed"] = 1   # it never left the account
+        self.fake.state["claimed"] = 1   # the sidecar still thinks it is claimed
         self.connector.start()
         self.fake.state["auth"] = USER_TOKEN
         result = self.connector.poll("4242")
         self.assertEqual(result["state"], "done", result)
-        self.assertFalse(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertTrue(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_a_sidecar_put_aside_and_then_removed_by_hand_is_no_longer_called_listed(self):
+        # plex.tv refuses the token of a device that was removed there
+        self._sidecar_prefs(token="revoked-token")
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.assertIn("no longer", self.connector.disconnect())
+        self.assertFalse(connect.still_listed(self.data))
+        self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
+
+    def test_a_refused_token_still_fails_a_disconnect_of_a_sidecar_in_use(self):
+        self._sidecar_prefs(token="revoked-token")
+        with self.assertRaises(connect.ConnectError):
+            self.connector.disconnect()
         self.assertEqual(connect.disconnected_machine(self.data), "")
 
     def test_advertise_uses_the_sidecars_own_token(self):

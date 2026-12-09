@@ -820,8 +820,10 @@ class ReadDayTest(PlexGuideTestBase):
                 plexguide._rest[plexguide.EVERYONE] = NOW + 5 + plexguide.REST
             return calm(path, params, token)
 
-        self.fill(service)
+        with self.assertLogs(plexguide.log, "INFO") as logged:
+            self.fill(service)
         self.assertEqual(len(calm.grid_calls()), 3)
+        self.assertIn("another reader was refused", " ".join(logged.output))    # days left unread are explained
 
 
 class EnrichConfigTest(unittest.TestCase):

@@ -4131,10 +4131,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_plex_disconnect(self):
         """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
         leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
-        Connect. With the Plex server off, a sidecar claimed earlier is only put aside (_plex_leave_sidecar): its
-        device stays in the account, and the message says so. {message}. With the server off, 409 when there was
-        no sign-in and no sidecar; with it, 502 when there was neither or plex.tv could not be asked (with a kept sign-in, the message says it was forgotten and
-        Coax is still in the account); 500 when the sidecar could not be put aside."""
+        Connect. {message}.
+        Without the Plex server: a sidecar claimed earlier is only put aside (_plex_leave_sidecar), its device
+        stays in the account and the message says so; 409 when there was no sign-in and no sidecar; 500 when the
+        sidecar could not be put aside.
+        With it: "Signed out of Plex." when there was a sign-in but no sidecar, 502 when there was neither; 502
+        when plex.tv could not be asked (after a kept sign-in the message says it was forgotten and Coax is still
+        in the account)."""
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
