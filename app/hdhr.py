@@ -1,5 +1,6 @@
 """HDHomeRun tuner emulation, one tuner device per lineup, for Plex Live TV (and Emby or Jellyfin set up as an
-HDHomeRun): /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json, device.xml. Added by address (no SSDP).
+HDHomeRun): /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json, device.xml. Found by the UDP 65001 search real tuners answer, by SSDP
+(what Plex-focused emulators answer), or added by address.
 
 Channels play through /stream/<uuid>.ts like the lineup's M3U, so a tune is a hub tune like any other.
 """
@@ -167,8 +168,10 @@ def replies(config, request):
     return out
 
 
-def serve(sock, get_config):
-    """Answer discover requests on a bound UDP socket, from the LAN only, until the socket is closed."""
+def serve(sock, get_config, answer=None):
+    """Answer requests on a bound UDP socket (answer(config, data) -> packets; 65001 discover requests by
+    default), from the LAN only, until the socket is closed."""
+    answer = answer or replies
     while True:
         try:
             data, addr = sock.recvfrom(2048)
@@ -177,21 +180,68 @@ def serve(sock, get_config):
         if not is_local_ip(addr[0]):
             continue
         try:
-            for packet in replies(get_config(), data):
+            for packet in answer(get_config(), data):
                 sock.sendto(packet, addr)
         except Exception:  # noqa: BLE001 - one bad request or a closed path never ends discovery
             log.exception("HDHomeRun discovery reply failed")
 
 
-def start(store):
-    """Listen on UDP 65001 in a thread. coax runs without it if the port is taken."""
+# -- SSDP (UPnP) search, answered with each lineup's device.xml. Only searches are answered: an unprompted
+# NOTIFY could not reach the LAN (from the bridge it stays on the host; the macvlan card's address is the
+# LAN's broadcast address, which receivers drop as a source).
+SSDP_GROUP, SSDP_PORT = "239.255.255.250", 1900
+SSDP_TYPES = ("upnp:rootdevice", "urn:schemas-upnp-org:device:MediaServer:1")
+
+
+def ssdp_replies(config, request):
+    """The responses to one SSDP M-SEARCH: per lineup switched on, one per search target it matches."""
+    lines = request.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
+    if not lines[0].strip().upper().startswith("M-SEARCH * HTTP/1.1"):
+        return []
+    headers = {}
+    for line in lines[1:]:
+        key, colon, value = line.partition(":")
+        if colon:
+            headers[key.strip().lower()] = value.strip()
+    base = (config.get("server", {}).get("base_url") or "").strip().rstrip("/")
+    if headers.get("man", "").strip('"').lower() != "ssdp:discover" or not base:
+        return []
+    st = headers.get("st", "")
+    out = []
+    for lineup in enabled_lineups(config):
+        d = discover(config, lineup, base)
+        uuid = "uuid:" + d["DeviceID"]
+        known = SSDP_TYPES + (uuid,)
+        for target in known if st.lower() == "ssdp:all" else [t for t in known if t.lower() == st.lower()]:
+            out.append(("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: %s/device.xml\r\n"
+                        "SERVER: Linux UPnP/1.0 coax/1\r\nST: %s\r\nUSN: %s\r\n\r\n"
+                        % (d["BaseURL"], target, uuid if target == uuid else "%s::%s" % (uuid, target))).encode())
+    return out
+
+
+def _listen(port, name, get_config, answer, group=None):
+    """A UDP listener thread on port; group: a multicast group joined on every network card (a plain join
+    lands only on the default-route card, which is never the LAN card). None if the port is taken."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind(("", DISCOVER_PORT))
+        sock.bind(("", port))
     except OSError as exc:
         sock.close()
-        log.warning("HDHomeRun discovery off: cannot listen on UDP port %d: %s", DISCOVER_PORT, exc)
+        log.warning("%s off: cannot listen on UDP port %d: %s", name, port, exc)
         return None
-    threading.Thread(target=serve, args=(sock, store.get), name="hdhr-discovery", daemon=True).start()
+    if group:
+        for index, card in socket.if_nameindex():
+            try:   # ip_mreqn: group, any local address, the card
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                socket.inet_aton(group) + socket.inet_aton("0.0.0.0") + struct.pack("@i", index))
+            except OSError:
+                pass   # lo, a card without IPv4, or a platform without ip_mreqn
+    threading.Thread(target=serve, args=(sock, get_config, answer), name=name, daemon=True).start()
     return sock
+
+
+def start(store):
+    """Listen for the UDP 65001 search and for SSDP searches. coax runs without either if its port is taken."""
+    return (_listen(DISCOVER_PORT, "HDHomeRun discovery", store.get, replies),
+            _listen(SSDP_PORT, "SSDP discovery", store.get, ssdp_replies, SSDP_GROUP))

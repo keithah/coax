@@ -206,6 +206,45 @@ class XcOutputTests(unittest.TestCase):
         switch()
         self.assertEqual(self.get("/discover.json")[0], 404)
 
+    def test_ssdp_discovery(self):
+        import socket
+        import threading
+        from app import hdhr
+        main, ev = (hdhr.device_id(l) for l in ("main", "ev"))
+        # Plex-style search: any case in the header names, the target asked for, answered per lineup switched on.
+        search = (b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nman: "ssdp:discover"\r\nMX: 2\r\n'
+                  b'st: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n')
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        threading.Thread(target=hdhr.serve, args=(sock, self.store.get, hdhr.ssdp_replies), daemon=True).start()
+        client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        client.settimeout(2)
+        try:
+            client.sendto(search, sock.getsockname())
+            got = sorted(client.recvfrom(2048)[0].decode() for _ in range(2))
+        finally:
+            client.close()
+            sock.close()
+        self.assertTrue(all(g.startswith("HTTP/1.1 200 OK\r\n") and g.endswith("\r\n\r\n") for g in got))
+        self.assertIn("LOCATION: http://coax:7780/hdhr/main/device.xml\r\n", got[0] + got[1])
+        self.assertIn("USN: uuid:%s::urn:schemas-upnp-org:device:MediaServer:1\r\n" % ev, got[0] + got[1])
+        cfg = self.store.get()
+
+        def answers(st, man='"ssdp:discover"', first=b"M-SEARCH * HTTP/1.1"):
+            req = first + b"\r\nMAN: " + man.encode() + b"\r\nST: " + st.encode() + b"\r\n\r\n"
+            return [r.decode() for r in hdhr.ssdp_replies(cfg, req)]
+        self.assertEqual(len(answers("ssdp:all")), 6)                     # 2 lineups x rootdevice, MediaServer, uuid
+        by_uuid = answers("uuid:" + main)
+        self.assertEqual(len(by_uuid), 1)
+        self.assertIn("USN: uuid:%s\r\n" % main, by_uuid[0])
+        self.assertEqual(len(answers("upnp:rootdevice")), 2)
+        self.assertEqual(answers("urn:dial-multiscreen-org:service:dial:1"), [])   # someone else's search
+        self.assertEqual(answers("ssdp:all", man='"ssdp:alive"'), [])
+        self.assertEqual(answers("ssdp:all", first=b"NOTIFY * HTTP/1.1"), [])
+        self.assertEqual(hdhr.ssdp_replies(cfg, b"\xff\xfe garbage"), [])
+        cfg["server"]["base_url"] = ""
+        self.assertEqual(answers("ssdp:all"), [])                         # no Base URL, no answer
+
     def test_hdhr_discovery(self):
         import socket
         import struct
