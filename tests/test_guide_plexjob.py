@@ -129,6 +129,17 @@ class JudgeTest(unittest.TestCase):
         results, new = self.judge(channels, own)
         self.assertEqual((new, sorted(results)), (1, ["7"]))
 
+    def test_a_refusal_says_how_many_channels_still_wait_to_be_judged(self):
+        matched = channel(7, "Raccoon Network")
+        results, _ = self.judge([matched], {7: shows("Cat Courtroom", "Judge Whiskers")})
+        self.service.days["k-court"] = plexguide.Refused("HTTP 429")
+        channels = [matched, channel(8, "Cat Courtroom"), channel(9, "Raccoon Network HD"),
+                    dict(channel(10, "Raccoon Network"), enabled=False),        # never judged
+                    channel(11, "Raccoon Network", plex_key="k-court")]         # set by hand: never judged
+        with self.assertLogs(plexjob.log, "WARNING") as logged:
+            self.judge(channels, {8: shows("Small Claws", "Hairball Appeals")}, results)
+        self.assertIn("2 channels wait", logged.output[0])     # 8, which was refused, and 9 after it
+
     def test_a_station_that_cannot_be_read_leaves_the_channel_for_the_next_run(self):
         self.service.days["k-court"] = plexguide.PlexGuideError("HTTP 500")
         results, _ = self.judge([channel(8, "Cat Courtroom")], {8: shows("Small Claws", "Hairball Appeals")})
