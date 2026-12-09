@@ -609,6 +609,8 @@ def build(dest_path, source, wanted, token="", now=None):
     now = clock() if now is None else now
     source_id, lineup = str(source.get("id") or ""), str((source.get("plex") or {}).get("lineup") or "")
     guide.check_id(lineup, "Plex lineup id")
+    if source_id == ENRICH:     # the plex_guide fill keeps its stations under this id: each would delete the other's
+        raise PlexGuideError('a Plex guide source cannot have the id "%s"; give it another id' % ENRICH)
     stations = _station_list(source_id, lineup, token)
     keys, programs, asked, failed = _read_today(source_id, wanted, now)
     total = sum(len(found) for found in programs.values())

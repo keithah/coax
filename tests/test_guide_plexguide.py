@@ -205,6 +205,16 @@ class BuildTest(PlexGuideTestBase):
         titles = [p.findtext("sub-title") for p in self.programs(self.build(service), RACCOON)]
         self.assertEqual(titles, ["Early", "Late"])
 
+    def test_a_source_cannot_take_the_id_of_the_fill_s_own_store(self):
+        # plex_guide keeps its stations under that id: the two would delete each other's files
+        self.source["id"] = plexguide.ENRICH
+        service = FakeService()
+        with self.patched(service), self.assertRaises(plexguide.PlexGuideError) as raised:
+            plexguide.build(self.dest, self.source, [RACCOON], token="tok", now=NOW)
+        self.assertIn("another id", str(raised.exception))
+        self.assertEqual(service.calls, [])
+        self.assertFalse(os.path.exists(plexguide.stations_path(plexguide.ENRICH)))
+
     def test_a_station_key_that_is_no_file_name_is_never_asked(self):
         service = FakeService()
         self.build(service, wanted=[RACCOON, "../../etc"])
