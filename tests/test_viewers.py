@@ -60,6 +60,10 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(m3u("Watching ch4001 ESPN 2 from 192.168.1.9: buf=0% drop=0%")["ip"], "192.168.1.9")
         self.assertEqual(m3u("Watching ch4001 Live from LA from Den: buf=0%")["device"], "AppleTV14,1")
         self.assertEqual(m3u("Watching ch4001 ESPN 2 from 203.0.113.1: buf=0%")["name"], "Den")
+        self.assertEqual(m3u("Watching ch4001 ESPN 2 from fe80::1c2: buf=0%")["ip"], "fe80::1c2")
+        dad = m3u("Watching ch4001 ESPN 2 from Dad: buf=0%")                    # an unknown player, not an address
+        self.assertEqual((dad["name"], dad["ip"]), ("Dad", ""))
+        self.assertEqual(m3u("Watching ch4001 Live from Den (East) from 192.168.1.9: buf=0%")["ip"], "192.168.1.9")
         viewers._dvr["at"] -= 3 * viewers.DVR_TTL                                 # Status was closed for a while
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: None), {})
         viewers._dvr.update(at=viewers.time.time(), busy=False)

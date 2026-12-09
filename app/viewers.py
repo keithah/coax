@@ -86,7 +86,8 @@ _dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0}
 
 def dvr_watchers(cfg, lineup_ids, start=None):
     """{coax channel id: [{"name", "ip", "device", "platform"}]} for the channels someone watches through Channels
-    DVR, as last read. Starts a new read when that is older than DVR_TTL and none is running; never waits for it."""
+    DVR, as last read. Starts a new read when that is older than DVR_TTL and none is running; never waits for it.
+    A read three times that old is no one: the first polls after a quiet spell name nobody until the new read lands."""
     devices = [channels_dvr.device_id(i) for i in lineup_ids]
     if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip() or not devices:
         return {}
@@ -125,6 +126,13 @@ def dvr_read(cfg, devices, call=None):
     return found
 
 
+def _address(text):
+    try:
+        return str(ipaddress.ip_address(text.strip("[]")))
+    except ValueError:
+        return ""
+
+
 def watchers_from(streams, clients, maps):
     """Match each watched stream to its coax channel (by the DVR's own channel numbers) and to the client the
     activity names (the connected one first, then the one seen last)."""
@@ -136,12 +144,13 @@ def watchers_from(streams, clients, maps):
     for s in streams:
         tuner = s["tuner"]
         cid = (maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel")))
-        # A client's own name can end in "(2)" and a channel's name can hold " from ": take the longest known client
-        # the text names, else what follows the last " from ". A player that is no Channels client is an address.
-        rests = s["activity"].split(" from ")[1:]
-        name = max((h for h in by_name if h and any(r == h or r.startswith((h + " (", h + ":")) for r in rests)),
-                   key=len, default=re.split(r" \(|:", rests[-1])[0])
-        c = by_name.get(name) or by_ip.get(name) or {"remote_ip": name if re.fullmatch(r"[0-9a-fA-F.:]+", name) else ""}
+        # The viewer follows the last " from " (a channel's name can hold one too). A client's own name can end in
+        # "(2)": take the longest known client the text names there, else the text up to " (" or ": ". A player that
+        # is no Channels client is an address.
+        tail = s["activity"].rsplit(" from ", 1)[1]
+        name = max((h for h in by_name if h and (tail == h or tail.startswith((h + " (", h + ":")))), key=len,
+                   default=re.split(r" \(|: |:$", tail)[0])
+        c = by_name.get(name) or by_ip.get(_address(name)) or {"remote_ip": _address(name)}
         name = c.get("hostname") or name
         if cid is not None:
             out.setdefault(cid, []).append({"name": name, "ip": c.get("local_ip") or c.get("remote_ip") or "",
