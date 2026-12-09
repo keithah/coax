@@ -23,6 +23,22 @@ def run(script):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class LoginNextTests(unittest.TestCase):
+    def test_next_stays_on_this_server(self):
+        login = os.path.join(PAGES, "..", "login.js")
+        with open(login, encoding="utf-8") as f:
+            fn = re.search(r"^export function safeNext\(.*?^}\n", f.read(), re.S | re.M).group(0)
+        cases = ["?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
+                 "?next=%2F%5Cevil.example", "?next=https%3A%2F%2Fevil.example", "?next=%2F%09%2Fevil.example", ""]
+        got = run("const location = { origin: 'http://coax.local' };" + fn.replace("export ", "")
+                  + "console.log(JSON.stringify(%s.map((q) => new URL(safeNext(q), 'http://coax.local').origin + '|' + safeNext(q))))"
+                  % json.dumps(cases))
+        for case, out in zip(cases, got):
+            self.assertTrue(out.startswith("http://coax.local|"), (case, out))
+        self.assertTrue(got[0].endswith("/#/settings"), got[0])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
     def test_a_plex_conversion_card_says_converting_not_original_format(self):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)

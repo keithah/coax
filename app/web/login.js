@@ -10,7 +10,8 @@ export function safeNext(search) {
   const next = new URLSearchParams(search).get("next") || "/";
   try {
     const url = new URL(next, location.origin);
-    if (next.startsWith("/") && url.origin === location.origin) return url.pathname + url.search + url.hash;
+    // The whole URL, not its path: "/a/..//evil.example" resolves to the path "//evil.example", which would leave.
+    if (next.startsWith("/") && url.origin === location.origin) return url.href;
   } catch { /* not a URL */ }
   return "/";
 }
