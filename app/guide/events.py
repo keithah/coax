@@ -1331,12 +1331,18 @@ def _names_path():
 
 
 _names_memo = {"stamp": None, "data": {}}
+_NAMES_MEMO_LOCK = threading.Lock()   # a read never puts older data back over a write's (taken after _NAMES_LOCK)
 
 
 def _read_names():
     """{"<provider>/<stream_id>": {"name", "day"}}; a missing or damaged file is an empty one. Read again only when
     the file changed (a tune's backup list reads it once per slot channel); a fresh copy for the caller to change."""
     path = _names_path()
+    with _NAMES_MEMO_LOCK:
+        return _read_names_locked(path)
+
+
+def _read_names_locked(path):
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -1390,12 +1396,13 @@ def _note(names, provider_id, stream_id, name, zone):
 def _write_names(names):
     from app.providers import catalog
     path = _names_path()
-    catalog.atomic_write_json(path, names)
-    try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
-        st = os.stat(path)
-        _names_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=dict(names))
-    except OSError:
-        _names_memo.update(stamp=None, data={})
+    with _NAMES_MEMO_LOCK:
+        catalog.atomic_write_json(path, names)
+        try:     # the memo holds what was written, even if a coarse clock gave the file its old stamp
+            st = os.stat(path)
+            _names_memo.update(stamp=(path, st.st_mtime_ns, st.st_size), data=dict(names))
+        except OSError:
+            _names_memo.update(stamp=None, data={})
 
 
 def seen_day(provider_id, stream_id, name, zone):
