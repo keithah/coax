@@ -498,6 +498,7 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)          # nothing else changed: only the owed refresh
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [])

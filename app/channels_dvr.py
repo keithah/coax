@@ -536,6 +536,9 @@ class Syncer:
                 force_guide(cfg)
                 self._force_due = False
                 self._freed.clear()          # the DVR guide is rewritten for the channels it has now
+                for result in self.results.values():
+                    if result.get("guide_forced") is False:    # an owed refresh is paid now
+                        result["guide_forced"] = True
                 log.info("Channels DVR guide refresh started: channel numbers changed")
             except DvrError as exc:
                 self._force_due = True
