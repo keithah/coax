@@ -568,8 +568,9 @@ def _refresh(config, sinks):
 def _add_plex(config, writers):
     """Plex's guide as an enrichment (the plex_guide setting, opt in): a channel that got no programs from its own
     guide in a lineup, and has a Plex station (guide.plex_key), gets that station's. Run after every source was
-    parsed, so "no programs" is known, and after the event airings (a channel with one keeps it). Only today is read here; the other days are read afterwards (fill_later) and
-    the guide is then rebuilt. A bonus like FastChannels' programs for a station: Plex failing changes no lineup."""
+    parsed, so "no programs" is known, and after the event airings (a channel with one keeps it). Only today is read
+    here; the other days are read afterwards (fill_later) and the guide is then rebuilt. A bonus like FastChannels'
+    programs for a station: Plex failing changes no lineup."""
     if not (config.get("plex_guide") or {}).get("enabled"):
         return
     channels = {}
