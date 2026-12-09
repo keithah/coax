@@ -413,6 +413,15 @@ class SyncerTests(DvrTestCase):
                                              ("PUT", "/dvr/guide?force=true")])
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
 
+    def test_number_taken_by_another_channel_refreshes_the_dvr_guide(self):
+        """The old programs stay on the number, so a new channel on a number another channel left needs it too."""
+        def take_over(cfg):
+            cfg["lineups"][0]["channels"] = [2]
+            cfg["channels"][1]["number"] = "101"
+        self.store.update(take_over)
+        self.wait_idle()
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+
     def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
         def renumber(cfg):
             cfg["channels"][0]["number"] = "150"

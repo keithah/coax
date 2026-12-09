@@ -1658,7 +1658,10 @@ with the same commands; everything coax keeps is in `data`.
 
    **It stays in sync on its own.** After that, every change you make in coax (adding, removing, renaming or
    renumbering channels, new guide matches, logos) is pushed to Channels DVR a few seconds later: coax refreshes
-   the source and, when channels or guide ids changed, downloads the guide again. The same happens when a
+   the source and, when channels or guide ids changed, downloads the guide again. When a channel number changes,
+   coax also asks Channels DVR to refresh its whole guide: Channels DVR keeps guide data by channel number, so
+   without that a renumbered Gracenote channel shows no programs (or another channel's) until its next scheduled
+   guide update. The same happens when a
    provider's channel list refresh renumbers a lineup sorted by provider number. There is no *Refresh* button to
    press in Channels DVR. *Sync now* on the lineup card forces it, and the card shows when it last synced.
 

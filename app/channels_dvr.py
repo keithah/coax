@@ -631,8 +631,11 @@ class Syncer:
                     self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
+                # A channel moved, or a number got another channel (the DVR keeps the old programs on the number).
                 was = old.get("numbers") or {}
-                result["renumbered"] = any(was[cid] != num for cid, num in new["numbers"].items() if cid in was)
+                was_at = {num: cid for cid, num in was.items()}
+                result["renumbered"] = any(was.get(cid, num) != num or was_at.get(num, cid) != cid
+                                           for cid, num in new["numbers"].items())
                 if guide_changed:
                     if rebuilt is None:
                         rebuilt = []

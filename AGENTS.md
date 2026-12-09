@@ -336,7 +336,7 @@ Channels DVR files guide programs under the channel number: after a renumber a G
 (its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
 fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 9). So the snapshot keeps each
 channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering is
-`ignore`), and a pass in which a listed channel's number moved ends with one `force_guide` after every source
+`ignore`), and a pass in which a channel moved or a number got another channel ends with one `force_guide` after every source
 is reloaded (Sync now too). A failed call is owed (`_force_due`) and retried at the next pass; it never fails the
 sync. Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
