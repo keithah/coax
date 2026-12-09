@@ -1275,7 +1275,7 @@ function accountDialog(name) {
       m.close();
       toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
       loadAccounts();
-      if (!name) loadTunnel();   // the first account unlocks the tunnel
+      if (!name) tunnelAccounts();   // the first account unlocks the tunnel
     } catch (e) { err(e.message); }
   };
   $("[data-acsave]", m.el).addEventListener("click", save);
@@ -1313,6 +1313,24 @@ export function tunnelResult(r) {   // what Test or Connect found, in a sentence
   const rec = r.record && r.dns !== "created" && r.dns !== "exists"
     ? `<div class="mono small" style="overflow-wrap:anywhere">CNAME ${esc(r.record.name)} &rarr; ${esc(r.record.content)} (proxied)</div>` : "";
   return `<p>${esc(r.message || "")}</p>${rec}`;
+}
+
+// An account was added or deleted: redraw with the new lock state but the mode and values typed meanwhile.
+export function tunnelRefresh(el, d) {
+  const val = (id) => $(id, el)?.value;
+  const mode = val("#tnMode") || d.mode;
+  const typed = { api_token: val("#tnToken") ?? d.api_token, hostname: val("#tnHost") ?? d.hostname };
+  el.innerHTML = tunnelForm({ ...d, ...typed }, mode);
+}
+
+async function tunnelAccounts() {
+  const el = $("#tnBody", root);
+  if (!el) return;
+  try {
+    const d = await api.tunnel();
+    el.dataset.saved = JSON.stringify(d);
+    tunnelRefresh(el, d);
+  } catch { /* the next visit shows it */ }
 }
 
 async function loadTunnel() {
@@ -1371,7 +1389,7 @@ document.addEventListener("click", async (e) => {
     const name = t.dataset.acdel;
     const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
     if (!ok) return;
-    try { await api.deleteUser(name); loadAccounts(); loadTunnel(); } catch (err) { toastError("Delete failed", err); }
+    try { await api.deleteUser(name); loadAccounts(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
     return;
   }
   accountDialog(t.dataset.acpass ?? null);
