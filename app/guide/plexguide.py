@@ -1,4 +1,4 @@
-"""Plex's guide service (epg.provider.plex.tv, Gracenote data) read into an XMLTV file.
+"""Plex's guide service (epg.provider.plex.tv) read into an XMLTV file.
 
 A guide source with a `plex` entry ({"lineup": <Plex lineup id>}) is not downloaded: build() writes the XMLTV that
 app.guide.xmltv then parses like any other source. The file lists every station of the lineup (so the picker

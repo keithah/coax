@@ -70,7 +70,7 @@ def default_config():
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
         "channels_dvr": {"url": ""},
-        # Plex's guide (Gracenote data) fills the channels that got no programs from their own guide and have a Plex
+        # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
         "transcode": "off",

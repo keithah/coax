@@ -160,7 +160,7 @@ function plexGuideHtml(s, on) {
     if (s.none) lines.push(`${plural(s.none, "channel")} ${s.none === 1 ? "has" : "have"} no station like ${s.none === 1 ? "it" : "them"}.`);
     if (s.waiting) lines.push(`${plural(s.waiting, "channel")} ${s.waiting === 1 ? "is" : "are"} waiting for the next guide refresh.`);
   }
-  return `<div class="card-head"><div><h2>Plex guide data</h2><p class="faint small">Plex's guide is Gracenote's. With this on, a channel that has no programs from its own guide gets the programs of its Plex station in the XMLTV coax serves to other players. coax finds the station by the channel's call sign or name and uses it only when both list the same shows at the same time. Channels DVR keeps using Gracenote stations as before.</p></div></div>
+  return `<div class="card-head"><div><h2>Plex guide data</h2><p class="faint small">With this on, a channel that has no programs from its own guide gets the programs of its Plex station in the XMLTV coax serves to other players. coax finds the station by the channel's call sign or name and uses it only when both list the same shows at the same time. Channels DVR keeps using Gracenote stations as before.</p></div></div>
     <div class="card-body stack" style="gap:10px">
       <label class="switch"><input type="checkbox" data-plexguide ${on ? "checked" : ""}><span class="track"></span><span>Fill channels without programs from Plex's guide</span></label>
       ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}
