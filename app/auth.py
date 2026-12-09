@@ -139,6 +139,23 @@ class Users:
         ok = verify_password(str(password or ""), user["hash"] if user else _DUMMY)
         return user["name"] if user and ok else None
 
+    def find_name(self, name):
+        user = self._find(self._all(), name)
+        return user["name"] if user else None
+
+    def login(self, name, password, create):
+        """(stored name, create(name)) when the password is right, else (None, None). The slow check runs outside
+        the lock; the session is made under it only if the password is still the one checked, so a password change
+        or delete that lands meanwhile leaves no session behind."""
+        user = self._find(self._all(), name)
+        if not verify_password(str(password or ""), user["hash"] if user else _DUMMY) or not user:
+            return None, None
+        with self.lock:
+            now = self._find(self._all(), user["name"])
+            if not now or now["hash"] != user["hash"]:
+                return None, None
+            return now["name"], create(now["name"])
+
 
 class Sessions:
     def __init__(self, data_dir):

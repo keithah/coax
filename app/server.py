@@ -1129,16 +1129,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.users.empty():
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
         self.app.fails.failed(ip)   # counted before the slow check, so parallel guesses count too
-        name = self.app.users.check(body.get("name"), body.get("password"))
+        name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
         if not name:
             self._audit("login_failed", name=str(body.get("name") or ""))
             raise ApiError(401, "Wrong user name or password.")
         self.app.fails.clear(ip)
         self.user = name
         self._audit("login")
-        cookie = "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
-            authmod.COOKIE, self.app.sessions.create(name), authmod.SESSION_DAYS * 86400,
-            "; Secure" if self.server.tunnel else "")
+        cookie = self._session_cookie(token)
         body = json.dumps({"user": name}).encode("utf-8")
         self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
 

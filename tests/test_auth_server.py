@@ -239,6 +239,21 @@ class SecondReviewTests(AuthServerTests):
         self.assertIn("HttpOnly", refreshed)
         self.assertIsNone(self.raw("GET", "/api/auth/me")[2].getheader("Set-Cookie"))   # local: no cookie
 
+    def test_password_change_during_sign_in_leaves_no_session(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        real = auth.verify_password
+
+        def slow_check(password, stored):   # the password changes while the old one is being checked
+            ok = real(password, stored)
+            if password == "s3cret-pass":
+                self.app.users.set_password("Keith", "brand-new-pass")
+                self.app.sessions.end_user("Keith")
+            return ok
+        with remote(), mock.patch.object(auth, "verify_password", slow_check):
+            status, _, _, cookie = self.login()
+        self.assertEqual(status, 401)
+        self.assertEqual(self.app.sessions.items, {})
+
 
 if __name__ == "__main__":
     unittest.main()
