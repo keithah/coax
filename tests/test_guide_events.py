@@ -446,7 +446,8 @@ class FillerNameTests(unittest.TestCase):
         return p and p["kind"]
 
     def test_label_and_number_alone_is_an_empty_slot(self):
-        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)"):
+        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)", "[PPV EVENT 37]",
+                     "LIVE EVENT 29"):
             self.assertEqual(self.kind(name), "idle", name)
         for name in ("UFC 323", "Bellator 301", "Super Bowl 60", "Formula 1", "NBA Finals Game 7"):
             self.assertNotEqual(self.kind(name), "idle", name)

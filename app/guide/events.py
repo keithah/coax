@@ -169,7 +169,7 @@ PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|
 # the number is padded, the label says nothing, or the label numbers the group's slots (slot_labels). "UFC 323",
 # "Super Bowl 60" and "Formula 1" are events.
 BARE_SLOT = re.compile(r"^" + _LABEL + r"\s*\(?(?P<num>\d{1,3})\)?$", re.I)
-_PLAIN_LABEL = re.compile(r"^(?:events?|ppv|live|stream|channel)$", re.I)
+_PLAIN_LABEL = re.compile(r"^(?:events?|ppv|live|stream|channel)(?:\s+(?:events?|ppv|live|stream|channel))?$", re.I)
 SLOT_LABEL_MIN = 5     # a label numbering this many streams of a group (1 or 2 digits) is its slots' label
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
@@ -346,7 +346,7 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=())
     if group_zone is not None:
         if PLACEHOLDER.match(name):
             return {"label": "", "slot": "", "league": None, "kind": "idle"}   # "24/7" or "NO EVENT" as the whole name
-        bare = BARE_SLOT.match(name)
+        bare = BARE_SLOT.match(name[1:-1].strip() if name[:1] == "[" and name[-1:] == "]" else name)   # "[PPV EVENT 37]"
         if bare:
             label, num = bare.group("label").strip(), bare.group("num")
             if num.startswith("0") or _PLAIN_LABEL.match(label) or (len(num) <= 2 and label.lower() in slot_labels):
