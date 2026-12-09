@@ -39,6 +39,8 @@ app/
   xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
                      each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
                      anything on the home network, a coax account remotely (FailLimit, audit login_failed)
+  hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
+                     device.xml; TunerCount from the provider line limits (10 when any is unlimited). No SSDP
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
@@ -115,7 +117,7 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
    `/internal/channels/<id>` (uuid for the DVR viewer buffer).
 6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
-   (`server.h_xc_live` -> `h_stream`).
+   (`server.h_xc_live` -> `h_stream`), HDHomeRun clients (Plex) through the lineup's `/stream/<uuid>.ts`.
 7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)

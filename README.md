@@ -120,7 +120,8 @@ Channel names, providers and logos below are made up for the demo.
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
   collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
   to it.
-- **IPTV apps**: an Xtream Codes login for TiviMate and similar apps. See [Settings reference](#settings-reference).
+- **IPTV apps and Plex**: an Xtream Codes login for TiviMate and similar apps, and each lineup as an HDHomeRun
+  tuner for Plex Live TV. See [Settings reference](#settings-reference).
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
   *Deep search* for names that are hard to find, or **XMLTV** from your provider.
 - **A Guide page** to find where something is on: one grid and one search across your channels, Channels DVR and
@@ -1537,6 +1538,11 @@ network, or a coax account (Settings > Access) through the Cloudflare Tunnel. Th
 lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
 like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
 catch-up through this.
+
+**Plex (HDHomeRun).** coax shows each lineup as an HDHomeRun tuner for Plex Live TV, or Emby and Jellyfin set up
+with an HDHomeRun tuner. In Plex, set up Live TV & DVR, choose to enter the device address yourself, and type
+`http://<coax>:7780/hdhr/<lineup id>` (the lineup id is in the lineup's M3U address). Plex finds the channels and
+brings its own guide. Home network only.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
 demand) are on the *Providers* page; see [First run](#first-run).

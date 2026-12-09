@@ -780,6 +780,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/get\.php", "h_xc_m3u"),
         ("GET", r"/xmltv\.php", "h_xc_xmltv"),
         ("GET", XC_LIVE, "h_xc_live"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
@@ -981,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/")):
+                                                                                    "/output/", "/vod/", "/hdhr/")):
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
@@ -1468,6 +1469,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             return self._send_bytes(200, b"", "video/mp2t", head_only=True)
         return self.h_stream(ch["uuid"])
+
+    # -- HDHomeRun emulation (app/hdhr.py), one device per lineup
+    def h_hdhr(self, lineup_id, name):
+        hd = lazy("app.hdhr")
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        base = (cfg["server"].get("base_url") or "").strip().rstrip("/")
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if name == "lineup.json":
+            return hd.lineup_json(self.app.with_provider_numbers(cfg) if lineup.get("sort") == "provider" else cfg,
+                                  lineup_id, base)
+        if name == "lineup_status.json":
+            return hd.LINEUP_STATUS
+        if name == "device.xml":
+            body = hd.device_xml(cfg, lineup, base).encode("utf-8")
+            return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
+        return hd.discover(cfg, lineup, base)
 
     def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""

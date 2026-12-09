@@ -90,6 +90,34 @@ class XcOutputTests(unittest.TestCase):
             self.assertEqual(self.get("/player_api.php?username=Keith&password=s3cret-pass")[1]["user_info"]["auth"], 1)
             self.assertEqual(self.get("/live/Keith/s3cret-pass/1.ts")[0], 200)
 
+    def test_hdhr(self):
+        def lines(*limits, cap=0, kind="xtream"):
+            return {"id": "p%d" % len(limits), "type": kind, "max_streams": cap,
+                    "lines": [{"id": "l%d" % i, "max_streams": n} for i, n in enumerate(limits)]}
+        _, found = self.get("/hdhr/ev/discover.json")
+        self.assertEqual(found["BaseURL"], "http://coax:7780/hdhr/ev")
+        self.assertEqual(found["LineupURL"], "http://coax:7780/hdhr/ev/lineup.json")
+        self.assertRegex(found["DeviceID"], r"^[0-9A-F]{8}$")
+        self.assertNotEqual(found["DeviceID"], self.get("/hdhr/main/discover.json")[1]["DeviceID"])
+        self.assertEqual(self.get("/hdhr/ev")[1], found)
+        _, lineup = self.get("/hdhr/ev/lineup.json")
+        uuid = self.store.get()["channels"][2]["uuid"]
+        self.assertEqual(lineup[1], {"GuideNumber": "7.1", "GuideName": "Three",
+                                     "URL": "http://coax:7780/stream/%s.ts" % uuid})
+        self.assertEqual(self.get("/hdhr/off/lineup.json")[1], [])
+        self.assertEqual(self.get("/hdhr/ev/lineup_status.json")[1]["ScanInProgress"], 0)
+        status, xml = self.get("/hdhr/ev/device.xml")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<friendlyName>coax Events</friendlyName>", xml)
+        self.assertEqual(self.get("/hdhr/nope/discover.json")[0], 404)
+        from app import hdhr
+        self.assertEqual(hdhr.tuner_count({"providers": [lines(2, 1), lines(3, cap=2)]}), 5)
+        self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0, cap=4)]}), 6)
+        self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0)]}), hdhr.UNLIMITED_TUNERS)
+        self.assertEqual(hdhr.tuner_count({"providers": [dict(lines(0), enabled=False), lines(1)]}), 1)
+        with mock.patch.object(auth, "is_local_ip", return_value=False):
+            self.assertEqual(self.get("/hdhr/ev/discover.json")[0], 401)
+
     def test_xmltv_merged(self):
         def write(lineup, body):
             with open(xmltv.guide_path(lineup), "w", encoding="utf-8") as f:
