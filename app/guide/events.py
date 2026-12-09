@@ -165,10 +165,12 @@ _QUALITY = re.compile(r"^(?:(?:\d+k|[fu]?hd|sd|raw|hevc|vip|exclusive|all|multi|
 PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|streams?)(?: scheduled| today)?|"
                          r"offline|off ?air|not scheduled|no schedule|tba|tbd|to be announced|coming soon|"
                          r"stand ?by|(?:channel |event |stream )?will be updated.*|24/7)\.?$", re.I)
-# In a slot group, a slot label and number with nothing after is an empty slot when the number is padded ("PPV 07")
-# or the label says nothing ("EVENT 26"). "UFC 323", "Super Bowl 60" and "Formula 1" are events.
-BARE_SLOT = re.compile(r"^(?:" + _LABEL + r"\s*\(?(?P<num>0\d{1,2})|(?P<plain>events?|ppv|live|stream|channel)"
-                       r"\s*\(?(?P<pnum>\d{1,3}))\)?$", re.I)
+# In a slot group, a label and number with nothing after ("PPV 07", "EVENT 26", "ESPN+ 12") is an empty slot when
+# the number is padded, the label says nothing, or the label numbers the group's slots (slot_labels). "UFC 323",
+# "Super Bowl 60" and "Formula 1" are events.
+BARE_SLOT = re.compile(r"^" + _LABEL + r"\s*\(?(?P<num>\d{1,3})\)?$", re.I)
+_PLAIN_LABEL = re.compile(r"^(?:events?|ppv|live|stream|channel)$", re.I)
+SLOT_LABEL_MIN = 3     # a label numbering this many streams of a group is its slots' label
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
                     r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
@@ -319,7 +321,7 @@ def _sides(body):
     return [part.strip() for part in parts] if len(parts) == 2 and all(p.strip() for p in parts) else []
 
 
-def parse(name, zone, now, group_zone=None, day=None, seen=None):
+def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=()):
     """What a stream's name says is on.
 
     Returns None for a name that is not an event channel's, {"kind": "idle", ...} for one that says nothing is
@@ -340,9 +342,9 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None):
     if group_zone is not None:
         bare = BARE_SLOT.match(name)
         if bare:
-            label = (bare.group("label") or bare.group("plain")).strip()
-            return {"label": label, "slot": bare.group("num") or bare.group("pnum"), "league": _league(label),
-                    "kind": "idle"}
+            label, num = bare.group("label").strip(), bare.group("num")
+            if num.startswith("0") or _PLAIN_LABEL.match(label) or label.lower() in slot_labels:
+                return {"label": label, "slot": num, "league": _league(label), "kind": "idle"}
     m = SLOT.match(name)
     if m:
         label, slot, rest = m.group("label").strip(), m.group("num"), m.group("rest").strip(" -|:")
@@ -1000,6 +1002,35 @@ def _event_stream(config, ch):
     return {**tags[group], "provider": ref.get("provider"), "stream_id": ref.get("stream_id")}, stream
 
 
+_labels_memo = {}     # provider id: (the catalog dict it was counted from, {group: frozenset of labels})
+
+
+def slot_labels(provider_id, group):
+    """The labels (lower case) that number SLOT_LABEL_MIN or more streams of a provider's group ("espn+" for
+    "ESPN+ 01: ...", "ESPN+ 02", ...): in that group a bare "ESPN+ 12" is an empty slot. Counted once per catalog."""
+    try:
+        from app.providers import catalog
+        cat = catalog.load(provider_id)
+    except Exception:  # noqa: BLE001 - no catalog: no labels, names read alone
+        return frozenset()
+    if not cat:
+        return frozenset()
+    kept = _labels_memo.get(str(provider_id))
+    if kept is None or kept[0] is not cat:
+        nums = {}
+        for st in cat.get("streams") or []:
+            name = _clean(st.get("name") or "")
+            m = SLOT.match(name) or BARE_SLOT.match(name)
+            if m:
+                nums.setdefault((st.get("group"), m.group("label").strip().lower()), set()).add(m.group("num"))
+        by_group = {}
+        for (g, label), seen_nums in nums.items():
+            if len(seen_nums) >= SLOT_LABEL_MIN:
+                by_group.setdefault(g, set()).add(label)
+        kept = _labels_memo[str(provider_id)] = (cat, {g: frozenset(v) for g, v in by_group.items()})
+    return kept[1].get(group, frozenset())
+
+
 DEFAULT_SLOT_ZONE = "America/New_York"
 
 
@@ -1048,7 +1079,8 @@ def _slot(config, ch, tag, stream, now, names=None):
         log.exception("could not read the day a slot name was first seen")
         day, at = None, None
     zone = _zone(config)
-    parsed = parse(name, zone, now, group_zone=group_zone, day=day, seen=at)
+    parsed = parse(name, zone, now, group_zone=group_zone, day=day, seen=at,
+                   slot_labels=slot_labels(tag["provider"], (stream or {}).get("group")))
     state["parsed"] = parsed
     if parsed and parsed.get("label") and parsed.get("slot"):
         state["label"] = "%s %s" % (parsed["label"], parsed["slot"])
@@ -1503,7 +1535,8 @@ def _lookups(config, now):
             if tz is None or stream.get("stream_id") is None or not name.strip():
                 continue
             day, seen = _note(names, provider.get("id"), stream.get("stream_id"), name, tz[0])
-            p = parse(name, zone, now, group_zone=tz[1], day=day, seen=seen)
+            p = parse(name, zone, now, group_zone=tz[1], day=day, seen=seen,
+                      slot_labels=slot_labels(provider.get("id"), stream.get("group")))
             if p is None or p["kind"] not in ("event", "untimed"):
                 continue
             if any(_LANGUAGE.search(t) for t in [p["event"]] + p["notes"]):

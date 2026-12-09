@@ -443,6 +443,20 @@ class FillerNameTests(unittest.TestCase):
             self.assertNotEqual(self.kind(name), "idle", name)
         self.assertIsNone(events.parse("EVENT 26", NY, NOW))     # outside a slot group it is not an event channel
 
+    def test_a_slot_label_of_the_group_makes_any_number_an_empty_slot(self):
+        p = lambda name, labels: events.parse(name, NY, NOW, group_zone=NY, slot_labels=labels)   # noqa: E731
+        self.assertEqual(p("ESPN+ 12", {"espn+"})["kind"], "idle")
+        self.assertIsNone(p("ESPN+ 12", ()))                        # alone it could be an event: listed
+        self.assertNotEqual((p("UFC 323", {"espn+"}) or {}).get("kind"), "idle")
+
+    def test_slot_labels_are_counted_from_the_group(self):
+        streams = [{"group": "ESPN+", "name": n} for n in ("ESPN+ 01: Lakers at Celtics 7pm", "ESPN+ 02", "ESPN+ 12")]
+        streams += [{"group": "PPV", "name": n} for n in ("PPV 01: UFC 323 Main Card", "UFC 323", "PPV 02")]
+        with mock.patch("app.providers.catalog.load", lambda pid: {"streams": streams}):
+            events._labels_memo.clear()
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
+            self.assertEqual(events.slot_labels("p1", "PPV"), frozenset())   # PPV numbers two, UFC one
+
     def test_24_7_is_an_empty_slot(self):
         self.assertEqual(self.kind("PPV 07: 24/7"), "idle")
 
