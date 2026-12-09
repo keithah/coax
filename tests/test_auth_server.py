@@ -228,6 +228,17 @@ class SecondReviewTests(AuthServerTests):
                 status, data, _ = self.raw("GET", "/api/auth/me", headers={"Cookie": "%s; %s" % (before, cookie)})
                 self.assertEqual(data["user"], "Keith", before)
 
+    def test_me_refreshes_the_cookie(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        with remote():
+            cookie = self.login()[3]
+            _, _, res = self.raw("GET", "/api/auth/me", headers={"Cookie": cookie})
+        refreshed = res.getheader("Set-Cookie") or ""
+        self.assertTrue(refreshed.startswith(cookie + ";"), refreshed)
+        self.assertIn("Max-Age=%d" % (auth.SESSION_DAYS * 86400), refreshed)
+        self.assertIn("HttpOnly", refreshed)
+        self.assertIsNone(self.raw("GET", "/api/auth/me")[2].getheader("Set-Cookie"))   # local: no cookie
+
 
 if __name__ == "__main__":
     unittest.main()

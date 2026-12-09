@@ -1151,7 +1151,13 @@ class Handler(BaseHTTPRequestHandler):
             "Cache-Control": "no-store", "Set-Cookie": "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % authmod.COOKIE})
 
     def h_auth_me(self):
-        return {"user": self.user, "local": self.via == "local", "accounts": not self.app.users.empty()}
+        body = {"user": self.user, "local": self.via == "local", "accounts": not self.app.users.empty()}
+        token = self._cookie(authmod.COOKIE) if self.user and self.via != "local" else None
+        if not token:
+            return body
+        # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
+        self._send_bytes(200, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8",
+                         {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
         return {"users": self.app.users.list()}
