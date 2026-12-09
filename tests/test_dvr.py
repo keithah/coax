@@ -576,6 +576,14 @@ class TickTests(DvrTestCase):
         self.assertIn(self.REFRESH, self.fake.calls())
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
 
+    def test_slot_names_are_looked_up_only_on_a_change_pass(self):
+        resolved = []
+        self.syncer.resolve = resolved.append
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(resolved, [])          # the tick: no name can be new
+        self.syncer.sync_all()
+        self.assertEqual(len(resolved), 1)      # after a provider refresh or a config change
+
     def test_tick_quiet_when_nothing_changed(self):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])

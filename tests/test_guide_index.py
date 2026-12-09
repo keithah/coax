@@ -1255,7 +1255,9 @@ class EventIndexTest(unittest.TestCase):
                 for p in sent:
                     if not events._NOT_A_PROGRAM.match(p.findtext("title")):
                         start, pad = index.parse_time(p.get("start")), int(events.START_PAD.total_seconds())
-                        lineup["p1/" + p.get("channel").removeprefix("coax-")] = {start, start + pad}, index.parse_time(p.get("stop"))
+                        # The first program is the event; an airing's overtime hour after it repeats its title.
+                        lineup.setdefault("p1/" + p.get("channel").removeprefix("coax-"),
+                                          ({start, start + pad}, index.parse_time(p.get("stop"))))
                 page = {key: (p.start, p.stop) for key, [p] in self.programs()[1].items()}
                 self.assertEqual(sorted(page), sorted(lineup))
                 for key, (start, stop) in page.items():

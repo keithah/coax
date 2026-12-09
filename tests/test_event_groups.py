@@ -102,6 +102,17 @@ class SeenDayTests(unittest.TestCase):
         if os.path.exists(names_path()):
             os.remove(names_path())
 
+    def test_file_read_once_until_it_changes(self):
+        events.seen_day("p1", "1", "NFL 01: 1pm Ravens at Bills", "America/New_York")
+        events._read_names()
+        with mock.patch("json.load", side_effect=AssertionError("read again")):
+            first = events._read_names()
+            first["p1/9"] = {"name": "x"}           # the caller's copy: the kept one is untouched
+            self.assertNotIn("p1/9", events._read_names())
+        with open(names_path(), "w", encoding="utf-8") as f:
+            json.dump({"p1/2": {"name": "NFL 02: 4pm Eagles at Giants", "day": "2026-12-03"}}, f)
+        self.assertEqual(list(events._read_names()), ["p1/2"])
+
     def test_new_name_records_today(self):
         with at(3):
             self.assertEqual(events.seen_day("p1", "10", "LIVE EVENT 04 - 8pm UFC", "America/Chicago"),
@@ -258,8 +269,10 @@ class SlotStateTests(unittest.TestCase):
         self.assertTrue(self.visible("LIVE EVENT 04 - 8pm UFC"))
 
     def test_ended_hidden(self):
-        # NFL games run 3.5 h: an 8am game ends 11:30am, so at noon it is gone.
-        self.assertFalse(self.visible("NFL 02: 8am Ravens at Bills"))
+        # NFL games run 3.5 h: an 8am game ends 11:30am and stays listed an hour more for overtime, so at 1pm it
+        # is gone.
+        self.assertFalse(self.visible("NFL 02: 8am Ravens at Bills", hour=13))
+        self.assertTrue(self.visible("NFL 02: 8am Ravens at Bills", hour=12))
         self.assertTrue(self.visible("NFL 02: 8am Ravens at Bills", hour=11))
 
     def test_airing_past_midnight_shown(self):
@@ -482,7 +495,7 @@ class SlotGuideTests(unittest.TestCase):
         with finder(streams):
             with at_ny(3, 9):
                 on = events.fingerprint(cfg, "L")
-            with at_ny(3, 12):
+            with at_ny(3, 13):
                 off = events.fingerprint(cfg, "L")
         self.assertNotEqual(on, off)
         self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
@@ -615,9 +628,10 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.state("Arsenal", hour=18)["status"], "none")
 
     def test_team_airing_past_midnight_shown(self):
-        # Yesterday's (Eastern) 22:30 NBA game runs 3 h: still on at 00:30, over at 02:00.
+        # Yesterday's (Eastern) 22:30 NBA game runs 3 h, plus an hour of overtime: still on at 02:00, over at 03:00.
         self.assertTrue(self.state("Lakers", day=3, hour=0, league="basketball/nba")["visible"])
-        self.assertFalse(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
+        self.assertTrue(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
+        self.assertFalse(self.state("Lakers", day=3, hour=3, league="basketball/nba")["visible"])
 
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")
@@ -648,9 +662,19 @@ class TeamTests(unittest.TestCase):
     def test_doubleheader_games_have_their_own_ids(self):
         one = game("m1", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 17, tzinfo=UTC), league="MLB")
         two = game("m2", "Mets", "Phillies", datetime.datetime(2026, 12, 3, 23, tzinfo=UTC), league="MLB")
-        keys = [events._team_airing({"game": g, "league": "baseball/mlb", "end": g["start"]}, NY, "")["key"]
+        keys = [events._team_airing({"game": g, "league": "baseball/mlb", "end": g["start"]},
+                                    events.Guide({}, espn=events.Espn(offline=True)), NY, "")["key"]
                 for g in (one, two)]
         self.assertNotEqual(keys[0], keys[1])
+
+    def test_doubleheader_second_game_takes_over_from_the_firsts_overtime(self):
+        # 1:05 PM and 4:45 PM Eastern. At 5 PM the first is in its overtime hour and the second has started.
+        one = game("m1", "Atlanta Braves", "New York Mets", datetime.datetime(2026, 12, 3, 18, 5, tzinfo=UTC), league="MLB")
+        two = game("m2", "Atlanta Braves", "New York Mets", datetime.datetime(2026, 12, 3, 21, 45, tzinfo=UTC), league="MLB")
+        with mock.patch.dict(BOARDS, {("baseball/mlb", "20261203"): [one, two]}), \
+                mock.patch.dict(TEAMS, {"baseball/mlb": [team("New York Mets"), team("Atlanta Braves")]}):
+            self.assertEqual(self.state("New York Mets", hour=16, league="baseball/mlb")["game"]["id"], "m1")
+            self.assertEqual(self.state("New York Mets", hour=17, league="baseball/mlb")["game"]["id"], "m2")
 
     def test_missing_catalog_team_shown(self):
         # No catalog (fresh install, failed first refresh): listed under the channel's own name, nothing raises.

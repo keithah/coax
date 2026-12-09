@@ -534,6 +534,7 @@ def _refresh(config, sinks):
         from app.guide import events, schedule
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
+        events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         for lineup_id, writer in writers.items():
             bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:

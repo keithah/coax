@@ -65,6 +65,9 @@ def language_codes():
     return tuple(x["code"] for x in languages()["languages"])
 
 
+EVENT_PREFER = ("team", "event", "both")
+
+
 def default_config():
     return {
         "version": CURRENT_VERSION,
@@ -100,6 +103,9 @@ def default_config():
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
+        # A game on a team channel and on an event (slot) channel is listed once: "team" (the first team channel in
+        # lineup order), "event" (the first slot) or "both" (one of each). The others become its backups.
+        "events": {"prefer": "team"},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -289,6 +295,10 @@ def fill_defaults(cfg):
         cfg["backups"] = {}
     if not isinstance(cfg.get("thesportsdb_key"), str):
         cfg["thesportsdb_key"] = ""
+    if not isinstance(cfg.get("events"), dict):
+        cfg["events"] = {}
+    if cfg["events"].get("prefer") not in EVENT_PREFER:
+        cfg["events"]["prefer"] = EVENT_PREFER[0]
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
     if not isinstance(cfg.get("tunnel"), dict):

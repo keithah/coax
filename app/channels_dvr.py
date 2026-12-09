@@ -299,6 +299,17 @@ def _snapshot(cfg, lineup_id, m3u_func):
                               cid, lineup_id)
         if shown:
             visible.add(cid)
+    # A game on several channels is listed once, as the M3U does (same order, same setting), so switching the
+    # setting, or the kept channel ending first, shows the other channel as coming back and its guide is fetched.
+    try:
+        channels = {}
+        for c in cfg.get("channels") or []:
+            channels.setdefault(str(c.get("id")), c)
+        order = [cid for cid in output.ordered_ids(lineup, channels) if cid in visible]
+        visible -= events.collapse([(cid, events.channel_game(cfg, by_id.get(cid) or {}, memo=memo)) for cid in order],
+                                   events.prefer(cfg))
+    except Exception:  # noqa: BLE001 - as the M3U: a failure here lists every channel
+        log.exception("could not collapse the event channels of lineup %s", lineup_id)
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -337,6 +348,11 @@ def _default_events_refresh(cfg):
     return xmltv.refresh_events(cfg)
 
 
+def _default_resolve(cfg):
+    from app.guide import events
+    return events.resolve(cfg)
+
+
 def _default_collections_sync(store):
     from app import dvr_collections
     return dvr_collections.sync(store, dvr_collections.state_path(store))
@@ -346,8 +362,9 @@ class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
     def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, events_refresh=None,
-                 collections_sync=None):
+                 collections_sync=None, resolve=None):
         self.store = store
+        self.resolve = resolve or _default_resolve
         self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
         self.m3u_func = m3u_func or _default_m3u
@@ -452,6 +469,11 @@ class Syncer:
         for lineup_id in list(self.baseline):
             if lineup_id not in lineups:
                 self.baseline.pop(lineup_id, None)
+        # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
+        # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
+        # answer. The five-minute tick never does: nothing it could find is new.
+        if not tick:
+            self.resolve(cfg)
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         for lineup_id in lineups:
             self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick)

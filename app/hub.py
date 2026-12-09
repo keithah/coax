@@ -718,8 +718,17 @@ class Hub:
         return {p.get("id"): p for p in cfg.get("providers") or [] if p.get("id") is not None}
 
     @staticmethod
-    def _candidates(channel_cfg, providers):
-        for stream in channel_cfg.get("streams") or []:
+    def _candidates(channel_cfg, providers, cfg=None):
+        """(stream ref, provider) for each stream the channel can play, its own in its order, then (with cfg) the
+        streams of the other channels carrying the same game right now (events.borrowed), as backups."""
+        streams = list(channel_cfg.get("streams") or [])
+        if cfg is not None:
+            try:
+                from app.guide import events
+                streams += events.borrowed(cfg, channel_cfg)
+            except Exception:  # noqa: BLE001 - the channel's own streams always play
+                log.exception("hub: could not read the backups of a game on other channels")
+        for stream in streams:
             if stream.get("disabled"):
                 continue   # disabled by hand: never played, never a backup
             provider = providers.get(stream.get("provider"))
@@ -1061,7 +1070,7 @@ class Hub:
         if channel_cfg is None or not channel_cfg.get("enabled", True):
             return None, False
         providers = self._providers(cfg)
-        cands = sorted(self._candidates(channel_cfg, providers),
+        cands = sorted(self._candidates(channel_cfg, providers, cfg),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
@@ -1401,7 +1410,7 @@ class Hub:
                 # then stays on its own stream.
                 return []
             own = mine[0]
-            cands = sorted(self._candidates(channel_cfg, providers),
+            cands = sorted(self._candidates(channel_cfg, providers, cfg),
                            key=lambda sp: (self._blocked(channel_id, sp),
                                            self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
@@ -1483,7 +1492,16 @@ class Hub:
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         enabled = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
                    if not r.get("disabled")]
-        return enabled.index(cur) + 1 if cur in enabled else s.stream_no
+        if cur in enabled:
+            return enabled.index(cur) + 1
+        try:     # a stream borrowed from another channel with the same game: numbered after the channel's own
+            from app.guide import events
+            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in events.borrowed(cfg, ch)]
+            if cur in lent:
+                return len(enabled) + lent.index(cur) + 1
+        except Exception:  # noqa: BLE001 - the badge falls back to the engine's count
+            pass
+        return s.stream_no
 
     def _feeds_view(self, cfg, s):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""

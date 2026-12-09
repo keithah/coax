@@ -327,9 +327,14 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual([c.get("id") for c in chans], ["coax-1", "coax-2", "coax-3"])
         one = [p for c, p in progs if c == "coax-1"]
         self.assertEqual([p.findtext("title") for p in one],
-                         ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "No event scheduled"])
+                         ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey",
+                          "No event scheduled"])
         airing = one[1]
         self.assertEqual((airing.get("start"), airing.get("stop")), ("20261030214500 +0000", "20261031010000 +0000"))
+        # An hour of overtime after it, under its title with no episode id (nothing records it on its own).
+        tail = one[2]
+        self.assertEqual((tail.get("start"), tail.get("stop"), tail.find("episode-num")),
+                         ("20261031010000 +0000", "20261031020000 +0000", None))
         self.assertEqual(airing.findtext("sub-title"), "New Jersey Devils vs. Vegas Golden Knights")
         self.assertEqual(one[0].findtext("desc"), "Starts Fri Oct 30, 6:00 PM")     # the game's time, not the padded start
         self.assertEqual(airing.findtext("video/quality"), "HDTV")
@@ -409,6 +414,49 @@ def guide_config():
     cfg = make_config()
     cfg["channels_dvr"] = {"url": "http://dvr.test:8089"}
     return cfg
+
+
+class CardPartTests(unittest.TestCase):
+    """A fight card's parts and a multiview are separate programs; a note naming a feed is not."""
+    BASE = "PPV 07: UFC 323 Pantoja vs Asakura %s10/30 6:00 PM ET"
+
+    def test_card_parts_are_separate_programs(self):
+        keys = {parse(self.BASE % part)["key"] for part in
+                ("", "(Early Prelims) ", "(Prelims) ", "(Main Card) ", "(Multiview) ")}
+        self.assertEqual(len(keys), 5)
+
+    def test_feed_notes_still_share_one(self):
+        self.assertEqual(parse(self.BASE % "")["key"], parse(self.BASE % "(Broadcast) ")["key"])
+
+
+class FillerNameTests(unittest.TestCase):
+    """Empty slots as providers name them, read in a slot group (which has a zone)."""
+
+    def kind(self, name):
+        p = events.parse(name, NY, NOW, group_zone=NY)
+        return p and p["kind"]
+
+    def test_label_and_number_alone_is_an_empty_slot(self):
+        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)"):
+            self.assertEqual(self.kind(name), "idle", name)
+        for name in ("UFC 323", "Bellator 301", "Super Bowl 60", "Formula 1", "NBA Finals Game 7"):
+            self.assertNotEqual(self.kind(name), "idle", name)
+        self.assertIsNone(events.parse("EVENT 26", NY, NOW))     # outside a slot group it is not an event channel
+
+    def test_24_7_is_an_empty_slot(self):
+        self.assertEqual(self.kind("PPV 07: 24/7"), "idle")
+
+    def test_an_event_is_still_an_event(self):
+        self.assertEqual(self.kind("EVENT 26: UFC 323 Main Card"), "untimed")
+
+    def test_fight_week_shows_are_their_own_programs(self):
+        base = "PPV 07: UFC 323 Pantoja vs Asakura %s10/30 6:00 PM ET"
+        fight = parse(base % "")["key"]
+        for note in ("(Weigh-Ins) ", "(Press Conference) ", "(Countdown) ", "(Embedded) "):
+            self.assertNotEqual(parse(base % note)["key"], fight, note)
+        # A feed's name beside the card part is still the same main card.
+        cards = {parse(base % note)["key"] for note in ("(Main Card) ", "(ESPN+ Main Card) ", "(Main Card - PPV) ")}
+        self.assertEqual(len(cards), 1)
 
 
 class TeamNameTests(unittest.TestCase):

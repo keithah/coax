@@ -394,8 +394,11 @@ channels (the channels list marks them `event`, the UI shows "XMLTV · event" an
 `slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
-coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle, ended,
-later day, no catalog name. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
+coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
+which includes `24/7`, and in a slot group `BARE_SLOT`, a label and a padded number, "PPV 07", or a bare
+"EVENT 26"; "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
+end; team channels the same), later day, no catalog name. `entries` fills the hour after an airing's stop with its
+title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
 or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no
@@ -403,6 +406,38 @@ event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrite
 the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the scoreboard days a full rebuild kept in
 `cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
 XMLTV numbered high.
+
+Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the start of every pass that is not the
+five-minute tick (a provider refresh calls `on_change`, so its names are looked up on the pass it starts) and by `xmltv._refresh`
+after `schedule.refresh` with the rebuild's `Guide`): `_lookups` reads every stream in a selected slot group from the
+catalog and keeps the names `parse` reads as an `event` starting from `RESOLVE_BACK` (6 h) ago to `RESOLVE_AHEAD` (48 h)
+ahead (one or two sides), or `untimed` with two sides; language notes are skipped. `_find` takes exactly one game:
+Gracenote airings (`Guide.games`, the league's series when the label names one; one program, live airing first),
+else ESPN boards (`Espn._day` for the start's Eastern day, or the window's days for an untimed name; the label's
+league board only when `ESPN_PATHS` has it). Two sides must both match within `MATCH_HOURS`, one side within
+`CLOCK_NEAR` (30 min), an untimed name anywhere in the window. Answers go to `cache/event-resolved.json` keyed
+`<provider>/<stream_id>` with the exact name: a hit is kept until the name changes or leaves the window, a miss is
+retried after `RESOLVE_RETRY` (2 h). The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
+`cache/espn-days-at.json` within that time from `espn-days.json` instead of ESPN. `_slot` attaches
+`resolved_game(...)` (cache only) as `state["resolved"]`; `entries` and `stream_airing` then build the airing with
+`game_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league length,
+venue and the kickoff in coax's zone in the description; the id is `game_key(game_id, notes)`). `game_id` is ESPN's
+(`espn:<id>`, looked up on the boards even when Gracenote matched) else `gracenote:<program>`; `_team_airing` builds
+a team channel's game the same way (`team_game_id`, Gracenote overlay through `Guide.match`), so one game is one
+listing on team and slot channels. A resolved slot's M3U and XMLTV name is `state["title"]`
+("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
+includes card parts (early prelims, prelims, main card, multiview).
+
+One listing per game (`config.events.prefer`: "team" default, "event", "both"; `events.prefer`): `output._entries`
+collects `events.slot_game(slot)` / `events.team_game(team)` (kind and `game_key`) for each listed channel and drops
+`events.collapse(games, mode)`: per game key, team keeps the first team channel (else the first slot), event the
+first slot (else the first team channel), both the first of each, in lineup order; dropped channels keep their
+position. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowed(cfg, ch)` after the channel's own
+streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
+kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
+to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). Settings PUT accepts
+`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set does not subtract collapsed
+channels (the M3U text still changes, so the sync pushes).
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 

@@ -62,7 +62,7 @@ class SourcesTest(unittest.TestCase):
         index._last_url.clear()
         self.addCleanup(index._last_url.clear)
         self.catalog("fc", [{"stream_id": "f1", "name": "Src", "group": "X", "station_id": "10001", "tvg_id": "Src.42"}])
-        self.catalog("ev", [{"stream_id": "g1", "name": "NFL Game Pass 01", "group": "Games"}])
+        self.catalog("ev", [{"stream_id": "g1", "name": "NFL Game Pass 01: Ravens at Bills", "group": "Games"}])
 
     def catalog(self, pid, streams):
         with open(os.path.join(self.cache, "catalog-%s.json" % pid), "w", encoding="utf-8") as f:

@@ -387,6 +387,15 @@ class ConfigRoutes(ApiTestCase):
         status, err, _ = self.request("PUT", "/api/config", {"server": {"port": "x"}})
         self.assertEqual(status, 400)
 
+    def test_events_prefer_saved_and_validated(self):
+        self.assertEqual(self.store.get()["events"], {"prefer": "team"})
+        status, cfg, _ = self.request("PUT", "/api/config", {"events": {"prefer": "both"}})
+        self.assertEqual((status, cfg["events"]), (200, {"prefer": "both"}))
+        self.assertEqual(self.store.get()["events"], {"prefer": "both"})
+        status, err, _ = self.request("PUT", "/api/config", {"events": {"prefer": "slots"}})
+        self.assertEqual(status, 400)
+        self.assertIn("events.prefer", err["error"])
+
 
 class EgressSaveRoutes(ApiTestCase):
     """A Settings save keeps what the prober owns about an unchanged path, and drops it for a moved one."""
