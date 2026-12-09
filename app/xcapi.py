@@ -5,7 +5,7 @@ are the channels' groups. Streams play through the hub like any other tune (/liv
 there is no on demand or catch-up here.
 """
 
-import time
+import datetime
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -63,11 +63,18 @@ def find(config, channel_id):
     return None
 
 
-def login_info(base, username, password):
-    """player_api.php without an action: the account and server the app shows."""
-    scheme, _, host = base.partition("://")
-    hostname, _, port = host.partition(":")
-    now = int(time.time())
+def login_info(base, username, password, timezone="UTC"):
+    """player_api.php without an action: the account and server the app shows. timezone: coax's (app.tz)."""
+    from urllib.parse import urlsplit
+    from zoneinfo import ZoneInfo
+    parts = urlsplit(base)
+    host = parts.hostname or ""
+    host = "[%s]" % host if ":" in host else host            # IPv6, as an app writes it back into an address
+    port = str(parts.port or (443 if parts.scheme == "https" else 80))
+    try:
+        now = datetime.datetime.now(ZoneInfo(timezone))
+    except (KeyError, ValueError, OSError):   # an unknown zone (ZoneInfoNotFoundError is a KeyError) or an empty one
+        timezone, now = "UTC", datetime.datetime.now(datetime.timezone.utc)
     return {
         "user_info": {
             "username": username, "password": password, "message": "", "auth": 1, "status": "Active",
@@ -75,9 +82,9 @@ def login_info(base, username, password):
             "allowed_output_formats": ["ts"],
         },
         "server_info": {
-            "url": hostname, "port": port or ("443" if scheme == "https" else "80"),
-            "https_port": port or "443", "server_protocol": scheme or "http", "rtmp_port": "0",
-            "timezone": "UTC", "timestamp_now": now, "time_now": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now)),
+            "url": host, "port": port, "https_port": port if parts.scheme == "https" else "443",
+            "server_protocol": parts.scheme or "http", "rtmp_port": "0", "timezone": timezone,
+            "timestamp_now": int(now.timestamp()), "time_now": now.strftime("%Y-%m-%d %H:%M:%S"),
         },
     }
 

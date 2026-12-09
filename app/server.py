@@ -1445,7 +1445,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"epg_listings": []}
         if action:
             return []     # on demand and series: none over this output
-        return xc.login_info(self._xc_base(), username, password)
+        return xc.login_info(self._xc_base(), username, password, lazy("app.tz").effective(self.app.store.get())[0])
 
     def h_xc_m3u(self):
         username, password = self.query.get("username", ""), self.query.get("password", "")

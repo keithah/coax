@@ -59,6 +59,11 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(info["user_info"]["auth"], 1)
         self.assertEqual((info["server_info"]["url"], info["server_info"]["port"]), ("coax", "7780"))
+        from app import xcapi
+        v6 = xcapi.login_info("http://[fd00::5]:7780", "u", "p", "America/Chicago")["server_info"]
+        self.assertEqual((v6["url"], v6["port"], v6["timezone"]), ("[fd00::5]", "7780", "America/Chicago"))
+        self.assertEqual(xcapi.login_info("https://tv.example.com", "u", "p", "Nowhere/Land")["server_info"]["port"], "443")
+        self.assertEqual(xcapi.login_info("http://coax", "u", "p", "")["server_info"]["timezone"], "UTC")
         _, cats = self.get("/player_api.php?username=u&password=p&action=get_live_categories")
         self.assertEqual([c["category_name"] for c in cats], ["News", "Sports", "Other"])
         _, streams = self.get("/player_api.php?username=u&password=p&action=get_live_streams")
