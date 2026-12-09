@@ -161,6 +161,15 @@ class TunerCallSignTests(unittest.TestCase):
         self.assertEqual(self.found("LAFF"), [("hd", "7.2")])
         self.assertEqual(self.found("Bounce TV"), [("hd", "11.4")])
 
+    def test_a_tuner_channel_finds_the_call_sign_inside_an_iptv_name(self):
+        cat = dict(HDHR, ip=catalog(("1", "US| ABC 7 NEW YORK (WABC)", "Locals", ""),
+                                    ("2", "US| ABC 7 LOS ANGELES (KABC)", "Locals", ""),
+                                    ("3", "US| CBS 2 NEW YORK (WCBS)", "Locals", "")))
+        sure = lambda name, ref: [(r["provider"], r["stream_id"]) for r in backups.suggest(channel(name, ref), cat)
+                                  if r["sure"]]
+        self.assertEqual(sure("WABC-DT", ("hd", "7.1")), [("ip", "1")])        # never KABC
+        self.assertEqual(sure("WCBS-DT2", ("hd", "2.2")), [])                  # the subchannel, never WCBS
+
 
 if __name__ == "__main__":
     unittest.main()

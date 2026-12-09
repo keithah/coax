@@ -219,13 +219,23 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     by_station = [(st, STATION_WHY, True, None) for st in streams
                   if station and st["_station"] == station and st["id"] not in current]
     taken = {st["id"] for st, _, _, _ in by_station}
-    # A stream named only by the station's call sign ("WABC-DT", "KTLA-HD": an antenna tuner's rows) is that station.
-    # Whole names only, read like the guide matcher: "WCBS-DT2" is the subchannel WCBS-2, never WCBS.
+    # A stream named only by the station's call sign ("WABC-DT", "KTLA-HD": an antenna tuner's rows) is that station,
+    # and so is one whose name carries it ("US| ABC 7 NEW YORK (WABC)", for a channel started from the tuner). Read
+    # like the guide matcher: "WCBS-DT2" is the subchannel WCBS-2, never WCBS.
     from app.guide import match   # here, not at the top: match imports this module
     calls = {c for c in (match._call(guide.get("call_sign")), match._read(channel.get("name") or "").call)
              if c and match._is_broadcast(c)}
-    by_call = [(st, f"same call sign {match._call(st['name'])}", True, None) for st in streams
-               if calls and st["id"] not in current | taken and match._call(st["name"]) in calls]
+    bases = {c.split("-")[0] for c in calls}
+
+    def call_of(name):
+        whole = match._call(name)
+        if whole in calls:
+            return whole
+        # A full read only for a name with one of the call signs in it: a cold read of every catalog name is slow.
+        read = match._read(name).call if any(b in name.upper() for b in bases) else ""
+        return read if read in calls else None
+    by_call = [(st, f"same call sign {call_of(st['name'])}", True, None) for st in streams
+               if calls and st["id"] not in current | taken and call_of(st["name"])]
     taken |= {st["id"] for st, _, _, _ in by_call}
     found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
