@@ -102,6 +102,13 @@ class SuggestTests(unittest.TestCase):
                          [("b", "same name", True), ("a", "same guide ID, different name", False)])
         self.assertLess(out[1]["score"], 0.85)  # below the Channels page's pre-check
 
+    def test_short_names_need_the_same_start(self):
+        self.assertTrue(backups.names_agree(backups.describe("MS NOW"), backups.describe("MSNBC")))
+        self.assertFalse(backups.names_agree(backups.describe("FX"), backups.describe("FOX")))
+        cats = {"p1": catalog(("1", "FX HD", "Ent", "fxnetworks.us")), "p2": catalog(("a", "FOX", "Ent", "fxnetworks.us"))}
+        out = backups.suggest(channel("FX", ("p1", "1")), cats)
+        self.assertEqual([(r["reason"], r["sure"]) for r in out], [("same guide ID, different name", False)])
+
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)
         self.assertEqual(keys(out), [("p2", "f")])

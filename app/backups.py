@@ -97,9 +97,9 @@ def similarity(a, b):
 
 
 def names_agree(a, b):
-    """A shared word, or names alike enough to be a rename ("MS NOW" and "MSNBC")."""
+    """A shared word, or a rename that keeps the start ("MS NOW" and "MSNBC", never "FX" and "FOX")."""
     return bool(set(a["key"]) & set(b["key"])) or (
-        bool(a["compact"] and b["compact"])
+        len(a["compact"]) >= 2 and a["compact"][:2] == b["compact"][:2]
         and difflib.SequenceMatcher(None, a["compact"], b["compact"]).ratio() >= 0.5)
 
 
