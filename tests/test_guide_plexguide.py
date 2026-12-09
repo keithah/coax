@@ -313,8 +313,25 @@ class FailureTest(PlexGuideTestBase):
         self.assertEqual(service.grid_calls(), [(RACCOON, "2026-12-08"), (OTTER, "2026-12-08")])
         self.assertEqual(len(self.programs(root, RACCOON)), 1)
 
+    def test_a_source_not_asked_while_resting_with_no_program_stored_is_an_error(self):
+        # another reader was refused: this source's first read is put off, which is not an empty guide
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        calm = FakeService()
+        with self.assertRaises(plexguide.PlexGuideError):
+            self.build_only(calm)
+        self.assertEqual(calm.grid_calls(), [])
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_a_station_read_today_with_no_programs_is_an_empty_guide_not_an_error(self):
+        root, _ = self.build_only(FakeService())
+        self.assertEqual(self.programs(root, RACCOON), [])
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        root, _ = self.build_only(FakeService(), now=NOW + 60)
+        self.assertEqual(self.programs(root, RACCOON), [])
+
     def test_after_a_refusal_nothing_is_asked_for_a_while(self):
-        refused = FakeService({(RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
+        refused = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
+                               (RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
         self.build_only(refused)
         self.assertEqual(self.fill(refused), 0)
         calm = FakeService()

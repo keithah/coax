@@ -625,6 +625,9 @@ def build(dest_path, source, wanted, token="", now=None):
     total = sum(len(found) for found in programs.values())
     if failed and not total:
         raise PlexGuideError("no program could be read (%d of %d reads failed)" % (failed, asked))
+    if not total and _resting(source_id, now) and _todo(source_id, keys, now, today_only=True):
+        # today was not asked for and nothing is stored: that is a guide put off, not an empty one
+        raise PlexGuideError("no program is stored and Plex's guide is not asked for a while after its last failure")
     _write_xmltv(dest_path, stations, programs)
     left = len(_todo(source_id, keys, now))
     log.log(logging.WARNING if failed else logging.INFO,
