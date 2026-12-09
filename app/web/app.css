@@ -830,6 +830,10 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .src-fmt-lines { display: flex; flex-direction: column; gap: 2px; color: var(--text-2); padding-top: 3px; min-width: 0; }
 .feeds { display: flex; flex-direction: column; gap: 4px; }
 .feed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.feeds-toggle { display: flex; width: 100%; white-space: nowrap; align-items: center; gap: 6px; padding: 4px 0; background: none; border: 0; cursor: pointer; text-align: left; }
+.feeds-toggle svg { width: 14px; height: 14px; margin-left: auto; transition: transform .15s; }
+.feeds-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.feeds.collapsed .feed:not(.cur) { display: none; }
 .feed .ord { font-size: 11px; color: var(--text-3); min-width: 14px; text-align: right; }
 .feed .drag-handle { width: 18px; margin: 0 -4px 0 -2px; touch-action: none; }
 .feeds.reordering, .feeds.reordering .drag-handle { cursor: grabbing; user-select: none; }

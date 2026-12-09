@@ -91,6 +91,20 @@ class UiPageTests(unittest.TestCase):
         self.assertNotIn("undefined", got[1])
         self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
 
+    def test_status_card_lists_only_the_playing_stream_until_opened(self):
+        js = source("status.js")
+        feeds = re.search(r"^function feedsHtml\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = "const esc = (s) => String(s); const icon = () => ''; const timeLeft = () => '';"
+        s = lambda i, **k: {"provider": "p", "provider_name": "P", "stream_id": str(i), "name": "S%d" % i, **k}
+        got = run(stubs + feeds + "console.log(JSON.stringify([%s, %s, %s].map((f) => feedsHtml({channel_id: 1, feeds: f}))))"
+                  % (json.dumps([s(1), s(2, playing=True), s(3)]), json.dumps([s(1), s(2)]), json.dumps([s(1, playing=True)])))
+        self.assertIn('class="feeds collapsed"', got[0])
+        self.assertIn("2 more", got[0])
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[0]), ["", " cur", ""])   # the playing one stays
+        self.assertEqual(re.findall(r'class="feed\b( cur)?', got[1]), [" cur", ""])       # nothing playing yet: the first
+        self.assertNotIn("collapsed", got[2])                                            # one stream: nothing to open
+        self.assertNotIn("data-feeds-toggle", got[2])
+
     def test_stop_on_a_watch_card_sends_its_id_and_talks_about_the_browser(self):
         js = source("status.js")
         button = re.search(r"^function stopChannelButton\(.*?^}\n", js, re.S | re.M).group(0)
