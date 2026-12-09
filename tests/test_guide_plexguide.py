@@ -771,9 +771,22 @@ class ReadDayTest(PlexGuideTestBase):
                 plexguide.read_day(CATS, "2026-12-08")
         calm = FakeService()
         config = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        until = plexguide._rest[plexguide.EVERYONE]
         with self.patched(calm):
             self.assertEqual(plexguide.region_stations(config, "tok", now=NOW + 60), [])
         self.assertEqual(calm.calls, [])
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], until)    # not asking is no new refusal
+
+    def test_a_fill_under_way_stops_when_another_reader_is_refused(self):
+        calm = FakeService()
+
+        def service(path, params=None, token=""):
+            if len(calm.calls) == 2:        # the matching job is refused while this fill is reading
+                plexguide._rest[plexguide.EVERYONE] = NOW + 5 + plexguide.REST
+            return calm(path, params, token)
+
+        self.fill(service)
+        self.assertEqual(len(calm.grid_calls()), 3)
 
 
 class EnrichConfigTest(unittest.TestCase):

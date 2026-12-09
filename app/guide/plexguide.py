@@ -442,9 +442,9 @@ def region_stations(config, token, now=None):
     if not token:
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
         return []
+    if _resting(None, now):         # nothing is asked after a refusal: the last list, as when the service fails
+        return kept["stations"] if same else []
     try:
-        if _resting(None, now):
-            raise Refused("resting after a refusal")
         stations = {}
         for country, postal in regions:
             _turn()
@@ -460,7 +460,7 @@ def region_stations(config, token, now=None):
             raise PlexGuideError("no stations for the region")
     except (PlexGuideError, ValueError) as e:
         if isinstance(e, Refused):
-            _rest[EVERYONE] = max(_rest.get(EVERYONE, 0), now + REST)
+            _rest[EVERYONE] = now + REST
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
         return kept["stations"] if same else []
@@ -541,6 +541,8 @@ def _ask(source_id, tasks, now):
     if not tasks or _resting(source_id, now):
         return asked, failed, stored
     for key, day in tasks:
+        if _resting(None, now):     # another reader was refused while this one was reading
+            break
         _turn()
         asked += 1
         try:
