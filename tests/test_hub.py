@@ -562,6 +562,30 @@ class CrossEngineFailoverTest(unittest.TestCase):
         r.stop()
         self.assertTrue(r.finished.wait(10))
 
+    def test_a_busy_backup_of_the_same_format_keeps_its_place(self):
+        # The engine stays on its feed when its backup only answered busy (or was not probed yet); it asks again in
+        # a few seconds. The hub must not jump past that backup to a lower-ranked stream of the other format, and
+        # switches once the engine finds the backup really not answering.
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)],
+                     [channel(1, [("p1", "a"), ("p1", "b"), ("p2", "c")])])
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        s._watch("[tsloop] backup stream 2 of 2 got a busy answer (HTTP 509); not held against it [ref %s]" % ref_b)
+        s._watch("[tsloop] no new video for 20s (timeout); no backup stream is answering right now, so staying on this feed")
+        time.sleep(0.5)
+        self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")))
+        s._watch("[tsloop] backup stream 2 of 2 is not answering; not trying it again for 60s [ref %s]" % ref_b)
+        self.assertTrue(wait_for(lambda: eng.count() == 2))
+        self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/c"))
+        self.assertEqual(s.cur_key, ("p2", "c"))
+        r.stop()
+        self.assertTrue(r.finished.wait(10))
+
     def test_passthrough_never_switches_engines(self):
         cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
                      transcode="off")

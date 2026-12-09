@@ -236,6 +236,7 @@ class Session:
         self.drop_after_kill = []   # slots a hand switch gave up; released once the old engine is dead
         self.cur_key = (provider.get("id"), str(stream.get("stream_id")))  # the stream playing now
         self.degraded = False       # last 10-minute status showed repeated failovers or long keepalive
+        self.stuck_on = None        # the stream the engine last said it stays on for lack of a backup
         self.dead_retunes = 0       # retunes in a row without real video
         self.spawns = 0
         self._pos = 0               # bytes sent mod 188, so injected null packets stay aligned
@@ -351,6 +352,7 @@ class Session:
         if "no backup stream" in line and "staying on this feed" in line:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
             # other format (or, for MPEG-TS, on another route), which needs a new engine.
+            self.stuck_on = self.cur_key
             self.hub._engine_stuck(self)
         m = REF.search(line)
         if m:
@@ -361,6 +363,10 @@ class Session:
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
                 self.hub._note_bad(m.group(1), self, charge=not any(
                     p in line for p in ("during provider proxy errors", "after short connections")))
+                if "is not answering" in line and self.stuck_on == self.cur_key:
+                    # The engine logs that it stays on its feed once per stall; a backup it was still trying (busy,
+                    # or not reached yet) has now failed, so the hub looks again for a stream of the other engine.
+                    self.hub._engine_stuck(self)
         if "status: " in line:
             self.hub._history(self, line)
             m = re.search(r"(\d+) (?:switches|failovers), (\d+)s keepalive", line)
@@ -880,9 +886,11 @@ class Hub:
                 own, _cfg, plan = self._failover_plan(session.channel_id)
                 if own is not session:
                     return
-                target = next(((p, sid) for p, _l, sid, _r, reach, bad, playing in plan
-                               if not (reach or bad or playing)), None)
-                if target is None:
+                # The first usable stream in the channel's order: if the engine can play it, the engine still has it
+                # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
+                target = next(((p, sid, reach) for p, _l, sid, _r, reach, bad, playing in plan
+                               if not (bad or playing)), None)
+                if target is None or target[2]:
                     return
                 old = (str(session.cur_key[0]), str(session.cur_key[1]))
                 with self._lock:
