@@ -24,6 +24,7 @@ TOUCH_EVERY = 60.0
 FAIL_LIMIT = 10
 FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
+APP_ALPHABET, APP_LENGTH = "abcdefghjkmnpqrstuvwxyz23456789", 16   # about 79 bits; no 0/o, 1/l/i to misread on a TV
 COOKIE = "coax_session"
 _N, _R, _P = 2 ** 14, 8, 1
 
@@ -132,6 +133,40 @@ class Users:
             users.remove(user)
             _save(self.path, users)
         return user["name"]
+
+    def apps(self):
+        """Names of the accounts that have an app password."""
+        return [u["name"] for u in self._all() if u.get("app")]
+
+    def new_app_password(self, name):
+        """A new random app password for the account (it replaces the old one), returned once. For IPTV apps
+        (Xtream Codes) away from home: it plays channels and reads the guide, never signs in to coax. Random and
+        long, so a fast hash is safe to store and to check on every request."""
+        password = "".join(secrets.choice(APP_ALPHABET) for _ in range(APP_LENGTH))
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            user["app"] = hashlib.sha256(password.encode("utf-8")).hexdigest()
+            _save(self.path, users)
+        return password
+
+    def revoke_app_password(self, name):
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            user.pop("app", None)
+            _save(self.path, users)
+        return user["name"]
+
+    def check_app(self, name, password):
+        """The stored name when password is the account's app password, else None."""
+        user = self._find(self._all(), name)
+        got = hashlib.sha256(str(password or "").encode("utf-8")).hexdigest()
+        return user["name"] if user and user.get("app") and hmac.compare_digest(got, user["app"]) else None
 
     def check(self, name, password):
         """The account's stored name when the password is right, else None."""

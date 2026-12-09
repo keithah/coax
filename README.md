@@ -1535,9 +1535,13 @@ same lineup you use for Channels DVR. A channel shows programs in those players 
 FastChannels has programs for its station.
 
 **IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
-server: the server address is coax's address (`http://<coax>:7780`), with any user name and password. It works on
-your home network and Tailscale only, never through the Cloudflare Tunnel: an app puts its password in every
-stream address and playlist it saves, and a coax account can change everything in coax. The app gets every channel of the
+server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
+user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
+the login is an account's name with its *app password*: Settings > Access > Accounts > App password makes one and
+shows it once. The account's own password never works here, because an app puts its password in every stream
+address and playlist it saves, and the account's own password can change everything in coax; an app password only
+plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
+listed in Logs > Audit. The app gets every channel of the
 lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
 like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
 catch-up through this.

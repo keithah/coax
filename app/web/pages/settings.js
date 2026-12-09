@@ -236,7 +236,7 @@ function otherPlayersHtml(s, base, baseSet = true) {
     return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}${baseSet ? field("HDHR", hdhr, "HDHomeRun") : ""}</div>`;
   }).join("");
   // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
-  const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on, with any user name and password. Home network and Tailscale only.</p></div>` : "";
+  const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on. Any user name and password on your home network; away from home, through the Cloudflare Tunnel, an account's app password (Access).</p></div>` : "";
   const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
   return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
@@ -1298,9 +1298,10 @@ async function loadAccounts() {
   const el = $("#acList", root);
   if (!el) return;
   try {
-    const { users } = await api.users();
+    const { users, apps = [] } = await api.users();
     el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
       <div class="ac-name">${esc(u)}</div>
+      <button type="button" class="btn btn-sm" data-acapp="${esc(u)}" data-has="${apps.includes(u) ? 1 : 0}">${apps.includes(u) ? icon("check") : ""}App password</button>
       <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
       <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
       : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
@@ -1333,6 +1334,36 @@ function accountDialog(name) {
   };
   $("[data-acsave]", m.el).addEventListener("click", save);
   $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+// An app password: for IPTV apps (Xtream Codes) away from home. Shown once, when made.
+function appPasswordDialog(name, has) {
+  const intro = `<p class="faint small">For IPTV apps such as TiviMate away from home, through the Cloudflare Tunnel: they log in to coax as an Xtream Codes server with the user name ${esc(name)} and this password. It plays channels and reads the guide; it never signs in to coax. On your home network any login works.</p>`;
+  const m = openModal({
+    title: `App password for ${name}`,
+    body: `<div class="stack" style="gap:12px" id="apBody">${intro}<p class="small">${has ? `${esc(name)} has an app password. A new one stops the old one in every app.` : "No app password yet."}</p></div>`,
+    foot: `<button type="button" class="btn" data-close>Close</button>${has ? `<button type="button" class="btn btn-danger" data-aprevoke>Revoke</button>` : ""}<button type="button" class="btn btn-primary" data-apnew>${has ? "Make a new one" : "Make one"}</button>`,
+  });
+  m.el.addEventListener("click", async (e) => {
+    const cp = e.target.closest("[data-copy]");
+    if (cp) return copyText(cp.dataset.copy);
+    if (e.target.closest("[data-aprevoke]")) {
+      try { await api.revokeAppPassword(name); m.close(); toast("App password revoked", `Apps using it stop at their next request.`, "ok"); loadAccounts(); }
+      catch (err) { toastError("Revoke failed", err); }
+      return;
+    }
+    const make = e.target.closest("[data-apnew]");
+    if (!make) return;
+    try {
+      const { password } = await busy(make, () => api.newAppPassword(name));
+      const server = await api.tunnel().then((d) => d.url || "").catch(() => "");
+      const field = (tag, value, label) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(value)}">${esc(value)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(value)}" aria-label="Copy ${label}">${icon("copy")}</button></div>`;
+      $("#apBody", m.el).innerHTML = `${intro}${server ? field("SERVER", server, "server address") : `<p class="faint small">Server: the tunnel's address, once the Cloudflare Tunnel is connected.</p>`}${field("USER", name, "user name")}${field("PASSWORD", password, "app password")}<p class="small"><strong>Copy it now:</strong> coax does not show it again.</p>`;
+      make.remove();
+      $("[data-aprevoke]", m.el)?.remove();
+      loadAccounts();
+    } catch (err) { toastError("Could not make an app password", err); }
+  });
 }
 
 // ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
@@ -1436,8 +1467,9 @@ document.addEventListener("click", async (e) => {
     try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
     return;
   }
-  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel]");
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel], [data-acapp]");
   if (!t || !root.contains(t)) return;
+  if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
   if (t.dataset.acdel != null) {
     const name = t.dataset.acdel;
     const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });

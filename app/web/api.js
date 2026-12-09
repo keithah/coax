@@ -167,6 +167,8 @@ export const api = {
   addUser: (name, password) => post("/api/users", { name, password }),
   setUserPassword: (name, password) => put(`/api/users/${encodeURIComponent(name)}`, { password }),
   deleteUser: (name) => del(`/api/users/${encodeURIComponent(name)}`),
+  newAppPassword: (name) => post(`/api/users/${encodeURIComponent(name)}/app-password`, {}),
+  revokeAppPassword: (name) => del(`/api/users/${encodeURIComponent(name)}/app-password`),
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   tunnel: () => get("/api/tunnel"),
   saveTunnel: (body) => put("/api/tunnel", body),

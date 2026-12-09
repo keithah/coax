@@ -43,6 +43,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(users.check("keith", "s3cret-pass"), "Keith")
         self.assertIsNone(users.check("keith", "nope-nope"))
         self.assertIsNone(users.check("nobody", "s3cret-pass"))
+        self.assertEqual(users.apps(), [])
+        app = users.new_app_password("KEITH")
+        self.assertEqual((len(app), users.apps()), (auth.APP_LENGTH, ["Keith"]))
+        self.assertEqual(users.check_app("keith", app), "Keith")
+        self.assertIsNone(users.check("keith", app))                 # never the account's own password
+        self.assertIsNone(users.check_app("keith", "s3cret-pass"))
+        with open(path) as handle:
+            self.assertNotIn(app, handle.read())
+        users.set_password("keith", "other-pass")                   # a new account password keeps it
+        self.assertEqual(users.check_app("keith", app), "Keith")
+        self.assertNotEqual(users.new_app_password("keith"), app)
+        self.assertIsNone(users.check_app("keith", app))             # a new one stops the old one
+        users.revoke_app_password("keith")
+        self.assertEqual(users.apps(), [])
 
     def test_users_rules(self):
         users = auth.Users(self.dir)

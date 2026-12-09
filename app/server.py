@@ -769,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/users", "h_users_add"),
         ("PUT", r"/api/users/([^/]{1,600})", "h_users_password"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete"),
+        ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new"),
+        ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke"),
         ("GET", r"/api/audit", "h_audit"),
         ("GET", r"/api/tunnel", "h_tunnel_get"),
         ("PUT", r"/api/tunnel", "h_tunnel_put"),
@@ -1202,7 +1204,16 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list()}
+        return {"users": self.app.users.list(), "apps": self.app.users.apps()}
+
+    def h_users_app_new(self, name):
+        """A new app password for IPTV apps away from home, shown this once."""
+        password = self._users_call(self.app.users.new_app_password, urllib.parse.unquote(name))
+        return {"password": password, "apps": self.app.users.apps()}
+
+    def h_users_app_revoke(self, name):
+        self._users_call(self.app.users.revoke_app_password, urllib.parse.unquote(name))
+        return {"apps": self.app.users.apps()}
 
     def _users_call(self, fn, *args):
         try:
@@ -1397,11 +1408,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Xtream Codes output (app/xcapi.py)
     def _xc_login(self, username, password):
-        """Xtream Codes is for the home network only, where any login goes (like every other address there). An
-        IPTV app sends its password in every URL and stores it in playlists, so a coax account (full access to
-        coax) never signs in through it. Raises ApiError elsewhere."""
-        if self.via != "local":
-            raise ApiError(401, "Xtream Codes works on the home network only")
+        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
+        must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
+        password in every URL and saved playlist, and the account's own password can change everything in coax.
+        Raises ApiError when it is not."""
+        if self.via == "local":
+            return
+        ip = self.client_address[0]
+        if self.app.fails.blocked(ip):
+            raise ApiError(429, "too many failed sign-ins")
+        name = self.app.users.check_app(username, password)   # fast: app passwords are long and random
+        if not name:
+            self.app.fails.failed(ip)
+            self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
+            raise ApiError(401, "wrong user name or app password")
+        self.user = name     # audit rows name the account
 
     def _xc_config(self):
         cfg = self.app.store.get()
@@ -1410,10 +1431,14 @@ class Handler(BaseHTTPRequestHandler):
         return cfg
 
     def _xc_base(self):
-        base = (self.app.store.get()["server"].get("base_url") or "").strip()
-        if not base:
+        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
+        if self.server.tunnel:
+            base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
+        else:
+            base = self.app.store.get()["server"].get("base_url") or ""
+        if not base.strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        return base.rstrip("/")
+        return base.strip().rstrip("/")
 
     def h_xc_api(self):
         xc = lazy("app.xcapi")
@@ -1458,6 +1483,8 @@ class Handler(BaseHTTPRequestHandler):
         ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
         if ch is None:
             raise ApiError(404, "no such channel")
+        if self.via != "local" and self.command != "HEAD":
+            self._audit("watch", channel=ch.get("name") or str(ch["id"]), via_app=True)
         if self.command == "HEAD":
             return self._send_bytes(200, b"", "video/mp2t", head_only=True)
         return self.h_stream(ch["uuid"])

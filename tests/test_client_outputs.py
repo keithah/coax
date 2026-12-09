@@ -91,14 +91,24 @@ class XcOutputTests(unittest.TestCase):
         self.assertTrue(body.startswith(b"G" * 188))
         self.assertEqual(self.get("/live/u/p/99.ts")[0], 404)
 
-    def test_remote_refused(self):
+    def test_remote_needs_app_password(self):
         self.app.users.add("Keith", "s3cret-pass")
-        with mock.patch.object(auth, "is_local_ip", return_value=False):   # home network only, even for an account
+        with mock.patch.object(auth, "is_local_ip", return_value=False):
+            # The account's own password never works here: it would sit in every app URL and playlist.
             self.assertEqual(self.get("/player_api.php?username=Keith&password=s3cret-pass")[1], {"user_info": {"auth": 0}})
-            self.assertEqual(self.get("/get.php?username=Keith&password=s3cret-pass")[0], 401)
-            self.assertEqual(self.get("/xmltv.php?username=Keith&password=s3cret-pass")[0], 401)
             self.assertEqual(self.get("/live/Keith/s3cret-pass/1.ts")[0], 401)
             self.assertEqual(self.get("/live/Keith/nope/1.ts/../../index.html")[0], 302)   # not an XC path: sign in
+            app = self.app.users.new_app_password("keith")
+            self.assertEqual(self.get("/player_api.php?username=keith&password=%s" % app)[1]["user_info"]["auth"], 1)
+            self.assertEqual(self.get("/get.php?username=Keith&password=%s" % app)[0], 200)
+            self.assertEqual(self.get("/xmltv.php?username=Keith&password=%s" % app)[0], 200)
+            self.assertEqual(self.get("/live/Keith/%s/1.ts" % app)[0], 200)
+            self.assertEqual(self.get("/api/users")[0], 401)       # it never signs in to coax itself
+            self.app.users.revoke_app_password("Keith")
+            self.assertEqual(self.get("/live/Keith/%s/1.ts" % app)[0], 401)
+            for _ in range(10):
+                self.get("/get.php?username=Keith&password=guess")
+            self.assertEqual(self.get("/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
 
     def test_hdhr(self):
         def lines(*limits, cap=0, kind="xtream"):
