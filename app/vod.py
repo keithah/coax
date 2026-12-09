@@ -74,6 +74,11 @@ _GROUP_ID = re.compile(r"[^A-Za-z0-9_-]")
 _EP_TAG = re.compile(r"^.*?\bS\d{1,3}\s*E\d{1,4}\b\s*[-–:.]*\s*", re.IGNORECASE)
 
 
+def _dvr_on(cfg):
+    from app import channels_dvr   # imported late like the rest of this module's Channels DVR calls
+    return channels_dvr.is_on(cfg)
+
+
 def imports_ready(path=None):
     """(True, "") when the Channels DVR Imports folder is mounted, else (False, why)."""
     path = path or IMPORTS_DIR
@@ -1286,7 +1291,7 @@ class Library:
     def match_pending(self, limit=None):
         """Work through every provider's unmatched movies and shows, a few at a time. Returns how many were done."""
         cfg = self.store.get()
-        if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+        if not _dvr_on(cfg):
             return 0
         handled = 0
         for pid in list(self.state):
@@ -1533,7 +1538,7 @@ class Library:
         pl = plan(provider, vod, episodes, base, keep=self._pstate(pid).get("where") or {})
         self._titles.update(pl.titles)
         st = self._pstate(pid)
-        if ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+        if _dvr_on(cfg):
             self._adopt(cfg, pid, pl)   # adds that timed out: take in what Channels DVR made, before adding anything
             # Hand-picks first, before rewriting every Stream File and before any removal: on a big library both
             # take a long time, and a title picked for tonight must not wait for them.
@@ -1561,9 +1566,10 @@ class Library:
                   episodes=sum(1 for r in pl.files if r.startswith("TV/")), shows=len(pl.shows))
         from app.providers import catalog
         catalog.atomic_write_json(self._titles_path(pid), {"%s:%s" % key: name for key, name in pl.titles.items()})
-        if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
-            st["dvr_note"] = "Set the Channels DVR URL in Settings so coax can add the titles to it."
-            log.info("VOD provider %s: %d movies, %d episodes of %d shows written (%d new); no Channels DVR URL", pid,
+        if not _dvr_on(cfg):
+            st["dvr_note"] = ("Channels DVR is switched off in Settings, Outputs." if (cfg.get("channels_dvr") or {}).get("url")
+                              else "Set the Channels DVR URL in Settings so coax can add the titles to it.")
+            log.info("VOD provider %s: %d movies, %d episodes of %d shows written (%d new); Channels DVR not set or switched off", pid,
                      st["movies"], st["episodes"], st["shows"], written)
             return
         st.pop("dvr_note", None)
@@ -1638,7 +1644,7 @@ class Library:
         pid = provider["id"]
         st = self._pstate(pid)
         pick_m, pick_s = picks(provider)
-        if not (pick_m or pick_s) or not ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+        if not (pick_m or pick_s) or not _dvr_on(cfg):
             return False
         from app import channels_dvr
         present = {}

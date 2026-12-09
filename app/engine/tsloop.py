@@ -64,7 +64,7 @@ def load_settings(path=None):
     if not isinstance(c, dict):
         c = {}
     dvr = c.get("channels_dvr")
-    dvr = dvr.get("url") if isinstance(dvr, dict) else ""
+    dvr = dvr.get("url") if isinstance(dvr, dict) and dvr.get("enabled", True) is not False else ""
     tc = c.get("transcode")
     srv = c.get("server")
     port = srv.get("port") if isinstance(srv, dict) else None

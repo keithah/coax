@@ -131,13 +131,13 @@ LABELS = {"channels": "Channels DVR", "plex": "Plex", "jellyfin": "Jellyfin", "e
 
 
 def dest_on(cfg, dest):
-    """Whether a destination takes titles now: Channels DVR always, Plex when PLEX=1, Jellyfin and Emby when
-    switched on in Settings."""
+    """Whether a destination takes titles now: Channels DVR unless switched off, Plex when PLEX=1, Jellyfin and Emby
+    when switched on in Settings."""
     if dest == "plex":
         return configmod.plex_available()
     if dest in ("jellyfin", "emby"):
         return bool((cfg.get(dest) or {}).get("enabled"))
-    return True
+    return (cfg.get("channels_dvr") or {}).get("enabled", True) is not False
 
 
 class Choices:

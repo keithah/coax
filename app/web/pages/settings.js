@@ -54,6 +54,7 @@ export async function mount(el) {
     base_url: cfg.server?.base_url || "",
     port: cfg.server?.port ?? 7780,
     dvr: cfg.channels_dvr?.url || "",
+    dvr_on: cfg.channels_dvr?.enabled !== false,
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
@@ -231,11 +232,11 @@ function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); 
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
   const d = draft;
-  const vod = [cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const outs = [d.dvr_on && "Channels DVR", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
   const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
-    vod: vod.length ? ["badge-ok", vod.join(", ")] : ["", "Off"],
+    outputs: outs.length ? ["badge-ok", outs.length > 2 ? `${outs.length} on` : outs.join(", ")] : ["", "Off"],
     vpn: d.egress.enabled ? ["badge-ok", `On · ${n}`] : ["", "Off"],
   };
 }
@@ -280,6 +281,7 @@ function render() {
 
 
     <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data.</p></div></div><div class="card-body form-grid">
+      <label class="switch"><input type="checkbox" data-dvron ${d.dvr_on ? "checked" : ""}><span class="track"></span><span>Send channels and on demand titles to Channels DVR</span></label>
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
@@ -987,6 +989,8 @@ function wire() {
       draft.plex_guide = t.checked;
       const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
       if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
+    } else if (t.matches("[data-dvron]")) {
+      draft.dvr_on = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1130,7 +1134,7 @@ async function save() {
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
-      channels_dvr: { url: d.dvr.replace(/\/+$/, "") },
+      channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },

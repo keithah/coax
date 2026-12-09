@@ -175,6 +175,7 @@ async function watchCols(l) {
 function dvrBlock(l) {
   const d = dvr[l.id];
   if (!d) return `<span class="skel" style="width:60%;height:32px"></span>`;
+  if (d.dvr_off) return `<p class="faint small">Channels DVR is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup or add new ones until it is switched on.</p>`;
   if (d.dvr_url_set === false || d.base_url_set === false) {
     const missing = d.dvr_url_set === false ? "Channels DVR URL" : "coax base URL";
     return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">Set the ${missing} in <a href="#/settings/${d.dvr_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.</p>

@@ -1753,6 +1753,7 @@ class Handler(BaseHTTPRequestHandler):
                 movies_now += sum(1 for k in self.app.vod.present(p["id"]) if k.startswith("m:"))
         return {"providers": providers, "running": self.app.vod is not None, "pace": ONDEMAND_PACE,
                 "movies_in_channels": movies_now,
+                "channels": {"enabled": ondemand.dest_on(cfg, "channels")},
                 "plex": {"enabled": configmod.plex_available() and bool((cfg.get("plex") or {}).get("enabled")),
                          "available": configmod.plex_available()},
                 "jellyfin": {"enabled": bool((cfg.get("jellyfin") or {}).get("enabled"))},
@@ -3420,9 +3421,10 @@ class Handler(BaseHTTPRequestHandler):
                "last_sync": syncer.last_result(lineup_id),
                "defaults": self._dvr_call(module.defaults, cfg, lineup_id),
                "dvr_url_set": bool((cfg["channels_dvr"].get("url") or "").strip()),
+               "dvr_off": cfg["channels_dvr"].get("enabled", True) is False,
                "base_url_set": bool((cfg["server"].get("base_url") or "").strip()),
                "in_dvr": False, "source": None, "error": ""}
-        if out["dvr_url_set"]:
+        if out["dvr_url_set"] and not out["dvr_off"]:
             out.update(self._dvr_call(module.status, cfg, lineup_id))
         return out
 
@@ -3531,7 +3533,7 @@ class Handler(BaseHTTPRequestHandler):
         module, syncer = self._dvr()
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)
-        self._dvr_call(module.dvr_url, cfg)
+        self._dvr_call(module.require_on, cfg)
         result = syncer.sync_now(lineup_id)
         if result and not result.get("ok"):
             raise ApiError(502, result.get("error") or "Channels DVR sync failed")

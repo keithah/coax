@@ -80,6 +80,19 @@ def dvr_url(cfg):
     return url
 
 
+def is_on(cfg):
+    """Channels DVR is an output: its URL is set and its switch (Settings, Outputs) is not off."""
+    d = cfg.get("channels_dvr") or {}
+    return d.get("enabled", True) is not False and bool((d.get("url") or "").strip())
+
+
+def require_on(cfg):
+    url = dvr_url(cfg)
+    if not is_on(cfg):
+        raise DvrError("Channels DVR is switched off in Settings, Outputs", 400)
+    return url
+
+
 def base_url(cfg):
     url = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     if not url:
@@ -209,7 +222,7 @@ def add_or_update(store, lineup_id, opts):
     """
     cfg = store.get()
     opts = clean_opts(cfg, lineup_id, opts)
-    dvr_url(cfg)
+    require_on(cfg)
     base_url(cfg)
 
     # Save the guide choice first so the playlist the DVR is about to read matches it.
@@ -426,6 +439,8 @@ class Syncer:
         except Exception:  # noqa: BLE001
             log.exception("Channels DVR sync could not read the config")
             return
+        if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+            return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
         for lineup_id in list(self.baseline):
             if lineup_id not in lineups:
                 self.baseline.pop(lineup_id, None)

@@ -515,6 +515,14 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertEqual(cards[at[0]][0], "outputs")
         self.assertIn("<h2>Plex</h2>", cards[at[0] - 1][1])
 
+    def test_every_menu_badge_names_a_section(self):
+        js = source("settings.js")
+        fn = js[js.index("function railBadges"):js.index("function drawRail")]
+        tabs = set(re.findall(r'^  \["(\w+)", "[A-Za-z]+", ', js[js.index("const TABS"):js.index("let tab")], re.M))
+        badges = set(re.findall(r"^    (\w+): ", fn, re.M))
+        self.assertIn("outputs", badges)
+        self.assertEqual(badges - tabs, set())
+
     def test_a_save_warning_opens_a_section_that_exists(self):
         js = source("settings.js")
         tabs = set(re.findall(r'^  \["(\w+)", "[A-Za-z]+", ', js[js.index("const TABS"):js.index("let tab")], re.M))

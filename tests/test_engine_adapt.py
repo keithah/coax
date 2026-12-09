@@ -139,6 +139,13 @@ class LoadSettingsTest(unittest.TestCase):
             with self.subTest(engine=name):
                 self.assertEqual(self.load(name), ("http://192.168.1.50:8089", "1080p60", 7999, True, "spa"))
 
+    def test_channels_dvr_switched_off_reads_as_no_dvr(self):
+        # No recording extension and no viewer poll: the same path as a config without a DVR URL.
+        self.write({"channels_dvr": {"url": "http://192.168.1.50:8089", "enabled": False}})
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                self.assertEqual(self.load(name, self.path)[0], "")
+
     def test_safe_defaults(self):
         cases = {
             "missing file": None,

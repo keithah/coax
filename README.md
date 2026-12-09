@@ -1490,13 +1490,15 @@ and tends to stay that way. Disable it and coax will not use it again.
 ## Settings reference
 
 The *Settings* page, in five sections picked from the menu beside it (above it on narrower screens): **General**,
-**Guide**, **Transcode**, **Outputs** and **VPN**. The menu shows what three of them are set to: the transcode format, which media
-servers are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
+**Guide**, **Transcode**, **Outputs** and **VPN**. Outputs is where channels and on demand titles go: Channels DVR, Plex,
+Jellyfin and Emby, any number of them at once. The menu shows what three of them are set to: the transcode format, which outputs
+are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
 section. Everything is saved in `data/config.json`.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
+| Outputs | Channels DVR | *Send channels and on demand titles to Channels DVR* (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
 | Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
@@ -2174,7 +2176,7 @@ Transcode setting applies to live TV only.
   *Hand-picked*, *Add all*, *Pending*, *Duplicates* and *Unsaved*.
 - Check rows, click a row, Shift-click for a range, *Select this page*, or *Select all that match* for every page at
   once. The **Channels**, **Plex**, **Jellyfin** and **Emby** boxes next to *Add* (and *Remove*) say where the change goes:
-  one or several. Only the destinations switched on in Settings are offered (Channels DVR always), and when Plex
+  one or several. Only the destinations switched on in Settings, Outputs are offered, and when Plex
   is on but not connected yet, or Jellyfin or Emby cannot be reached, the page links to Settings. The page remembers your
   last choice; the first time it starts on Plex when Plex is switched on in Settings, else on Channels. *Add* and
   *Remove* go into your unsaved changes: a bar shows what is to be added and removed in each with **Save** and

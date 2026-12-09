@@ -50,6 +50,13 @@ class FakeCatalogs:
         return titles, {t.key: t for t in titles}
 
 
+class DestTests(unittest.TestCase):
+    def test_channels_dvr_takes_titles_unless_switched_off(self):
+        self.assertTrue(ondemand.dest_on({}, "channels"))
+        self.assertTrue(ondemand.dest_on({"channels_dvr": {"url": ""}}, "channels"))
+        self.assertFalse(ondemand.dest_on({"channels_dvr": {"url": "http://x:8089", "enabled": False}}, "channels"))
+
+
 class ChoiceTests(unittest.TestCase):
     def test_older_config_counts_every_available_group_as_add_all(self):
         p = provider()

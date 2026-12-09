@@ -302,6 +302,25 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.xmltv_calls, [])
         self.assertTrue(self.syncer.last_result("cable")["ok"])
 
+    def test_switched_off_channels_dvr_is_not_synced_and_catches_up_when_on_again(self):
+        def switch(on):
+            def mutate(cfg):
+                cfg["channels_dvr"]["enabled"] = on
+            return mutate
+        def rename(cfg):
+            cfg["channels"][0]["name"] = "CNN HD"
+        self.store.update(switch(False))
+        self.store.update(rename)
+        self.wait_idle()
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])
+        with self.assertRaises(dvr.DvrError) as err:
+            dvr.add_or_update(self.store, "cable", {"guide": "gracenote"})
+        self.assertIn("switched off", err.exception.message)
+        self.store.update(switch(True))
+        self.wait_idle()
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), self.fake.calls())
+
     def test_source_from_before_the_fixed_count_is_rewritten_once(self):
         def old_source(cfg):
             cfg["lineups"][0]["dvr"]["limit"] = "3"

@@ -97,8 +97,8 @@ async function loadFrame() {
   S.loading = false;
   if (!S.dests && S.frame) S.dests = loadDests();
 }
-// Destinations offered on this page: Channels DVR always, Plex, Jellyfin and Emby once switched on in Settings.
-const enabled = (d) => d === "channels" || S.frame?.[d]?.enabled === true;
+// Destinations offered on this page: Channels DVR unless switched off, Plex, Jellyfin and Emby once switched on in Settings.
+const enabled = (d) => (d === "channels" ? S.frame?.channels?.enabled !== false : S.frame?.[d]?.enabled === true);
 const shown = () => DESTS.filter(enabled);
 // The last choice of destinations (of the ones shown), else Plex when coax's Plex server is on, else Channels DVR.
 function loadDests() {
@@ -106,7 +106,8 @@ function loadDests() {
     const d = JSON.parse(localStorage.getItem("coax.ondemand.dests") || "null");
     if (d && shown().some((x) => d[x])) return Object.fromEntries(DESTS.map((x) => [x, !!d[x]]));
   } catch {}
-  return { channels: !enabled("plex"), plex: enabled("plex"), jellyfin: false, emby: false };
+  const first = enabled("plex") ? "plex" : shown()[0];
+  return Object.fromEntries(DESTS.map((x) => [x, x === first]));
 }
 function setDest(dest, on) {
   S.dests = { ...S.dests, [dest]: on };
@@ -287,7 +288,7 @@ function render() {
     <div>
       <div class="eyebrow">Video on demand</div>
       <h1>On demand</h1>
-      <p class="sub">Pick single movies and shows for ${S.frame ? destWords() : "Channels DVR"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings/outputs">Settings</a>.` : ""}</p>
+      <p class="sub">Pick single movies and shows for ${(S.frame && destWords()) || "your outputs"}, or add whole groups with Add all. Adding a lot of titles to Channels DVR makes it slow and unstable; for big groups, use ${bigHome()}.${S.frame ? ` ${listWords(bigDests(), "and")} ${bigDests().length > 1 ? "are" : "is"} set up in <a href="#/settings/outputs">Settings</a>.` : ""}</p>
     </div>
   </div>
   <div id="odStatus"></div>
@@ -345,6 +346,7 @@ function drawStatus() {
   const el = $("#odStatus", root);
   if (!el || !S.frame) return;
   const links = [];
+  if (!shown().length) links.push(`<div class="callout small od-callout">${icon("info")}<div>Every output is switched off, so titles have nowhere to go. <a href="#/settings/outputs">Switch one on in Settings</a>.</div></div>`);
   if (S.linked.plex === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>Plex is switched on but not connected yet, so the Plex apps cannot see the Coax server. <a href="#/settings/outputs">Connect it in Settings</a>.</div></div>`);
   for (const d of ["jellyfin", "emby"]) {
     if (S.linked[d] === false) links.push(`<div class="callout small od-callout">${icon("info")}<div>${DEST_NAME[d]} is switched on but coax cannot reach it. <a href="#/settings/outputs">Check it in Settings</a>.</div></div>`);

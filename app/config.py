@@ -69,7 +69,7 @@ def default_config():
     return {
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
-        "channels_dvr": {"url": ""},
+        "channels_dvr": {"url": "", "enabled": True},   # enabled: Channels DVR is an output (Settings, Outputs)
         # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
@@ -424,6 +424,7 @@ def validate(cfg):
     _num_in(server.get("channel_shutdown_delay"), 0, 3600, "server.channel_shutdown_delay")
     _require(isinstance(cfg.get("channels_dvr"), dict), "channels_dvr must be an object")
     _url(cfg["channels_dvr"].get("url", ""), "channels_dvr.url")
+    _require(isinstance(cfg["channels_dvr"].get("enabled", True), bool), "channels_dvr.enabled must be true or false")
     _require(cfg.get("transcode") in TRANSCODE_VALUES,
              "transcode must be one of: %s" % ", ".join(TRANSCODE_VALUES))
     _require(isinstance(cfg.get("transcode_dolby", False), bool), "transcode_dolby must be true or false")
