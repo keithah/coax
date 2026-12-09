@@ -60,6 +60,14 @@ app/
     eventindex.py    Guide page: the "events" index, the airings in the names of every provider stream
     match.py         Guide page: filler titles, the station a stream may borrow, whether two airings are one (pure)
     browse.py        Guide page: the rows, the grid, the airings and the choices when a stream is added
+    plexguide.py     Plex's guide service (epg.provider.plex.tv): a station's days kept in the cache folder, the
+                     plex_guide fill, a Plex lineup as a guide source (xmltv_sources entry with plex.lineup), the
+                     kept Plex sign-in (cache/plex-account.json, 0600, in no backup) and which token the guide uses
+    plexmatch.py     a channel's Plex station: candidates by call sign and name, kept only when its shows agree
+    plexjob.py       after a guide refresh, finds each channel's Plex station (cache/plexmatch.json) while
+                     plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
+    plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
+                     the Coax server, sets it up (App._plex_setup); works without PLEX=1
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
@@ -664,8 +672,10 @@ coax on every exit.
   libraries are the keys: "Coax Movies" (section 1, or matched by title) grants every movie section, "Coax TV Shows"
   every show section (`auth.grant_of`); the
   facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
-  the install id in `<data>/cache/plex-client-id`, then (user token, never kept) claim, FriendlyName "Coax", the
-  missing control libraries. `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
+  the install id in `<data>/cache/plex-client-id`, then (user token, not kept by this class) claim, FriendlyName
+  "Coax", the missing control libraries. The button runs `app.guide.plexaccount.Account`, a Connector that keeps
+  the token for the guide first and then calls this setup where coax serves a Plex server; Disconnect forgets the
+  token, and a sidecar marked disconnected gives the guide no token (`plexguide.sidecar_token`). `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
   own token (TMDB id, else title and year; 4 at once, backoff on 429/5xx, a miss retried after 7 days) into
   `<data>/cache/plex-metadata.json`; the library merges it (pictures as `/photo/coax/poster|backdrop/<key>`, so apps
   refetch) and asks for what apps open first. Episodes keep provider data. `/api/plex/status` adds `connected`,
