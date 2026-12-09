@@ -149,6 +149,14 @@ class TunerCallSignTests(unittest.TestCase):
         self.assertEqual(self.found("KTLA 5 (KTLA)"), [("hd", "5.1")])
         self.assertEqual(self.found("CBS 2 (WCBS)"), [])
 
+    def test_quality_suffix_still_pairs_by_the_call_sign_in_the_name(self):
+        """Only a numbered subchannel ("-D2", "-DT2") is another channel; "-FHD", "_HD", "(HD)", "-4K" are the
+        station itself, as before the subchannel guard."""
+        cat = {"x": catalog(*[(n, n, "Locals", "") for n in
+                              ("KTLA-FHD", "KTLA_HD", "KTLA(HD)", "KTLA-4K", "KTLA-UHD", "KTLA-D2", "KTLA-DT3")])}
+        got = keys(backups.suggest(channel("CW (KTLA)"), cat))
+        self.assertEqual(sorted(sid for _, sid in got), ["KTLA(HD)", "KTLA-4K", "KTLA-FHD", "KTLA-UHD", "KTLA_HD"])
+
     def test_subchannel_network_pairs_by_name(self):
         self.assertEqual(self.found("LAFF"), [("hd", "7.2")])
         self.assertEqual(self.found("Bounce TV"), [("hd", "11.4")])
