@@ -144,8 +144,6 @@ class HubCandidatesTests(unittest.TestCase):
         with mock.patch.object(events, "borrowed", lambda cfg, c: extra):
             self.assertEqual(hubmod.Hub._stream_no(None, {"channels": [ch]}, s), 4)
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class StatusBorrowedTests(unittest.TestCase):
@@ -178,3 +176,33 @@ class StatusBorrowedTests(unittest.TestCase):
         self.b["streams"][0]["disabled"] = True      # saved by the endpoint before the hub is told
         self.assertEqual(self.hub.feed_disabled(2, "p2", "x"), "switched")
         self.assertEqual(self.calls[0][:4], (1, 0, "p1", "a"))
+
+
+class BackupOrderTests(unittest.TestCase):
+    """The engine's failover list: a borrowed stream comes after the channel's own, whatever their scores."""
+
+    def test_borrowed_after_own_even_with_a_worse_own_score(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+
+        class Health:
+            def rank(self, channel_id, key):
+                return (1, 5.0) if key == ("p1", "b") else (0, 0.0)    # own backup b stalled lately
+
+            def is_blocked(self, channel_id, key):
+                return False
+
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h.health = Health()
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+            try:
+                self.assertEqual([u.rsplit("/", 1)[1] for u, _route in h.backup_streams(1)], ["a", "b", "x"])
+            finally:
+                s.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1532,8 +1532,9 @@ class Hub:
             # Failover order is by score: the stream that has been least bad comes first. The playing stream
             # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
             if self.health is not None:
+                # A stream borrowed from another channel has no score here: it stays after the channel's own.
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                           self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                           bool(sp[0].get("borrowed_from")), self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
