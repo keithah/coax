@@ -51,6 +51,16 @@ class ServerTests(ApiTestCase):
         self.assertEqual((stored["format"], stored["groups"], len(stored["lines"])), ("ts", ["HDHomeRun"], 1))
         self.assertEqual(self.store.get()["egress"]["assignments"][data["id"]], "direct")
 
+    def test_xtream_switched_to_hdhomerun_loses_its_hidden_settings(self):
+        status, data, _ = self.request("POST", "/api/providers", {
+            "name": "X", "type": "xtream", "server": "http://panel.example", "max_streams": 1, "groups": ["US Sports"],
+            "xmltv_url": "http://panel.example/xmltv.php", "lines": [{"name": "A", "username": "u", "password": "p"}]})
+        self.assertEqual(status, 200, data)
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"], HD)
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["max_streams"], stored["groups"], stored["xmltv_url"]), (0, ["HDHomeRun"], ""))
+
 
 def config(transcode, streams):
     return {"transcode": transcode, "server": {"base_url": "http://coax:7780"},
