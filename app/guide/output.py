@@ -224,7 +224,9 @@ def direct_url(config, ch):
     from app.providers import hdhomerun
     try:
         return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
-    except Exception:  # noqa: BLE001 - no address: coax's own stream URL instead
+    except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
+        log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
+                    ch.get("id"), main["provider"], exc)
         return ""
 
 

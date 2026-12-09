@@ -99,6 +99,13 @@ class DirectUrlTests(unittest.TestCase):
         cfg["providers"][0]["enabled"] = False
         self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
 
+    def test_an_address_that_cannot_be_built_is_logged_and_coax_plays_it(self):
+        cfg = config("off", self.HD_FIRST)
+        cfg["providers"][0]["server"] = "http://[192.168.1.50]"
+        with self.assertLogs("coax.guide.output", "WARNING") as logs:
+            self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+        self.assertIn("provider hd", logs.output[0])
+
 
 if __name__ == "__main__":
     unittest.main()
