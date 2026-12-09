@@ -542,9 +542,10 @@ class Syncer:
                         result["guide_forced"] = True
                 log.info("Channels DVR guide refresh started: channel numbers changed")
             except DvrError as exc:
+                # Warned once per failing streak; the retries every pass stay quiet until one works.
+                (log.debug if self._force_due else log.warning)(
+                    "Channels DVR guide refresh after a renumber failed, tried again next pass: %s", exc.message)
                 self._force_due = True
-                log.warning("Channels DVR guide refresh after a renumber failed, tried again next pass: %s",
-                            exc.message)
             for lineup_id in renumbered:
                 if lineup_id in self.results:
                     self.results[lineup_id]["guide_forced"] = not self._force_due

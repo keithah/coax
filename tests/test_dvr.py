@@ -499,6 +499,9 @@ class SyncerTests(DvrTestCase):
             self.store.update(renumber)
             self.wait_idle()
         self.assertEqual(failing.call_count, 1)
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")), \
+                self.assertNoLogs("coax.dvr", level="WARNING"):
+            self.syncer.sync_all(tick=True)      # still failing: retried, not warned again
         self.assertTrue(self.syncer.last_result("cable")["ok"])
         self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
         self.fake.requests.clear()
