@@ -458,6 +458,50 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                  "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
         return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
 
+    PLEX = {"enabled": True, "connected": True, "region": True, "stations": 2294,
+            "matched": [{"id": 7, "name": "Raccoon Network", "station": "Raccoon Network HD"},
+                        {"id": 9, "name": "Otter <Hour>", "station": "Otter Hour"}],
+            "suggested": [{"id": 8, "name": "Cat Courtroom", "station": "Cat Court"}],
+            "different": 3, "none": 26, "waiting": 0}
+
+    def plex_card(self, status, on=True):
+        return self.guide_fn("plexGuideHtml", "plexGuideHtml(%s, %s)" % (json.dumps(status), json.dumps(on)))
+
+    def test_plex_guide_card_says_what_was_found(self):
+        out = self.plex_card(self.PLEX)
+        self.assertIn("checked", out.split("data-plexguide")[1][:40])
+        self.assertIn("2 channels matched to a Plex station", out)
+        self.assertIn("Raccoon Network", out)
+        self.assertIn("Otter &lt;Hour&gt;", out)
+        self.assertIn("1 channel has a likely station but no shows to check it by", out)
+        self.assertIn("Cat Courtroom (Cat Court)", out)
+        self.assertIn("3 channels list other shows than the stations named like them", out)
+        self.assertIn("26 channels have no station like them", out)
+        self.assertNotIn("waiting", out)
+
+    def test_plex_guide_card_switched_off_shows_only_the_switch(self):
+        out = self.plex_card(dict(self.PLEX, enabled=False), on=False)
+        self.assertNotIn("checked", out.split("data-plexguide")[1][:40])
+        self.assertNotIn("matched", out)
+
+    def test_plex_guide_card_says_what_is_missing(self):
+        out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
+        self.assertIn("Plex is not connected", out)
+        self.assertIn("#/settings/vod", out)
+        self.assertIn("No Auto-match region", out)
+        self.assertIn("#/settings/general", out)
+
+    def test_plex_guide_card_switched_on_but_not_saved_says_save(self):
+        out = self.plex_card(dict(self.PLEX, enabled=False), on=True)
+        self.assertIn("Save to start", out)
+
+    def test_plex_guide_card_counts_channels_still_waiting(self):
+        self.assertIn("4 channels are waiting for the next guide refresh", self.plex_card(dict(self.PLEX, waiting=4)))
+
+    def test_plex_guide_card_without_a_status(self):
+        out = self.plex_card(None, on=True)
+        self.assertIn("checked", out.split("data-plexguide")[1][:40])
+
     def test_guide_summary_rows_in_order(self):
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(self.GUIDE))
         spots = [out.index(t) for t in ("Channels DVR", "Each channel's own guide", "FastChannels by station",

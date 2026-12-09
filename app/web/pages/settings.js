@@ -28,6 +28,7 @@ let tab = (() => { try { const t = sessionStorage.getItem("coax.settings.tab"); 
 let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
 let guideStatus = null, guideFailed = false;   // GET /api/guide/sources: the Guide tab's read-only cards
+let plexGuide = null;                          // GET /api/guide/plex: what the Plex guide card says under its switch
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -55,6 +56,7 @@ export async function mount(el) {
     dvr: cfg.channels_dvr?.url || "",
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
+    plex_guide: cfg.plex_guide?.enabled === true,
     audio_language: cfg.audio_language || "",
     xmltv_sources: JSON.parse(JSON.stringify(cfg.xmltv_sources || [])),
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
@@ -139,10 +141,34 @@ async function loadGuide() {
   const mine = root;
   try { guideStatus = await api.guideSources(); guideFailed = false; }
   catch { guideStatus = null; guideFailed = true; }
+  try { plexGuide = await api.guidePlex(); } catch { plexGuide = null; }
   if (root === mine) drawGuide();
+}
+// The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
+// the form, `s.enabled` what is saved.
+function plexGuideHtml(s, on) {
+  const names = (list, more) => list.slice(0, 12).map(more).join(", ") + (list.length > 12 ? ` and ${list.length - 12} more` : "");
+  const lines = [];
+  if (on && s && !s.enabled) lines.push("Save to start. coax then looks for each channel's Plex station after the next guide refresh.");
+  if (on && s && s.enabled) {
+    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. <a href="#/settings/vod">Connect Plex</a>.`);
+    if (!s.region) lines.push(`No Auto-match region is set, so coax does not know which Plex lineups to read. <a href="#/settings/general">Set one</a>.`);
+    const m = s.matched || [], g = s.suggested || [];
+    if (m.length) lines.push(`<strong>${plural(m.length, "channel")} matched to a Plex station</strong> (same shows at the same time): ${names(m, (c) => esc(c.name))}.`);
+    if (g.length) lines.push(`${plural(g.length, "channel")} ${g.length === 1 ? "has" : "have"} a likely station but no shows to check it by, so Plex is not used for ${g.length === 1 ? "it" : "them"}: ${names(g, (c) => `${esc(c.name)} (${esc(c.station)})`)}.`);
+    if (s.different) lines.push(`${plural(s.different, "channel")} ${s.different === 1 ? "lists" : "list"} other shows than the stations named like ${s.different === 1 ? "it" : "them"}.`);
+    if (s.none) lines.push(`${plural(s.none, "channel")} ${s.none === 1 ? "has" : "have"} no station like ${s.none === 1 ? "it" : "them"}.`);
+    if (s.waiting) lines.push(`${plural(s.waiting, "channel")} ${s.waiting === 1 ? "is" : "are"} waiting for the next guide refresh.`);
+  }
+  return `<div class="card-head"><div><h2>Plex guide data</h2><p class="faint small">Plex's guide is Gracenote's. With this on, a channel that has no programs from its own guide gets the programs of its Plex station in the XMLTV coax serves to other players. coax finds the station by the channel's call sign or name and uses it only when both list the same shows at the same time. Channels DVR keeps using Gracenote stations as before.</p></div></div>
+    <div class="card-body stack" style="gap:10px">
+      <label class="switch"><input type="checkbox" data-plexguide ${on ? "checked" : ""}><span class="track"></span><span>Fill channels without programs from Plex's guide</span></label>
+      ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}
+    </div>`;
 }
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
+  set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
   const base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
   if (!guideStatus) {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
@@ -306,6 +332,7 @@ function render() {
     <section class="card" data-tab="guide" id="gSummary"></section>
     <section class="card" data-tab="guide" id="gSources"></section>
     <section class="card" data-tab="guide" id="gPlayers"></section>
+    <section class="card" data-tab="guide" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -944,6 +971,10 @@ function wire() {
       draft.xmltv_sources[i][t.dataset.xf] = t.type === "number" ? Number(t.value) : t.value;
     } else if (t.matches("[data-tsdbclear]")) {
       draft.thesportsdb_clear = t.checked;
+    } else if (t.matches("[data-plexguide]")) {
+      draft.plex_guide = t.checked;
+      const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
+      if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1090,6 +1121,7 @@ async function save() {
       channels_dvr: { url: d.dvr.replace(/\/+$/, "") },
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
+      plex_guide: { enabled: !!d.plex_guide },
       audio_language: d.audio_language || "",
       xmltv_sources: sources,
       timezone: (d.timezone || "").trim(),
@@ -1140,6 +1172,7 @@ async function save() {
     loadPlexStatus();
     loadJellyfinStatus();
     loadEmbyStatus();
+    if (tab === "guide") loadGuide();   // the Plex guide card says what is saved
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
 }

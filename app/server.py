@@ -760,6 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/egress", "h_egress_get"),
         ("GET", r"/api/guide", "h_guide"),
         ("GET", r"/api/guide/sources", "h_guide_sources"),
+        ("GET", r"/api/guide/plex", "h_guide_plex"),
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
@@ -1305,12 +1306,15 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     merged[key] = value
         before = self.app.store.get().get("xmltv_sources")
+        plex_guide = self.app.store.get().get("plex_guide")
         gone = set()
         self.app.store.update(mutate)
         for source_id in gone:   # only once the save went through
             forget_source_ids(source_id)
         log.info("settings saved")
-        if self.app.store.get().get("xmltv_sources") != before:
+        # The Plex guide switched on or off changes what the lineups' XMLTV holds: rebuild it now, not in hours.
+        if (self.app.store.get().get("xmltv_sources") != before
+                or self.app.store.get().get("plex_guide") != plex_guide):
             wake_scheduler(guide=True)
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
@@ -2640,6 +2644,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_guide_sources(self):
         return lazy("app.guide.sources").summary(self.app.store.get())
+
+    def h_guide_plex(self):
+        """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""
+        return lazy("app.guide.plexjob").status(self.app.store.get())
 
     def _guide_filters(self):
         q = self.query

@@ -333,11 +333,12 @@ def read_day(key, day):
     return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
 
 
-# Gracenote's country codes (Settings > Auto-match region) as the service takes them. Answered when tried, Dec 2026:
-# US, CA, MX, GB, DE, FR, AU. The others are the same standard and untried.
-COUNTRIES = {"USA": "US", "CAN": "CA", "MEX": "MX", "GBR": "GB", "DEU": "DE", "FRA": "FR", "AUS": "AU", "ITA": "IT",
-             "ESP": "ES", "NLD": "NL", "BEL": "BE", "AUT": "AT", "CHE": "CH", "SWE": "SE", "NOR": "NO", "DNK": "DK",
-             "FIN": "FI", "IRL": "IE", "NZL": "NZ", "BRA": "BR", "ARG": "AR", "PRT": "PT", "POL": "PL", "IND": "IN"}
+# Gracenote's country codes (every one Settings > Auto-match region offers) as the service takes them. Answered
+# when tried, Dec 2026: US, CA, MX, GB, DE, FR, AU. The others are the same standard and untried.
+COUNTRIES = {"USA": "US", "CAN": "CA", "MEX": "MX", "PRI": "PR", "GBR": "GB", "IRL": "IE", "DEU": "DE", "FRA": "FR",
+             "ESP": "ES", "ITA": "IT", "NLD": "NL", "BEL": "BE", "CHE": "CH", "AUT": "AT", "SWE": "SE", "NOR": "NO",
+             "DNK": "DK", "FIN": "FI", "AUS": "AU", "KOR": "KR", "BRA": "BR", "ARG": "AR", "CHL": "CL", "COL": "CO",
+             "PER": "PE", "DOM": "DO", "JAM": "JM", "PAN": "PA", "CRI": "CR", "BMU": "BM"}
 STATIONS_AGE = 7 * 86400            # the region's station list is read again after this
 
 

@@ -140,6 +140,61 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(sorted(after), ["8"])
 
 
+class StatusTest(unittest.TestCase):
+    """What Settings shows about the Plex guide."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(guide, "CACHE_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.channels = [channel(7, "Raccoon Network"), channel(8, "Cat Courtroom"), channel(9, "Teleshop"),
+                         channel(10, "Judge Whiskers 24/7"), channel(11, "Otter Hour", plex_key="k-court")]
+        self.config = {"plex_guide": {"enabled": True}, "channels": self.channels,
+                       "gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        plexjob.save({
+            "7": {"verdict": "same", "key": "k-raccoon", "sig": plexjob._sig(self.channels[0])},
+            "8": {"verdict": "unverified", "key": "k-court", "sig": plexjob._sig(self.channels[1])},
+            "9": {"verdict": "different", "key": "", "sig": plexjob._sig(self.channels[2])},
+            "10": {"verdict": "none", "key": "", "sig": plexjob._sig(self.channels[3])},
+            "12": {"verdict": "same", "key": "k-raccoon", "sig": "gone"}})
+        plexguide._write_json(plexguide.stations_path(plexguide.ENRICH),
+                              {"regions": [["US", "10001"]], "read_at": NOW, "stations": STATIONS})
+
+    def status(self, token="tok", config=None):
+        with mock.patch.object(plexguide, "sidecar_token", lambda config: token):
+            return plexjob.status(config or self.config)
+
+    def test_the_channels_by_what_was_found(self):
+        got = self.status()
+        self.assertEqual((got["enabled"], got["connected"], got["region"], got["stations"]), (True, True, True, 3))
+        self.assertEqual(got["matched"], [{"id": 7, "name": "Raccoon Network", "station": "Raccoon Network"},
+                                          {"id": 11, "name": "Otter Hour", "station": "Cat Courtroom"}])
+        self.assertEqual(got["suggested"], [{"id": 8, "name": "Cat Courtroom", "station": "Cat Courtroom"}])
+        self.assertEqual((got["different"], got["none"], got["waiting"]), (1, 1, 0))
+
+    def test_a_channel_not_judged_yet_is_waiting(self):
+        self.config["channels"].append(channel(13, "New Channel"))
+        self.assertEqual(self.status()["waiting"], 1)
+
+    def test_a_renamed_channel_is_waiting_again(self):
+        self.channels[0]["name"] = "Raccoon Network West"
+        got = self.status()
+        self.assertEqual(([m["id"] for m in got["matched"]], got["waiting"]), ([11], 1))
+
+    def test_a_channel_switched_off_counts_nowhere(self):
+        self.channels[3]["enabled"] = False
+        self.assertEqual(self.status()["none"], 0)
+
+    def test_not_connected_and_no_region_are_said(self):
+        got = self.status(token="", config=dict(self.config, gracenote={"regions": []}))
+        self.assertEqual((got["connected"], got["region"]), (False, False))
+
+    def test_switched_off_it_still_answers(self):
+        self.assertFalse(self.status(config=dict(self.config, plex_guide={"enabled": False}))["enabled"])
+
+
 class StoreTest(unittest.TestCase):
     def test_results_are_kept_in_the_cache_folder(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guide, "CACHE_DIR", tmp):

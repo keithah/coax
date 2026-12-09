@@ -109,6 +109,42 @@ def judge_channels(config, stations, own, read_day, now, results):
     return out, new
 
 
+def status(config):
+    """What Settings shows: whether it can work (Plex connected, a region, stations read) and the enabled channels
+    by what was found. matched and suggested: [{"id", "name", "station"}]; different, none and waiting (not judged
+    yet, or changed since) are counts. A station set by hand counts as matched. Reads nothing from the service."""
+    from app.guide import xmltv
+    kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH)) or {}
+    titles = {s.get("id"): (s.get("names") or [s.get("call_sign") or ""])[0]
+              for s in kept.get("stations") or [] if isinstance(s, dict)}
+    results = load()
+    out = {"enabled": bool((config.get("plex_guide") or {}).get("enabled")),
+           "connected": bool(plexguide.sidecar_token(config)),
+           "region": any(plexguide.COUNTRIES.get(str((r or {}).get("country") or "").upper())
+                         and str((r or {}).get("postal") or "").strip()
+                         for r in (config.get("gracenote") or {}).get("regions") or []),
+           "stations": len(titles), "matched": [], "suggested": [], "different": 0, "none": 0, "waiting": 0}
+    for ch in config.get("channels") or []:
+        if not isinstance(ch, dict) or ch.get("id") is None or not ch.get("enabled", True):
+            continue
+        if xmltv._is_event_channel(config, ch):
+            continue
+        key = station_of(ch, results)
+        found = results.get(str(ch["id"])) or {}
+        entry = {"id": ch["id"], "name": str(ch.get("name") or "")}
+        if key:
+            out["matched"].append(dict(entry, station=titles.get(key) or key))
+        elif found.get("sig") != _sig(ch):
+            out["waiting"] += 1
+        elif found.get("verdict") == "unverified" and found.get("key"):
+            out["suggested"].append(dict(entry, station=titles.get(found["key"]) or found["key"]))
+        elif found.get("verdict") == "different":
+            out["different"] += 1
+        else:
+            out["none"] += 1
+    return out
+
+
 def run(config, now=None):
     """One pass: the region's stations, the channels' own programs, the judging, the results. Returns the number of
     new matches. Does nothing while the setting is off."""

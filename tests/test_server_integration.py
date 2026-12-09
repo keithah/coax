@@ -89,6 +89,19 @@ class RealModules(unittest.TestCase):
             return response.status, json.loads(raw)
         return response.status, raw
 
+    def test_the_plex_guide_switch_is_saved_and_asks_for_a_guide_refresh(self):
+        from unittest import mock
+        with mock.patch.object(servermod, "wake_scheduler") as wake:
+            status, saved = self.request("PUT", "/api/config", {"server": {"base_url": "http://coax:7780"}})
+            self.assertEqual((status, saved["plex_guide"]), (200, {"enabled": False}))
+            wake.assert_not_called()
+            status, saved = self.request("PUT", "/api/config", {"plex_guide": {"enabled": True}})
+            self.assertEqual((status, saved["plex_guide"]), (200, {"enabled": True}))
+            wake.assert_called_once_with(guide=True)
+            self.assertEqual(self.request("PUT", "/api/config", {"plex_guide": {"enabled": "yes"}})[0], 400)
+        status, got = self.request("GET", "/api/guide/plex")
+        self.assertEqual((status, got["enabled"], got["matched"], got["waiting"]), (200, True, [], 0))
+
     def test_provider_to_m3u(self):
         server = "http://127.0.0.1:%d" % self.fake.server_address[1]
         status, provider = self.request("POST", "/api/providers", {
