@@ -759,7 +759,8 @@ class Syncer:
             except Exception:
                 # A first Add that failed after saving its source: an empty baseline, so the next pass reloads it
                 # and checks its numbers instead of taking it as first seen.
-                if before is None and (_find_lineup(self.store.get(), lineup_id) or {}).get("dvr"):
+                lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
+                if before is None and lineup.get("dvr"):
                     self.baseline[lineup_id] = {}
                 raise
             self.mark_synced(lineup_id)
