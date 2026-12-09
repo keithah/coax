@@ -737,9 +737,10 @@ class Hub:
         return {p.get("id"): p for p in cfg.get("providers") or [] if p.get("id") is not None}
 
     @staticmethod
-    def _candidates(channel_cfg, providers, cfg=None):
+    def _candidates(channel_cfg, providers, cfg=None, failed=None):
         """(stream ref, provider) for each stream the channel can play, its own in its order, then (with cfg) the
-        streams of the other channels carrying the same game right now (events.borrowed), as backups."""
+        streams of the other channels carrying the same game right now (events.borrowed), as backups. A lookup that
+        fails is logged and appended to failed (a list) when given."""
         streams = list(channel_cfg.get("streams") or [])
         if cfg is not None:
             try:
@@ -747,6 +748,8 @@ class Hub:
                 streams += events.borrowed(cfg, channel_cfg)
             except Exception:  # noqa: BLE001 - the channel's own streams always play
                 log.exception("hub: could not read the backups of a game on other channels")
+                if failed is not None:
+                    failed.append(True)
         for stream in streams:
             if stream.get("disabled"):
                 continue   # disabled by hand: never played, never a backup
@@ -1845,21 +1848,53 @@ class Hub:
             if cur and cur != key and cur in owned(ch):
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
-                # The same choice a tune makes: unblocked before blocked, then not recently failed, then saved order.
-                ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
-                                key=lambda sp: (self._blocked(ch.get("id"), sp),
-                                                self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-                nxt = next(((st, p) for st, p in ranked if p.get("enabled", True) and not st.get("borrowed_from")
-                            and (str(p.get("id")), str(st.get("stream_id"))) != key), None)   # Switch takes own
-                if nxt is None:
+                target = self._best_own(ch, providers, key)
+                if target is None:
                     continue
-                target = (str(nxt[1].get("id")), str(nxt[0].get("stream_id")))
             try:
                 said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
                                         "Stream %s was disabled; switched to stream %s" % (key[1], target[1])))
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
         return " ".join(said) or None
+
+    def _best_own(self, ch, providers, skip=None):
+        """The channel's own stream a tune would pick, as (provider id, stream id), never skip; None if none.
+        Unblocked before blocked, then not recently failed, then saved order."""
+        ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
+                        key=lambda sp: (self._blocked(ch.get("id"), sp),
+                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+        nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
+                    and (str(p.get("id")), str(st.get("stream_id"))) != skip), None)
+        return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None
+
+    @staticmethod
+    def _lent_gone(s, ch, found):
+        """Whether the session plays a stream of another channel that no longer carries this channel's game (the
+        slot moved on to another game): not the channel's own and not among its borrowed backups now."""
+        if not s.cur_key or getattr(s, "returning", False):
+            return False
+        cur = (str(s.cur_key[0]), str(s.cur_key[1]))
+        mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}
+        if cur in mine:
+            return False        # its own stream (a disabled one is feed_disabled's)
+        return cur not in {(str(p.get("id")), str(st.get("stream_id"))) for st, p in found}
+
+    def _return_home(self, s):
+        """Move a session off a borrowed stream whose game moved on, to the channel's best own stream."""
+        try:
+            cfg = self._config()
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
+            target = self._best_own(ch, self._providers(cfg)) if ch is not None else None
+            if target is not None:
+                self.switch(s.channel_id, s.instance, target[0], target[1],
+                            "Stream %s no longer carries this game; switched to stream %s" % (s.cur_key[1], target[1]))
+        except (LookupError, ValueError) as exc:
+            log.warning("[%s] could not leave a borrowed stream whose game moved on: %s", s.name, exc)
+        except Exception:  # noqa: BLE001 - a background move never takes the hub down
+            log.exception("[%s] could not leave a borrowed stream whose game moved on", s.name)
+        finally:
+            s.returning = False
 
     def status(self):
         now = time.time()

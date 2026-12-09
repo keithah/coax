@@ -263,6 +263,35 @@ class BackupOrderTests(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_a_borrowed_stream_whose_game_moved_on_is_left_for_an_own_one(self):
+        import threading
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        moved = threading.Event()
+        calls = []
+        h.switch = lambda *a: calls.append(a) or moved.set()
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p1", "x")                                  # failed over to the slot's stream
+            with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+                h.backup_streams(1)
+            self.assertFalse(moved.wait(0.2))                        # same game: stays
+            with mock.patch.object(events, "borrowed", lambda c, ch: []):
+                h.backup_streams(1)                                  # the slot moved on to another game
+            self.assertTrue(moved.wait(2))
+            self.assertEqual(calls[0][:4], (1, 0, "p1", "a"))
+            with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \
+                    self.assertLogs("coax.hub", "ERROR"):
+                calls.clear(); moved.clear()
+                h.backup_streams(1)                                  # a failed lookup is not a moved game
+            self.assertFalse(moved.wait(0.2))
+        finally:
+            s.close()
+
     def test_a_tune_opens_an_own_stream_that_failed_lately_before_a_borrowed_one(self):
         import time
         from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider

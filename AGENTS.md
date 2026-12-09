@@ -483,7 +483,9 @@ to config, so feedhealth never promotes one (`_try_promote` needs both keys in t
 in the M3U's order, so a channel that comes back gets its guide. The Status card lists a borrowed stream that is
 playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
 every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
-borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream.
+borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream. A session playing
+a borrowed stream that is no longer among its channel's candidates (the lending slot moved on to another game) is
+moved the same way from `backup_streams` (`_lent_gone`, `_return_home`), never after a failed lookup.
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
