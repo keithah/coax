@@ -121,11 +121,18 @@ def account_token():
 def save_account(token):
     path = account_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
-        json.dump({"token": str(token)}, handle)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    # a file of its own for each write (two sign-ins may finish at once), made readable by coax only
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="plex-account.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as out:
+            json.dump({"token": str(token)}, out)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def forget_account():
