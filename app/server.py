@@ -4162,7 +4162,7 @@ class Handler(BaseHTTPRequestHandler):
             identity = tls.read_identity(settings.get("identity_dir") or "/plex-identity")
             data_dir = self.app.store.data_dir
             if (not identity.machine_id or not identity.online_token
-                    or connect.disconnected_machine(data_dir) == identity.machine_id):
+                    or connect.is_disconnected(data_dir, identity.machine_id)):
                 return False
             connect.mark_disconnected(data_dir, identity.machine_id)
             log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")

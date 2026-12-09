@@ -140,6 +140,15 @@ class JudgeTest(unittest.TestCase):
             self.judge(channels, {8: shows("Small Claws", "Hairball Appeals")}, results)
         self.assertIn("2 channels wait", logged.output[0])     # 8, which was refused, and 9 after it
 
+    def test_a_run_during_the_rest_after_a_refusal_does_not_log_a_new_refusal(self):
+        self.service.days["k-court"] = plexguide.Resting("resting after a refusal")
+        with self.assertLogs(plexjob.log, "INFO") as logged:
+            results, _ = self.judge([channel(8, "Cat Courtroom")], {8: shows("Small Claws", "Hairball Appeals")})
+        self.assertEqual(results, {})
+        self.assertNotIn("too many requests", " ".join(logged.output))
+        self.assertIn("1 channel", logged.output[0])
+        self.assertTrue(logged.output[0].startswith("INFO"), logged.output)
+
     def test_a_station_that_cannot_be_read_leaves_the_channel_for_the_next_run(self):
         self.service.days["k-court"] = plexguide.PlexGuideError("HTTP 500")
         results, _ = self.judge([channel(8, "Cat Courtroom")], {8: shows("Small Claws", "Hairball Appeals")})

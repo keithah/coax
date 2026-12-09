@@ -582,6 +582,8 @@ def validate(cfg):
             plex = source["plex"]
             _require(isinstance(plex, dict) and isinstance(plex.get("lineup"), str)
                      and ID_PATTERN.match(plex["lineup"]), label + ": the Plex lineup id is not valid")
+            # "plex" is where the plex_guide fill keeps its own stations (app.guide.plexguide.ENRICH)
+            _require(sid != "plex", label + ': a Plex guide source cannot have the id "plex"; give it another id')
             _url(source.get("url", ""), label + ": URL")
         else:
             _url(source.get("url", ""), label + ": URL", required=True)

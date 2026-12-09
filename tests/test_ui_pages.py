@@ -682,7 +682,10 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
 
     def test_a_plex_lineup_source_does_not_stop_a_save(self):
         # it can only be added in config.json and has a lineup in place of an address
-        bad = lambda s: self.guide_fn("sourceBad", "sourceBad(%s)" % json.dumps(s))     # noqa: E731
+        js = source("settings.js")
+        fns = (re.search(r"^const urlOk.*?\n", js, re.M).group(0)
+               + re.search(r"^function sourceBad\(.*?^}\n", js, re.S | re.M).group(0))
+        bad = lambda s: run(fns + "console.log(JSON.stringify(sourceBad(%s)))" % json.dumps(s))     # noqa: E731
         self.assertFalse(bad(self.PLEX_SOURCE))
         self.assertTrue(bad({"id": "x1", "name": "A feed", "url": ""}))
         self.assertTrue(bad({"id": "x1", "name": "A feed", "url": "ftp://feed.invalid/x.xml"}))

@@ -1118,7 +1118,7 @@ const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
 // A guide source that cannot be saved: no http(s) address. A Plex lineup source (added in config.json) has a lineup
 // in place of an address.
 function sourceBad(s) {
-  return !s.plex && (!s.url || !/^https?:\/\/[^\s/]+/.test(s.url));
+  return !s.plex && (!s.url || !urlOk(s.url));
 }
 // A guide source as it is saved. A new one goes without an id: the server picks one that no removed source used.
 function sourceOut(s, i) {

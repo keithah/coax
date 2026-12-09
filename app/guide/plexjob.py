@@ -102,9 +102,13 @@ def judge_channels(config, stations, own, read_day, now, results):
             for key in candidates:
                 if key not in read:
                     read[key] = read_day(key, day)
-        except plexguide.Refused:
-            log.warning("Plex matching: too many requests; %d channels wait for the next refresh",
-                        sum(1 for later in channels[at:] if due(later)))
+        except plexguide.Refused as e:
+            left = sum(1 for later in channels[at:] if due(later))
+            words = ("1 channel waits" if left == 1 else "%d channels wait" % left) + " for the next refresh"
+            if isinstance(e, plexguide.Resting):     # nothing was asked: not a new refusal
+                log.info("Plex matching: resting after a refusal; %s", words)
+            else:
+                log.warning("Plex matching: too many requests; %s", words)
             break
         except plexguide.PlexGuideError as e:
             log.info("Plex matching: %s not judged (%s)", ch.get("name"), e)

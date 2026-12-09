@@ -777,6 +777,40 @@ class ReadDayTest(PlexGuideTestBase):
         self.assertEqual(calm.calls, [])
         self.assertEqual(plexguide._rest[plexguide.EVERYONE], until)    # not asking is no new refusal
 
+    def test_a_refusal_late_in_a_long_fill_rests_from_the_refusal_not_from_the_fill_s_start(self):
+        ticks = [1000.0]
+        calm = FakeService()
+
+        def service(path, params=None, token=""):
+            if len(calm.calls) == 2:
+                ticks[0] += 300             # five minutes into the fill
+                raise plexguide.Refused("HTTP 429")
+            return calm(path, params, token)
+
+        with mock.patch.object(plexguide.time, "monotonic", lambda: ticks[0]):
+            self.fill(service)
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], NOW + 300 + plexguide.REST)
+
+    def test_a_read_skipped_while_resting_is_not_called_a_refusal_by_the_service(self):
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        with self.patched(FakeService()), mock.patch.object(plexguide, "clock", lambda: NOW + 60):
+            with self.assertRaises(plexguide.Resting):
+                plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], NOW + plexguide.REST)
+
+    def test_a_refusal_of_the_regions_station_list_rests_the_other_readers(self):
+        config = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        with self.patched(FakeService()):
+            kept = plexguide.region_stations(config, "tok", now=NOW)
+        later = NOW + plexguide.STATIONS_AGE + 60
+        with self.patched(FakeService(channels=plexguide.Refused("HTTP 429"))):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=later), kept)
+        calm = FakeService()
+        self.assertEqual(self.fill(calm, now=later + 60), 0)
+        with self.patched(calm):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=later + 60), kept)    # resting: the last list
+        self.assertEqual(calm.calls, [])
+
     def test_a_fill_under_way_stops_when_another_reader_is_refused(self):
         calm = FakeService()
 
@@ -837,6 +871,13 @@ class ConfigTest(unittest.TestCase):
     def test_any_other_source_still_needs_its_url(self):
         with self.assertRaises(appconfig.ConfigError):
             appconfig.validate(self.cfg({"id": "x1", "name": "Feed"}))
+
+    def test_a_plex_guide_source_cannot_have_the_id_of_the_fill_s_own_store(self):
+        with self.assertRaises(appconfig.ConfigError) as raised:
+            appconfig.validate(self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}}))
+        self.assertIn("another id", str(raised.exception))
+        # any other source may be called that: it keeps nothing in Plex's store
+        appconfig.validate(self.cfg({"id": plexguide.ENRICH, "name": "Feed", "url": "http://feed.invalid/x.xml"}))
 
 
 if __name__ == "__main__":

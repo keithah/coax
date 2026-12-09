@@ -101,6 +101,11 @@ def disconnected_machine(data_dir):
         return ""
 
 
+def is_disconnected(data_dir, machine_id):
+    """Whether Disconnect took this machine out of the account and no Connect has claimed it since."""
+    return bool(machine_id) and disconnected_machine(data_dir) == machine_id
+
+
 def mark_disconnected(data_dir, machine_id):
     """Remember the machine as disconnected: coax does not serve it, and nothing reads with its token, until the
     next Connect."""
@@ -340,7 +345,7 @@ class Connector:
         identity = tlsmod.read_identity(identity_dir)
         if not identity.machine_id:
             raise NoSidecar(identity.error or "the Plex sidecar's identity was not found")
-        if disconnected_machine(self.data_dir) == identity.machine_id or not identity.online_token:
+        if is_disconnected(self.data_dir, identity.machine_id) or not identity.online_token:
             return "Coax is not connected to Plex."
         resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
                              token=identity.online_token)

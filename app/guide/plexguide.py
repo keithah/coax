@@ -57,6 +57,11 @@ class Refused(PlexGuideError):
     10 s later). PACE keeps under it; if it still happens nothing more is asked in that pass."""
 
 
+class Resting(Refused):
+    """Not asked at all: the rest after a refusal is still running. A reader stops as for a refusal, and it is no
+    new one."""
+
+
 # ----------------------------------------------------------------------
 # Seams that tests replace
 # ----------------------------------------------------------------------
@@ -97,7 +102,7 @@ def sidecar_token(config):
         settings = config.get("plex") or {}
         identity = tls.read_identity(settings.get("identity_dir") or "/plex-identity")
         data_dir = os.path.dirname(guide.cache_dir())      # the marker is in <data>/cache, like everything here
-        if identity.machine_id and connect.disconnected_machine(data_dir) == identity.machine_id:
+        if connect.is_disconnected(data_dir, identity.machine_id):
             return ""
         return identity.online_token or ""
     except Exception as e:  # noqa: BLE001 - no token only means the station list comes from its last copy
@@ -386,7 +391,7 @@ def read_day(key, day):
     """One station's programs of one UTC day, straight from the service and not stored (the matching job's reads).
     Raises PlexGuideError."""
     if _resting(None, clock()):
-        raise Refused("resting after a refusal")
+        raise Resting("resting after a refusal")
     _turn()
     try:
         return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
@@ -444,6 +449,7 @@ def region_stations(config, token, now=None):
         return []
     if _resting(None, now):         # nothing is asked after a refusal: the last list, as when the service fails
         return kept["stations"] if same else []
+    began = time.monotonic()
     try:
         stations = {}
         for country, postal in regions:
@@ -460,7 +466,7 @@ def region_stations(config, token, now=None):
             raise PlexGuideError("no stations for the region")
     except (PlexGuideError, ValueError) as e:
         if isinstance(e, Refused):
-            _rest[EVERYONE] = now + REST
+            _rest[EVERYONE] = now + (time.monotonic() - began) + REST    # from the refusal, as in _ask
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
         return kept["stations"] if same else []
@@ -540,6 +546,7 @@ def _ask(source_id, tasks, now):
     asked = failed = stored = row = 0
     if not tasks or _resting(source_id, now):
         return asked, failed, stored
+    began = time.monotonic()        # a long fill runs for minutes: a rest counts from the refusal, not from `now`
     for key, day in tasks:
         if _resting(None, now):     # another reader was refused while this one was reading
             break
@@ -552,7 +559,7 @@ def _ask(source_id, tasks, now):
             row += 1
             refused = isinstance(e, Refused)
             if refused or row >= GIVE_UP:
-                _rest[EVERYONE if refused else source_id] = now + REST
+                _rest[EVERYONE if refused else source_id] = now + (time.monotonic() - began) + REST
                 log.warning("Plex guide %s: %s after %d reads; asking no more for %d minutes", source_id,
                             "too many requests" if refused else "%d reads failed in a row (last: %s)" % (row, e),
                             asked, REST // 60)

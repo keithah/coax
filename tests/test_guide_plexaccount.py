@@ -81,7 +81,7 @@ class SignInTest(Base):
         mode = stat.S_IMODE(os.stat(plexguide.account_path()).st_mode)
         self.assertEqual(mode, 0o600)
 
-    def test_two_sign_ins_finishing_at_once_never_write_through_one_file(self):
+    def test_each_write_of_the_sign_in_goes_through_a_file_of_its_own(self):
         opened = []
         real = os.replace
         with mock.patch.object(plexguide.os, "replace", lambda src, dst: (opened.append(src), real(src, dst))):
