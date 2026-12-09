@@ -490,7 +490,14 @@ Where it cannot work, type coax's address in the app instead:
 - **An app on the same machine as coax:** a macvlan card does not hear its own host.
 
 The card answers no ARP and announces nothing; the one thing it sends is the usual IGMP join for the SSDP group.
-Tested on Docker 29.
+Tested on Docker 29, with apps on Linux and a Mac finding coax, with and without the VPN. Not tested yet:
+
+- Plex actually adding coax this way (Plex sends the searches and coax answers them, but setup was not run).
+- An app on Windows.
+- Networks whose switches filter multicast (IGMP snooping), where SSDP may not reach coax while UDP 65001 still does.
+- Older Docker or Docker Compose versions.
+- Unraid's Compose Manager and Portainer.
+- A Channels DVR on another machine being ignored.
 
 <details>
 <summary><code>docker-compose.discovery.yml</code></summary>
