@@ -1577,7 +1577,11 @@ class Hub:
         """events.borrowed for the channel, asked once per Status poll and session (memo: a dict)."""
         if "refs" not in memo:
             from app.guide import events
-            memo["refs"] = events.borrowed(cfg, ch)
+            try:
+                memo["refs"] = events.borrowed(cfg, ch)
+            except Exception:  # noqa: BLE001 - the channel's own rows still show
+                log.exception("hub: could not read the backups of a game on other channels")
+                memo["refs"] = []
         return memo["refs"]
 
     def _stream_no(self, cfg, s, memo=None):
