@@ -656,6 +656,15 @@ class TeamTests(unittest.TestCase):
                 for g in (one, two)]
         self.assertNotEqual(keys[0], keys[1])
 
+    def test_doubleheader_second_game_takes_over_from_the_firsts_overtime(self):
+        # 1:05 PM and 4:45 PM Eastern. At 5 PM the first is in its overtime hour and the second has started.
+        one = game("m1", "Atlanta Braves", "New York Mets", datetime.datetime(2026, 12, 3, 18, 5, tzinfo=UTC), league="MLB")
+        two = game("m2", "Atlanta Braves", "New York Mets", datetime.datetime(2026, 12, 3, 21, 45, tzinfo=UTC), league="MLB")
+        with mock.patch.dict(BOARDS, {("baseball/mlb", "20261203"): [one, two]}), \
+                mock.patch.dict(TEAMS, {"baseball/mlb": [team("New York Mets"), team("Atlanta Braves")]}):
+            self.assertEqual(self.state("New York Mets", hour=16, league="baseball/mlb")["game"]["id"], "m1")
+            self.assertEqual(self.state("New York Mets", hour=17, league="baseball/mlb")["game"]["id"], "m2")
+
     def test_missing_catalog_team_shown(self):
         # No catalog (fresh install, failed first refresh): listed under the channel's own name, nothing raises.
         text = self.m3u(["Liverpool"], streams={})

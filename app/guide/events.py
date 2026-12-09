@@ -1169,10 +1169,12 @@ def _team(config, ch, tag, stream, now, memo):
                   key=lambda g: g["start"])
     zone = _zone(config)
     state.update(status="none", visible=False)
-    for g in mine:
+    for i, g in enumerate(mine):
         end = team_end(g, league)
         if now >= end + OVERTIME:
             continue
+        if now >= end and any(o["start"] <= now for o in mine[i + 1:]):
+            continue     # in its overtime hour, but the next game (a doubleheader's second) has started
         today = g["start"].astimezone(zone).date() == now.astimezone(zone).date()
         if g["start"] <= now or today:
             state.update(visible=True, game=g, status="game", end=end)
