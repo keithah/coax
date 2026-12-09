@@ -90,6 +90,11 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("10.9.9.9", got[1])
         self.assertNotIn("undefined", got[1])
         self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
+        named = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
+            live, watchers=[{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}])))
+        self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
+        self.assertIn("AppleTV14,1 · tvOS 27", named)
+        self.assertNotIn("10.9.9.9", named)
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")

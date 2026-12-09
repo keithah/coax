@@ -6,11 +6,12 @@ its name is looked up; a public one is located through egress.locate_ip (ipinfo,
 """
 import ipaddress
 import logging
+import re
 import socket
 import threading
 import time
 
-from app import egress
+from app import channels_dvr, egress
 
 log = logging.getLogger("coax.viewers")
 
@@ -70,3 +71,71 @@ def resolve(ip):
                 for old in sorted(_known, key=lambda k: _known[k][0])[:len(_known) - KEEP]:
                     del _known[old]
     return info
+
+
+# ---------------------------------------------------------------- who watches through Channels DVR
+# coax only sees Channels DVR's own connection (often a Docker gateway address). The people are behind it: the DVR's
+# activity names the client watching each channel, and its client list has that client's address and device.
+
+DVR_TTL = 10.0                # the activity is read at most this often, and only while Status is open
+DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
+WATCHING = re.compile(r"^Watching ch\S+ from (.+?) \(")
+_dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0}
+
+
+def dvr_watchers(cfg, lineup_ids, start=None):
+    """{coax channel id: [{"name", "ip", "device", "platform"}]} for the channels someone watches through Channels
+    DVR, as last read. Starts a new read when that is older than DVR_TTL and none is running; never waits for it."""
+    devices = [channels_dvr.device_id(i) for i in lineup_ids]
+    if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip() or not devices:
+        return {}
+    with _lock:
+        go = time.time() - _dvr["at"] >= DVR_TTL and not _dvr["busy"]
+        if go:
+            _dvr["busy"] = True
+    if go:
+        (start or _dvr_start)(cfg, list(devices))
+    return _dvr["watchers"]
+
+
+def _dvr_start(cfg, devices):
+    threading.Thread(target=dvr_read, args=(cfg, devices), name="dvr-watchers", daemon=True).start()
+
+
+def dvr_read(cfg, devices, call=None):
+    """Read the DVR's activity now and remember who watches which coax channel. Never raises."""
+    call = call or (lambda path: channels_dvr._call(cfg, "GET", path, timeout=5))
+    found = {}
+    try:
+        streams = [s for s in (call("/dvr/activity") or {}).get("streams") or []
+                   if (s.get("tuner") or {}).get("device_id") in devices and WATCHING.match(s.get("activity") or "")]
+        if streams:
+            if time.time() - _dvr["maps_at"] >= DVR_MAP_TTL:
+                _dvr["maps"] = {d: {str(c.get("GuideNumber")): int(c["ID"][5:]) for c in call("/devices/%s/channels" % d) or []
+                                    if re.fullmatch(r"coax-\d+", str(c.get("ID") or ""))} for d in devices}
+                _dvr["maps_at"] = time.time()
+            found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
+    except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails
+        log.info("viewers: could not read who is watching from Channels DVR (%s)", type(exc).__name__)
+    finally:
+        with _lock:
+            _dvr.update(watchers=found, at=time.time(), busy=False)
+    return found
+
+
+def watchers_from(streams, clients, maps):
+    """Match each watched stream to its coax channel (by the DVR's own channel numbers) and to the client the
+    activity names (the connected one first, then the one seen last)."""
+    by_name = {}
+    for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
+        by_name[c.get("hostname")] = c
+    out = {}
+    for s in streams:
+        tuner = s["tuner"]
+        cid = (maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel")))
+        name = WATCHING.match(s["activity"]).group(1)
+        c = by_name.get(name) or {}
+        if cid is not None:
+            out.setdefault(cid, []).append({"name": name, "ip": c.get("local_ip") or c.get("remote_ip") or "",
+                                            "device": c.get("device") or "", "platform": c.get("platform") or ""})
+    return out

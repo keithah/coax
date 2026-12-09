@@ -223,7 +223,8 @@ function stopChannelButton(x) {
 function cardInner(x, key) {
   {
     const h = history.get(key) || [];
-    const clients = x.clients || [];
+    // The people watching through Channels DVR when it names them, else whoever is connected to coax (the DVR itself).
+    const clients = x.watchers?.length ? x.watchers : x.clients || [];
     const state = (x.state || "live").toLowerCase();
     return `<div class="head">${logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title">${esc(x.channel || `Channel ${x.channel_id}`)}</div>
         <div class="faint small ellip">${esc(x.provider || x.provider_id || "")}${x.line ? ` · ${esc(x.line)}` : ""}</div></div>
@@ -234,7 +235,7 @@ function cardInner(x, key) {
         <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
-      ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip viewer-chip" title="${esc(c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="viewer-who"><span><span class="num">${esc(c.ip)}</span>${c.connected ? ` <span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>${viewerAbout(c.host, c.location)}</span></span>`).join("")}</div>` : ""}
+      ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip viewer-chip" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${c.device || c.platform ? ` <span class="faint">${esc([c.device, c.platform].filter(Boolean).join(" · "))}</span>` : ""}</span>` : ""}<span><span class="num">${esc(c.ip)}</span>${c.connected ? ` <span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>${viewerAbout(c.host, c.location)}</span></span>`).join("")}</div>` : ""}
       <div class="row row-wrap" style="gap:6px">${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${fmtHtml(x)}
       ${feedsHtml(x)}

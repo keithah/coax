@@ -29,6 +29,29 @@ class ViewerTests(unittest.TestCase):
                          {"host": "appletv.lan", "location": None})
         self.assertEqual(started, ["192.168.1.20"])
 
+    def test_dvr_watchers_are_matched_by_the_dvrs_own_numbers_and_never_waited_for(self):
+        cfg = {"channels_dvr": {"url": "http://dvr"}}
+        viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, maps_at=0.0)
+        started = []
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: started.append(a)), {})
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: started.append(a)), {})
+        self.assertEqual(started, [(cfg, ["M3U-coaxmain"])])      # one read, and the poll did not wait for it
+        stream = lambda dev, ch, who: {"activity": "Watching ch%s from %s (Remux Running: 5s)" % (ch, who),
+                                       "tuner": {"device_id": dev, "channel": ch}}
+        answers = {
+            "/dvr/activity": {"streams": [stream("M3U-coaxmain", "4001", "Den"), stream("107AD491", "7.1", "Den"),
+                                          {"activity": "Recording ch4000", "tuner": {"device_id": "M3U-coaxmain", "channel": "4000"}}]},
+            "/devices/M3U-coaxmain/channels": [{"ID": "coax-2", "GuideNumber": "4001"}, {"ID": "x", "GuideNumber": "9"}],
+            "/dvr/clients/info": [{"hostname": "Den", "connected": True, "local_ip": "192.168.1.20", "remote_ip": "203.0.113.9",
+                                   "device": "AppleTV14,1", "platform": "tvOS 27"},
+                                  {"hostname": "Den", "connected": False, "remote_ip": "198.51.100.1", "seen_at": 9}],
+        }
+        want = {2: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}]}
+        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want)
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
+        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0), {})   # DVR down: no one named
+        self.assertEqual(viewers.dvr_watchers({"channels_dvr": {"url": ""}}, ["main"], start=started.append), {})
+
     def test_a_public_address_gets_its_place(self):
         place = {"ip": "8.8.8.8", "city": "Mountain View", "region": "California", "country": "US", "org": "AS15169"}
         with mock.patch.object(viewers.socket, "gethostbyaddr", return_value=("dns.google", [], [])), \

@@ -4051,6 +4051,11 @@ class Handler(BaseHTTPRequestHandler):
         for s in sessions:
             for c in s.get("clients") or []:
                 c.update(viewers.describe(c.get("ip")))
+        # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
+        watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
+        for s in sessions:
+            if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
+                s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
         for p in plays:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
