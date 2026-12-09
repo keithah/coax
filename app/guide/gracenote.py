@@ -544,8 +544,9 @@ class Matcher:
             if not cands and by_call:
                 return REVIEW, None, self._rank(by_call), "call sign matches but the name differs"
         if not cands and call:
-            # The station's own feeds only (KPIXDT, KPIXD2, KPIXHD): any longer call sign is another station.
-            cands = [s for s in self.stations if re.fullmatch(re.escape(call) + r"(?:HD|DT\d*|D\d*|\d)?",
+            # The station's own feeds only (KPIXDT, KPIXD2, KILALD, WGNTV): any other longer call sign is another
+            # station.
+            cands = [s for s in self.stations if re.fullmatch(re.escape(call) + r"(?:HD|TV|LP|(?:DT|LD|CD|D)\d*|\d)?",
                                                               s["call_sign"].upper())]
         if cands:
             best = self._resolve(cands, name)

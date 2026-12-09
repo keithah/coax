@@ -254,6 +254,9 @@ class BulkSuggestTests(GracenoteTestBase):
         self.assertNotEqual(status, gracenote.MATCHED)
         status, best, cands, _ = m.match("CBS 5 (KPIX)")                 # the station's own feeds still found
         self.assertEqual({c["call_sign"] for c in cands}, {"KPIXDT", "KPIXD2"})
+        m = gracenote.Matcher([st("3", "", "KILALD"), st("4", "", "WWDGCD2"), st("5", "", "WGNTV"), st("6", "", "WGNX")])
+        for name, call in (("Estrella (KILA)", "KILALD"), ("Me TV (WWDG)", "WWDGCD2"), ("WGN 9 (WGN)", "WGNTV")):
+            self.assertEqual([c["call_sign"] for c in m.match(name)[2]], [call])   # low power and class A feeds too
 
     def test_bulk_keeps_order_and_ids(self):
         channels = [{"id": 1, "name": "CNN"}, {"id": 2, "name": "ESPN HD"},
