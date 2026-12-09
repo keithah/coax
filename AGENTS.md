@@ -334,11 +334,14 @@ DVR downloads, so a provider renumbering a lineup sorted by provider number is p
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
 Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
 (its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
-fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 9). So the snapshot keeps each
-channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering is
-`ignore`), and a pass in which a channel moved or a number got another channel ends with one `force_guide` after every source
-is reloaded (Sync now too). A failed call is owed (`_force_due`) and retried at the next pass; it never fails the
-sync. Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
+fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 8, 2026). So the snapshot keeps
+each channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering
+is `ignore`), and a pass in which a channel moved or a number got another channel (`_renumbered`; an empty or shared
+number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). A failed refresh is owed
+(`_force_due`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
+leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
+place). A number freed in one pass and taken in a later one is not caught.
+Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
 downloads the guide.

@@ -422,6 +422,29 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
 
+    def test_unnumbered_or_shared_numbers_never_refresh_the_dvr_guide(self):
+        def two_unnumbered(cfg):
+            cfg["lineups"][0]["channels"] = [1, 2]
+            cfg["channels"][0]["number"] = ""
+            cfg["channels"][1]["number"] = ""
+        self.store.update(two_unnumbered)
+        self.wait_idle()
+        for number in ("", "101"):
+            self.fake.requests.clear()
+            def rename(cfg, number=number):
+                cfg["channels"][0]["number"] = cfg["channels"][1]["number"] = number
+                cfg["channels"][0]["name"] += "!"
+            self.store.update(rename)
+            self.wait_idle()
+            if number == "":
+                self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls())
+        self.fake.requests.clear()
+        def rename_again(cfg):
+            cfg["channels"][0]["name"] += "!"
+        self.store.update(rename_again)       # both on 101 now: a rename alone is no renumber
+        self.wait_idle()
+        self.assertEqual(self.fake.calls(), [("POST", "/providers/m3u/sources/coaxcable/refresh")])
+
     def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
         def renumber(cfg):
             cfg["channels"][0]["number"] = "150"

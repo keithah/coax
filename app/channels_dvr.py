@@ -227,6 +227,16 @@ def _numbers(text, by_position):
     return out
 
 
+def _renumbered(was, now):
+    """Whether a channel moved, or a number got another channel (the DVR keeps the old programs on the number).
+    An empty number, or one several channels share, belongs to nobody, so it never counts as taken over."""
+    owners = {}
+    for cid, num in was.items():
+        owners.setdefault(num, []).append(cid)
+    was_at = {num: cids[0] for num, cids in owners.items() if num != "" and len(cids) == 1}
+    return any(was.get(cid, num) != num or was_at.get(num, cid) != cid for cid, num in now.items())
+
+
 def status(cfg, lineup_id):
     """{"in_dvr": bool, "source": dict | None, "error": str}. Never raises for DVR problems."""
     _find_lineup(cfg, lineup_id)
@@ -631,11 +641,7 @@ class Syncer:
                     self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
-                # A channel moved, or a number got another channel (the DVR keeps the old programs on the number).
-                was = old.get("numbers") or {}
-                was_at = {num: cid for cid, num in was.items()}
-                result["renumbered"] = any(was.get(cid, num) != num or was_at.get(num, cid) != cid
-                                           for cid, num in new["numbers"].items())
+                result["renumbered"] = _renumbered(old.get("numbers") or {}, new["numbers"])
                 if guide_changed:
                     if rebuilt is None:
                         rebuilt = []
