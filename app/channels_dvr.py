@@ -751,7 +751,9 @@ class Syncer:
         return _renumbered(was, now, self._freed, others)
 
     def add(self, lineup_id, opts):
-        """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
+        """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it. A new
+        source or numbering that moves channel numbers sends the whole-guide refresh (and any owed one); a first Add
+        that fails after its source PUT leaves an empty baseline, so the next pass reloads it."""
         with self.lock:
             before = self.baseline.get(lineup_id)
             try:
