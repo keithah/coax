@@ -1019,7 +1019,8 @@ def slot_labels(provider_id, group):
     try:
         from app.providers import catalog
         cat = catalog.load(provider_id)
-    except Exception:  # noqa: BLE001 - no catalog: no labels, names read alone
+    except Exception as exc:  # noqa: BLE001 - no catalog: no labels, names read alone
+        log.warning("slot labels not read for provider %s (%s); names read alone", provider_id, exc)
         return frozenset()
     if not cat:
         return frozenset()
