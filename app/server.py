@@ -4132,8 +4132,8 @@ class Handler(BaseHTTPRequestHandler):
         """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
         leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
         Connect. With the Plex server off, a sidecar claimed earlier is only put aside (_plex_leave_sidecar): its
-        device stays in the account, and the message says so. {message}. 409 when there was no sign-in and no
-        sidecar; 502 when plex.tv could not be asked (with a kept sign-in, the message says it was forgotten and
+        device stays in the account, and the message says so. {message}. With the server off, 409 when there was
+        no sign-in and no sidecar; with it, 502 when there was neither or plex.tv could not be asked (with a kept sign-in, the message says it was forgotten and
         Coax is still in the account); 500 when the sidecar could not be put aside."""
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
@@ -4143,7 +4143,8 @@ class Handler(BaseHTTPRequestHandler):
             if not signed_in and not left:
                 raise ApiError(409, "Plex is not connected")
             return {"message": "Signed out of Plex." + (
-                " The Plex server is off, so Coax stays listed in your Plex account until you remove it there."
+                " coax runs without the Plex server here, so Coax stays listed in your Plex account until you"
+                " remove it there."
                 if left else "")}
         try:
             return {"message": self.app.plex.connector.disconnect()}
@@ -4170,7 +4171,7 @@ class Handler(BaseHTTPRequestHandler):
         if identity is None or not identity.machine_id:
             return False
         try:
-            connect.mark_disconnected(data_dir, identity.machine_id)
+            connect.mark_disconnected(data_dir, identity.machine_id, listed=True)
         except OSError as exc:
             log.error("Plex: could not mark the sidecar disconnected: %s", exc)
             raise ApiError(500, "The Plex sign-in was forgotten, but the guide still reads with the Plex server's "

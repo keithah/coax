@@ -1926,7 +1926,7 @@ class PlexService:
     def connected(self, identity=None):
         """Claimed, and not disconnected with the Disconnect button since."""
         identity = identity or self.identity()
-        return identity.claimed and connectmod.disconnected_machine(self.data_dir) != identity.machine_id
+        return identity.claimed and not connectmod.is_disconnected(self.data_dir, identity.machine_id)
 
     def _connected(self):
         """After Connect: the sidecar may be newly claimed. Look again for its certificate and libraries now."""
@@ -1982,7 +1982,7 @@ class PlexService:
                 self._close_locked()
                 return
             machine = self.certs.identity.machine_id
-            if machine and connectmod.disconnected_machine(self.data_dir) == machine:
+            if connectmod.is_disconnected(self.data_dir, machine):
                 self.reason = DISCONNECTED
                 self._close_locked()
                 return

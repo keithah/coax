@@ -223,6 +223,17 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
         self.assertEqual(len(self.fake.state["sidecar_calls"]), 2)
 
+    def test_a_sidecar_only_put_aside_is_still_taken_out_of_the_account_by_a_later_disconnect(self):
+        # Disconnect with the Plex server off could not reach plex.tv: Coax is still listed there
+        self._sidecar_prefs()
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.assertTrue(connect.is_disconnected(self.data, "m1"))
+        self.assertIn("left your Plex account", self.connector.disconnect())
+        self.assertEqual(self.fake.state["devices"], [("78", "other")])
+        self.assertEqual(connect.disconnected_machine(self.data), "m1")
+        self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
+        self.assertEqual(len(self.fake.state["sidecar_calls"]), 2)
+
     def test_disconnect_when_plex_tv_no_longer_lists_coax(self):
         self._sidecar_prefs()
         self.fake.state["devices"] = [("78", "other")]
@@ -249,6 +260,17 @@ class ConnectTest(unittest.TestCase):
         self.assertIn("claimed", result["message"])
         self.assertTrue(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
         self.assertEqual(self.fake.state["connections"], "http://192.168.1.50:32499")
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_connect_after_a_sidecar_was_only_put_aside_uses_it_again_without_a_second_claim(self):
+        self._sidecar_prefs()
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.fake.state["claimed"] = 1   # it never left the account
+        self.connector.start()
+        self.fake.state["auth"] = USER_TOKEN
+        result = self.connector.poll("4242")
+        self.assertEqual(result["state"], "done", result)
+        self.assertFalse(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
         self.assertEqual(connect.disconnected_machine(self.data), "")
 
     def test_advertise_uses_the_sidecars_own_token(self):

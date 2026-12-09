@@ -13,7 +13,9 @@ The flow is plex.tv's PIN sign-in, the one Plex's own apps use:
 
 Disconnect undoes it: the sidecar's own device entry is deleted from the plex.tv account (found in devices.xml by its
 ProcessedMachineIdentifier, deleted with its own PlexOnlineToken), coax remembers that machine as disconnected
-(<data>/cache/plex-disconnected) and stops serving it; the next Connect claims it again.
+(<data>/cache/plex-disconnected) and stops serving it; the next Connect claims it again. A Disconnect while coax
+serves no Plex server cannot reach plex.tv for it: the machine is only put aside, the marker says "listed", and a
+later Disconnect with the server still deletes the device.
 
 The user's token is used for these calls only and never logged or returned; this class does not keep it (the one
 sign-in, app.guide.plexaccount, keeps it for the guide). Error messages name what
@@ -92,18 +94,30 @@ def _marker(data_dir):
     return os.path.join(data_dir, "cache", "plex-disconnected")
 
 
-def disconnected_machine(data_dir):
-    """The machine identifier Disconnect removed from plex.tv ("" when none)."""
+def _marked(data_dir):
+    """The marker's lines: the machine identifier, then "listed" when its device is still in the Plex account."""
     try:
         with open(_marker(data_dir)) as handle:
-            return handle.read().strip()
+            return handle.read().split()
     except OSError:
-        return ""
+        return []
+
+
+def disconnected_machine(data_dir):
+    """The machine identifier Disconnect put aside ("" when none): removed from plex.tv, or, when Disconnect ran
+    with the Plex server off, only no longer used (still_listed)."""
+    return (_marked(data_dir) or [""])[0]
 
 
 def is_disconnected(data_dir, machine_id):
-    """Whether Disconnect took this machine out of the account and no Connect has claimed it since."""
+    """Whether Disconnect put this machine aside and no Connect has claimed it since."""
     return bool(machine_id) and disconnected_machine(data_dir) == machine_id
+
+
+def still_listed(data_dir):
+    """Whether the machine put aside is still a device in the Plex account (Disconnect could not reach plex.tv
+    for it), so a later Disconnect has that left to do."""
+    return _marked(data_dir)[1:] == ["listed"]
 
 
 def claimed_identity(settings, data_dir):
@@ -115,13 +129,13 @@ def claimed_identity(settings, data_dir):
     return identity
 
 
-def mark_disconnected(data_dir, machine_id):
+def mark_disconnected(data_dir, machine_id, listed=False):
     """Remember the machine as disconnected: coax does not serve it, and nothing reads with its token, until the
-    next Connect."""
+    next Connect. `listed`: its device could not be taken out of the Plex account."""
     path = _marker(data_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w") as handle:
-        handle.write(machine_id + "\n")
+        handle.write(machine_id + "\n" + ("listed\n" if listed else ""))
     os.replace(path + ".tmp", path)
 
 
@@ -279,8 +293,9 @@ class Connector:
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
         base, identity_dir = self._sidecar()
         did = []
-        gone = disconnected_machine(self.data_dir)
-        reclaim = bool(gone) and gone == tlsmod.read_identity(identity_dir).machine_id
+        # a machine Disconnect took out of the account is claimed again; one only put aside never left it
+        reclaim = (is_disconnected(self.data_dir, tlsmod.read_identity(identity_dir).machine_id)
+                   and not still_listed(self.data_dir))
         if reclaim or not self._claimed(base, identity_dir):
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
@@ -354,7 +369,8 @@ class Connector:
         identity = tlsmod.read_identity(identity_dir)
         if not identity.machine_id:
             raise NoSidecar(identity.error or "the Plex sidecar's identity was not found")
-        if is_disconnected(self.data_dir, identity.machine_id) or not identity.online_token:
+        aside = is_disconnected(self.data_dir, identity.machine_id)
+        if not identity.online_token or (aside and not still_listed(self.data_dir)):
             return "Coax is not connected to Plex."
         resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
                              token=identity.online_token)
