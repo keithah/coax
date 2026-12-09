@@ -325,8 +325,8 @@ LONG_PREFIX = re.compile(r"^\s*[A-Z][A-Z0-9 ]{0,14}\|\s*")   # "NFL TEAMS|", "US
 # US/Canada broadcast call signs, only when they look deliberate:
 # "(WABC)", "KTLA-DT", or the whole name ("US| WNYC").
 EXPLICIT_CALLSIGN = re.compile(
-    r"\(((?:[KW][A-Z]{2,3}|C[A-Z]{3}))(?:-(?:DT\d*|TV|CD|LD))?\)"      # a C call sign has four letters:
-    r"|\b([KWC][A-Z]{2,3})-(?:DT\d*|TV|CD|LD)\b"                     # "(CBS)" is a network; "CKY-DT" is a station
+    r"\(((?:[KW][A-Z]{2,3}|C[A-Z]{3}))(?:-(?:DT\d*|TV|CD|LD))?\)"      # in parentheses a C call sign needs four
+    r"|\b([KWC][A-Z]{2,3})-(?:DT\d*|TV|CD|LD)\b"                     # letters ("(CBS)" is a network); "CKY-DT" is one
     r"|^\s*(?:[A-Z]{2,4}\s*[:|]\s*)?([KW][A-Z]{2,3})\s*$"
 )
 # Curated equivalences, applied to both channel names and Gracenote names.
@@ -492,6 +492,7 @@ def explicit_callsign(text):
 class Matcher:
     def __init__(self, stations):
         """`stations`: {station_id: station} from lineup_index(), or a list."""
+        self.saved_doubts = {}    # saved_doubt()'s answers, for as long as this index is the one in use
         if isinstance(stations, dict):
             self.by_id = stations
             self.stations = list(stations.values())
@@ -708,7 +709,7 @@ def saved_doubt(matcher, channel_name, station_id):
     this name. "" otherwise (in your lineups, or nothing surer to offer)."""
     if not station_id or not matcher.stations or str(station_id) in matcher.by_id:
         return ""
-    seen = matcher.__dict__.setdefault("_saved_doubt", {})   # asked on every channel listing; a miss is a fuzzy search
+    seen = matcher.saved_doubts                              # asked on every channel listing; a miss is a fuzzy search
     if (channel_name, str(station_id)) not in seen:
         seen[channel_name, str(station_id)] = _saved_doubt(matcher, channel_name, station_id)
     return seen[channel_name, str(station_id)]
