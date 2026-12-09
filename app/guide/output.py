@@ -136,7 +136,13 @@ def _entries(config, lineup_id):
             name = slot.get("title") or slot["label"] or name
         if team is not None and not team["visible"]:
             continue     # a team channel keeps its own name; hidden with no game today
-        out.append((ch, position, name, events.slot_game(slot) or events.team_game(team)))
+        try:
+            game = events.slot_game(slot) or events.team_game(team)
+        except Exception as exc:  # noqa: BLE001 - listed as usual, never collapsed
+            if not failed:
+                log.warning("event game check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
+            failed, game = True, None
+        out.append((ch, position, name, game))
     # A game on several channels (a team channel, slots, other providers) is listed once, on the kind Settings
     # prefers; the others keep their numbers and serve as its backups.
     try:

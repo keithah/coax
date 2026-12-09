@@ -402,6 +402,14 @@ class SlotM3uTests(unittest.TestCase):
             self.assertIn('channel-id="coax-%d" tvg-id="coax-%d" tvg-name="%s"' % (cid, cid, name), text)
         self.assertEqual(len(logs.records), 1)
 
+    def test_game_check_failure_lists_every_channel(self):
+        cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
+        with mock.patch.object(events, "slot_game", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "WARNING") as logs:
+            text = self.m3u(cfg, streams)
+        self.assertIn('tvg-id="coax-99"', text)
+        self.assertEqual(len(logs.records), 1)
+
     def test_catalog_gone_lists_channel(self):
         # No catalog file at all (fresh install, failed first refresh): the group is unknown, so the channel is
         # listed as a regular one under its own name.
