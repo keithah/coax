@@ -450,12 +450,15 @@ class FillerNameTests(unittest.TestCase):
         self.assertNotEqual((p("UFC 323", {"espn+"}) or {}).get("kind"), "idle")
 
     def test_slot_labels_are_counted_from_the_group(self):
-        streams = [{"group": "ESPN+", "name": n} for n in ("ESPN+ 01: Lakers at Celtics 7pm", "ESPN+ 02", "ESPN+ 12")]
-        streams += [{"group": "PPV", "name": n} for n in ("PPV 01: UFC 323 Main Card", "UFC 323", "PPV 02")]
+        streams = [{"group": "ESPN+", "name": n} for n in ("ESPN+ 01: Lakers at Celtics 7pm", "ESPN+ 02", "ESPN+ 03",
+                                                          "ESPN+ 04", "ESPN+ 12")]
+        # Numbered events, not slots: three digits, or too few to be a slot set.
+        streams += [{"group": "PPV", "name": n} for n in ("UFC 321: Early Prelims", "UFC 322", "UFC 323", "UFC 324",
+                                                        "UFC 325", "Formula 1", "Formula 2", "Formula 3")]
         with mock.patch("app.providers.catalog.load", lambda pid: {"streams": streams}):
             events._labels_memo.clear()
             self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
-            self.assertEqual(events.slot_labels("p1", "PPV"), frozenset())   # PPV numbers two, UFC one
+            self.assertEqual(events.slot_labels("p1", "PPV"), frozenset())
 
     def test_24_7_is_an_empty_slot(self):
         self.assertEqual(self.kind("PPV 07: 24/7"), "idle")

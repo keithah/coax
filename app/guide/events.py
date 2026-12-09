@@ -170,7 +170,7 @@ PLACEHOLDER = re.compile(r"^(?:no (?:scheduled )?(?:events?|games?|match(?:es)?|
 # "Super Bowl 60" and "Formula 1" are events.
 BARE_SLOT = re.compile(r"^" + _LABEL + r"\s*\(?(?P<num>\d{1,3})\)?$", re.I)
 _PLAIN_LABEL = re.compile(r"^(?:events?|ppv|live|stream|channel)$", re.I)
-SLOT_LABEL_MIN = 3     # a label numbering this many streams of a group is its slots' label
+SLOT_LABEL_MIN = 5     # a label numbering this many streams of a group (1 or 2 digits) is its slots' label
 SENTINEL = re.compile(r"^\(?\s*20[6-9]\d\b[^()]*\)?$")   # "(2098 12 31 08:00:17)": nothing scheduled
 WINDOW = re.compile(r"\bstart:\s*(?P<y>\d{4})[ -](?P<mo>\d{2})[ -](?P<d>\d{2})\b"
                     r"(?:[ T]+(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\b\)?)?)?" % _ZONE, re.I)
@@ -1021,7 +1021,7 @@ def slot_labels(provider_id, group):
         for st in cat.get("streams") or []:
             name = _clean(st.get("name") or "")
             m = SLOT.match(name) or BARE_SLOT.match(name)
-            if m:
+            if m and len(m.group("num")) <= 2:     # slots are numbered 1 to 99; "UFC 323" numbers events
                 nums.setdefault((st.get("group"), m.group("label").strip().lower()), set()).add(m.group("num"))
         by_group = {}
         for (g, label), seen_nums in nums.items():
