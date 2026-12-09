@@ -686,6 +686,24 @@ class CrossEngineFailoverTest(unittest.TestCase):
         r.stop()
         self.assertTrue(r.finished.wait(10))
 
+    def test_the_engine_switch_never_moves_a_new_connection_on_the_same_instance(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        plan, new = h._failover_plan, []
+
+        def replaced(channel_id):
+            got = plan(channel_id)
+            s.close()                                   # the DVR left and tuned again meanwhile
+            new.append(h.open("uuid-1", "ip", "ua"))
+            return got
+        h._failover_plan = replaced
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: new and not s.auto_switching))
+        t = new[0]
+        self.assertEqual((t.instance, t.cur_key, t.provider_id), (s.instance, ("p1", "a"), "p1"))
+        t.close()
+
 
 class RankedFailoverTest(unittest.TestCase):
     def test_failover_list_in_score_order_playing_first(self):

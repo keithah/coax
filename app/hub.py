@@ -912,7 +912,7 @@ class Hub:
                     try:
                         self.switch(session.channel_id, session.instance, pid, sid,
                                     "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
-                                    borrowed=True)
+                                    borrowed=True, session=session)
                     except NoAddress:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
@@ -1637,9 +1637,10 @@ class Hub:
         s.close()
         return s.name
 
-    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, borrowed=False):
+    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, borrowed=False, session=None):
         """Move a playing session to another stream of its channel now (the Switch button). borrowed: the hub's own
-        engine switch may also land on a stream borrowed from another channel carrying the same game (never saved)."""
+        engine switch may also land on a stream borrowed from another channel carrying the same game (never saved).
+        session: move only this session (a new DVR connection can take a closed one's instance number)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
@@ -1671,7 +1672,7 @@ class Hub:
                     else:
                         s = next((x for x in self._sessions
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
-                        if s is None or s.closed:
+                        if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
                     same = provider_id == str(s.provider_id)
                     reuse = False
