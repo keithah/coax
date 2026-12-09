@@ -404,6 +404,24 @@ the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the 
 `cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
 XMLTV numbered high.
 
+Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the start of every pass that is not the
+five-minute tick (a provider refresh calls `on_change`, so its names are looked up on the pass it starts) and by `xmltv._refresh`
+after `schedule.refresh` with the rebuild's `Guide`): `_lookups` reads every stream in a selected slot group from the
+catalog and keeps the names `parse` reads as an `event` starting from `RESOLVE_BACK` (6 h) ago to `RESOLVE_AHEAD` (48 h)
+ahead (one or two sides), or `untimed` with two sides; language notes are skipped. `_find` takes exactly one game:
+Gracenote airings (`Guide.games`, the league's series when the label names one; one program, live airing first),
+else ESPN boards (`Espn._day` for the start's Eastern day, or the window's days for an untimed name; the label's
+league board only when `ESPN_PATHS` has it). Two sides must both match within `MATCH_HOURS`, one side within
+`CLOCK_NEAR` (30 min), an untimed name anywhere in the window. Answers go to `cache/event-resolved.json` keyed
+`<provider>/<stream_id>` with the exact name: a hit is kept until the name changes or leaves the window, a miss is
+retried after `RESOLVE_RETRY` (2 h). The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
+`cache/espn-days-at.json` within that time from `espn-days.json` instead of ESPN. `_slot` attaches
+`resolved_game(...)` (cache only) as `state["resolved"]`; `entries` and `stream_airing` then build the airing with
+`_resolved_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league
+length, venue in the description; a dated name keeps its own `episode/` id, an untimed one gets one from the game's
+day), and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
+includes card parts (early prelims, prelims, main card, multiview).
+
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
 A tag `{"kind": "teams", "league": id}` (league is an ESPN path such as `football/nfl`, or `tsdb:<idLeague>`; the

@@ -2058,6 +2058,16 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 - **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
   scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
   scheduled*. Matching to your Gracenote guide and ESPN works as above.
+- **Slot names are looked up as they appear.** After each provider refresh (the only time slot names change) and
+  each full guide refresh, coax takes each slot whose name says a game is on in the next 48 hours (or started up
+  to 6 hours ago) and looks it up: your Gracenote guide first, then ESPN's
+  scoreboards, the league's own when the label names one. A name with two teams and no time
+  (`PPV 07: 49ers vs Seahawks`) matches when exactly one game of those teams falls in that window; a name with one
+  team and a time (`NFL 04: Seahawks 8pm`) matches that team's game within 30 minutes of it. A match gives the
+  slot the game's real title, matchup, venue, start and picture. An answer is kept, so a name is asked about once;
+  a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
+  last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
+  separate programs, so a recording of one never stands in for another.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only
