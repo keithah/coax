@@ -1,4 +1,5 @@
-"""Xtream Codes output (player_api.php, get.php, xmltv.php, /live/...) against the real server and guide modules."""
+"""Xtream Codes output (player_api.php, get.php, xmltv.php, /live/...) and HDHomeRun (HTTP and UDP discovery), against
+the real server and guide modules."""
 import http.client
 import json
 import os
@@ -132,6 +133,13 @@ class XcOutputTests(unittest.TestCase):
         with mock.patch.object(auth, "is_local_ip", return_value=False):
             self.assertEqual(self.get("/hdhr/ev/discover.json")[0], 401)
             self.assertEqual(self.get("/discover.json")[0], 401)
+
+        def switch(**on):
+            self.store.update(lambda cfg: [lu.update(enabled=on.get(lu["id"], False)) for lu in cfg["lineups"]])
+        switch(ev=True)                                     # the first lineup is off: the root is the next one
+        self.assertEqual(self.get("/discover.json")[1]["DeviceID"], hdhr.device_id("ev"))
+        switch()
+        self.assertEqual(self.get("/discover.json")[0], 404)
 
     def test_hdhr_discovery(self):
         import socket
