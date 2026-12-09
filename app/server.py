@@ -4144,7 +4144,7 @@ class Handler(BaseHTTPRequestHandler):
         def put_aside(or_else):
             # The Plex server cannot be reached to take Coax out of the account: a sidecar claimed earlier is at
             # least no longer used. `or_else` when there was neither a sign-in nor such a sidecar.
-            left = self._plex_leave_sidecar()
+            left = self._plex_leave_sidecar(signed_in)
             if not signed_in and not left:
                 raise or_else
             said = ["Signed out of Plex."] if signed_in else []
@@ -4160,11 +4160,11 @@ class Handler(BaseHTTPRequestHandler):
             return {"message": self.app.plex.connector.disconnect()}
         except connect.NoSidecar as exc:    # no identity URL, or no identity
             return put_aside(ApiError(502, str(exc)))
-        except connect.ConnectError as exc:     # Coax is still in the account and still served: say so
+        except connect.ConnectError as exc:     # Coax is still in the account: say so
             raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
                            if signed_in else str(exc))
 
-    def _plex_leave_sidecar(self):
+    def _plex_leave_sidecar(self, signed_in=False):
         """Disconnect while coax serves no Plex server: a sidecar claimed earlier is marked disconnected, so the
         guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
         taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
@@ -4182,9 +4182,10 @@ class Handler(BaseHTTPRequestHandler):
             connect.mark_disconnected(data_dir, identity.machine_id, listed=True)
         except OSError as exc:
             log.error("Plex: could not mark the sidecar disconnected: %s", exc)
-            raise ApiError(500, "The Plex sign-in was forgotten, but the guide still reads with the Plex server's "
-                                "own sign-in: coax could not write to its data folder (%s)."
-                           % (exc.strerror or type(exc).__name__))
+            raise ApiError(500, "%she guide still reads with the Plex server's own sign-in: coax could not write "
+                                "to its data folder (%s)."
+                           % ("The Plex sign-in was forgotten, but t" if signed_in else "T",
+                              exc.strerror or type(exc).__name__))
         log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")
         return True
 

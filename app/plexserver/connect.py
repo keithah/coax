@@ -24,7 +24,6 @@ failed, never an address that could carry a code.
 
 import logging
 import os
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -137,19 +136,8 @@ def claimed_identity(settings, data_dir):
 def mark_disconnected(data_dir, machine_id, listed=False):
     """Remember the machine as disconnected: coax does not serve it, and nothing reads with its token, until the
     next Connect. `listed`: its device could not be taken out of the Plex account."""
-    path = _marker(data_dir)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="plex-disconnected.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w") as out:
-            out.write(machine_id + "\n" + ("listed\n" if listed else ""))
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.remove(temp)
-        except OSError:
-            pass
-        raise
+    from app.config import atomic_write
+    atomic_write(_marker(data_dir), (machine_id + "\n" + ("listed\n" if listed else "")).encode("utf-8"))
 
 
 def client_id(data_dir):
