@@ -27,6 +27,9 @@ REGIONS = {"EAST": "EAST", "EASTERN": "EAST", "WEST": "WEST", "WESTERN": "WEST",
 FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
 PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:)\s*")
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
+# Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
+FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex|roku|stirr|lg channels|freevee|freestream|local now"
+                  r"|watchfree|tcl|whale|vidaa|zeam|prime free)\b", re.I)
 SIMILAR = 0.82        # name similarity needed to offer a weaker candidate
 SIMILAR_SHORT = 0.9   # stricter for short names (CNN vs CNNI)
 
@@ -120,7 +123,7 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
     nums = {r["nums"] for r in refs}
     out = []
     for st in streams:
-        if st["id"] in current_ids:
+        if st["id"] in current_ids or st.get("_fast"):
             continue
         d = st["_d"]
         if d["region"] != region:          # never mix East and West feeds
@@ -206,7 +209,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
             key = (str(provider_id), str(s["stream_id"]))
             st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
-                  "_station": str(s.get("station_id") or "").strip()}
+                  "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
             by_key[key] = st
             streams.append(st)
 

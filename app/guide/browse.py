@@ -358,7 +358,7 @@ class Browser:
         if row.station:
             likely = {c["id"]: (c, backups.STATION_WHY) for c in channels if c["_station"] == row.station}
         stream = (entry["by_id"].get(row.stream_id) if entry else None) or {}
-        for c, why, _sure, _best in backups.find_backups(
+        for c, why, _sure, _best in [] if backups.FAST.search(row.group) else backups.find_backups(
                 [row.name], {backups.tvg_key(stream.get("tvg_id"))}, set(likely), channels):
             likely[c["id"]] = c, why
         rest = [(c, "") for c in channels if c["id"] not in likely]

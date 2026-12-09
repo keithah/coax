@@ -109,6 +109,18 @@ class SuggestTests(unittest.TestCase):
         out = backups.suggest(channel("FX", ("p1", "1")), cats)
         self.assertEqual([(r["reason"], r["sure"]) for r in out], [("same guide ID, different name", False)])
 
+    def test_fast_streams_back_up_only_by_station(self):
+        cats = {"fc": catalog(("1", "NHL", "Tubi", "nhl.us")),
+                "p1": catalog(("2", "US| NHL", "US| TUBI", ""), ("3", "US| NHL NETWORK HD", "US| SPORTS", ""),
+                              ("4", "US| FOX NEWS CHANNEL HD", "US| NEWS", ""))}
+        out = backups.suggest(channel("NHL Network", tvg_id="nhl.us"), cats)
+        self.assertEqual(keys(out), [("p1", "3")])
+        cats["fc"]["streams"][0]["station_id"] = "58570"
+        out = backups.suggest(channel("NHL Network", guide={"station_id": "58570"}), cats)
+        self.assertEqual([(r["stream_id"], r["reason"]) for r in out],
+                         [("3", "same name"), ("1", "same Gracenote station")])
+        self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
+
     def test_similar_name_is_weaker(self):
         out = backups.suggest(channel("Discovery Channel HD"), CATALOGS)
         self.assertEqual(keys(out), [("p2", "f")])

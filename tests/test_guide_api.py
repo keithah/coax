@@ -534,6 +534,11 @@ class BackupTest(GuideApiCase):
         cid = self.channel("Raccoon News", number="2", guide=XMLTV)
         self.assertEqual(self.targets("1")[0], (cid, "2", "Raccoon News", "same name"))
 
+    def test_fast_stream_backs_up_only_by_station(self):
+        cid = self.channel("Raccoon News", number="1", guide=XMLTV)
+        self.catalog("p1", stream("1", "US| Raccoon News HD", "Pluto TV", tvg_id="raccoon.us"))
+        self.assertEqual(self.targets("1"), [(cid, "1", "Raccoon News", "")])
+
     def test_numbers_are_those_on_the_page(self):
         cid = self.channel("Raccoon News", number="9")
         self.index("dvr", {"HDHR/7": "Cat Comedy Night"}, {"M3U-coaxmain/coax-%d" % cid: {
