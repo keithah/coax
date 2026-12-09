@@ -1668,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") in ("m3u", "fastchannels") and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
             # One line with no limit, HLS, no provider-wide cap: the dialog hides these, so values left from another
@@ -1679,6 +1679,13 @@ class Handler(BaseHTTPRequestHandler):
                 keep = [dict(configmod.default_line(), name="Default")]
             keep[0]["max_streams"] = 0
             provider["lines"] = keep
+        if provider.get("type") == "hdhomerun":
+            # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
+            provider["format"] = "ts"
+            provider["groups"] = provider.get("groups") or ["HDHomeRun"]   # its one group, so Auto-match sees it
+            keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
+            provider["lines"] = keep if (existing or {}).get("type") == "hdhomerun" and keep \
+                else [dict(configmod.default_line(), name="Tuners", max_streams=0)]
         lines = provider.get("lines")
         if not isinstance(lines, list):
             raise bad_request("lines must be a list")
@@ -1715,8 +1722,8 @@ class Handler(BaseHTTPRequestHandler):
             provider["id"] = "p%d" % n
             cfg["next_provider_id"] = n + 1
             cfg["providers"].append(provider)
-            if provider.get("type") == "fastchannels":
-                # FastChannels is a local aggregator: it never goes through a proxy (egress.direct_only enforces it).
+            if lazy("app.egress").direct_only(provider):
+                # FastChannels and HDHomeRun are on the LAN: never through a proxy (egress.direct_only enforces it).
                 cfg.setdefault("egress", {}).setdefault("assignments", {})[provider["id"]] = "direct"
             return provider
         provider = self.app.store.update(mutate)

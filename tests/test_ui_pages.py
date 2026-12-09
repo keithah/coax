@@ -217,7 +217,7 @@ console.log(JSON.stringify(toChannels));""" % line
     def test_provider_dialog_has_a_fastchannels_type_with_one_url_field(self):
         src = source("providers.js")
         fn = re.search(r"^function editModal\(.*?^}\n", src, re.S | re.M).group(0)
-        blank = re.search(r"^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
+        blank = re.search(r"^const ADDRESS_ONLY.*?^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
         script = (self.PROVIDER_STUBS + blank + fn + """
 let body = ""; const openModal = (o) => { body = o.body; throw new Error("stop"); };
 const p = %s; try { editModal(p); } catch (e) { if (e.message !== "stop") throw e; }

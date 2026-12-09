@@ -52,6 +52,7 @@ server. Everything you set lives in one folder, `./data`.
   - [Recovery](#recovery)
   - [Smart Standby](#smart-standby)
 - [FastChannels](#fastchannels)
+- [HDHomeRun](#hdhomerun)
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
 - [Guide](#guide)
@@ -99,6 +100,7 @@ Channel names, providers and logos below are made up for the demo.
 
 - **Xtream Codes and M3U providers**, several side by side, with test connection and scheduled refresh.
 - **FastChannels as a provider**: its TVE and FAST channels play with no stream limit, with your IPTV provider as the backup. See [FastChannels](#fastchannels).
+- **HDHomeRun as a provider**: your antenna channels first, with FastChannels and IPTV as backups. See [HDHomeRun](#hdhomerun).
 - **Group selection** like Dispatcharr: pick which provider groups to bring in from a searchable checklist.
 - **Connection pools**: several lines (logins) per provider, each with its own max streams. A tune takes the
   first stream of the channel that has a free line, across providers.
@@ -1402,8 +1404,9 @@ with the same commands; everything coax keeps is in `data`.
    the top; *No backups* counts only backups that can play (not disabled, not vanished from the provider).
    Saved backups follow the **provider priority**, the order of the Providers page (move a provider with the
    up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
-   lower ones, so with a local HDHomeRun (added as an M3U provider) first, FastChannels second and IPTV last,
-   the channel plays from the HDHomeRun and fails over to FastChannels, then IPTV. Streams you ordered by hand
+   lower ones, so with an HDHomeRun first, FastChannels second and IPTV last, a local channel plays from the
+   antenna and fails over to FastChannels, then IPTV (failover from an HDHomeRun needs transcoding on; see
+   [HDHomeRun](#hdhomerun)). Streams you ordered by hand
    keep their order.
 6. **Guide.** Each channel uses one guide source, never two:
    - **Gracenote**: coax searches Channels DVR's station database and suggests the best match with a
@@ -1719,7 +1722,7 @@ History is kept in `data/cache/feedhealth.json` and the bell's list in `data/not
 
 ## FastChannels
 
-FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so coax uses it first and your IPTV provider as the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup. Failing over from FastChannels to a backup stream while a channel plays needs transcoding on: in passthrough the engine plays only the one stream it was tuned to (*Switch* on the Status page still moves it by hand).
+FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so put it ahead of your IPTV provider in the provider priority (the order of the Providers page) and the IPTV provider becomes the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup. Failing over from FastChannels to a backup stream while a channel plays needs transcoding on: in passthrough the engine plays only the one stream it was tuned to (*Switch* on the Status page still moves it by hand).
 
 **Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels from the catalog on the Channels page like any other provider's.
 
@@ -1729,7 +1732,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **Channels turn on by themselves.** FastChannels only serves channels that are switched on. When a channel uses a FastChannels stream, coax turns that channel on in FastChannels. When nothing uses it any more, coax turns it off again, but only if coax was the one that turned it on. A channel you turned on yourself is never turned off by coax. Deleting the FastChannels provider in coax, or switching it off, turns off what coax turned on there. If FastChannels switches off a channel coax needs, coax turns it back on and writes the reason FastChannels gave to the Logs page. The provider card shows how many channels coax has turned on, or the last problem it had talking to FastChannels, which it retries by itself. A channel that was just turned on has no guide data until FastChannels' next scrape.
 
-**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example a local HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
+**Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example an HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
 
 **The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy: those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
 
@@ -1738,6 +1741,21 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 1. Add the FastChannels provider, pick its groups, add the channels you want and review Auto-match.
 2. Push the lineup to Channels DVR.
 3. Remove FastChannels' own source from Channels DVR. FastChannels' default feed now also carries the channels coax turned on, so leaving that source in would show each channel twice.
+
+## HDHomeRun
+
+coax can read an HDHomeRun antenna tuner on your network directly, so your local channels come first and FastChannels or IPTV back them up.
+
+**Add it.** On Providers, press *Add provider*, choose *HDHomeRun* and enter the tuner's address, for example `http://192.168.1.50`. coax reads its channel list (`/lineup.json`); copy-protected (DRM) channels are left out. Every channel lands in one group, *HDHomeRun*, already selected. Move the provider to the top with the arrows on its card, so Auto-match puts its streams first.
+
+**Transcoding decides the route.**
+
+- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup without a hiccup, because every feed leaves coax in the same format.
+- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. coax does not proxy the tuner in passthrough, because a switch from its MPEG-2 to a backup's H.264 mid-stream can freeze the player.
+
+**Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
+
+**Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
 ## HLS or MPEG-TS
 

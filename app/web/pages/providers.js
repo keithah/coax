@@ -18,7 +18,7 @@ export async function mount(el) {
   root.innerHTML = `
     <div class="page-head">
       <div><div class="eyebrow">Sources</div><h1>Providers</h1>
-      <p class="sub">Xtream Codes, M3U playlists or FastChannels. Add several lines per provider to pool their connections. The order here is the Auto-match priority: a match from the top provider becomes the main stream, the next ones back it up.</p></div>
+      <p class="sub">Xtream Codes, M3U playlists, FastChannels or an HDHomeRun tuner. Add several lines per provider to pool their connections. The order here is the Auto-match priority: a match from the top provider becomes the main stream, the next ones back it up.</p></div>
       <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button></div>
     </div>
     <div class="grid" id="pList">${skeletonCards(2, 200)}</div>`;
@@ -81,7 +81,7 @@ function cardHtml(p) {
     : `<span class="badge badge-warn"><span class="dot"></span>Not fetched</span>`;
   const host = p.type === "m3u" ? p.m3u_url : p.server;
   const fc = p.type === "fastchannels";
-  const typeLabel = fc ? "FastChannels" : p.type === "m3u" ? "M3U" : "Xtream";
+  const typeLabel = fc ? "FastChannels" : p.type === "hdhomerun" ? "HDHomeRun" : p.type === "m3u" ? "M3U" : "Xtream";
   // FastChannels: the last sync problem as a warning, else how many channels coax has turned on there.
   const fcLine = !fc || !p.fc_sync ? ""
     : p.fc_sync.error ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(p.fc_sync.error)}</div>`
@@ -109,7 +109,7 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="test">${icon("plug")}Test</button>
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
-        ${fc ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
+        ${fc || p.type === "hdhomerun" ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
         <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
@@ -202,6 +202,9 @@ function showTest(r) {
 }
 
 // ---------- Add / edit ----------
+// Types set up by their address alone: no login, lines, format or XMLTV fields.
+const ADDRESS_ONLY = ["fastchannels", "hdhomerun"];
+const serverHint = (type) => (type === "fastchannels" ? "http://host:5523" : type === "hdhomerun" ? "http://192.168.1.50" : "http://host:80");
 function blankLine(i, type) { return { name: `Line ${i}`, username: "", password: "", max_streams: type === "m3u" ? 0 : 1, search: "", replace: "" }; }
 
 function editModal(p) {
@@ -214,10 +217,11 @@ function editModal(p) {
       <div class="row row-wrap"><div class="seg" role="group" aria-label="Type">
         <button type="button" class="seg-accent" data-type="xtream" aria-pressed="${d.type === "xtream"}">Xtream Codes</button>
         <button type="button" class="seg-accent" data-type="m3u" aria-pressed="${d.type === "m3u"}">M3U playlist</button>
-        <button type="button" class="seg-accent" data-type="fastchannels" aria-pressed="${d.type === "fastchannels"}">FastChannels</button></div></div>
+        <button type="button" class="seg-accent" data-type="fastchannels" aria-pressed="${d.type === "fastchannels"}">FastChannels</button>
+        <button type="button" class="seg-accent" data-type="hdhomerun" aria-pressed="${d.type === "hdhomerun"}">HDHomeRun</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-xf><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${d.type === "fastchannels" ? "http://host:5523" : "http://host:80"}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span></div>
+        <div class="field" data-xf><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
         <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
         <div class="field" data-nofc><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
         <div class="field" data-nofc><label for="fFormat">Stream format</label><select class="input" id="fFormat"><option value="hls" ${d.format !== "ts" ? "selected" : ""}>HLS (recommended)</option><option value="ts" ${d.format === "ts" ? "selected" : ""}>MPEG-TS</option></select><span class="hint">Use HLS if your provider supports it: segments can be retried and caught up, so stalls and drops recover far better than with a single MPEG-TS connection.</span></div>
@@ -236,8 +240,9 @@ function editModal(p) {
     $$("[data-x]", el).forEach((x) => (x.style.display = d.type === "xtream" ? "" : "none"));
     $$("[data-xf]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "none" : ""));
     $$("[data-fc]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "" : "none"));
-    $$("[data-nofc], [data-lines]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "none" : ""));
-    $("#fServer", el).placeholder = d.type === "fastchannels" ? "http://host:5523" : "http://host:80";
+    $$("[data-hd]", el).forEach((x) => (x.style.display = d.type === "hdhomerun" ? "" : "none"));
+    $$("[data-nofc], [data-lines]", el).forEach((x) => (x.style.display = ADDRESS_ONLY.includes(d.type) ? "none" : ""));
+    $("#fServer", el).placeholder = serverHint(d.type);
     $$("[data-m]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "" : "none"));
     $$("[data-type]", el).forEach((b) => b.setAttribute("aria-pressed", b.dataset.type === d.type));
     drawLines();
@@ -277,8 +282,8 @@ function editModal(p) {
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked,
-      // FastChannels has one implicit line with no limit: coax makes it, so a new one sends none.
-      lines: d.type === "fastchannels" && p?.type !== "fastchannels" ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
+      // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.
+      lines: ADDRESS_ONLY.includes(d.type) && p?.type !== d.type ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
     };
   };
   const validate = (b) => {

@@ -26,7 +26,7 @@ DEFAULT_PATH = "/data/config.json"
 DATA_DIR = "/data"
 
 TRANSCODE_VALUES = ("off", "1080p60", "1080p30", "720p60", "720p30", "1080p50", "1080p25", "720p50", "720p25")
-PROVIDER_TYPES = ("xtream", "m3u", "fastchannels")
+PROVIDER_TYPES = ("xtream", "m3u", "fastchannels", "hdhomerun")
 STREAM_FORMATS = ("hls", "ts")
 # Time zones an event group of kind "slots" can read its channel times in; the first is the default.
 SLOT_ZONES = ("America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London",
@@ -513,9 +513,9 @@ def validate(cfg):
         label = "provider %s" % (provider.get("name") or pid)
         _str(provider.get("name"), label + ": name")
         _require(provider["name"].strip() != "", label + ": name is required")
-        _require(provider.get("type") in PROVIDER_TYPES, label + ": type must be xtream, m3u or fastchannels")
+        _require(provider.get("type") in PROVIDER_TYPES, label + ": type must be xtream, m3u, fastchannels or hdhomerun")
         _require(provider.get("format") in STREAM_FORMATS, label + ": format must be hls or ts")
-        if provider["type"] in ("xtream", "fastchannels"):
+        if provider["type"] in ("xtream", "fastchannels", "hdhomerun"):
             _url(provider.get("server", ""), label + ": server", required=True)
         else:
             _url(provider.get("m3u_url", ""), label + ": M3U URL", required=True)
