@@ -66,6 +66,8 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(m3u("Watching ch4001 Live from Den (East) from 192.168.1.9: buf=0%")["ip"], "192.168.1.9")
         viewers._dvr["at"] -= 3 * viewers.DVR_TTL                                 # Status was closed for a while
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: None), {})
+        viewers._dvr.update(at=viewers.time.time() - 3 * viewers.DVR_TTL, busy=True, watchers=want)   # a slow read
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
         viewers._dvr.update(at=viewers.time.time(), busy=False)
         self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0), {})   # DVR down: no one named
         self.assertEqual(viewers.dvr_watchers({"channels_dvr": {"url": ""}}, ["main"], start=started.append), {})

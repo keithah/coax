@@ -87,7 +87,8 @@ _dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0}
 def dvr_watchers(cfg, lineup_ids, start=None):
     """{coax channel id: [{"name", "ip", "device", "platform"}]} for the channels someone watches through Channels
     DVR, as last read. Starts a new read when that is older than DVR_TTL and none is running; never waits for it.
-    A read three times that old is no one: the first polls after a quiet spell name nobody until the new read lands."""
+    A read three times that old is dropped when the new one starts: the first polls after a quiet spell name nobody
+    until it lands, while a slow read under way keeps showing the last one."""
     devices = [channels_dvr.device_id(i) for i in lineup_ids]
     if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip() or not devices:
         return {}
@@ -96,9 +97,11 @@ def dvr_watchers(cfg, lineup_ids, start=None):
         go = age >= DVR_TTL and not _dvr["busy"]
         if go:
             _dvr["busy"] = True
+            if age >= 3 * DVR_TTL:        # Status reopened: yesterday's viewers are no one. A slow read keeps its last.
+                _dvr["watchers"] = {}
     if go:
         (start or _dvr_start)(cfg, list(devices))
-    return _dvr["watchers"] if age < 3 * DVR_TTL else {}   # Status reopened: yesterday's viewers are no one
+    return _dvr["watchers"]
 
 
 def _dvr_start(cfg, devices):
