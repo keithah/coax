@@ -461,6 +461,19 @@ class FillerNameTests(unittest.TestCase):
             self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
             self.assertEqual(events.slot_labels("p1", "PPV"), frozenset())
 
+    def test_slot_labels_follow_the_catalog(self):
+        five = [{"group": "ESPN+", "name": "ESPN+ %02d" % i} for i in range(1, 6)]
+        cats = {"cat": {"streams": five}}
+        events._labels_memo.clear()
+        with mock.patch("app.providers.catalog.load", lambda pid: cats["cat"]):
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
+            cats["cat"] = {"streams": five[:4]}          # a refresh: a new catalog, counted again
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+            cats["cat"] = None                           # no catalog file: no labels
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+        with mock.patch("app.providers.catalog.load", side_effect=RuntimeError("boom")):
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+
     def test_24_7_is_an_empty_slot(self):
         self.assertEqual(self.kind("PPV 07: 24/7"), "idle")
         self.assertEqual(self.kind("24/7"), "idle")
