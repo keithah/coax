@@ -4141,20 +4141,25 @@ class Handler(BaseHTTPRequestHandler):
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
-        if not configmod.plex_available() or self.app.plex is None:
+        def put_aside(or_else):
+            # The Plex server cannot be reached to take Coax out of the account: a sidecar claimed earlier is at
+            # least no longer used. `or_else` when there was neither a sign-in nor such a sidecar.
             left = self._plex_leave_sidecar()
             if not signed_in and not left:
-                raise ApiError(409, "Plex is not connected")
-            return {"message": "Signed out of Plex." + (
-                " coax runs without the Plex server here, so Coax stays listed in your Plex account until you"
-                " remove it there."
-                if left else "")}
+                raise or_else
+            said = ["Signed out of Plex."] if signed_in else []
+            if left:
+                said.append("The Plex server's own sign-in is no longer used; Coax stays listed in your Plex "
+                            "account until you remove it there, or press Disconnect once the Plex server is "
+                            "set up.")
+            return {"message": " ".join(said)}
+
+        if not configmod.plex_available() or self.app.plex is None:
+            return put_aside(ApiError(409, "Plex is not connected"))
         try:
             return {"message": self.app.plex.connector.disconnect()}
-        except connect.NoSidecar as exc:
-            if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
-                return {"message": "Signed out of Plex."}
-            raise ApiError(502, str(exc))
+        except connect.NoSidecar as exc:    # no identity URL, or no identity
+            return put_aside(ApiError(502, str(exc)))
         except connect.ConnectError as exc:     # Coax is still in the account and still served: say so
             raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
                            if signed_in else str(exc))

@@ -434,6 +434,18 @@ class ConnectApiTest(ApiTestCase):
         self.assertIn("stays listed in your Plex account", body["message"])
         self.assertEqual(plexguide.token(self.app.store.get()), "")
         self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 409)      # nothing left to disconnect
+        self.assertNotIn("Signed out", body["message"])     # nobody was signed in
+
+    def test_disconnect_with_the_plex_server_but_no_identity_url_stops_the_guide_reading_with_its_token(self):
+        from app.guide import plexguide
+        self.app.plex = FakeService(connect.Connector(lambda: {"identity_url": "", "identity_dir": self.dir},
+                                                      self.dir, plex_tv=self.fake.url))
+        self.sidecar_identity()
+        plexguide.save_account(USER_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertIn("stays listed in your Plex account", body["message"])
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
 
     def test_disconnect_with_the_plex_server_off_says_so_when_its_token_could_not_be_put_aside(self):
         from unittest import mock
