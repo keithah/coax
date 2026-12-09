@@ -194,15 +194,19 @@ def lookup_lineup(cfg, lineup_id, tries=None):
 STATIONS_LINEUP = "X-M3U"     # the DVR's lineup for Gracenote stations named in M3U sources
 
 
-def download_guide(cfg, lineup_id, tries=None):
+def download_guide(cfg, lineup_id, tries=None, stations=True):
     """Ask the DVR to fetch guide data for this source. Returns the DVR lineup id or '' when not found yet."""
     dvr_lineup = lookup_lineup(cfg, lineup_id, tries)
     if dvr_lineup:
         _call(cfg, "PUT", "/dvr/lineups/%s" % dvr_lineup, timeout=REFRESH_TIMEOUT)
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
         # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
-        if dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
-            _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
+        # Not for a change of event slots only (stations=False), and never a reason to fail the sync.
+        if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
+            try:
+                _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
+            except DvrError as exc:
+                log.warning("Channels DVR station guide download did not start: %s", exc.message)
     return dvr_lineup
 
 
@@ -575,7 +579,7 @@ class Syncer:
                             (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
-                    result["guide_lineup"] = download_guide(cfg, lineup_id)
+                    result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
                     result["guide_started"] = bool(result["guide_lineup"])
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))

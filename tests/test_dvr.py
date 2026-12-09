@@ -222,6 +222,12 @@ class AddTests(DvrTestCase):
         self.add(guide="gracenote_xmltv")
         puts = [c for c in self.fake.calls() if c[0] == "PUT" and c[1].startswith("/dvr/lineups/")]
         self.assertEqual(puts, [("PUT", "/dvr/lineups/XMLTV-coaxcable"), ("PUT", "/dvr/lineups/X-M3U")])
+        original = self.fake.answer
+        self.fake.answer = lambda m, path, body: (500, {}) if path.endswith("/X-M3U") else original(m, path, body)
+        self.assertEqual(dvr.download_guide(self.store.get(), "cable"), "XMLTV-coaxcable")   # its failure fails nothing
+        before = len(self.fake.calls())
+        dvr.download_guide(self.store.get(), "cable", stations=False)                        # event slots only
+        self.assertNotIn(("PUT", "/dvr/lineups/X-M3U"), self.fake.calls()[before:])
 
     def test_request_sequence_and_user_agent(self):
         result = self.add(guide="gracenote")
