@@ -643,7 +643,8 @@ class SyncerTests(DvrTestCase):
 
     def test_unreadable_guide_state_starts_empty(self):
         self.syncer.stop()
-        for bad in ('{"owed": 5}', "[1, 2]", "not json", '{"freed": [1]}'):
+        for bad in ('{"owed": 5}', "[1, 2]", "not json", '{"freed": [1]}', '{"owed": "cable"}',
+                    '{"freed": {"101": null}}'):
             with open(os.path.join(self.tmp, dvr.GUIDE_STATE_FILE), "w") as f:
                 f.write(bad)
             with self.assertLogs("coax.dvr", level="ERROR"):

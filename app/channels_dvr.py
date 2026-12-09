@@ -572,9 +572,11 @@ class Syncer:
         try:
             with open(self._guide_state_path, encoding="utf-8") as f:
                 data = json.load(f)
-            owed = {str(x) for x in data.get("owed") or []}
-            freed = {str(k): str(v) for k, v in (data.get("freed") or {}).items()}
-            return owed, freed
+            owed, freed = data.get("owed") or [], data.get("freed") or {}
+            if not (isinstance(owed, list) and all(isinstance(x, str) for x in owed) and isinstance(freed, dict)
+                    and all(isinstance(v, str) for v in freed.values())):
+                raise ValueError("not a guide state")
+            return set(owed), dict(freed)
         except FileNotFoundError:
             return set(), {}
         except (OSError, ValueError, AttributeError, TypeError):
