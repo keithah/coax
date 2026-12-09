@@ -325,8 +325,8 @@ LONG_PREFIX = re.compile(r"^\s*[A-Z][A-Z0-9 ]{0,14}\|\s*")   # "NFL TEAMS|", "US
 # US/Canada broadcast call signs, only when they look deliberate:
 # "(WABC)", "KTLA-DT", or the whole name ("US| WNYC").
 EXPLICIT_CALLSIGN = re.compile(
-    r"\(([KWC][A-Z]{2,3})(?:-(?:DT\d*|TV|CD|LD))?\)"
-    r"|\b([KWC][A-Z]{2,3})-(?:DT\d*|TV|CD|LD)\b"
+    r"\(((?:[KW][A-Z]{2,3}|C[A-Z]{3}))(?:-(?:DT\d*|TV|CD|LD))?\)"      # a C call sign has four letters:
+    r"|\b((?:[KW][A-Z]{2,3}|C[A-Z]{3}))-(?:DT\d*|TV|CD|LD)\b"         # "(CBS)" is a network, not a station
     r"|^\s*(?:[A-Z]{2,4}\s*[:|]\s*)?([KW][A-Z]{2,3})\s*$"
 )
 # Curated equivalences, applied to both channel names and Gracenote names.
@@ -544,7 +544,9 @@ class Matcher:
             if not cands and by_call:
                 return REVIEW, None, self._rank(by_call), "call sign matches but the name differs"
         if not cands and call:
-            cands = [s for s in self.stations if s["call_sign"].upper().startswith(call)]
+            # The station's own feeds only (KPIXDT, KPIXD2, KPIXHD): any longer call sign is another station.
+            cands = [s for s in self.stations if re.fullmatch(re.escape(call) + r"(?:HD|DT\d*|D\d*|\d)?",
+                                                              s["call_sign"].upper())]
         if cands:
             best = self._resolve(cands, name)
             if best:

@@ -243,6 +243,18 @@ class BulkSuggestTests(GracenoteTestBase):
         self.assertEqual(doubt(["en"]), "")
         self.assertIn("UK feed", doubt(["en-GB"]))
 
+    def test_a_network_in_parentheses_is_not_a_call_sign(self):
+        # "KHSL (CBS) News 12 Redding CA" was a sure match for CBS Sports Network: "(CBS)" read as a call sign, and
+        # CBSSN was the only call sign starting with it.
+        st = lambda sid, name, call: dict(gracenote._station({"stationId": sid, "callSign": call, "name": name}), lineups=["X"])
+        m = gracenote.Matcher([st("16365", "CBS Sports Network", "CBSSN"), st("1", "", "KPIXDT"), st("2", "", "KPIXD2")])
+        self.assertIsNone(gracenote.explicit_callsign("KHSL (CBS) News 12 Redding CA"))
+        self.assertEqual(gracenote.explicit_callsign("CTV Toronto (CFTO)"), "CFTO")
+        status, best, _, _ = m.match("KHSL (CBS) News 12 Redding CA")
+        self.assertNotEqual(status, gracenote.MATCHED)
+        status, best, cands, _ = m.match("CBS 5 (KPIX)")                 # the station's own feeds still found
+        self.assertEqual({c["call_sign"] for c in cands}, {"KPIXDT", "KPIXD2"})
+
     def test_bulk_keeps_order_and_ids(self):
         channels = [{"id": 1, "name": "CNN"}, {"id": 2, "name": "ESPN HD"},
                     {"id": 3, "name": "Zzqx"}]
