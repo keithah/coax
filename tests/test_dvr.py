@@ -622,13 +622,20 @@ class SyncerTests(DvrTestCase):
 
     def test_channel_in_two_lineups_keeps_both_numbers(self):
         # CNN is 101 in cable and 201 in news: a third lineup's channel on 101 lands on CNN's old programs.
-        self.syncer.baseline = {"cable": {"numbers": {"coax-1": "101"}}, "news": {"numbers": {"coax-1": "201"}}}
-        self.assertTrue(self.syncer._moved("sports", {}, {"coax-3": "101"}))
-        self.assertFalse(self.syncer._moved("sports", {}, {"coax-3": "301"}))
+        self.syncer.stop()
+        syncer = dvr.Syncer(self.store, start=False)
+        def moved(was, now, sports=None):
+            syncer._freed = {}
+            syncer.baseline = {"cable": {"numbers": {"coax-1": "101"}}, "news": {"numbers": {"coax-1": "201"}}}
+            if sports is not None:
+                syncer.baseline["sports"] = {"numbers": sports}
+            with syncer.lock:
+                return syncer._moved("sports", was, now)
+        self.assertTrue(moved({}, {"coax-3": "101"}))
+        self.assertFalse(moved({}, {"coax-3": "301"}))
         # sports holds CNN too (at 301): its 101 in cable still counts.
-        self.syncer.baseline["sports"] = {"numbers": {"coax-1": "301"}}
-        self.assertTrue(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301", "coax-3": "101"}))
-        self.assertFalse(self.syncer._moved("sports", {"coax-1": "301"}, {"coax-1": "301"}))
+        self.assertTrue(moved({"coax-1": "301"}, {"coax-1": "301", "coax-3": "101"}, {"coax-1": "301"}))
+        self.assertFalse(moved({"coax-1": "301"}, {"coax-1": "301"}, {"coax-1": "301"}))
 
     def test_failed_playlist_keeps_the_last_numbers(self):
         good = self.syncer.m3u_func
@@ -755,6 +762,30 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertLess(calls.index(("POST", "/providers/m3u/sources/coaxnews/refresh")),
                         calls.index(("PUT", "/dvr/guide?force=true")))
+
+    def test_failed_add_keeps_its_own_error_when_the_lineup_is_gone(self):
+        def gone(store, lineup_id, opts):
+            store.update(lambda cfg: cfg["lineups"].clear())
+            raise dvr.DvrError("source refused", 502)
+        with mock.patch.object(dvr, "add_or_update", side_effect=gone):
+            with self.assertRaisesRegex(dvr.DvrError, "source refused"):
+                self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+
+    def test_failed_guide_state_write_is_tried_again(self):
+        self.syncer.stop()
+        syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
+                            events_refresh=self.events_calls.append, start=False)
+        def renumber(cfg):
+            cfg["channels"][0]["number"] = "150"
+        self.store.update(renumber)
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")), \
+                mock.patch("app.config.atomic_write", side_effect=OSError("read-only")):
+            syncer.sync_all()                             # owed, but not written
+        self.assertFalse(os.path.exists(syncer._guide_state_path))
+        with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")):
+            syncer.sync_all(tick=True)                    # nothing new: the same state, written this time
+        with open(syncer._guide_state_path) as f:
+            self.assertEqual(json.load(f)["owed"], ["cable"])
 
     def test_new_dvr_numbering_on_add_refreshes_the_dvr_guide(self):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
