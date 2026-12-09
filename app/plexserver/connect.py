@@ -106,6 +106,15 @@ def is_disconnected(data_dir, machine_id):
     return bool(machine_id) and disconnected_machine(data_dir) == machine_id
 
 
+def claimed_identity(settings, data_dir):
+    """The sidecar's identity (app.plexserver.tls) while it is claimed and Disconnect has not put it aside, else
+    None. `settings` is the config's plex block."""
+    identity = tlsmod.read_identity((settings or {}).get("identity_dir") or "/plex-identity")
+    if not identity.online_token or is_disconnected(data_dir, identity.machine_id):
+        return None
+    return identity
+
+
 def mark_disconnected(data_dir, machine_id):
     """Remember the machine as disconnected: coax does not serve it, and nothing reads with its token, until the
     next Connect."""

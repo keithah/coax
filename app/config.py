@@ -344,7 +344,27 @@ def migrate(cfg):
     if not isinstance(cfg.get("egress"), dict):
         from app import egress as egressmod
         cfg["egress"] = egressmod.default_settings()
+    _rename_plex_source(cfg)
     return cfg
+
+
+def _rename_plex_source(cfg):
+    """A Plex lineup source written by hand with the id "plex" (the plex_guide fill's own store, refused by
+    validate) gets a free id, and the channels that named it follow. Without this the file would not load."""
+    sources = cfg.get("xmltv_sources")
+    if not isinstance(sources, list):
+        return
+    for source in sources:
+        if isinstance(source, dict) and source.get("id") == "plex" and "plex" in source:
+            taken = {s.get("id") for s in sources if isinstance(s, dict)}
+            taken |= {p.get("id") for p in cfg.get("providers") or [] if isinstance(p, dict)}
+            source["id"] = next_id("x", {t for t in taken if isinstance(t, str)})
+            for channel in cfg.get("channels") or []:
+                guide = channel.get("guide") if isinstance(channel, dict) else None
+                if isinstance(guide, dict) and guide.get("xmltv_provider") == "plex":
+                    guide["xmltv_provider"] = source["id"]
+            log.warning('config.json: the Plex guide source with the id "plex" is now %s', source["id"])
+            return
 
 
 def _require(cond, message):

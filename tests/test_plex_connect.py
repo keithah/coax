@@ -398,6 +398,20 @@ class ConnectApiTest(ApiTestCase):
         self.assertEqual(plexguide.token(self.app.store.get()), "")
         self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 409)      # nothing left to disconnect
 
+    def test_disconnect_with_the_plex_server_off_says_so_when_its_token_could_not_be_put_aside(self):
+        from unittest import mock
+        from app.guide import plexguide
+        self.app.plex = None
+        self.sidecar_identity()
+        plexguide.save_account(USER_TOKEN)
+        with mock.patch.object(connect, "mark_disconnected", mock.Mock(side_effect=OSError("disk full"))):
+            status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 500, body)
+        self.assertIn("sign-in was forgotten", body["error"])
+        self.assertIn("still", body["error"])
+        self.assertEqual(plexguide.account_token(), "")
+        self.assertEqual(plexguide.token(self.app.store.get()), SIDECAR_TOKEN)      # what the message says
+
     def test_disconnect_says_so_when_coax_could_not_be_taken_out_of_the_plex_account(self):
         from unittest import mock
         from app.guide import plexguide

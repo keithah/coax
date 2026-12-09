@@ -710,11 +710,17 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
 
     def test_a_sign_in_that_ends_in_an_error_still_reads_the_plex_status_again(self):
         # the sign-in is kept even when the Plex server could not be set up: the badge and Disconnect must follow
-        end = source("settings.js").split("c.timer = null;")[1].split("}, CONNECT_EVERY);")[0]
-        ended = [line.strip() for line in end.splitlines() if "loadPlexStatus()" in line]
-        self.assertEqual(len(ended), 1, end)
-        self.assertNotIn("if (", ended[0])
-        self.assertIn("loadGuide()", ended[0])
+        fn = re.search(r"^function pollConnect\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        stubs = ("const calls = []; const CONNECT_EVERY = 0; const root = { isConnected: true };"
+                 "const drawConnect = () => {}; const toast = (t) => calls.push('toast ' + t);"
+                 "const loadPlexStatus = () => calls.push('status'); const loadGuide = () => calls.push('guide');"
+                 "let answer; const api = { plexConnectPoll: async () => answer }; let connect;")
+        got = run(stubs + fn + "(async () => { const out = [];"
+                  "for (const a of [{ state: 'error', message: 'no sidecar' }, { state: 'done', message: 'ok' }]) {"
+                  " answer = a; calls.length = 0; connect = { pin: 1, until: Date.now() + 60000, timer: null };"
+                  " pollConnect(connect); await new Promise((r) => setTimeout(r, 30)); out.push([...calls]); }"
+                  "console.log(JSON.stringify(out)); })();")
+        self.assertEqual(got, [["status", "guide"], ["toast Connected to Plex", "status", "guide"]])
 
     def test_the_plex_card_and_its_sign_in_are_shown_without_the_plex_server(self):
         _, card = self.card_with("<h2>Plex</h2>")

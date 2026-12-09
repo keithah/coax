@@ -2,6 +2,7 @@
 shape, no network)."""
 
 import calendar
+import json
 import os
 import tempfile
 import threading
@@ -878,6 +879,22 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("another id", str(raised.exception))
         # any other source may be called that: it keeps nothing in Plex's store
         appconfig.validate(self.cfg({"id": plexguide.ENRICH, "name": "Feed", "url": "http://feed.invalid/x.xml"}))
+
+    def test_a_stored_config_with_such_a_source_still_loads_and_the_source_gets_another_id(self):
+        cfg = self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}})
+        cfg["xmltv_sources"].append(dict(appconfig.default_xmltv_source(), id="x1", name="Feed",
+                                         url="http://feed.invalid/x.xml"))
+        channel = appconfig.default_channel()
+        channel.update(id=1, name="Raccoon Network HD")
+        channel["guide"].update(mode="xmltv", xmltv_id="k-raccoon", xmltv_provider=plexguide.ENRICH)
+        cfg["channels"] = [channel]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            with open(path, "w") as handle:
+                json.dump(cfg, handle)
+            loaded = appconfig.ConfigStore(path).load()
+        self.assertEqual([s["id"] for s in loaded["xmltv_sources"]], ["x2", "x1"])
+        self.assertEqual(loaded["channels"][0]["guide"]["xmltv_provider"], "x2")
 
 
 if __name__ == "__main__":

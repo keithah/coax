@@ -4131,7 +4131,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_plex_disconnect(self):
         """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
         leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
-        Connect. {message}."""
+        Connect. With the Plex server off, a sidecar claimed earlier is only put aside (_plex_leave_sidecar): its
+        device stays in the account, and the message says so. {message}. 409 when there was no sign-in and no
+        sidecar; 502 when plex.tv could not be asked (with a kept sign-in, the message says it was forgotten and
+        Coax is still in the account); 500 when the sidecar could not be put aside."""
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
@@ -4155,21 +4158,26 @@ class Handler(BaseHTTPRequestHandler):
     def _plex_leave_sidecar(self):
         """Disconnect while coax serves no Plex server: a sidecar claimed earlier is marked disconnected, so the
         guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
-        taken out of the Plex account from here. True when there was such a sidecar."""
-        from app.plexserver import connect, tls
+        taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
+        written is said (500): the guide would go on reading with the sidecar's token."""
+        from app.plexserver import connect
+        data_dir = self.app.store.data_dir
         try:
-            settings = self.app.store.get().get("plex") or {}
-            identity = tls.read_identity(settings.get("identity_dir") or "/plex-identity")
-            data_dir = self.app.store.data_dir
-            if (not identity.machine_id or not identity.online_token
-                    or connect.is_disconnected(data_dir, identity.machine_id)):
-                return False
-            connect.mark_disconnected(data_dir, identity.machine_id)
-            log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")
-            return True
-        except Exception:  # noqa: BLE001 - the sign-out itself worked
-            log.exception("Plex: could not mark the sidecar disconnected")
+            identity = connect.claimed_identity(self.app.store.get().get("plex"), data_dir)
+        except Exception:  # noqa: BLE001 - no identity to read: nothing to put aside
+            log.exception("Plex: could not read the sidecar's identity")
             return False
+        if identity is None or not identity.machine_id:
+            return False
+        try:
+            connect.mark_disconnected(data_dir, identity.machine_id)
+        except OSError as exc:
+            log.error("Plex: could not mark the sidecar disconnected: %s", exc)
+            raise ApiError(500, "The Plex sign-in was forgotten, but the guide still reads with the Plex server's "
+                                "own sign-in: coax could not write to its data folder (%s)."
+                           % (exc.strerror or type(exc).__name__))
+        log.info("Plex: Disconnect with the Plex server off: its sidecar is no longer used")
+        return True
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
     def _media_server(self, dest):

@@ -6,7 +6,7 @@ offers them all, the id is Plex's grid key, the same for one station in every li
 the stations coax channels use.
 
 What the service does (measured Dec 8, 2026, private and undocumented, so all of it can change):
-  GET /lineups/<id>/channels            needs a Plex token (401 without); the sidecar's own is used
+  GET /lineups/<id>/channels            needs a Plex token (401 without): token(), the kept sign-in, else the sidecar's
   GET /grid?channelGridKey=K&date=D     one station, one UTC day, no token; there is no form for several
                                         stations or days; about 82 KB, 10 KB compressed; 14 days ahead
 Programs carry Plex ids only (no Gracenote, TVDB or IMDb id).
@@ -98,13 +98,10 @@ def sidecar_token(config):
     """The Plex sidecar's own online token, or "" while Plex is not connected. A sidecar that Disconnect took out of
     the account still has its token on disk: it is not used again until the next Connect."""
     try:
-        from app.plexserver import connect, tls
-        settings = config.get("plex") or {}
-        identity = tls.read_identity(settings.get("identity_dir") or "/plex-identity")
+        from app.plexserver import connect
         data_dir = os.path.dirname(guide.cache_dir())      # the marker is in <data>/cache, like everything here
-        if connect.is_disconnected(data_dir, identity.machine_id):
-            return ""
-        return identity.online_token or ""
+        identity = connect.claimed_identity(config.get("plex"), data_dir)
+        return identity.online_token if identity else ""
     except Exception as e:  # noqa: BLE001 - no token only means the station list comes from its last copy
         log.debug("Plex guide: no sidecar token: %s", type(e).__name__)
         return ""
