@@ -252,9 +252,32 @@ class ResolveTests(Base):
         late = dict(AIRING, Time=int((KICKOFF + datetime.timedelta(hours=1)).timestamp()))
         slot("NFL 03: 8pm 49ers vs Seahawks")
         cfg = self.resolve_with([late])
+        with at(NOW):
+            events.slot_state(cfg, cfg["channels"][0], NOW)              # the lineup reads it today: its day is kept
         when = KICKOFF + datetime.timedelta(hours=5, minutes=15)         # 1:15 AM Eastern, in the overtime hour
         with at(when):
             self.assertTrue(events.slot_state(cfg, cfg["channels"][0], when)["visible"])
+
+    def test_a_lookup_espn_never_answered_is_not_a_miss(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config()
+
+        def down(url):
+            raise OSError("timed out")
+        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
+            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, now=NOW, espn=events.Espn(get_json=down,
+                                                                                         fresh=events.RESOLVE_RETRY)))
+        soon = NOW + datetime.timedelta(minutes=10)          # well inside RESOLVE_RETRY
+        found, calls, _ = self.run_resolve(soon)
+        self.assertTrue(calls)                               # asked again
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))
+
+    def test_a_game_read_at_another_start_is_not_used_before_the_next_lookup(self):
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        cfg = self.resolve_with([])
+        cfg["providers"][0]["event_groups"]["Events"]["zone"] = "America/Los_Angeles"   # corrected, not looked up yet
+        with at(NOW):
+            self.assertIsNone(events.slot_state(cfg, cfg["channels"][0], NOW)["resolved"])
 
     def test_fingerprint_follows_espns_id_arriving(self):
         slot("NFL 03: 49ers vs Seahawks")

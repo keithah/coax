@@ -457,7 +457,9 @@ league board only when `ESPN_PATHS` has it). Two sides must both match within `M
 `CLOCK_NEAR` (30 min), an untimed name anywhere in the window. Answers go to `cache/event-resolved.json` keyed
 `<provider>/<stream_id>` with the exact name and the start it was read at (`when`; a zone correction asks again):
 a hit is kept until the name changes or leaves the window, a miss is
-retried after `RESOLVE_RETRY` (2 h). The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
+retried after `RESOLVE_RETRY` (2 h); a name looked up while ESPN or Channels DVR did not answer (`Espn._down`,
+`Guide.incomplete`) is not stored, so the next pass asks again. `_slot` drops a cached game whose `when` differs from
+the name's start until the next lookup. The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
 `cache/espn-days-at.json` within that time from `espn-days.json` instead of ESPN. `_slot` attaches
 `resolved_game(...)` (cache only) as `state["resolved"]`; `entries` and `stream_airing` then build the airing with
 `game_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league length,

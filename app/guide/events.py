@@ -537,6 +537,7 @@ class Guide:
         self.espn = espn or Espn()
         self._games = None
         self._known = None
+        self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing
 
     def games(self):
         if self._games is None:
@@ -552,11 +553,13 @@ class Guide:
         for series in sorted(set(SERIES.values())):
             if time.monotonic() > deadline:
                 log.warning("Channels DVR guide too slow; the rest of the event channels use their names only")
+                self.incomplete = True
                 break
             try:
                 data = get_json(f"{self.base}/dvr/guide/airings/{series}") or {}
             except Exception as exc:  # noqa: BLE001 - names alone still give a guide
                 log.warning("Channels DVR guide not read (%s); event channels use their names only", exc)
+                self.incomplete = True
                 break
             for airing in data.get("airings") or []:
                 game = _game(series, airing)
@@ -1093,6 +1096,8 @@ def _slot(config, ch, tag, stream, now, names=None):
     if kind == "idle":
         return state
     game = state["resolved"]
+    if game is not None and game.get("when") and kind == "event" and parsed["start"].isoformat() != game["when"]:
+        game = state["resolved"] = None     # read at another start (the group's zone changed): not this name's game
     if game is not None and kind in ("event", "untimed"):
         state["title"] = "%s: %s" % (parsed["league"] or parsed["label"], game["name"] or parsed["event"])
         state["game"] = game_key(game["game_id"], parsed["notes"])
@@ -1525,7 +1530,7 @@ def resolved_game(provider_id, stream_id, name):
     if _stale(g, clock()):
         return None     # an untimed name left up after its game: read as unresolved until the next lookup
     try:
-        return dict(g, game_id=g.get("game_id") or "%s:%s" % (g["source"], g["id"]),
+        return dict(g, game_id=g.get("game_id") or "%s:%s" % (g["source"], g["id"]), when=entry.get("when"),
                     start=datetime.datetime.fromisoformat(g["start"]),
                     stop=datetime.datetime.fromisoformat(g["stop"]) if g.get("stop") else None)
     except (KeyError, TypeError, ValueError):
@@ -1699,6 +1704,8 @@ def resolve(config, now=None, guide=None):
                     if game is None and old is not None:
                         kept[key] = dict(old, at=now.isoformat())
                         continue
+                    if game is None and (guide.incomplete or guide.espn._down):
+                        continue    # a source did not answer: not a miss, asked again on the next pass
                     if game is not None:
                         if old is None or old.get("game", {}).get("game_id") != game.get("game_id"):
                             found += 1      # new, or a Gracenote-only match that now has ESPN's id
