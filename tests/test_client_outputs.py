@@ -85,6 +85,7 @@ class XcOutputTests(unittest.TestCase):
         # No number, a number taken earlier, a decimal for XC: each gets a free one (review repro: "" beside "1").
         self.assertEqual(output.unique_numbers(["", "1", "4.1", "3", "1"]), ["5", "1", "4.1", "3", "6"])
         self.assertEqual(output.unique_numbers(["", "1", "4.1", "3"], str.isdigit), ["5", "1", "6", "3"])
+        self.assertEqual(output.unique_numbers(["1", "01", "2.1", "02.1", "2.10"]), ["1", "3", "2.1", "4", "2.10"])
         sports = cats[1]["category_id"]
         _, only = self.get("/player_api.php?username=u&password=p&action=get_live_streams&category_id=" + sports)
         self.assertEqual([s["name"] for s in only], ["Two"])

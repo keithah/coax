@@ -160,8 +160,10 @@ def unique_numbers(numbers, keep=bool):
     top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
     seen, out = set(), []
     for n in numbers:
-        if keep(n) and n not in seen:
-            seen.add(n)
+        whole, dot, frac = n.partition(".")
+        key = (int(whole) if whole.isdigit() else whole, frac)   # "01" and "1" are one number
+        if keep(n) and key not in seen:
+            seen.add(key)
         else:
             top += 1
             n = str(top)
