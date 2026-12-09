@@ -262,9 +262,21 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.fake.state["connections"], "http://192.168.1.50:32499")
         self.assertEqual(connect.disconnected_machine(self.data), "")
 
-    def test_connect_after_a_sidecar_was_only_put_aside_claims_it_again(self):
-        # the user may have removed Coax from the account by hand meanwhile, or sign in to another account
+    def test_connect_after_a_sidecar_was_only_put_aside_uses_it_again_without_a_second_claim(self):
+        # it never left the account: a claim of a claimed server could be refused, and the marker would stay
         self._sidecar_prefs()
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.fake.state["claimed"] = 1
+        self.connector.start()
+        self.fake.state["auth"] = USER_TOKEN
+        result = self.connector.poll("4242")
+        self.assertEqual(result["state"], "done", result)
+        self.assertFalse(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_connect_after_a_put_aside_sidecar_was_removed_in_the_account_claims_it_again(self):
+        self._sidecar_prefs()
+        self.fake.state["devices"] = [("78", "other")]      # removed by hand on plex.tv
         connect.mark_disconnected(self.data, "m1", listed=True)
         self.fake.state["claimed"] = 1   # the sidecar still thinks it is claimed
         self.connector.start()

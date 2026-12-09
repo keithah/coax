@@ -292,13 +292,33 @@ class Connector:
             pass
         return tlsmod.read_identity(identity_dir).claimed
 
+    def _device(self, identity, strict=False):
+        """The id of the sidecar's device in its Plex account (asked with the sidecar's own token), or None when
+        it is not listed. A failed question raises ConnectError when `strict`, else counts as not listed."""
+        try:
+            resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
+                                 token=identity.online_token)
+            try:
+                return next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
+                             if d.get("clientIdentifier") == identity.machine_id), None)
+            except ET.ParseError:
+                raise ConnectError("plex.tv's device list could not be read") from None
+        except ConnectError:
+            if strict:
+                raise
+            return None
+
     def finish(self, token):
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
         base, identity_dir = self._sidecar()
         did = []
-        # A machine Disconnect put aside is claimed again whatever it says of itself: it left the account, or it
-        # was only put aside and may have been removed there by hand since (or this is another account).
-        reclaim = is_disconnected(self.data_dir, tlsmod.read_identity(identity_dir).machine_id)
+        # A machine Disconnect took out of the account is claimed again whatever it says of itself. One that was
+        # only put aside is claimed again only if it was removed in the account by hand since: while it is still
+        # listed there it is still claimed, and a second claim could be refused.
+        identity = tlsmod.read_identity(identity_dir)
+        reclaim = is_disconnected(self.data_dir, identity.machine_id)
+        if reclaim and still_listed(self.data_dir) and self._device(identity):
+            reclaim = False
         if reclaim or not self._claimed(base, identity_dir):
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
@@ -376,15 +396,9 @@ class Connector:
         if not identity.online_token or (aside and not still_listed(self.data_dir)):
             return "Coax is not connected to Plex."
         try:
-            resp = self._request("GET", self.plex_tv + "/devices.xml", "listing the devices on your Plex account",
-                                 token=identity.online_token)
+            device = self._device(identity, strict=True)
         except Refused:
-            resp = None     # its token no longer works: it was removed in the Plex account by hand
-        try:
-            device = resp and next((d.get("id") for d in ET.fromstring(resp.content).iter("Device")
-                                    if d.get("clientIdentifier") == identity.machine_id), None)
-        except ET.ParseError:
-            raise ConnectError("plex.tv's device list could not be read") from None
+            device = None   # its token no longer works: it was removed in the Plex account by hand
         if device:
             self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
                           "removing Coax from your Plex account", token=identity.online_token)

@@ -678,7 +678,8 @@ coax on every exit.
   token, and a sidecar marked disconnected gives the guide no token (`plexguide.sidecar_token`). The marker
   (`<data>/cache/plex-disconnected`) holds the machine id, and a second line `listed` when Disconnect ran without
   the Plex server and so could not delete the device on plex.tv: a later Disconnect with the server deletes it (a
-  refused token then means it was removed by hand), and Connect claims a marked machine again either way.
+  refused token means it was removed by hand), and Connect claims a marked machine again unless it is `listed`
+  and plex.tv still lists it.
   `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
   own token (TMDB id, else title and year; 4 at once, backoff on 429/5xx, a miss retried after 7 days) into
   `<data>/cache/plex-metadata.json`; the library merges it (pictures as `/photo/coax/poster|backdrop/<key>`, so apps
