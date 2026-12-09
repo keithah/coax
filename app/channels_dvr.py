@@ -513,6 +513,7 @@ class Syncer:
         for lineup_id in list(self.baseline):
             if lineup_id not in lineups:
                 self.baseline.pop(lineup_id, None)
+                self._freed.pop(lineup_id, None)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
         # answer. The five-minute tick never does: nothing it could find is new.
