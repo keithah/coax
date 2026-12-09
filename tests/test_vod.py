@@ -40,6 +40,7 @@ class FakePanel(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.open = 0
         self.max_open = 0
+        self.conns = set()          # sockets of the connections counted in `open`
         self.requests = []
         self.strict = True
         self.busy_next = 0          # answer this many requests with 509 first
@@ -54,6 +55,20 @@ class FakePanel(ThreadingHTTPServer):
     @property
     def url(self):
         return "http://127.0.0.1:%d" % self.server_address[1]
+
+    def live(self):
+        """Connections the client has not closed. A handler notices a close only at its next write, maybe after the
+        next connection has arrived; a real panel has seen the close by then."""
+        return sum(1 for c in self.conns if not peer_closed(c))
+
+
+def peer_closed(sock):
+    try:
+        return sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 class PanelHandler(BaseHTTPRequestHandler):
@@ -77,10 +92,11 @@ class PanelHandler(BaseHTTPRequestHandler):
                 srv.busy_next -= 1
                 busy = True
             else:
-                busy = srv.strict and srv.open >= 1
+                busy = srv.strict and srv.live() >= 1
             if not busy:
                 srv.open += 1
-                srv.max_open = max(srv.max_open, srv.open)
+                srv.conns.add(self.connection)
+                srv.max_open = max(srv.max_open, srv.live())
         if busy:
             self.send_response(509)
             self.send_header("Content-Length", "0")
@@ -131,6 +147,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             with srv.lock:
                 srv.open -= 1
+                srv.conns.discard(self.connection)
 
 
 class StalledPlayer:
