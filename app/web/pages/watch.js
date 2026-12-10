@@ -286,6 +286,10 @@ export function createPlayer() {
     w.ready();
     describe(w);
   });
+  // A decoder that fails after the bytes were taken reports it here, not on the SourceBuffer (MEDIA_ERR_DECODE).
+  video.addEventListener("error", () => {
+    if (video.error?.code === 3 && state.state === "loading") cur?.broken?.();
+  });
 
   const listeners = new Set();
   let state = { state: "idle", text: "" };
@@ -398,7 +402,7 @@ export function createPlayer() {
       finish(w, reasonText(body?.reason, { provider: w.provider, message: body?.error }));
       return;
     }
-    // The SourceBuffer failed (a picture the browser cannot decode): end the watch here and at coax.
+    // The SourceBuffer or the decoder failed (a picture the browser cannot decode): end the watch here and at coax.
     const broken = () => {
       if (cur !== w) return;
       // A browser that said it plays HEVC and could not: once more, converted by coax. Not for a picture read as H.264
@@ -413,6 +417,7 @@ export function createPlayer() {
       stopAtCoax(w);
       finish(w, "This browser could not play this video.");
     };
+    w.broken = broken;
     let feedIn = null;
     // The SourceBuffer's type comes from the init segment's avcC or hvcC box: chunks are held until it is all there.
     let head = [];

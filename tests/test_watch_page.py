@@ -305,6 +305,17 @@ return { urls: watches().map((w) => /hevc=1/.test(w.url)), stops: stopped };""")
         self.assertEqual(got["urls"], [True, False, False])
         self.assertEqual(got["stops"], 1)
 
+    def test_hevc_the_decoder_rejects_plays_again_converted(self):
+        got = self.run_js(HEVC_INIT + """
+FakeMediaSource.isTypeSupported = () => true;
+video.play = () => Promise.resolve();
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(HEVC); await settle(30);
+video.error = { code: 3 }; video.fire("error"); await settle(30);
+return watches().map((w) => /hevc=1/.test(w.url));""")
+        self.assertEqual(got, [True, False])
+
     def test_h264_that_fails_is_not_blamed_on_hevc(self):
         got = self.run_js("""
 FakeMediaSource.isTypeSupported = () => true;
