@@ -287,11 +287,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   DVR files guide programs by channel number, and only `PUT /dvr/guide?force=true` repairs it (measured on production
   Dec 8); a re-added source loses favorites, hidden channels and manual mappings.
 - **Event slots and fight cards** (Dec 9): a fight card's early prelims, prelims, main card and a multiview are
-  separate programs, never one listing; a game stays listed an hour past its expected end; a bare slot number
-  (`EVENT 26`, `PPV 07`, `[PPV EVENT 37]`) is idle.
+  separate programs, never one listing; a game stays listed an hour past its expected end; in a slot group a bare
+  slot number (`EVENT 26`, `PPV 07`, `[PPV EVENT 37]`; padded, a plain label, or the group's own slot label) is idle.
 - **Auto-match does not trust provider tvg-ids or FAST look-alikes on their own** (Dec 9, from live lineups): a
   shared tvg-id is sure only when the names agree, and streams in a FAST service's group (Pluto, Tubi, Samsung, Plex,
-  Peacock Live ...) are backups only through the channel's Gracenote station.
+  Peacock Live ...) are backups only through the channel's Gracenote station or call sign.
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
@@ -429,7 +429,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   within 30 min (`CLOCK_NEAR`); a Gracenote airing and an ESPN game within 1 h are one game (`AIRING_NEAR`);
   listed 1 h past the expected end (`OVERTIME`); a borrowed stream is checked once a minute (`LENT_CHECK`).
 - **HDHomeRun:** discovery on UDP 65001 and SSDP UDP 1900 (Linux only, through the discovery compose files);
-  TunerCount is the sum of the provider line limits, 10 when any line is unlimited. As a provider: `/lineup.json`,
+  TunerCount sums each provider switched on (its line limits, capped by its total stream limit), 10 when a
+  provider has no limit at all (FastChannels always). As a provider: `/lineup.json`,
   plays from `:5004/auto/v<channel>`, DRM channels left out, two to four tuners not counted by coax.
 - **coax engine constants:** HLS reserve about 56 s plus a 4 s player lead; TS reserve about 20 s, lead 3 s;
   5 s head start per joining device; keepalive after 2 s (HLS) / 3 s (TS); no new video 60 s hands off (sooner
