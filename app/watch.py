@@ -196,18 +196,24 @@ class Pipe:
         self._lock = threading.Lock()
 
     def start(self):
+        from app.hub import _has_video
         self._it = iter(self.source)
         head, begun = [], None
-        size = 0
+        size = skipped = 0
         try:
-            # The window starts at the first byte: an engine can take seconds to send it, and one chunk read alone
-            # misses the frame rate, or the program tables and the sound.
+            # The window starts at the first real packet: an engine can take seconds to send it, and one chunk read
+            # alone misses the frame rate, or the program tables and the sound. The null packets the hub sends while
+            # a source starts (a DRM bridge answers "starting" for a while) are left out: a window of them alone
+            # finds no picture and no sound, and the watch would convert on the CPU with silence.
             while size < PROBE_BYTES and (begun is None or time.monotonic() - begun < PROBE_SECONDS) \
                     and not self._stop.is_set():
                 try:
                     data = next(self._it)
                 except StopIteration:
                     break
+                if begun is None and not _has_video(data, skipped % 188):
+                    skipped += len(data)
+                    continue
                 if begun is None:
                     begun = time.monotonic()
                 head.append(data)

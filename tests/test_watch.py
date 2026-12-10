@@ -209,6 +209,33 @@ class WatchTest(unittest.TestCase):
                 self.assertAlmostEqual(pipe.info["fps"], 29.97, places=2)
                 self.assertTrue(pipe.info["audio"])
 
+    def test_probe_skips_the_hubs_null_packets_before_the_stream(self):
+        # While a source starts (a DRM bridge answers "starting"), the hub sends null packets for seconds. A window
+        # of them alone found no picture or sound: the watch converted on the CPU with silence.
+        from app.hub import NUL_PKT
+        subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=s=640x360:r=30:d=6", "-f", "lavfi", "-i", "sine=frequency=440:d=6",
+                        "-c:v", "libx264", "-c:a", "aac", "-f", "mpegts", self.path()], check=True)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+
+        def late():
+            for _ in range(35):
+                yield NUL_PKT * 7
+                time.sleep(0.1)
+            for at in range(0, len(blob), 65536):
+                yield blob[at:at + 65536]
+                time.sleep(0.02)
+
+        pipe = watch.Pipe(late(), "mp4", "cpu")
+        try:
+            pipe.start()
+        finally:
+            pipe.close()
+        self.assertEqual(pipe.info["video"], "h264")
+        self.assertTrue(pipe.info["audio"])
+        self.assertEqual(pipe.how(), "copied")
+
     def test_audio_in_the_users_language(self):
         # Settings > Transcode "Audio language", as the engine picks: that language when the stream has it, else the
         # main track's; never an audio description track while another plays.
