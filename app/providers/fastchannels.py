@@ -387,7 +387,8 @@ def fetch_catalog(provider, save=True):
         try:
             at_bridge = bridge_entries(provider)
             if not at_bridge and state["bridged"]:
-                raise ProviderError("the DRM bridge lists no channels")   # remove its address to drop them all
+                # A bridge starting up, or one that really lists nothing (then remove its address to drop them all).
+                raise ProviderError("the DRM bridge answered with an empty channel list")
         except ProviderError as exc:
             at_bridge = None
             bridge_error = str(exc)
