@@ -633,7 +633,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   cannot decode, and the converted audio is AAC stereo. Tested on the Apple TV (Native Player, Plex app); not Infuse, Plezy, Plozz,
   NVENC or interlaced MPEG-2. Measured, not assumed: reconnects do not slow the provider; it does go silent for 5 to 30 s.
 
-- **Version to be named by the maintainer** (Dec 9, 2026) from parallel side sessions working off an IPTV setup guide,
+- **1.2** (Dec 9) from parallel side sessions working off an IPTV setup guide,
   Teamarr's event channels and a Dispatcharr parity study (PRs 13 to 19, 23):
   - event channels: a fight card's early prelims, prelims, main card and multiview are separate programs; slot names
     are looked up against Gracenote, then ESPN, 6 h back to 48 h ahead, after each pass that is not the 5-minute tick,
