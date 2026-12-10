@@ -218,6 +218,9 @@ def bridge_entries(provider):
     root = line["server"].strip().rstrip("/")
     resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist")
     try:
+        if not resp.content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+            # An error or proxy page, or a bridge still starting: not a list of no channels.
+            raise ProviderError("the DRM bridge answered with something other than a playlist")
         entries = m3u.parse_bytes(resp.content)["entries"]
     finally:
         resp.close()
@@ -383,7 +386,10 @@ def fetch_catalog(provider, save=True):
     if bridge_line(provider) is not None:
         try:
             at_bridge = bridge_entries(provider)
+            if not at_bridge and state["bridged"]:
+                raise ProviderError("the DRM bridge lists no channels")   # remove its address to drop them all
         except ProviderError as exc:
+            at_bridge = None
             bridge_error = str(exc)
             # The streams it played still play from the last read; channels new on it wait for the next refresh.
             log.warning("DRM bridge of FastChannels provider %s failed (%s); keeping its last channel list",
