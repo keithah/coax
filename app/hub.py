@@ -358,9 +358,13 @@ class Session:
             if pattern.search(line):
                 key = self.cur_key
                 if kind == "drm":
+                    # Only the stream the engine named, never a guess: an unknown ref (the map is cleared past 5000)
+                    # blocks and marks nothing. The engine has already moved off the stream either way.
                     m = REF.search(line)
                     hit = self.hub._refs.get(m.group(1)) if m else None
-                    key = (hit[0], hit[2]) if hit else key
+                    if not hit:
+                        break
+                    key = (hit[0], hit[2])
                     self.hub._mark_drm(key)
                 self.hub._health("problem", self.channel_id, key, kind)
                 break
@@ -895,15 +899,24 @@ class Hub:
             self._health("problem", session.channel_id, key, "dead")
 
     def _mark_drm(self, key):
-        """A stream the engine found DRM-protected: FastChannels keeps the mark, so the stream leaves the catalog, is
-        never turned on in FC and never tuned again (FC itself flags DRM only after its audit or with a bridge on)."""
+        """A stream the engine found DRM-protected: FastChannels keeps the mark, so the stream leaves the catalog and is
+        never turned on in FC (FC itself flags DRM only after its audit or with a bridge on). Off the engine's log
+        thread: the mark waits on the catalog lock, which a catalog refresh holds across its whole download."""
         try:
             provider = self._providers(self._config()).get(key[0]) if key else None
-            if (provider or {}).get("type") == "fastchannels":
+        except Exception:  # noqa: BLE001 - a mark never breaks streaming
+            log.exception("hub: could not read the provider of stream %s", key)
+            return
+        if (provider or {}).get("type") != "fastchannels":
+            return
+
+        def mark():
+            try:
                 from app.providers import fastchannels
                 fastchannels.mark_drm(provider, key[1])
-        except Exception:  # noqa: BLE001 - a mark never breaks streaming
-            log.exception("hub: could not mark stream %s DRM-protected", key)
+            except Exception:  # noqa: BLE001
+                log.exception("hub: could not mark stream %s DRM-protected", key)
+        threading.Thread(target=mark, name="drm-mark", daemon=True).start()
 
     def _mark_bad_locked(self, key):
         strikes = (self._bad.get(key) or [0, 0])[1]

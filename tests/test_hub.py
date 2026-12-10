@@ -900,19 +900,52 @@ class DrmBlameTest(unittest.TestCase):
         self.assertEqual(marked, [("p1", "b")])
         s.close()
 
-    def test_mark_drm_only_touches_fastchannels(self):
+        # A ref the hub does not know (its map is cleared past 5000): nothing is blocked or marked on a guess.
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref 0badc0de]")
+        self.assertEqual(seen, [(("p1", "b"), "drm")])
+        self.assertEqual(marked, [("p1", "b")])
+
+    def test_mark_drm_only_touches_fastchannels_off_the_log_thread(self):
+        import threading
         from unittest import mock
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
-        with mock.patch("app.providers.fastchannels.mark_drm") as mark:
+        cfg = h._config()
+        h._config = lambda: cfg
+        threads, done = [], threading.Event()
+
+        def mark(provider, fc_id):
+            threads.append((threading.current_thread() is threading.main_thread(), fc_id))
+            done.set()
+        with mock.patch("app.providers.fastchannels.mark_drm", side_effect=mark):
             h._mark_drm(("p1", "a"))
-            mark.assert_not_called()
-            h._config()["providers"][0]["type"] = "fastchannels"
-            real = h._config
-            cfg = real()
-            h._config = lambda: cfg
+            h._mark_drm(None)
+            self.assertFalse(done.wait(0.3))
+            cfg["providers"][0]["type"] = "fastchannels"
             h._mark_drm(("p1", "a"))
-            mark.assert_called_once()
-            self.assertEqual(mark.call_args[0][1], "a")
+            self.assertTrue(done.wait(5))
+        self.assertEqual(threads, [(False, "a")])   # not on the caller's (the engine log's) thread
+
+    def test_a_failed_mark_is_logged_and_never_raises(self):
+        import threading
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        cfg = h._config()
+        cfg["providers"][0]["type"] = "fastchannels"
+        h._config = lambda: cfg
+        done = threading.Event()
+
+        def boom(*a):
+            done.set()
+            raise OSError("disk full")
+        with mock.patch("app.providers.fastchannels.mark_drm", side_effect=boom), \
+                self.assertLogs("coax.hub", "ERROR") as logs:
+            h._mark_drm(("p1", "a"))
+            self.assertTrue(done.wait(5))
+            for _ in range(50):
+                if logs.output:
+                    break
+                threading.Event().wait(0.05)
+        self.assertIn("could not mark stream", logs.output[0])
 
 
 class DisabledStreamTest(unittest.TestCase):
