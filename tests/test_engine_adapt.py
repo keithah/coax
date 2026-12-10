@@ -234,6 +234,16 @@ class DrmKeyTest(unittest.TestCase):
         self.assertTrue(drm(("SAMPLE-AES-CTR", "data:x", None, "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")))
         self.assertTrue(drm(("AES-128", "skd://x", None, "com.apple.streamingkeydelivery")))
 
+    def test_adjacent_key_lines_are_alternatives(self):
+        ns = extract("hlsloop", {"drm", "keypick"}, base_namespace())
+        pick = ns["keypick"]
+        clear, fp = ("AES-128", "k", None, ""), ("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")
+        self.assertEqual(pick(clear, fp, True), clear)       # clear then FairPlay: the clear key plays
+        self.assertEqual(pick(fp, clear, True), clear)       # FairPlay then clear: the clear key plays
+        self.assertEqual(pick(clear, fp, False), fp)         # not adjacent: the key changed for later segments
+        self.assertEqual(pick(None, fp, True), fp)           # METHOD=NONE is no alternative
+        self.assertEqual(pick(fp, None, False), None)
+
 
 class InternalApiTest(unittest.TestCase):
     CH = {7: {"uuid": "8c2b0d0e-1111-2222-3333-444455556666",
