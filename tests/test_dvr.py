@@ -711,12 +711,24 @@ class SyncerTests(DvrTestCase):
             self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "700"})
         self.assertFalse(self.syncer.last_result("cable")["guide_forced"])
         self.assertEqual(self.syncer.guide_refresh_error("cable"), "busy")
-        self.assertEqual(self.syncer.guide_refresh_error("news"), "")       # owes nothing
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
         self.assertEqual(self.syncer.guide_refresh_error("cable"), "")
+
+    def test_refused_refresh_warns_once_per_streak(self):
+        self.syncer.stop()
+        def warnings(*errors):
+            with mock.patch.object(dvr, "force_guide", side_effect=errors), \
+                    self.assertLogs("coax.dvr", "DEBUG") as logs:
+                for _ in errors:
+                    self.syncer._force_guide(self.store.get(), ["cable"])
+            return [r for r in logs.records if r.levelname == "WARNING"]
+        self.assertEqual(len(warnings(dvr.DvrError(""), dvr.DvrError("busy"))), 1)
+        self.assertEqual(self.syncer.guide_refresh_error("cable"), "busy")
+        self.assertEqual(len(warnings(None, dvr.DvrError("busy"))), 1)    # a success starts a new streak
+        self.assertEqual(self.syncer.guide_refresh_error("cable"), "busy")
 
     def test_failed_playlist_at_startup_is_not_reloaded_again(self):
         self.syncer.stop()
@@ -1189,6 +1201,7 @@ class RouteTests(DvrTestCase):
         status, st = self.call("GET", "/api/lineups/cable/dvr")
         self.assertTrue(st["in_dvr"])
         self.assertTrue(st["last_sync"]["ok"])
+        self.assertEqual(st["guide_refresh_error"], "")
         status, result = self.call("POST", "/api/lineups/cable/dvr/sync", {})
         self.assertEqual(status, 200)
         self.assertTrue(result["refreshed"])
