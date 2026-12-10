@@ -232,13 +232,15 @@ function guideSourcesHtml(s) {
   return `<div class="card-head"><div><h2>Guide sources</h2><p class="faint small">Every XMLTV feed coax reads for a channel's own guide or for FastChannels by station.</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">No source is set up.</p>`}</div>`;
 }
 function otherPlayersHtml(s, base, baseSet = true) {
+  const field = (tag, url, label = tag) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${label} URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => {
-    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id);
-    const field = (tag, url) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(url)}">${esc(url)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(url)}" aria-label="Copy ${tag} URL">${icon("copy")}</button></div>`;
-    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}</div>`;
+    const m3u = base + routes.outputM3u(l.id), xml = base + routes.outputXmltv(l.id), hdhr = base + routes.hdhr(l.id);
+    return `<div class="stack" style="gap:8px"><strong>${esc(l.name)}</strong>${baseSet ? field("M3U", m3u) : ""}${field("XMLTV", xml)}${baseSet ? field("HDHR", hdhr, "HDHomeRun") : ""}</div>`;
   }).join("");
-  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist addresses.`;
-  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
+  // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
+  const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on. Any user name and password on your home network; away from home, through the Cloudflare Tunnel, an account's app password (Access).</p></div>` : "";
+  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
+  return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
@@ -554,7 +556,8 @@ function pollConnect(c) {
     drawConnect();
     if (c.state === "waiting") { pollConnect(c); return; }
     c.timer = null;
-    if (c.state === "done") { toast("Connected to Plex", c.message || "", "ok"); loadPlexStatus(); loadGuide(); }
+    if (c.state === "done") toast("Connected to Plex", c.message || "", "ok");
+    loadPlexStatus(); loadGuide();   // after an error too: the sign-in is kept even when the Plex server was not set up
   }, CONNECT_EVERY);
 }
 
@@ -688,7 +691,8 @@ function xsHtml() {
   if (!draft.xmltv_sources.length) return `<p class="faint small">None. Provider XMLTV feeds are always available.</p>`;
   return draft.xmltv_sources.map((s, i) => `<div class="line-row xs-row" data-xi="${i}">
     <div class="field"><label>Name</label><input class="input input-sm" data-xf="name" value="${esc(s.name || "")}"></div>
-    <div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>
+    ${s.plex ? `<div class="field"><label>Plex lineup</label><div class="small mono" style="overflow-wrap:anywhere">${esc(s.plex.lineup || "")}</div></div>`
+      : `<div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
     <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
@@ -1111,13 +1115,24 @@ function drawSave() {
 }
 const fixUrl = (u) => String(u || "").trim().replace(/^(https?):\/*/i, "$1://").replace(/\/+$/, "");
 const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
+// A guide source that cannot be saved: no http(s) address. A Plex lineup source (added in config.json) has a lineup
+// in place of an address.
+function sourceBad(s) {
+  return !s.plex && (!s.url || !urlOk(s.url));
+}
+// A guide source as it is saved. A new one goes without an id: the server picks one that no removed source used.
+function sourceOut(s, i) {
+  const out = { id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url || "", refresh_hours: Number(s.refresh_hours) || 24 };
+  if (s.plex) out.plex = s.plex;
+  return out;
+}
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
+  if (d.xmltv_sources.some(sourceBad)) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
@@ -1151,8 +1166,7 @@ async function save() {
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
-  // A new source goes without an id: the server picks one that no removed source used.
-  const sources = d.xmltv_sources.map((s, i) => ({ id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url, refresh_hours: Number(s.refresh_hours) || 24 }));
+  const sources = d.xmltv_sources.map(sourceOut);
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
@@ -1299,9 +1313,10 @@ async function loadAccounts() {
   const el = $("#acList", root);
   if (!el) return;
   try {
-    const { users } = await api.users();
+    const { users, apps = [] } = await api.users();
     el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
       <div class="ac-name">${esc(u)}</div>
+      <button type="button" class="btn btn-sm" data-acapp="${esc(u)}" data-has="${apps.includes(u) ? 1 : 0}">${apps.includes(u) ? icon("check") : ""}App password</button>
       <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
       <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
       : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
@@ -1334,6 +1349,36 @@ function accountDialog(name) {
   };
   $("[data-acsave]", m.el).addEventListener("click", save);
   $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+// An app password: for IPTV apps (Xtream Codes) away from home. Shown once, when made.
+function appPasswordDialog(name, has) {
+  const intro = `<p class="faint small">For IPTV apps such as TiviMate away from home, through the Cloudflare Tunnel: they log in to coax as an Xtream Codes server with the user name ${esc(name)} and this password. It plays channels and reads the guide; it never signs in to coax. On your home network any login works.</p>`;
+  const m = openModal({
+    title: `App password for ${name}`,
+    body: `<div class="stack" style="gap:12px" id="apBody">${intro}<p class="small">${has ? `${esc(name)} has an app password. A new one stops the old one in every app.` : "No app password yet."}</p></div>`,
+    foot: `<button type="button" class="btn" data-close>Close</button>${has ? `<button type="button" class="btn btn-danger" data-aprevoke>Revoke</button>` : ""}<button type="button" class="btn btn-primary" data-apnew>${has ? "Make a new one" : "Make one"}</button>`,
+  });
+  m.el.addEventListener("click", async (e) => {
+    const cp = e.target.closest("[data-copy]");
+    if (cp) return copyText(cp.dataset.copy);
+    if (e.target.closest("[data-aprevoke]")) {
+      try { await api.revokeAppPassword(name); m.close(); toast("App password revoked", "Apps using it can no longer log in or start a channel; one already playing stops when it is closed.", "ok"); loadAccounts(); }
+      catch (err) { toastError("Revoke failed", err); }
+      return;
+    }
+    const make = e.target.closest("[data-apnew]");
+    if (!make) return;
+    try {
+      const { password } = await busy(make, () => api.newAppPassword(name));
+      const server = await api.tunnel().then((d) => d.url || "").catch(() => "");
+      const field = (tag, value, label) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(value)}">${esc(value)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(value)}" aria-label="Copy ${label}">${icon("copy")}</button></div>`;
+      $("#apBody", m.el).innerHTML = `${intro}${server ? field("SERVER", server, "server address") : `<p class="faint small">Server: the tunnel's address, once the Cloudflare Tunnel is connected.</p>`}${field("USER", name, "user name")}${field("PASSWORD", password, "app password")}<p class="small"><strong>Copy it now:</strong> coax does not show it again.</p>`;
+      make.remove();
+      $("[data-aprevoke]", m.el)?.remove();
+      loadAccounts();
+    } catch (err) { toastError("Could not make an app password", err); }
+  });
 }
 
 // ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
@@ -1437,8 +1482,9 @@ document.addEventListener("click", async (e) => {
     try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
     return;
   }
-  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel]");
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel], [data-acapp]");
   if (!t || !root.contains(t)) return;
+  if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
   if (t.dataset.acdel != null) {
     const name = t.dataset.acdel;
     const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });

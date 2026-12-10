@@ -106,21 +106,12 @@ def _entries(config, lineup_id):
         raise KeyError(f"unknown lineup: {lineup_id}")
     if lineup.get("enabled", True) is False:
         return []
-    channels = {}
-    for ch in config.get("channels") or []:
-        channels.setdefault(str(ch.get("id")), ch)
-    off = off_providers(config)
-    seen = set()
     out = []
     position = 0
     now = events.clock()
     failed = False     # the event code failed once already in this call (logged once)
     memo = {}          # team schedules, asked once per league and day for this playlist
-    for cid in ordered_ids(lineup, channels):
-        ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
-            continue
-        seen.add(str(cid))
+    for ch in listing(config, lineup):
         position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
         name = ch.get("name") or ""
         try:
@@ -136,7 +127,13 @@ def _entries(config, lineup_id):
             name = slot.get("title") or slot["label"] or name
         if team is not None and not team["visible"]:
             continue     # a team channel keeps its own name; hidden with no game today
-        out.append((ch, position, name, events.slot_game(slot) or events.team_game(team)))
+        try:
+            game = events.slot_game(slot) or events.team_game(team)
+        except Exception as exc:  # noqa: BLE001 - listed as usual, never collapsed
+            if not failed:
+                log.warning("event game check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
+            failed, game = True, None
+        out.append((ch, position, name, game))
     # A game on several channels (a team channel, slots, other providers) is listed once, on the kind Settings
     # prefers; the others keep their numbers and serve as its backups.
     try:
@@ -147,11 +144,54 @@ def _entries(config, lineup_id):
     return [(ch, position, name) for ch, position, name, _game in out if ch.get("id") not in hidden]
 
 
+def listing(config, lineup):
+    """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid. The DVR
+    snapshot collapses games over the same list, so the two keep the same channel."""
+    channels = {}
+    for ch in config.get("channels") or []:
+        channels.setdefault(str(ch.get("id")), ch)
+    off = off_providers(config)
+    seen = set()
+    for cid in ordered_ids(lineup, channels):
+        ch = channels.get(str(cid))
+        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
+            continue
+        seen.add(str(cid))
+        yield ch
+
+
 def listed_channels(config, lineup_id):
     """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
     if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
     an event channel hidden right now is not in its collection either."""
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
+
+
+def unique_numbers(numbers, keep=bool):
+    """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
+    whole part in the list, so no two channels share one. For outputs that need a number on every channel."""
+    top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    seen, out = set(), []
+    for n in numbers:
+        whole, dot, frac = n.partition(".")
+        key = (int(whole) if whole.isdigit() else whole, frac)   # "01" and "1" are one number
+        if keep(n) and key not in seen:
+            seen.add(key)
+        else:
+            top += 1
+            n = str(top)
+        out.append(n)
+    return out
+
+
+def numbered(config, lineup_id):
+    """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
+    number numbers its channels in its own order from there; else a channel keeps its own number ("" for none)."""
+    entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
+    start = find_lineup(config, lineup_id).get("start_number")
+    start = start if isinstance(start, int) and not isinstance(start, bool) else None
+    return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
+            for ch, position, name in entries]
 
 
 def sends_station(lineup, ch):
@@ -188,9 +228,7 @@ def m3u(config, lineup_id):
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-    start = lineup.get("start_number")
-    start = start if isinstance(start, int) and not isinstance(start, bool) else None
-    for ch, position, name in _entries(config, lineup_id):
+    for ch, number, name in numbered(config, lineup_id):
         coax_id = f"coax-{ch['id']}"
         attrs = [
             ("channel-id", coax_id),
@@ -198,8 +236,7 @@ def m3u(config, lineup_id):
             ("tvg-name", name),
             ("tvg-logo", ch.get("logo") or ""),
             ("group-title", ch.get("group") or ""),
-            # A lineup with a start number numbers its channels in its own order from there.
-            ("channel-number", str(start + position - 1) if start is not None else (ch.get("number") or "")),
+            ("channel-number", number),
         ]
         station_id = sends_station(lineup, ch)
         if station_id:

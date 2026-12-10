@@ -6,7 +6,7 @@ offers them all, the id is Plex's grid key, the same for one station in every li
 the stations coax channels use.
 
 What the service does (measured Dec 8, 2026, private and undocumented, so all of it can change):
-  GET /lineups/<id>/channels            needs a Plex token (401 without); the sidecar's own is used
+  GET /lineups/<id>/channels            needs a Plex token (401 without): token(), the kept sign-in, else the sidecar's
   GET /grid?channelGridKey=K&date=D     one station, one UTC day, no token; there is no form for several
                                         stations or days; about 82 KB, 10 KB compressed; 14 days ahead
 Programs carry Plex ids only (no Gracenote, TVDB or IMDb id).
@@ -57,6 +57,11 @@ class Refused(PlexGuideError):
     10 s later). PACE keeps under it; if it still happens nothing more is asked in that pass."""
 
 
+class Resting(Refused):
+    """Not asked at all: the rest after a refusal is still running. A reader stops as for a refusal, and it is no
+    new one."""
+
+
 # ----------------------------------------------------------------------
 # Seams that tests replace
 # ----------------------------------------------------------------------
@@ -90,11 +95,14 @@ def fetch(path, params=None, token=""):
 
 
 def sidecar_token(config):
-    """The Plex sidecar's own online token, or "" while Plex is not connected."""
+    """The Plex sidecar's own online token, or "" while Plex is not connected. A sidecar that Disconnect took out of
+    the account, or could only put aside, still has its token on disk: it is not used again until the next
+    Connect."""
     try:
-        from app.plexserver import tls
-        settings = config.get("plex") or {}
-        return tls.read_identity(settings.get("identity_dir") or "/plex-identity").online_token or ""
+        from app.plexserver import connect
+        data_dir = os.path.dirname(guide.cache_dir())      # the marker is in <data>/cache, like everything here
+        identity = connect.claimed_identity(config.get("plex"), data_dir)
+        return identity.online_token if identity else ""
     except Exception as e:  # noqa: BLE001 - no token only means the station list comes from its last copy
         log.debug("Plex guide: no sidecar token: %s", type(e).__name__)
         return ""
@@ -116,11 +124,18 @@ def account_token():
 def save_account(token):
     path = account_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
-        json.dump({"token": str(token)}, handle)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    # a file of its own for each write (two sign-ins may finish at once), made readable by coax only
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="plex-account.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as out:
+            json.dump({"token": str(token)}, out)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def forget_account():
@@ -347,6 +362,14 @@ _fills = {}                         # source id -> its fill thread
 _fills_lock = threading.Lock()
 
 
+EVERYONE = "*"                      # in _rest: a refusal rests every reader, the service's limit being one for all
+
+
+def _resting(source_id, now):
+    """Whether nothing may be asked now: after a refusal (anyone's), or after this source's failures in a row."""
+    return now < max(_rest.get(EVERYONE, 0), _rest.get(source_id, 0) if source_id else 0)
+
+
 _turn_lock = threading.Lock()
 _last_read = [None]                 # when the service was last read, by anyone here: the limit is one for all of them
 
@@ -365,8 +388,14 @@ def _turn():
 def read_day(key, day):
     """One station's programs of one UTC day, straight from the service and not stored (the matching job's reads).
     Raises PlexGuideError."""
+    if _resting(None, clock()):
+        raise Resting("resting after a refusal")
     _turn()
-    return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
+    try:
+        return _programs(fetch("/grid", {"channelGridKey": guide.check_id(key, "Plex grid key"), "date": day}, ""))
+    except Refused:
+        _rest[EVERYONE] = clock() + REST
+        raise
 
 
 # Gracenote's country codes (every one Settings > Auto-match region offers) as the service takes them. Answered
@@ -416,6 +445,9 @@ def region_stations(config, token, now=None):
     if not token:
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
         return []
+    if _resting(None, now):         # nothing is asked after a refusal: the last list, as when the service fails
+        return kept["stations"] if same else []
+    began = time.monotonic()
     try:
         stations = {}
         for country, postal in regions:
@@ -431,6 +463,8 @@ def region_stations(config, token, now=None):
         if not stations:
             raise PlexGuideError("no stations for the region")
     except (PlexGuideError, ValueError) as e:
+        if isinstance(e, Refused):
+            _rest[EVERYONE] = now + (time.monotonic() - began) + REST    # from the refusal, as in _ask
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
         return kept["stations"] if same else []
@@ -508,9 +542,14 @@ def _ask(source_id, tasks, now):
     """Read and store the tasks, PACE apart. Returns (asked, failed, stored). A 429 or GIVE_UP failures in a row
     end it and nothing is asked for REST: a guard that asks again at once would be refused again."""
     asked = failed = stored = row = 0
-    if not tasks or now < _rest.get(source_id, 0):
+    if not tasks or _resting(source_id, now):
         return asked, failed, stored
+    began = time.monotonic()        # a long fill runs for minutes: a rest counts from the refusal, not from `now`
     for key, day in tasks:
+        if _resting(None, now):     # another reader was refused while this one was reading
+            log.info("Plex guide %s: stopped after %d of %d reads: another reader was refused", source_id, asked,
+                     len(tasks))
+            break
         _turn()
         asked += 1
         try:
@@ -520,7 +559,7 @@ def _ask(source_id, tasks, now):
             row += 1
             refused = isinstance(e, Refused)
             if refused or row >= GIVE_UP:
-                _rest[source_id] = now + REST
+                _rest[EVERYONE if refused else source_id] = now + (time.monotonic() - began) + REST
                 log.warning("Plex guide %s: %s after %d reads; asking no more for %d minutes", source_id,
                             "too many requests" if refused else "%d reads failed in a row (last: %s)" % (row, e),
                             asked, REST // 60)
@@ -579,11 +618,16 @@ def build(dest_path, source, wanted, token="", now=None):
     now = clock() if now is None else now
     source_id, lineup = str(source.get("id") or ""), str((source.get("plex") or {}).get("lineup") or "")
     guide.check_id(lineup, "Plex lineup id")
+    if source_id == ENRICH:     # the plex_guide fill keeps its stations under this id: each would delete the other's
+        raise PlexGuideError('a Plex guide source cannot have the id "%s"; give it another id' % ENRICH)
     stations = _station_list(source_id, lineup, token)
     keys, programs, asked, failed = _read_today(source_id, wanted, now)
     total = sum(len(found) for found in programs.values())
     if failed and not total:
         raise PlexGuideError("no program could be read (%d of %d reads failed)" % (failed, asked))
+    if not total and _resting(source_id, now) and _todo(source_id, keys, now, today_only=True):
+        # today was not asked for and nothing is stored: that is a guide put off, not an empty one
+        raise PlexGuideError("no program is stored and Plex's guide is not asked for a while after its last failure")
     _write_xmltv(dest_path, stations, programs)
     left = len(_todo(source_id, keys, now))
     log.log(logging.WARNING if failed else logging.INFO,

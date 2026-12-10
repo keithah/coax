@@ -189,6 +189,8 @@ class ConnectTest(unittest.TestCase):
         result = self.connector.poll("4242")
         self.assertEqual(result["state"], "error")
         self.assertIn("ALLOWED_NETWORKS", result["message"])
+        # a real sidecar (Plex Media Server 1.43) refused with them set: the claim at its start is what is left
+        self.assertIn("PLEX_CLAIM", result["message"])
         self.assertEqual(self.done, [])
 
     def test_unknown_or_expired_pins_and_a_missing_sidecar_address(self):
@@ -223,6 +225,17 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
         self.assertEqual(len(self.fake.state["sidecar_calls"]), 2)
 
+    def test_a_sidecar_only_put_aside_is_still_taken_out_of_the_account_by_a_later_disconnect(self):
+        # Disconnect with the Plex server off could not reach plex.tv: Coax is still listed there
+        self._sidecar_prefs()
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.assertTrue(connect.is_disconnected(self.data, "m1"))
+        self.assertIn("left your Plex account", self.connector.disconnect())
+        self.assertEqual(self.fake.state["devices"], [("78", "other")])
+        self.assertEqual(connect.disconnected_machine(self.data), "m1")
+        self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
+        self.assertEqual(len(self.fake.state["sidecar_calls"]), 2)
+
     def test_disconnect_when_plex_tv_no_longer_lists_coax(self):
         self._sidecar_prefs()
         self.fake.state["devices"] = [("78", "other")]
@@ -250,6 +263,61 @@ class ConnectTest(unittest.TestCase):
         self.assertTrue(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
         self.assertEqual(self.fake.state["connections"], "http://192.168.1.50:32499")
         self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_connect_after_disconnect_uses_a_sidecar_that_was_claimed_again_at_its_start(self):
+        # Seen with a real sidecar (Plex Media Server 1.43): it refused coax's claim after a Disconnect, so it
+        # was claimed with PLEX_CLAIM as the README says. It is in the account again: nothing is left to claim,
+        # and a claim would be refused again.
+        self._sidecar_prefs()
+        self.connector.disconnect()
+        self.fake.state["devices"].append(("79", "m1"))     # the claim at its start listed it again
+        self.fake.state["claimed"] = 1
+        self.fake.state["lan_ok"] = False
+        self.connector.start()
+        self.fake.state["auth"] = USER_TOKEN
+        result = self.connector.poll("4242")
+        self.assertEqual(result["state"], "done", result)
+        self.assertFalse(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_connect_after_a_sidecar_was_only_put_aside_uses_it_again_without_a_second_claim(self):
+        # it never left the account: a claim of a claimed server could be refused, and the marker would stay
+        self._sidecar_prefs()
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.fake.state["claimed"] = 1
+        self.connector.start()
+        self.fake.state["auth"] = USER_TOKEN
+        result = self.connector.poll("4242")
+        self.assertEqual(result["state"], "done", result)
+        self.assertFalse(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_connect_after_a_put_aside_sidecar_was_removed_in_the_account_claims_it_again(self):
+        self._sidecar_prefs()
+        self.fake.state["devices"] = [("78", "other")]      # removed by hand on plex.tv
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.fake.state["claimed"] = 1   # the sidecar still thinks it is claimed
+        self.connector.start()
+        self.fake.state["auth"] = USER_TOKEN
+        result = self.connector.poll("4242")
+        self.assertEqual(result["state"], "done", result)
+        self.assertTrue(any(p == "/myplex/claim" for _m, p, _q, _h, _c in self.fake.state["calls"]))
+        self.assertEqual(connect.disconnected_machine(self.data), "")
+
+    def test_a_sidecar_put_aside_and_then_removed_by_hand_is_no_longer_called_listed(self):
+        # plex.tv refuses the token of a device that was removed there
+        self._sidecar_prefs(token="revoked-token")
+        connect.mark_disconnected(self.data, "m1", listed=True)
+        self.assertIn("no longer", self.connector.disconnect())
+        self.assertFalse(connect.still_listed(self.data))
+        self.assertEqual(self.connector.disconnect(), "Coax is not connected to Plex.")
+
+    def test_a_sidecar_in_use_that_was_removed_in_the_account_by_hand_can_be_disconnected(self):
+        # its token is refused from then on: without this every Disconnect failed and the guide kept the dead token
+        self._sidecar_prefs(token="revoked-token")
+        self.assertIn("no longer", self.connector.disconnect())
+        self.assertEqual(connect.disconnected_machine(self.data), "m1")
+        self.assertFalse(connect.still_listed(self.data))
 
     def test_advertise_uses_the_sidecars_own_token(self):
         self._sidecar_prefs()
@@ -369,6 +437,79 @@ class ConnectApiTest(ApiTestCase):
         plexguide.save_account(USER_TOKEN)
         status, body, _ = self.request("POST", "/api/plex/disconnect")
         self.assertEqual(status, 200, body)
+        self.assertEqual(plexguide.account_token(), "")
+
+    def sidecar_identity(self):
+        """A claimed sidecar's identity on disk, where the config says it is."""
+        with open(os.path.join(self.dir, "Preferences.xml"), "w") as handle:
+            handle.write('<Preferences ProcessedMachineIdentifier="m1" PlexOnlineToken="%s"/>' % SIDECAR_TOKEN)
+        self.app.store.update(lambda cfg: cfg["plex"].update(identity_dir=self.dir))
+
+    def test_after_disconnect_the_guide_no_longer_reads_with_the_plex_servers_token(self):
+        from app.guide import plexguide
+        self.with_server()
+        self.sidecar_identity()
+        self.assertEqual(plexguide.token(self.app.store.get()), SIDECAR_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
+        status, body, _ = self.request("GET", "/api/guide/plex")
+        self.assertEqual((status, body["connected"], body["via"]), (200, False, ""))
+
+    def test_disconnect_with_the_plex_server_off_stops_the_guide_reading_with_its_token_too(self):
+        from app.guide import plexguide
+        self.app.plex = None
+        self.sidecar_identity()
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertIn("stays listed in your Plex account", body["message"])
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
+        self.assertEqual(self.request("POST", "/api/plex/disconnect")[0], 409)      # nothing left to disconnect
+        self.assertNotIn("Signed out", body["message"])     # nobody was signed in
+
+    def test_disconnect_with_the_plex_server_but_no_identity_url_stops_the_guide_reading_with_its_token(self):
+        from app.guide import plexguide
+        self.app.plex = FakeService(connect.Connector(lambda: {"identity_url": "", "identity_dir": self.dir},
+                                                      self.dir, plex_tv=self.fake.url))
+        self.sidecar_identity()
+        plexguide.save_account(USER_TOKEN)
+        status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 200, body)
+        self.assertIn("stays listed in your Plex account", body["message"])
+        self.assertEqual(plexguide.token(self.app.store.get()), "")
+
+    def test_disconnect_with_the_plex_server_off_says_so_when_its_token_could_not_be_put_aside(self):
+        from unittest import mock
+        from app.guide import plexguide
+        self.app.plex = None
+        self.sidecar_identity()
+        plexguide.save_account(USER_TOKEN)
+        with mock.patch.object(connect, "mark_disconnected", mock.Mock(side_effect=OSError("disk full"))):
+            status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 500, body)
+        self.assertIn("sign-in was forgotten", body["error"])
+        self.assertIn("still", body["error"])
+        self.assertEqual(plexguide.account_token(), "")
+        self.assertEqual(plexguide.token(self.app.store.get()), SIDECAR_TOKEN)      # what the message says
+        # pressed again: there is no sign-in to forget any more, and the message does not claim one
+        with mock.patch.object(connect, "mark_disconnected", mock.Mock(side_effect=OSError("disk full"))):
+            status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 500, body)
+        self.assertNotIn("forgotten", body["error"])
+        self.assertIn("still", body["error"])
+
+    def test_disconnect_says_so_when_coax_could_not_be_taken_out_of_the_plex_account(self):
+        from unittest import mock
+        from app.guide import plexguide
+        self.with_server()
+        self.sidecar_identity()
+        plexguide.save_account(USER_TOKEN)
+        failing = mock.Mock(side_effect=connect.ConnectError("listing the devices on your Plex account: no answer"))
+        with mock.patch.object(self.app.plex.connector, "disconnect", failing):
+            status, body, _ = self.request("POST", "/api/plex/disconnect")
+        self.assertEqual(status, 502, body)
+        self.assertIn("no answer", body["error"])
+        self.assertIn("sign-in was forgotten", body["error"])
         self.assertEqual(plexguide.account_token(), "")
 
 

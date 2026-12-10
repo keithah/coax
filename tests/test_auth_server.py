@@ -143,7 +143,7 @@ class AuthServerTests(ApiTestCase):
 
     def test_user_routes(self):
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
-        self.assertEqual(self.raw("GET", "/api/users")[1], {"users": ["Keith"]})
+        self.assertEqual(self.raw("GET", "/api/users")[1], {"users": ["Keith"], "apps": []})
         status, data, _ = self.raw("POST", "/api/users", {"name": "keith", "password": "s3cret-pass"})
         self.assertEqual(status, 400)
         self.assertIn("already", data["error"])

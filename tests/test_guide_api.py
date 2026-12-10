@@ -33,7 +33,20 @@ def stream(sid, name, group="News", tvg_id="", **more):
 class GuideApiCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+
+        def cleanup():
+            # A change is audited after its answer is sent, and daemon handler threads are not joined: a handler can
+            # still be writing its audit line here, so retry until it is done.
+            for attempt in range(50):
+                try:
+                    tmp.cleanup()
+                    return
+                except OSError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.05)
+
+        self.addCleanup(cleanup)
         self.cache = os.path.join(tmp.name, "cache")
         os.mkdir(self.cache)
         for owner, name, value in ((guide, "CACHE_DIR", self.cache), (catalog, "DATA_DIR", tmp.name)):
@@ -530,7 +543,14 @@ class BackupTest(GuideApiCase):
 
     def test_same_guide_id_is_likely(self):
         cid = self.channel("The Trash Report", number="1", guide=XMLTV)
-        self.assertEqual(self.targets("1"), [(cid, "1", "The Trash Report", "same guide ID")])
+        self.assertEqual(self.targets("1"), [(cid, "1", "The Trash Report", "same guide ID, different name")])
+        cid = self.channel("Raccoon News", number="2", guide=XMLTV)
+        self.assertEqual(self.targets("1")[0], (cid, "2", "Raccoon News", "same name"))
+
+    def test_fast_stream_backs_up_only_by_station(self):
+        cid = self.channel("Raccoon News", number="1", guide=XMLTV)
+        self.catalog("p1", stream("1", "US| Raccoon News HD", "Pluto TV", tvg_id="raccoon.us"))
+        self.assertEqual(self.targets("1"), [(cid, "1", "Raccoon News", "")])
 
     def test_numbers_are_those_on_the_page(self):
         cid = self.channel("Raccoon News", number="9")

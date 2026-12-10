@@ -2,6 +2,7 @@
 shape, no network)."""
 
 import calendar
+import json
 import os
 import tempfile
 import threading
@@ -205,6 +206,16 @@ class BuildTest(PlexGuideTestBase):
         titles = [p.findtext("sub-title") for p in self.programs(self.build(service), RACCOON)]
         self.assertEqual(titles, ["Early", "Late"])
 
+    def test_a_source_cannot_take_the_id_of_the_fill_s_own_store(self):
+        # plex_guide keeps its stations under that id: the two would delete each other's files
+        self.source["id"] = plexguide.ENRICH
+        service = FakeService()
+        with self.patched(service), self.assertRaises(plexguide.PlexGuideError) as raised:
+            plexguide.build(self.dest, self.source, [RACCOON], token="tok", now=NOW)
+        self.assertIn("another id", str(raised.exception))
+        self.assertEqual(service.calls, [])
+        self.assertFalse(os.path.exists(plexguide.stations_path(plexguide.ENRICH)))
+
     def test_a_station_key_that_is_no_file_name_is_never_asked(self):
         service = FakeService()
         self.build(service, wanted=[RACCOON, "../../etc"])
@@ -302,8 +313,25 @@ class FailureTest(PlexGuideTestBase):
         self.assertEqual(service.grid_calls(), [(RACCOON, "2026-12-08"), (OTTER, "2026-12-08")])
         self.assertEqual(len(self.programs(root, RACCOON)), 1)
 
+    def test_a_source_not_asked_while_resting_with_no_program_stored_is_an_error(self):
+        # another reader was refused: this source's first read is put off, which is not an empty guide
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        calm = FakeService()
+        with self.assertRaises(plexguide.PlexGuideError):
+            self.build_only(calm)
+        self.assertEqual(calm.grid_calls(), [])
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_a_station_read_today_with_no_programs_is_an_empty_guide_not_an_error(self):
+        root, _ = self.build_only(FakeService())
+        self.assertEqual(self.programs(root, RACCOON), [])
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        root, _ = self.build_only(FakeService(), now=NOW + 60)
+        self.assertEqual(self.programs(root, RACCOON), [])
+
     def test_after_a_refusal_nothing_is_asked_for_a_while(self):
-        refused = FakeService({(RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
+        refused = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
+                               (RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
         self.build_only(refused)
         self.assertEqual(self.fill(refused), 0)
         calm = FakeService()
@@ -437,10 +465,10 @@ class RefreshTest(PlexGuideTestBase):
             "lineups": [{"id": "main", "name": "Main", "channels": [7]}],
         }
 
-    def refresh(self, service):
+    def refresh(self, service, sidecar="tok"):
         downloads = mock.Mock(side_effect=AssertionError("a Plex guide source is not downloaded"))
         self.later = []
-        with mock.patch.multiple(plexguide, fetch=service, sidecar_token=lambda config: "tok", clock=lambda: NOW,
+        with mock.patch.multiple(plexguide, fetch=service, sidecar_token=lambda config: sidecar, clock=lambda: NOW,
                                  pause=lambda seconds: None,
                                  fill_later=lambda source, wanted, done: self.later.append((source, wanted, done))), \
                 mock.patch.object(xmltv, "download", downloads):
@@ -454,6 +482,13 @@ class RefreshTest(PlexGuideTestBase):
         self.assertEqual([c.get("id") for c in root.findall("channel")], ["coax-7"])
         self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Judge Whiskers"])
         self.assertEqual([c["id"] for c in xmltv.load_ids("x1")["channels"]], sorted([RACCOON, CATS, OTTER]))
+
+    def test_the_lineup_is_read_with_the_kept_sign_in_where_there_is_no_plex_server(self):
+        plexguide.save_account("kept")
+        service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))])})
+        summary = self.refresh(service, sidecar="")
+        self.assertTrue(summary["providers"]["x1"]["ok"], summary["providers"]["x1"])
+        self.assertEqual([token for path, _, token in service.calls if path.startswith("/lineups/")], ["kept"])
 
     def test_the_refresh_hands_the_other_days_to_the_fill_and_the_fill_asks_for_a_rebuild(self):
         service = FakeService({(RACCOON, "2026-12-08"): day_answer([episode("e1", at(8, 17), at(8, 18))]),
@@ -553,6 +588,34 @@ class EnrichTest(PlexGuideTestBase):
         _, root = self.refresh(service)
         self.assertEqual(self.titles(root, 8), ["From the provider"])
         self.assertEqual({key for key, _ in service.grid_calls()}, {RACCOON})
+
+    def test_a_lineup_that_keeps_its_previous_guide_asks_plex_for_nothing(self):
+        def download(url, dest_path, user_agent=None, provider=None):
+            raise OSError("the provider's guide could not be downloaded")
+
+        from app.guide import plexjob
+        service, later = self.service(), []
+        with mock.patch.multiple(plexguide, fetch=service, clock=lambda: NOW, pause=lambda seconds: None,
+                                 fill_later=lambda source, wanted, done: later.append(wanted)), \
+                mock.patch.object(xmltv, "download", download), mock.patch.object(plexjob, "own_programs", None):
+            summary = xmltv.refresh(self.config())
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertEqual((service.calls, later), ([], []))
+
+    def test_a_channel_with_an_airing_read_from_its_stream_name_keeps_it(self):
+        # event airings came first before the Plex fill existed: it does not take those channels over
+        def entries(config, lineup_id, covered=None, listed=(), guide=None, only=None):
+            program = ET.Element("programme", {"channel": "coax-7", "start": "20261208170000 +0000",
+                                               "stop": "20261208180000 +0000"})
+            ET.SubElement(program, "title").text = "Otters v Raccoons"
+            return [], [program]
+
+        from app.guide import events
+        service = self.service()
+        with mock.patch.object(events, "entries", entries):
+            _, root = self.refresh(service)
+        self.assertEqual(self.titles(root, 7), ["Otters v Raccoons"])
+        self.assertEqual(service.grid_calls(), [])
 
     def test_a_channel_whose_own_guide_came_back_empty_gets_plex_s(self):
         _, root = self.refresh(self.service(), provider_guide="<tv></tv>")
@@ -695,6 +758,90 @@ class ReadDayTest(PlexGuideTestBase):
             plexguide.fill({"id": plexguide.ENRICH}, [OTTER], now=NOW)
         self.assertEqual(len(self.pauses), 1 + 16)      # every read but the very first waited
 
+    # The service's limit is one for everything read here, so a refusal rests every reader.
+    def test_after_a_fill_was_refused_the_matching_job_asks_nothing_for_a_while(self):
+        refused = FakeService({(RACCOON, "2026-12-09"): plexguide.Refused("HTTP 429")})
+        self.build_only(refused)
+        self.fill(refused)
+        calm = FakeService()
+        with self.patched(calm), mock.patch.object(plexguide, "clock", lambda: NOW + 60):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(calm.calls, [])
+        with self.patched(calm), mock.patch.object(plexguide, "clock", lambda: NOW + plexguide.REST + 60):
+            plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(len(calm.calls), 1)
+
+    def test_after_the_matching_job_was_refused_a_fill_asks_nothing_for_a_while(self):
+        refused = FakeService({(CATS, "2026-12-08"): plexguide.Refused("HTTP 429")})
+        with self.patched(refused), mock.patch.object(plexguide, "clock", lambda: NOW):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        calm = FakeService()
+        self.assertEqual(self.fill(calm, now=NOW + 60), 0)
+        self.assertEqual(calm.calls, [])
+        self.assertEqual(self.fill(calm, now=NOW + plexguide.REST + 60), 16)
+
+    def test_after_a_refusal_the_regions_stations_are_not_asked_for_either(self):
+        refused = FakeService({(CATS, "2026-12-08"): plexguide.Refused("HTTP 429")})
+        with self.patched(refused), mock.patch.object(plexguide, "clock", lambda: NOW):
+            with self.assertRaises(plexguide.Refused):
+                plexguide.read_day(CATS, "2026-12-08")
+        calm = FakeService()
+        config = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        until = plexguide._rest[plexguide.EVERYONE]
+        with self.patched(calm):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=NOW + 60), [])
+        self.assertEqual(calm.calls, [])
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], until)    # not asking is no new refusal
+
+    def test_a_refusal_late_in_a_long_fill_rests_from_the_refusal_not_from_the_fill_s_start(self):
+        ticks = [1000.0]
+        calm = FakeService()
+
+        def service(path, params=None, token=""):
+            if len(calm.calls) == 2:
+                ticks[0] += 300             # five minutes into the fill
+                raise plexguide.Refused("HTTP 429")
+            return calm(path, params, token)
+
+        with mock.patch.object(plexguide.time, "monotonic", lambda: ticks[0]):
+            self.fill(service)
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], NOW + 300 + plexguide.REST)
+
+    def test_a_read_skipped_while_resting_is_not_called_a_refusal_by_the_service(self):
+        plexguide._rest[plexguide.EVERYONE] = NOW + plexguide.REST
+        with self.patched(FakeService()), mock.patch.object(plexguide, "clock", lambda: NOW + 60):
+            with self.assertRaises(plexguide.Resting):
+                plexguide.read_day(CATS, "2026-12-08")
+        self.assertEqual(plexguide._rest[plexguide.EVERYONE], NOW + plexguide.REST)
+
+    def test_a_refusal_of_the_regions_station_list_rests_the_other_readers(self):
+        config = {"gracenote": {"regions": [{"country": "USA", "postal": "10001"}]}}
+        with self.patched(FakeService()):
+            kept = plexguide.region_stations(config, "tok", now=NOW)
+        later = NOW + plexguide.STATIONS_AGE + 60
+        with self.patched(FakeService(channels=plexguide.Refused("HTTP 429"))):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=later), kept)
+        calm = FakeService()
+        self.assertEqual(self.fill(calm, now=later + 60), 0)
+        with self.patched(calm):
+            self.assertEqual(plexguide.region_stations(config, "tok", now=later + 60), kept)    # resting: the last list
+        self.assertEqual(calm.calls, [])
+
+    def test_a_fill_under_way_stops_when_another_reader_is_refused(self):
+        calm = FakeService()
+
+        def service(path, params=None, token=""):
+            if len(calm.calls) == 2:        # the matching job is refused while this fill is reading
+                plexguide._rest[plexguide.EVERYONE] = NOW + 5 + plexguide.REST
+            return calm(path, params, token)
+
+        with self.assertLogs(plexguide.log, "INFO") as logged:
+            self.fill(service)
+        self.assertEqual(len(calm.grid_calls()), 3)
+        self.assertIn("another reader was refused", " ".join(logged.output))    # days left unread are explained
+
 
 class EnrichConfigTest(unittest.TestCase):
     def cfg(self, plex_key="", **plex_guide):
@@ -744,6 +891,46 @@ class ConfigTest(unittest.TestCase):
     def test_any_other_source_still_needs_its_url(self):
         with self.assertRaises(appconfig.ConfigError):
             appconfig.validate(self.cfg({"id": "x1", "name": "Feed"}))
+
+    def test_a_plex_guide_source_cannot_have_the_id_of_the_fill_s_own_store(self):
+        with self.assertRaises(appconfig.ConfigError) as raised:
+            appconfig.validate(self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}}))
+        self.assertIn("another id", str(raised.exception))
+        # any other source may be called that: it keeps nothing in Plex's store
+        appconfig.validate(self.cfg({"id": plexguide.ENRICH, "name": "Feed", "url": "http://feed.invalid/x.xml"}))
+
+    def test_a_stored_config_with_such_a_source_still_loads_and_the_source_gets_another_id(self):
+        cfg = self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}})
+        cfg["xmltv_sources"].append(dict(appconfig.default_xmltv_source(), id="x1", name="Feed",
+                                         url="http://feed.invalid/x.xml"))
+        channel = appconfig.default_channel()
+        channel.update(id=1, name="Raccoon Network HD")
+        channel["guide"].update(mode="xmltv", xmltv_id="k-raccoon", xmltv_provider=plexguide.ENRICH)
+        cfg["channels"] = [channel]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            with open(path, "w") as handle:
+                json.dump(cfg, handle)
+            loaded = appconfig.ConfigStore(path).load()
+        self.assertEqual([s["id"] for s in loaded["xmltv_sources"]], ["x2", "x1"])
+        self.assertEqual(loaded["channels"][0]["guide"]["xmltv_provider"], "x2")
+
+    def test_a_backup_with_such_a_source_can_still_be_restored(self):
+        old = self.cfg({"id": plexguide.ENRICH, "name": "Plex guide", "plex": {"lineup": LINEUP}})
+        with tempfile.TemporaryDirectory() as folder:
+            store = appconfig.ConfigStore(os.path.join(folder, "config.json"))
+            store.load()
+            restored = store.replace(old)
+        self.assertEqual([s["id"] for s in restored["xmltv_sources"]], ["x1"])
+
+    def test_a_stored_url_source_called_plex_is_left_as_it_is(self):
+        cfg = self.cfg({"id": plexguide.ENRICH, "name": "Feed", "url": "http://feed.invalid/x.xml"})
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            with open(path, "w") as handle:
+                json.dump(cfg, handle)
+            loaded = appconfig.ConfigStore(path).load()
+        self.assertEqual([s["id"] for s in loaded["xmltv_sources"]], [plexguide.ENRICH])
 
 
 if __name__ == "__main__":

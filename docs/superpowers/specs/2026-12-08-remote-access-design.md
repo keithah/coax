@@ -176,3 +176,19 @@ stops other containers, so cloudflared is bundled in the image (pinned by SHA-25
 - The tunnel cannot be switched on while no account exists. cloudflared runs in its own process group, restarts with
   backoff (5 s doubling to 60 s), and is stopped by PID when switched off or when coax stops.
 - Left out (not asked): a Disconnect that deletes the tunnel and record coax created; their ids are stored for it.
+
+## Addendum (Dec 8): app passwords for Xtream Codes
+
+Asked for by the maintainer after the Xtream Codes output: IPTV apps away from home. This narrows two lines above.
+"No viewer-only accounts" still holds: an app password belongs to an account, and is not a sign-in. "Apps cannot use
+them there" still holds for M3U, XMLTV, `/stream/`, `/vod/` and HDHomeRun.
+
+- One app password per account: 16 random characters (no 0/o/1/l/i), shown once, stored as SHA-256 in
+  `users.json` (`app`). `POST`/`DELETE /api/users/<name>/app-password` (signed in, like every `/api/`).
+- Accepted only on the four Xtream Codes routes, only through the tunnel (port 7780 from outside gets 401, since its
+  stream addresses would be the LAN Base URL). The account's own password never works there: an app puts its
+  password in every stream URL and saved playlist.
+- Its own FailLimit (`xc_fails`), so an app retrying an old one never locks the web sign-in. Audit: `login_failed`
+  and `watch` (after the tune got a line) with `via_app`, shown as "IPTV app" in Logs > Audit.
+- Kept on a password change (TV apps keep working); Revoke or a new one ends it. A channel already playing runs until
+  it is closed, like any `/stream/`.

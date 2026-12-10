@@ -4,12 +4,20 @@ on:
   push:
   pull_request:
 
+# One run per event per ref: a newer push cancels the branch's older push run, and a
+# newer pull request run cancels that pull request's older one, so superseded commits stop
+# taking runners. `.github/CI.md` explains why main, tags, re-runs and pull
+# requests are keyed the way they are.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || github.run_attempt > 1) && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 jobs:
   unittest:
-    runs-on: [self-hosted, pve3]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:

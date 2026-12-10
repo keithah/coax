@@ -27,6 +27,9 @@ REGIONS = {"EAST": "EAST", "EASTERN": "EAST", "WEST": "WEST", "WESTERN": "WEST",
 FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
 PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:)\s*")
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
+# Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
+FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"
+                  r"|watchfree|tcl|whale|vidaa|zeam|prime free|peacock live)\b", re.I)
 SIMILAR = 0.82        # name similarity needed to offer a weaker candidate
 SIMILAR_SHORT = 0.9   # stricter for short names (CNN vs CNNI)
 
@@ -35,6 +38,7 @@ SCORE_SAME_NAME = 1.0
 SCORE_CALL_SIGN = 0.97
 SCORE_SAME_TVG = 0.95
 SCORE_TVG_OTHER_NUMBER = 0.6
+SCORE_FILLER_ONLY = 0.6
 SCORE_SIMILAR_MAX = 0.85
 QUALITY_STEP = 0.005  # tiny penalty per quality rank so better feeds sort first within a reason
 
@@ -96,6 +100,22 @@ def similarity(a, b):
     return max(r, j)
 
 
+def filler_only(a, b):
+    """Described names equal only through two different CHANNEL, NETWORK or TV words, on one short word: "NFL
+    Channel" is not NFL Network, "NBA TV" is not The NBA Channel. A bare name is the same channel ("USA" is USA
+    Network, "AMC" is AMC TV); FAST look-alikes such as Pluto's "NHL" are left to the FAST rule."""
+    kind = FILLER - {"THE"}             # "The CW" is the CW
+    ka, kb = a["words"] & kind, b["words"] & kind
+    return a["key"] == b["key"] and len(a["key"]) == 1 and len(a["compact"]) <= 4 and ka and kb and ka != kb
+
+
+def names_agree(a, b):
+    """A shared word, or a rename that keeps the start ("MS NOW" and "MSNBC", never "FX" and "FOX")."""
+    return bool(set(a["key"]) & set(b["key"])) or (
+        len(a["compact"]) >= 2 and a["compact"][:2] == b["compact"][:2]
+        and difflib.SequenceMatcher(None, a["compact"], b["compact"]).ratio() >= 0.5)
+
+
 def find_backups(ref_names, ref_tvgs, current_ids, streams):
     """[(stream, reason, sure, best)] for other feeds of this channel, best first.
 
@@ -113,7 +133,7 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
     nums = {r["nums"] for r in refs}
     out = []
     for st in streams:
-        if st["id"] in current_ids:
+        if st["id"] in current_ids or st.get("_fast"):
             continue
         d = st["_d"]
         if d["region"] != region:          # never mix East and West feeds
@@ -129,9 +149,19 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
             if hit:
                 why, sure = f"same call sign {hit}", True
         elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
-            why, sure = "same name", True
+            same = [r for r in refs if d["key"] == r["key"] or d["compact"] == r["compact"]]
+            if all(filler_only(r, d) for r in same):
+                why = "same name apart from Channel, Network or TV"
+            else:
+                why, sure = "same name", True
         elif st["_tvg"] and st["_tvg"] in ref_tvgs:
-            why, sure = ("same guide ID", True) if same_nums else ("same guide ID, different number", False)
+            # Providers reuse one dummy guide ID on unrelated channels (CBS and KUNP), so the names must agree too.
+            if not same_nums:
+                why = "same guide ID, different number"
+            elif any(names_agree(r, d) for r in refs):
+                why, sure = "same guide ID", True
+            else:
+                why = "same guide ID, different name"
         elif same_nums:
             best = max(similarity(r, d) for r in refs)
             need = SIMILAR_SHORT if min(len(d["compact"]), len(refs[0]["compact"])) < 6 else SIMILAR
@@ -173,6 +203,8 @@ def _score(why, best, q):
         base = SCORE_SAME_TVG
     elif why.startswith("same guide ID"):
         base = SCORE_TVG_OTHER_NUMBER
+    elif why.startswith("same name apart"):
+        base = SCORE_FILLER_ONLY
     else:
         base = SCORE_SIMILAR_MAX * (best or 0.0)
     return round(max(0.0, min(1.0, base - QUALITY_STEP * q)), 3)
@@ -197,7 +229,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
             key = (str(provider_id), str(s["stream_id"]))
             st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
-                  "_station": str(s.get("station_id") or "").strip()}
+                  "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
             by_key[key] = st
             streams.append(st)
 

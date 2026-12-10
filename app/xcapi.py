@@ -1,0 +1,141 @@
+"""Xtream Codes API output, for IPTV apps such as TiviMate: every lineup switched on, as one live channel list.
+
+A channel in more than one lineup is listed once, from the first lineup it is in (Lineups page order). Categories
+are the channels' groups. Streams play through the hub like any other tune (/live/<user>/<pass>/<channel id>.ts);
+there is no on demand or catch-up here.
+"""
+
+import datetime
+import xml.etree.ElementTree as ET
+import zlib
+
+from app.guide import output, xmltv
+
+
+def entries(config):
+    """(channel, channel number, name) of every channel the lineups switched on list, first lineup first, each
+    channel once."""
+    seen, out = set(), []
+    for lineup in config.get("lineups") or []:
+        for ch, number, name in output.numbered(config, lineup.get("id")):
+            if ch["id"] not in seen:
+                seen.add(ch["id"])
+                out.append((ch, number, name))
+    return out
+
+
+def category_id(group):
+    """A stable id for a group name: apps keep favorites and hidden categories by id."""
+    return str(zlib.crc32((group or "").encode("utf-8")) % 1000000000)
+
+
+def _group(ch):
+    return ch.get("group") or "Other"
+
+
+def categories(config):
+    names = list(dict.fromkeys(_group(ch) for ch, _n, _name in entries(config)))
+    return [{"category_id": category_id(g), "category_name": g, "parent_id": 0} for g in names]
+
+
+def live_streams(config, category=None):
+    rows, out = entries(config), []
+    numbers = output.unique_numbers([number for _ch, number, _name in rows], str.isdigit)   # num is a whole number
+    for (ch, _n, name), number in zip(rows, numbers):
+        cat = category_id(_group(ch))
+        if category and category != cat:
+            continue
+        out.append({
+            "num": int(number),
+            "name": name, "stream_type": "live", "stream_id": ch["id"],
+            "stream_icon": ch.get("logo") or "", "epg_channel_id": "coax-%s" % ch["id"],
+            "added": "0", "is_adult": 0, "category_id": cat, "category_ids": [int(cat)],
+            "custom_sid": "", "tv_archive": 0, "direct_source": "", "tv_archive_duration": 0,
+        })
+    return out
+
+
+def find(config, channel_id):
+    """The listed channel with this id, else None."""
+    for ch, _number, _name in entries(config):
+        if str(ch["id"]) == str(channel_id):
+            return ch
+    return None
+
+
+def login_info(base, username, password, timezone="UTC"):
+    """player_api.php without an action: the account and server the app shows. timezone: coax's (app.tz)."""
+    from urllib.parse import urlsplit
+    from zoneinfo import ZoneInfo
+    parts = urlsplit(base)
+    host = parts.hostname or ""
+    host = "[%s]" % host if ":" in host else host            # IPv6, as an app writes it back into an address
+    port = str(parts.port or (443 if parts.scheme == "https" else 80))
+    try:
+        now = datetime.datetime.now(ZoneInfo(timezone))
+    except (KeyError, ValueError, OSError):   # an unknown zone (ZoneInfoNotFoundError is a KeyError) or an empty one
+        timezone, now = "UTC", datetime.datetime.now(datetime.timezone.utc)
+    return {
+        "user_info": {
+            "username": username, "password": password, "message": "", "auth": 1, "status": "Active",
+            "exp_date": None, "is_trial": "0", "active_cons": "0", "created_at": "0", "max_connections": "0",
+            "allowed_output_formats": ["ts"],
+        },
+        "server_info": {
+            "url": host, "port": port, "https_port": port if parts.scheme == "https" else "443",
+            "server_protocol": parts.scheme or "http", "rtmp_port": "0", "timezone": timezone,
+            "timestamp_now": int(now.timestamp()), "time_now": now.strftime("%Y-%m-%d %H:%M:%S"),
+        },
+    }
+
+
+def m3u_plus(config, base, username, password):
+    """get.php: the same channels as an M3U, with stream addresses that carry the login."""
+    from urllib.parse import quote
+    lines, rows = ["#EXTM3U"], entries(config)
+    numbers = output.unique_numbers([number for _ch, number, _name in rows])
+    for (ch, _n, name), number in zip(rows, numbers):
+        attrs = [("tvg-id", "coax-%s" % ch["id"]), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
+                 ("tvg-chno", number), ("group-title", _group(ch))]
+        text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
+        lines.append("#EXTINF:-1 %s,%s" % (text, output._title(name)))
+        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(username, safe=""), quote(password, safe=""), ch["id"]))
+    return "\n".join(lines) + "\n"
+
+
+class _Gone(Exception):
+    """The app closed the connection while the guide was being sent."""
+
+
+def write_xmltv(config, write):
+    """xmltv.php: the lineups' cached guides as one document, each channel's elements from the first lineup that
+    lists it. Every channel goes before any programme, as XMLTV requires. write(bytes) is called in pieces."""
+    write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+    owner = {}        # coax-<id> -> the first lineup that lists it; a damaged guide keeps what it already claimed
+
+    def send(data):   # an app that hangs up ends the whole document, not just this lineup's guide
+        try:
+            write(data)
+        except OSError as exc:
+            raise _Gone from exc
+
+    lineups = [lineup for lineup in config.get("lineups") or [] if lineup.get("enabled", True) is not False]
+    try:
+        for tag in ("channel", "programme"):   # each guide is read once per tag
+            for lineup in lineups:
+                lid = lineup.get("id")
+                try:
+                    for _event, elem in ET.iterparse(xmltv.guide_path(lid)):
+                        if elem.tag not in ("channel", "programme"):
+                            continue
+                        if elem.tag == tag:
+                            ref = elem.get("id") if tag == "channel" else elem.get("channel")
+                            if owner.setdefault(ref, lid) == lid:
+                                elem.tail = "\n"
+                                send(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
+                        elem.clear()
+                except (OSError, ValueError, ET.ParseError):
+                    pass      # no guide written for this lineup yet, or a damaged one
+    except _Gone as gone:
+        raise gone.__cause__
+    write(b"</tv>\n")

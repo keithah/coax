@@ -169,7 +169,16 @@ class ApiTestCase(unittest.TestCase):
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
-        shutil.rmtree(self.dir, ignore_errors=True)  # a server thread can still be writing here
+        # A change is audited after its answer is sent, and daemon handler threads are not joined: a handler can
+        # still be writing its audit line here, so retry until it is done.
+        for attempt in range(50):
+            try:
+                shutil.rmtree(self.dir)
+                break
+            except OSError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.05)
 
     def request(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)

@@ -36,6 +36,16 @@ app/
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
   jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
   tz.py              time zone (Settings, else TZ, else UTC)
+  xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
+                     each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
+                     anything on the home network; remotely an account's app password (users.json "app", SHA-256
+                     of a 16-character random password, auth.Users.new_app_password/check_app; never the account
+                     password, which would sit in every app URL; FailLimit on failures, audit login_failed and
+                     watch). POST/DELETE /api/users/<name>/app-password
+  hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
+                     device.xml (the first lineup switched on also at the root); TunerCount from the provider line
+                     limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
+                     per lineup switched on, LAN only, valid HDHomeRun device ids); no SSDP
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
@@ -50,6 +60,14 @@ app/
     eventindex.py    Guide page: the "events" index, the airings in the names of every provider stream
     match.py         Guide page: filler titles, the station a stream may borrow, whether two airings are one (pure)
     browse.py        Guide page: the rows, the grid, the airings and the choices when a stream is added
+    plexguide.py     Plex's guide service (epg.provider.plex.tv): a station's days kept in the cache folder, the
+                     plex_guide fill, a Plex lineup as a guide source (xmltv_sources entry with plex.lineup), the
+                     kept Plex sign-in (cache/plex-account.json, 0600, in no backup) and which token the guide uses
+    plexmatch.py     a channel's Plex station: candidates by call sign and name, kept only when its shows agree
+    plexjob.py       after a guide refresh, finds each channel's Plex station (cache/plexmatch.json) while
+                     plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
+    plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
+                     the Coax server, sets it up (App._plex_setup); works without PLEX=1
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
@@ -88,7 +106,9 @@ Always change config through `ConfigStore.update(mutate)`: it deep-copies, valid
 listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
-Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
+Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
+guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
+as a renumber anyway), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
@@ -111,7 +131,9 @@ Channel collection entries coax added, by slug; in backups), `cache/` (catalogs,
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
    `/internal/channels/<id>` (uuid for the DVR viewer buffer).
-6. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
+6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
+   (`server.h_xc_live` -> `h_stream`), HDHomeRun clients (Plex) through the lineup's `/stream/<uuid>.ts`.
+7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)
 
@@ -320,6 +342,24 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
+Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
+(its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
+fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 8, 2026). So the snapshot keeps
+each channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering
+is `ignore`), and a pass in which a channel moved or a number got another channel (`_renumbered`; an empty or shared
+number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). Only a pass
+that also finished its guide download counts, so a failed pass retries whole. A failed refresh is owed
+(`_owed`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
+leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
+place). A number its channel left is remembered (`_freed`, one map for every lineup, since DVR numbers are one
+space) until the next full refresh, so another channel taking it in a later pass or another lineup counts too.
+Lineups owed a refresh (`_owed`) and `_freed` are kept in `/data/dvr_guide.json`, so a restart keeps them; a pass
+with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through. While a
+refresh is owed after a failure, `guide_refresh_error` (lineup DVR status) carries the DVR's answer (a fixed note after a
+restart) and the lineup card
+warns that renumbered channels may show the wrong programs. Each lineup also checks the other lineups' last numbers, so a number moving between
+lineups in one pass counts whichever is synced first.
+Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
 downloads the guide.
@@ -397,10 +437,13 @@ channels (the channels list marks them `event`, the UI shows "XMLTV · event" an
 `slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
-coax's zone or airing now (`LEAGUES` hours, else `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
-which includes `24/7`, and in a slot group `BARE_SLOT`, a label and a padded number, "PPV 07", or a bare
-"EVENT 26"; "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
-end; team channels the same), later day, no catalog name. `entries` fills the hour after an airing's stop with its
+coax's zone or airing now (a resolved game's own start and stop, else `LEAGUES` hours or `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
+which includes `24/7`, also as the whole name in a slot group; and in a slot group `BARE_SLOT`, a label and number
+alone, when the number is padded ("PPV 07"), the label says nothing ("EVENT 26"), or the label is the group's slot
+label (`slot_labels`: five or more streams numbered 1 to 99) and the number has at most two digits ("ESPN+ 12");
+"UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
+end; team channels the same, by Gracenote's airing when a guide build matched it: `entries` keeps the matched
+start and stop in `cache/event-team-airings.json`, read by `team_aired` in `_team`), later day, no catalog name. `entries` fills the hour after an airing's stop with its
 title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
 programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
@@ -410,17 +453,22 @@ the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the 
 `cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
 XMLTV numbered high.
 
-Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the start of every pass that is not the
-five-minute tick (a provider refresh calls `on_change`, so its names are looked up on the pass it starts) and by `xmltv._refresh`
-after `schedule.refresh` with the rebuild's `Guide`): `_lookups` reads every stream in a selected slot group from the
+Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the end of every pass that is not the
+five-minute tick, after the push (a provider refresh calls `on_change`, so its names are looked up on the pass it starts,
+and the next tick's fingerprint carries the answers), and by `xmltv._refresh` after `schedule.refresh` with the
+rebuild's `Guide`, whose `Espn` reads 2-hour-old scoreboard days from disk): `_lookups` reads every stream in a selected slot group from the
 catalog and keeps the names `parse` reads as an `event` starting from `RESOLVE_BACK` (6 h) ago to `RESOLVE_AHEAD` (48 h)
 ahead (one or two sides), or `untimed` with two sides; language notes are skipped. `_find` takes exactly one game:
-Gracenote airings (`Guide.games`, the league's series when the label names one; one program, live airing first),
+Gracenote airings (`Guide.games`, the league's series when the label names one; one program, a single live match
+wins over replays; ESPN's id and place only when ESPN's game starts within `AIRING_NEAR`, 1 h, of that airing),
 else ESPN boards (`Espn._day` for the start's Eastern day, or the window's days for an untimed name; the label's
 league board only when `ESPN_PATHS` has it). Two sides must both match within `MATCH_HOURS`, one side within
 `CLOCK_NEAR` (30 min), an untimed name anywhere in the window. Answers go to `cache/event-resolved.json` keyed
-`<provider>/<stream_id>` with the exact name: a hit is kept until the name changes or leaves the window, a miss is
-retried after `RESOLVE_RETRY` (2 h). The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
+`<provider>/<stream_id>` with the exact name and the start it was read at (`when`; a zone correction asks again):
+a hit is kept until the name changes or leaves the window, a miss is
+retried after `RESOLVE_RETRY` (2 h); a name looked up while ESPN or Channels DVR did not answer (`Espn._down`,
+`Guide.incomplete`) is not stored, so the next pass asks again. `_slot` drops a cached game whose `when` differs from
+the name's start until the next lookup. The online `Espn(fresh=RESOLVE_RETRY)` reads a scoreboard day stamped in
 `cache/espn-days-at.json` within that time from `espn-days.json` instead of ESPN. `_slot` attaches
 `resolved_game(...)` (cache only) as `state["resolved"]`; `entries` and `stream_airing` then build the airing with
 `game_airing` (Gracenote's title and times, else the `LEAGUES` title or ESPN's league, `START_PAD`, league length,
@@ -439,8 +487,17 @@ position. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowe
 streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
 kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
 to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). Settings PUT accepts
-`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set does not subtract collapsed
-channels (the M3U text still changes, so the sync pushes).
+`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set subtracts collapsed channels
+in the M3U's order, so a channel that comes back gets its guide. The Status card lists a borrowed stream that is
+playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
+every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
+borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream. A session playing
+a borrowed stream that is no longer among its channel's candidates (the lending slot moved on to another game) is
+moved by `check_lent`, run once a minute (`LENT_CHECK`) from the session's byte loop (`_lent_gone`,
+`_return_home`, which ranks the streams as a tune does, so an unblocked stream still carrying the game beats a
+blocked own one, and does nothing once an engine handoff already reached an own stream), never after a failed
+lookup, and never while `_engine_stuck` switches the session (`auto_switching`; `_engine_stuck` likewise waits while
+`returning`).
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
@@ -615,8 +672,15 @@ coax on every exit.
   libraries are the keys: "Coax Movies" (section 1, or matched by title) grants every movie section, "Coax TV Shows"
   every show section (`auth.grant_of`); the
   facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
-  the install id in `<data>/cache/plex-client-id`, then (user token, never kept) claim, FriendlyName "Coax", the
-  missing control libraries. `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
+  the install id in `<data>/cache/plex-client-id`, then (user token, not kept by this class) claim, FriendlyName
+  "Coax", the missing control libraries. The button runs `app.guide.plexaccount.Account`, a Connector that keeps
+  the token for the guide first and then calls this setup where coax serves a Plex server; Disconnect forgets the
+  token, and a sidecar marked disconnected gives the guide no token (`plexguide.sidecar_token`). The marker
+  (`<data>/cache/plex-disconnected`) holds the machine id, and a second line `listed` when Disconnect ran without
+  the Plex server and so could not delete the device on plex.tv: a later Disconnect with the server deletes it (a
+  refused token means it was removed by hand), and Connect claims a marked machine again unless it is `listed`
+  and plex.tv still lists it.
+  `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
   own token (TMDB id, else title and year; 4 at once, backoff on 429/5xx, a miss retried after 7 days) into
   `<data>/cache/plex-metadata.json`; the library merges it (pictures as `/photo/coax/poster|backdrop/<key>`, so apps
   refetch) and asks for what apps open first. Episodes keep provider data. `/api/plex/status` adds `connected`,
@@ -904,7 +968,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
   `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
-  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499`).
+  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499,65001`), and UDP 65001 for HDHomeRun discovery.
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f
   compose.override.yaml pull coax && ... up -d --no-deps coax`.

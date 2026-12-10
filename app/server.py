@@ -52,6 +52,10 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+# Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
+XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
+HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
+XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -245,6 +249,7 @@ class App:
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
         self.fails = authmod.FailLimit()
+        self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
@@ -258,7 +263,8 @@ class App:
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
-        self._browser_lock = threading.Lock()
+        self._plex_account = None   # see plex_account
+        self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -289,7 +295,7 @@ class App:
     def plex_account(self):
         """The one Plex sign-in, Connect to Plex (app.guide.plexaccount.Account), made when first asked for."""
         with self._browser_lock:
-            if getattr(self, "_plex_account", None) is None:
+            if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
                     self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup)
             return self._plex_account
@@ -765,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/users", "h_users_add"),
         ("PUT", r"/api/users/([^/]{1,600})", "h_users_password"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete"),
+        ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new"),
+        ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke"),
         ("GET", r"/api/audit", "h_audit"),
         ("GET", r"/api/tunnel", "h_tunnel_get"),
         ("PUT", r"/api/tunnel", "h_tunnel_put"),
@@ -773,6 +781,12 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
+        ("GET", r"/player_api\.php", "h_xc_api"),
+        ("GET", r"/get\.php", "h_xc_m3u"),
+        ("GET", r"/xmltv\.php", "h_xc_xmltv"),
+        ("GET", XC_LIVE, "h_xc_live"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr"),
+    ("GET", HDHR_ROOT, "h_hdhr_root"),
         ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
@@ -972,9 +986,11 @@ class Handler(BaseHTTPRequestHandler):
             # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
             is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
+            is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/")):
+                                                                                    "/output/", "/vod/", "/hdhr/")) \
+                        and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
@@ -1191,7 +1207,16 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list()}
+        return {"users": self.app.users.list(), "apps": self.app.users.apps()}
+
+    def h_users_app_new(self, name):
+        """A new app password for IPTV apps away from home, shown this once."""
+        password = self._users_call(self.app.users.new_app_password, urllib.parse.unquote(name))
+        return {"password": password, "apps": self.app.users.apps()}
+
+    def h_users_app_revoke(self, name):
+        self._users_call(self.app.users.revoke_app_password, urllib.parse.unquote(name))
+        return {"apps": self.app.users.apps()}
 
     def _users_call(self, fn, *args):
         try:
@@ -1345,7 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def h_stream(self, uuid):
+    def h_stream(self, uuid, on_tuned=None):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
@@ -1355,6 +1380,8 @@ class Handler(BaseHTTPRequestHandler):
             if full:
                 return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
+        if on_tuned is not None:
+            on_tuned()
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
@@ -1383,6 +1410,123 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    # -- Xtream Codes output (app/xcapi.py)
+    def _xc_login(self, username, password):
+        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
+        must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
+        password in every URL and saved playlist, and the account's own password can change everything in coax.
+        Raises ApiError when it is not."""
+        if self.via == "local":
+            return
+        if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL
+            raise ApiError(401, "away from home, Xtream Codes goes through the Cloudflare Tunnel")
+        ip = self.client_address[0]
+        # Not attempt(): an app sends many correct requests at once, which attempt() would count until one clears
+        # them. A wrong one is counted; guessing 16 random characters gets nowhere in the gap.
+        if self.app.xc_fails.blocked(ip):
+            raise ApiError(429, "too many failed sign-ins")
+        name = self.app.users.check_app(username, password)   # fast: app passwords are long and random
+        if not name:
+            self.app.xc_fails.failed(ip)
+            self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
+            raise ApiError(401, "wrong user name or app password")
+        self.app.xc_fails.clear(ip)
+        self.user = name     # audit rows name the account
+
+    def _xc_config(self):
+        cfg = self.app.store.get()
+        if any(lu.get("sort") == "provider" for lu in cfg.get("lineups") or []):
+            cfg = self.app.with_provider_numbers(cfg)
+        return cfg
+
+    def _xc_base(self):
+        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
+        if self.server.tunnel:
+            base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
+            if not base.strip():
+                raise ApiError(503, "the Cloudflare Tunnel has no address yet; try again once it is connected")
+        else:
+            base = self.app.store.get()["server"].get("base_url") or ""
+        if not base.strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        return base.strip().rstrip("/")
+
+    def h_xc_api(self):
+        xc = lazy("app.xcapi")
+        username, password = self.query.get("username", ""), self.query.get("password", "")
+        try:
+            self._xc_login(username, password)
+        except ApiError as exc:
+            if exc.status != 401:
+                raise
+            return {"user_info": {"auth": 0}}
+        action = self.query.get("action", "")
+        cfg = self._xc_config()
+        if action == "get_live_categories":
+            return xc.categories(cfg)
+        if action == "get_live_streams":
+            return xc.live_streams(cfg, self.query.get("category_id") or None)
+        if action in ("get_short_epg", "get_simple_data_table"):
+            return {"epg_listings": []}
+        if action:
+            return []     # on demand and series: none over this output
+        return xc.login_info(self._xc_base(), username, password, lazy("app.tz").effective(self.app.store.get())[0])
+
+    def h_xc_m3u(self):
+        username, password = self.query.get("username", ""), self.query.get("password", "")
+        self._xc_login(username, password)
+        text = lazy("app.xcapi").m3u_plus(self._xc_config(), self._xc_base(), username, password)
+        self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
+
+    def h_xc_xmltv(self):
+        self._xc_login(self.query.get("username", ""), self.query.get("password", ""))
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            lazy("app.xcapi").write_xmltv(self._xc_config(), self.wfile.write)
+
+    def h_xc_live(self, username, password, channel_id):
+        self._xc_login(urllib.parse.unquote(username), urllib.parse.unquote(password))
+        ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
+        if ch is None:
+            raise ApiError(404, "no such channel")
+        if self.command == "HEAD":
+            return self._send_bytes(200, b"", "video/mp2t", head_only=True)
+        if self.via == "local":
+            return self.h_stream(ch["uuid"])
+        return self.h_stream(ch["uuid"], on_tuned=lambda: self._audit(   # a tune that got no line is no play
+            "watch", channel=ch.get("name") or str(ch["id"]), via_app=True))
+
+    # -- HDHomeRun emulation (app/hdhr.py), one device per lineup
+    def h_hdhr(self, lineup_id, name, root=False):
+        if self.via != "local":    # a tuner on the home network only, even for a signed-in visitor from outside
+            raise ApiError(401, "HDHomeRun is for the home network")
+        hd = lazy("app.hdhr")
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        base = (cfg["server"].get("base_url") or "").strip().rstrip("/")
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if name == "lineup.json":
+            return hd.lineup_json(self.app.with_provider_numbers(cfg) if lineup.get("sort") == "provider" else cfg,
+                                  lineup["id"], base)
+        if name == "lineup_status.json":
+            return hd.LINEUP_STATUS
+        if name == "device.xml":
+            body = hd.device_xml(cfg, lineup, base, root).encode("utf-8")
+            return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
+        return hd.discover(cfg, lineup, base, root)
+
+    def h_hdhr_root(self, name):
+        first = lazy("app.hdhr").enabled_lineups(self.app.store.get())
+        if not first:
+            raise ApiError(404, "no lineup is switched on")
+        return self.h_hdhr(first[0]["id"], name, root=True)
 
     def _stream_limit(self):
         """Send the stream limit clip at its own pace, then end the stream."""
@@ -3754,6 +3898,7 @@ class Handler(BaseHTTPRequestHandler):
         lineup = find_lineup(cfg, lineup_id)
         out = {"key": module.source_key(lineup_id), "dvr": copy.deepcopy(lineup.get("dvr")),
                "last_sync": syncer.last_result(lineup_id),
+               "guide_refresh_error": syncer.guide_refresh_error(lineup_id),
                "defaults": self._dvr_call(module.defaults, cfg, lineup_id),
                "dvr_url_set": bool((cfg["channels_dvr"].get("url") or "").strip()),
                "dvr_off": cfg["channels_dvr"].get("enabled", True) is False,
@@ -3987,20 +4132,63 @@ class Handler(BaseHTTPRequestHandler):
     def h_plex_disconnect(self):
         """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
         leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
-        Connect. {message}."""
+        Connect. {message}.
+        Without the Plex server: a sidecar claimed earlier is only put aside (_plex_leave_sidecar), its device
+        stays in the account and the message says so; 409 when there was no sign-in and no sidecar; 500 when the
+        sidecar could not be put aside.
+        With it: "Signed out of Plex." when there was a sign-in but no sidecar, 502 when there was neither; 502
+        when plex.tv could not be asked (after a kept sign-in the message says it was forgotten and Coax is still
+        in the account)."""
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
+        def put_aside(or_else):
+            # The Plex server cannot be reached to take Coax out of the account: a sidecar claimed earlier is at
+            # least no longer used. `or_else` when there was neither a sign-in nor such a sidecar.
+            left = self._plex_leave_sidecar(signed_in)
+            if not signed_in and not left:
+                raise or_else
+            said = ["Signed out of Plex."] if signed_in else []
+            if left:
+                said.append("The Plex server's own sign-in is no longer used; Coax stays listed in your Plex "
+                            "account until you remove it there, or press Disconnect once the Plex server is "
+                            "set up.")
+            return {"message": " ".join(said)}
+
         if not configmod.plex_available() or self.app.plex is None:
-            if not signed_in:
-                raise ApiError(409, "Plex is not connected")
-            return {"message": "Signed out of Plex."}
+            return put_aside(ApiError(409, "Plex is not connected"))
         try:
             return {"message": self.app.plex.connector.disconnect()}
-        except connect.ConnectError as exc:
-            if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
-                return {"message": "Signed out of Plex."}
-            raise ApiError(502, str(exc))
+        except connect.NoSidecar as exc:    # no identity URL, or no identity
+            return put_aside(ApiError(502, str(exc)))
+        except connect.ConnectError as exc:     # Coax is still in the account: say so
+            raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
+                           if signed_in else str(exc))
+
+    def _plex_leave_sidecar(self, signed_in=False):
+        """Disconnect while coax serves no Plex server, or has no identity URL for it: a sidecar claimed earlier is
+        marked disconnected, so the guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
+        taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
+        written is said (500): the guide would go on reading with the sidecar's token."""
+        from app.plexserver import connect
+        data_dir = self.app.store.data_dir
+        try:
+            identity = connect.claimed_identity(self.app.store.get().get("plex"), data_dir)
+        except Exception:  # noqa: BLE001 - no identity to read: nothing to put aside
+            log.exception("Plex: could not read the sidecar's identity")
+            return False
+        if identity is None or not identity.machine_id:
+            return False
+        try:
+            connect.mark_disconnected(data_dir, identity.machine_id, listed=True)
+        except OSError as exc:
+            log.error("Plex: could not mark the sidecar disconnected: %s", exc)
+            raise ApiError(500, "%she guide still reads with the Plex server's own sign-in: coax could not write "
+                                "to its data folder (%s)."
+                           % ("The Plex sign-in was forgotten, but t" if signed_in else "T",
+                              exc.strerror or type(exc).__name__))
+        log.info("Plex: Disconnect without a Plex server to ask: its sidecar is no longer used")
+        return True
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
     def _media_server(self, dest):

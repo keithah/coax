@@ -34,6 +34,15 @@ class CollapseTests(unittest.TestCase):
         cfg = configmod.default_config()
         self.assertEqual(cfg["events"], {"prefer": "team"})
 
+    def test_loading_a_config_fixes_events(self):
+        for events_cfg in (None, "x", {}, {"prefer": "nonsense"}):
+            cfg = {} if events_cfg is None else {"events": events_cfg}
+            configmod.fill_defaults(cfg)
+            self.assertEqual(cfg["events"]["prefer"], "team", events_cfg)
+        cfg = {"events": {"prefer": "event", "other": 1}}
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["events"], {"prefer": "event", "other": 1})
+
 
 def lineup_config(prefer="team"):
     chans = [{"id": i, "uuid": "u%d" % i, "name": "Ch %d" % i, "number": str(i), "enabled": True,
@@ -83,6 +92,39 @@ class DvrSnapshotTests(unittest.TestCase):
                 mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
             for prefer, shown in (("team", {1, 3}), ("event", {2, 3}), ("both", {1, 2, 3})):
                 self.assertEqual(channels_dvr._snapshot(lineup_config(prefer), "main", output.m3u)["channels"], shown)
+
+    def test_snapshot_skips_what_the_m3u_skips(self):
+        # Channel 1 has no uuid: the M3U leaves it out, so the slot (2) is the game's listed channel in both.
+        from app import channels_dvr
+        slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
+        team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
+        cfg = lineup_config("team")
+        cfg["channels"][0]["uuid"] = ""
+        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
+                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"), \
+                mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: True), \
+                mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
+            self.assertIn(2, channels_dvr._snapshot(cfg, "main", output.m3u)["channels"])
+            self.assertIn('tvg-id="coax-2"', output.m3u(cfg, "main"))
+
+class LentMovedTests(unittest.TestCase):
+    """Team channel 1 borrows slot 2's stream p1/2: it is left only when slot 2 is known to carry another game."""
+
+    def moved(self, slot2, team1=TEAM):
+        slot = lambda cfg, ch, now=None: slot2 if ch["id"] == 2 else None   # noqa: E731
+        team = lambda cfg, ch, now=None, memo=None: team1 if ch["id"] == 1 else None   # noqa: E731
+        cfg = lineup_config()
+        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
+                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"):
+            return events.lent_moved(cfg, cfg["channels"][0], ("p1", "2"))
+
+    def test_moved_only_when_known(self):
+        self.assertFalse(self.moved(SLOT))                                           # same game
+        self.assertTrue(self.moved(dict(SLOT, game="g2")))                           # another game
+        self.assertTrue(self.moved(dict(SLOT, visible=False, game="")))             # NO EVENT or ended
+        renamed = dict(SLOT, game="", parsed={"kind": "untimed"})
+        self.assertFalse(self.moved(renamed))                                        # renamed, not looked up yet
+        self.assertFalse(self.moved(dict(SLOT, game="g2"), team1=None))              # its own game unknown
 
 
 class BorrowedTests(unittest.TestCase):
@@ -143,6 +185,250 @@ class HubCandidatesTests(unittest.TestCase):
         s = SimpleNamespace(channel_id=1, cur_key=("p2", "c"), stream_no=1)
         with mock.patch.object(events, "borrowed", lambda cfg, c: extra):
             self.assertEqual(hubmod.Hub._stream_no(None, {"channels": [ch]}, s), 4)
+
+
+
+class StatusBorrowedTests(unittest.TestCase):
+    """Channel 1 (a team channel) plays stream x, borrowed from slot channel 2 with the same game."""
+
+    def setUp(self):
+        import threading
+        from types import SimpleNamespace
+        self.a = {"id": 1, "name": "Seahawks", "streams": [{"provider": "p1", "stream_id": "a"}]}
+        self.b = {"id": 2, "name": "NFL 04", "streams": [{"provider": "p2", "stream_id": "x"}]}
+        self.cfg = {"channels": [self.a, self.b], "providers": [{"id": "p1"}, {"id": "p2"}]}
+        h = self.hub = hubmod.Hub.__new__(hubmod.Hub)
+        h._lock, h.health, h._bad = threading.RLock(), None, {}
+        self.session = SimpleNamespace(channel_id=1, cur_key=("p2", "x"), stream_no=2, provider_id="p1",
+                                       stream_id="a", closed=False, instance=0)
+        h._sessions, h._config = [self.session], lambda: self.cfg
+        self.calls = []
+        h.switch = lambda *a: self.calls.append(a) or "switched"
+        games = lambda config, ch, now=None, memo=None: ("team" if ch["id"] == 1 else "event", "G")   # noqa: E731
+        patch = mock.patch.object(events, "channel_game", games)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_card_shows_the_borrowed_stream_playing_with_its_channel(self):
+        rows = self.hub._feeds_view(self.cfg, self.session)
+        self.assertEqual([(r["stream_id"], r["playing"], r.get("borrowed_from_name")) for r in rows],
+                         [("a", False, None), ("x", True, "NFL 04")])
+
+    def test_a_channel_owning_the_stream_keeps_it_when_another_channel_disables_its_copy(self):
+        self.a["streams"].append({"provider": "p2", "stream_id": "x"})     # channel 1 owns x too, enabled
+        self.b["streams"][0]["disabled"] = True
+        self.assertIsNone(self.hub.feed_disabled(2, "p2", "x"))
+        self.assertEqual(self.calls, [])
+
+    def test_disabling_the_tuned_stream_while_a_borrowed_one_plays_switches_to_an_own_stream(self):
+        self.a["streams"] = [{"provider": "p1", "stream_id": "a", "disabled": True}, {"provider": "p1", "stream_id": "b"}]
+        self.assertEqual(self.hub.feed_disabled(1, "p1", "a"), "switched")
+        self.assertEqual(self.calls[0][:4], (1, 0, "p1", "b"))     # not x: Switch only takes the channel's own
+
+    def test_a_borrowed_row_says_when_it_is_its_channels_only_stream(self):
+        self.assertTrue(self.hub._feeds_view(self.cfg, self.session)[-1]["borrowed_last"])
+        self.b["streams"].append({"provider": "p2", "stream_id": "y"})
+        self.assertFalse(self.hub._feeds_view(self.cfg, self.session)[-1]["borrowed_last"])
+
+    def test_own_rows_stay_when_the_borrowed_lookup_fails(self):
+        with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.hub", "ERROR"):
+            rows = self.hub._feeds_view(self.cfg, self.session)
+        self.assertTrue(rows)
+
+    def test_a_blocked_borrowed_stream_shows_its_block(self):
+        class Health:
+            def block_info(self, channel_id, key):
+                return {"until": 9e9, "why": "it played a placeholder"} if key == ("p2", "x") else None
+        self.hub.health = Health()
+        row = self.hub._feeds_view(self.cfg, self.session)[-1]
+        self.assertEqual((row["stream_id"], row["blocked"], row["block_why"]), ("x", True, "it played a placeholder"))
+
+    def test_one_lookup_per_poll_for_the_badge_and_the_list(self):
+        real, calls = events.borrowed, []
+        with mock.patch.object(events, "borrowed", lambda cfg, ch: calls.append(1) or real(cfg, ch)):
+            memo = {}
+            self.hub._stream_no(self.cfg, self.session, memo)
+            self.hub._feeds_view(self.cfg, self.session, memo)
+        self.assertEqual(len(calls), 1)
+
+    def test_disabling_it_on_its_channel_moves_the_viewer_back_to_its_own(self):
+        self.b["streams"][0]["disabled"] = True      # saved by the endpoint before the hub is told
+        self.assertEqual(self.hub.feed_disabled(2, "p2", "x"), "switched")
+        self.assertEqual(self.calls[0][:4], (1, 0, "p1", "a"))
+
+
+class BackupOrderTests(unittest.TestCase):
+    """The engine's failover list: a borrowed stream comes after the channel's own, whatever their scores."""
+
+    def test_borrowed_after_own_even_with_a_worse_own_score(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+
+        class Health:
+            def rank(self, channel_id, key):
+                return (1, 5.0) if key == ("p1", "b") else (0, 0.0)    # own backup b stalled lately
+
+            def is_blocked(self, channel_id, key):
+                return False
+
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h.health = Health()
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+            try:
+                self.assertEqual([u.rsplit("/", 1)[1] for u, _route in h.backup_streams(1)], ["a", "b", "x"])
+            finally:
+                s.close()
+
+    def test_a_borrowed_stream_whose_game_moved_on_is_left_for_an_own_one(self):
+        import threading
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        moved = threading.Event()
+        calls = []
+        switch = h.switch
+        h.switch = lambda *a, **k: calls.append(a) or moved.set()
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+        try:
+            with self.assertRaises(LookupError):            # a new connection on the channel is not this session
+                switch(1, 0, "p1", "a", "moved", session=object())
+            s.cur_key = ("p1", "x")                                  # failed over to the slot's stream
+            with mock.patch.object(events, "borrowed", return_value=lent) as lookup:
+                s.cur_key = ("p1", "a")
+                h.check_lent(s)                                      # on its own stream: nothing looked up
+                s.cur_key = ("p1", "x")
+            self.assertEqual(lookup.call_count, 0)
+            with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+                h.check_lent(s)
+            self.assertFalse(moved.wait(0.2))                        # same game: stays
+            with mock.patch.object(events, "borrowed", lambda c, ch: []):
+                self.assertEqual(h.backup_streams(1) and None, None)  # the engine's list alone moves nothing
+                self.assertFalse(moved.wait(0.2))
+                with mock.patch.object(events, "lent_moved", return_value=False):
+                    h.check_lent(s)                                  # its slot's new name not looked up yet
+                self.assertFalse(moved.wait(0.2))
+                with mock.patch.object(events, "lent_moved", return_value=True):
+                    h.check_lent(s)                                  # the minute check: the slot moved on
+            self.assertTrue(moved.wait(2))
+            self.assertEqual(calls[0][:4], (1, 0, "p1", "a"))
+            with mock.patch.object(events, "borrowed", side_effect=RuntimeError("boom")), \
+                    self.assertLogs("coax.hub", "ERROR"):
+                calls.clear(); moved.clear()
+                h.check_lent(s)                                      # a failed lookup is not a moved game
+            self.assertFalse(moved.wait(0.2))
+            s.returning = True
+            s.cur_key = ("p1", "a")                                  # the engine's handoff got there first
+            h._return_home(s)
+            self.assertEqual(calls, [])
+        finally:
+            s.close()
+
+    def test_returning_home_tries_the_next_own_stream_when_a_provider_is_full(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        calls = []
+
+        def switch(cid, inst, pid, sid, why=None, borrowed=False, session=None):
+            calls.append(sid)
+            if pid == "p1":
+                raise ValueError("no free line on that stream's provider")
+        h.switch = switch
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p2", "x")                                  # borrowed
+            with self.assertLogs("coax.hub", "WARNING"):
+                h._return_home(s)
+            self.assertEqual(calls, ["a", "b"])
+            self.assertFalse(s.returning)
+        finally:
+            s.close()
+
+    def test_returning_home_takes_a_stream_still_carrying_the_game_over_a_blocked_own_one(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+
+        class Health:
+            def rank(self, channel_id, key):
+                return (0, 0.0)
+
+            def is_blocked(self, channel_id, key):
+                return key == ("p1", "a")                            # the channel's own stream, blocked for a day
+
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h.health = Health()
+        calls = []
+        h.switch = lambda cid, inst, pid, sid, why=None, borrowed=False, session=None: calls.append((sid, borrowed))
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p1", "x")                                  # its slot moved on; slot y still has the game
+            with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p1", "stream_id": "y",
+                                                                        "borrowed_from": 3}]):
+                h._return_home(s)
+            self.assertEqual(calls, [("y", True)])
+            calls.clear()
+            with mock.patch.object(events, "borrowed", lambda c, ch: []):
+                h._return_home(s)                                    # nothing else carries it: the blocked own one
+            self.assertEqual(calls, [("a", False)])
+        finally:
+            s.close()
+
+    def test_an_engine_switch_and_a_return_home_never_run_together(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        started = []
+        h._return_home = started.append
+        h._failover_plan = lambda cid: started.append("plan") or (None, cfg, [])
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p1", "x")
+            s.auto_switching = True                                  # the engine's own switch is under way
+            with mock.patch.object(events, "borrowed", lambda c, ch: []), \
+                    mock.patch.object(events, "lent_moved", return_value=True):
+                h.check_lent(s)
+            self.assertEqual((started, getattr(s, "returning", False)), ([], False))
+            s.auto_switching, s.returning = False, True              # a return home is under way
+            h._engine_stuck(s)
+            self.assertEqual((started, s.auto_switching), ([], False))
+        finally:
+            s.close()
+
+    def test_the_byte_loop_checks_its_borrowed_stream(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        checked = []
+        h.check_lent = checked.append
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            with mock.patch.object(hubmod, "LENT_CHECK", 0.0):
+                next(iter(s.iter_bytes()))
+            self.assertEqual(checked[:1], [s])
+        finally:
+            s.close()
+
+    def test_a_tune_opens_an_own_stream_that_failed_lately_before_a_borrowed_one(self):
+        import time
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        cfg["transcode"] = "1080p60"
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h._bad[("p1", "a")] = [time.monotonic() + 60, 1]
+        lent = [{"provider": "p1", "stream_id": "x", "borrowed_from": 2}]
+        with mock.patch.object(events, "borrowed", lambda c, ch: lent):
+            s = h.open("uuid-1", "ip", "ua")
+            try:
+                self.assertEqual(str(s.stream_id), "a")
+            finally:
+                s.close()
 
 if __name__ == "__main__":
     unittest.main()

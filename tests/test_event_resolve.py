@@ -90,7 +90,10 @@ class Base(unittest.TestCase):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
-        events._resolved_memo.update(mtime=None, data={})
+        events._resolved_memo.update(stamp=None, data={})
+        clock = at(NOW)       # the fixture's games are in Dec 2026: a real clock would make them stale later
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def run_resolve(self, when=NOW, dvr_airings=None):
         get_json, calls = boards()
@@ -187,8 +190,150 @@ class ResolveTests(Base):
         self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
         self.run_resolve(NOW + datetime.timedelta(hours=1), dvr_airings=[AIRING])
         self.assertTrue(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"].startswith("gracenote:"))
-        self.run_resolve(NOW + datetime.timedelta(hours=3), dvr_airings=[AIRING])
+        self.assertEqual(self.run_resolve(NOW + datetime.timedelta(hours=3), dvr_airings=[AIRING])[0], 1)
         self.assertEqual(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")["game_id"], "espn:401")
+
+    def test_gracenote_only_match_asked_again_is_not_counted_again(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config("http://dvr.test:8089")
+        g_json, _ = dvr([AIRING])
+
+        def down(url):
+            raise OSError("timed out")
+        for hours in (0, 3):
+            when = NOW + datetime.timedelta(hours=hours)
+            with at(when), self.assertLogs("coax.guide.events", "WARNING"):
+                found = events.resolve(cfg, now=when, guide=events.Guide(
+                    cfg, get_json=g_json, now=when, espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
+            self.assertEqual(found, 1 if hours == 0 else 0)
+
+    def test_resolved_answers_are_read_back_whatever_the_files_stamp(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        path = events._resolved_path()
+        from app.providers import catalog
+        catalog.atomic_write_json(path, {"p1/10": {"name": "NFL 03: 49ers vs Seahawks", "at": "x", "game": None}})
+        st = os.stat(path)
+        events._read_resolved()
+        self.run_resolve()                                          # writes the answer
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))
+
+    def resolve_with(self, airings, when=NOW, zone="America/New_York"):
+        get_json, _calls = boards()
+        cfg = config("http://dvr.test:8089")
+        cfg["providers"][0]["event_groups"]["Events"]["zone"] = zone
+        g_json, _ = dvr(airings)
+        with at(when):
+            events.resolve(cfg, now=when, guide=events.Guide(
+                cfg, get_json=g_json, now=when, espn=events.Espn(get_json=get_json, fresh=events.RESOLVE_RETRY)))
+        return cfg
+
+    def test_espn_id_only_for_the_same_airing(self):
+        # The Gracenote airing (5 PM Eastern) and ESPN's game (8 PM) are both near a 6:30 PM name, but are not one game.
+        early = dict(AIRING, ProgramID="EP0002", Time=int((KICKOFF - datetime.timedelta(hours=3)).timestamp()))
+        slot("NFL 03: 6:30pm 49ers vs Seahawks")
+        self.resolve_with([early])
+        game = events.resolved_game("p1", "10", "NFL 03: 6:30pm 49ers vs Seahawks")
+        self.assertEqual((game["game_id"], game["place"]), ("gracenote:EP0002", ""))
+
+    def test_live_airing_wins_over_a_replay_of_another_game(self):
+        replay = dict(AIRING, ProgramID="EP0003", Tags=[], Time=int((NOW + datetime.timedelta(hours=1)).timestamp()))
+        slot("NFL 03: 49ers vs Seahawks")
+        self.resolve_with([AIRING, replay])
+        game = events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks")
+        self.assertEqual((game["source"], game["id"], game["game_id"]), ("gracenote", "EP0001", "espn:401"))
+
+    def test_a_live_exact_team_wins_over_a_live_longer_name(self):
+        def game(pid, a, b):
+            return dict(AIRING, ProgramID=pid, EventTitle="%s at %s" % (a, b),
+                        Raw={"program": {"teams": [{"name": a}, {"name": b}]}})
+        slot("NFL 03: 8pm Kansas")
+        self.resolve_with([game("EP0004", "Kansas", "Duke"), game("EP0005", "Kansas State", "Baylor")])
+        game_ = events.resolved_game("p1", "10", "NFL 03: 8pm Kansas")
+        self.assertEqual(game_ and game_["id"], "EP0004")
+
+    def test_correcting_the_groups_zone_asks_again(self):
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        self.resolve_with([])
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 8pm 49ers vs Seahawks"))
+        self.resolve_with([], zone="America/Los_Angeles")           # 8 PM Pacific: three hours after the game
+        self.assertIsNone(events.resolved_game("p1", "10", "NFL 03: 8pm 49ers vs Seahawks"))
+
+    def test_slot_listed_while_its_resolved_airing_runs(self):
+        # Gracenote airs it 9 PM to 12:30 AM Eastern; the name says 8 PM (NFL length 3.5 h would end at 11:30 PM).
+        late = dict(AIRING, Time=int((KICKOFF + datetime.timedelta(hours=1)).timestamp()))
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        cfg = self.resolve_with([late])
+        with at(NOW):
+            events.slot_state(cfg, cfg["channels"][0], NOW)              # the lineup reads it today: its day is kept
+        when = KICKOFF + datetime.timedelta(hours=5, minutes=15)         # 1:15 AM Eastern, in the overtime hour
+        with at(when):
+            self.assertTrue(events.slot_state(cfg, cfg["channels"][0], when)["visible"])
+
+    def test_a_lookup_espn_never_answered_is_not_a_miss(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config()
+
+        def down(url):
+            raise OSError("timed out")
+        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
+            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, now=NOW, espn=events.Espn(get_json=down,
+                                                                                         fresh=events.RESOLVE_RETRY)))
+        soon = NOW + datetime.timedelta(minutes=10)          # well inside RESOLVE_RETRY
+        found, calls, _ = self.run_resolve(soon)
+        self.assertTrue(calls)                               # asked again
+        self.assertIsNotNone(events.resolved_game("p1", "10", "NFL 03: 49ers vs Seahawks"))
+
+    def test_a_game_read_at_another_start_is_not_used_before_the_next_lookup(self):
+        slot("NFL 03: 8pm 49ers vs Seahawks")
+        cfg = self.resolve_with([])
+        cfg["providers"][0]["event_groups"]["Events"]["zone"] = "America/Los_Angeles"   # corrected, not looked up yet
+        with at(NOW):
+            self.assertIsNone(events.slot_state(cfg, cfg["channels"][0], NOW)["resolved"])
+
+    def test_an_untimed_slot_lets_go_of_its_game_after_the_game(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = self.resolve_with([AIRING])
+        over = KICKOFF + datetime.timedelta(hours=3, minutes=30) + events.OVERTIME
+        with at(over):
+            state = events.slot_state(cfg, cfg["channels"][0], over)
+        self.assertEqual((state["visible"], state["game"], state["title"], state["resolved"]), (True, "", "", None))
+
+    def test_a_soccer_game_found_on_espn_runs_soccers_length(self):
+        # A "PPV" label names no league; ESPN's soccer board gives the game, so it runs 2 h like a team channel's.
+        kickoff = NOW + datetime.timedelta(hours=2)
+        soccer = {"id": "77", "league": "Premier League", "name": "Chelsea at Arsenal", "start": kickoff,
+                  "teams": [("Chelsea", ""), ("Arsenal", "")], "sides": ["Chelsea", "Arsenal"], "logo": "", "place": "",
+                  "genre": "Soccer", "path": "soccer/eng.1"}
+        guide_ = events.Guide({}, now=NOW, espn=events.Espn(offline=True))
+        guide_.espn._day = lambda day: [soccer]
+        p = events.parse("PPV 01: 3pm Chelsea vs Arsenal", events.zoneinfo.ZoneInfo("America/New_York"), NOW,
+                         group_zone=events.zoneinfo.ZoneInfo("America/New_York"))
+        game = events._find(p, p["sides"], guide_, NOW)
+        self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.SOCCER_HOURS))
+        # A scoreboard day kept before boards carried their path: the label's league decides.
+        guide_.espn._day = lambda day: [{k: v for k, v in soccer.items() if k != "path"}]
+        p = events.parse("NFL 01: 3pm Chelsea vs Arsenal", events.zoneinfo.ZoneInfo("America/New_York"), NOW,
+                         group_zone=events.zoneinfo.ZoneInfo("America/New_York"))
+        game = events._find(p, p["sides"], guide_, NOW)
+        self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.LEAGUES["NFL"][2]))
+
+    def test_fingerprint_follows_espns_id_arriving(self):
+        slot("NFL 03: 49ers vs Seahawks")
+        cfg = config("http://dvr.test:8089")
+        g_json, _ = dvr([AIRING])
+
+        def down(url):
+            raise OSError("timed out")
+        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
+            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, get_json=g_json, now=NOW,
+                                                            espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
+        with at(NOW):
+            before = events.fingerprint(cfg, "main")
+        later = NOW + datetime.timedelta(hours=3)
+        self.run_resolve(later, dvr_airings=[AIRING])
+        with at(later):
+            self.assertNotEqual(events.fingerprint(cfg, "main"), before)
 
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")

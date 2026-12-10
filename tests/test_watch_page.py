@@ -139,7 +139,7 @@ const { routes } = (() => { %s; return { routes }; })();
 %s
 (async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("api.js")), plain(read("pages", "watch.js")), body)
-        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
@@ -613,7 +613,7 @@ const info = { name: "Raccoon <b>Network</b>", logo: "/logo.png", line: "Cats", 
   { index: 1, kind: "stream", label: "Backup", provider: "p 2", stream_id: "9/1" }] };
 (async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("api.js")), plain(read("pages", "watch.js")), plain(read("pages", "watchpage.js")), body)
-        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
