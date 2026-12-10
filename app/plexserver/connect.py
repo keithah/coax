@@ -51,7 +51,9 @@ CONTROL_LIBRARIES = (
 )
 NOT_AUTHORIZED_HINT = ("the Plex sidecar refused coax (\"Not authorized\"): start it with "
                        "ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 so coax may reach it before it "
-                       "is claimed")
+                       "is claimed. If it refuses with them set (newer Plex versions do), claim it at its start: "
+                       "put a code from plex.tv/claim in PLEX_CLAIM, run docker compose up -d within 4 minutes, "
+                       "empty PLEX_CLAIM again, then press Connect once more")
 
 
 class ConnectError(Exception):

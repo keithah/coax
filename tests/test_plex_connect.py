@@ -189,6 +189,8 @@ class ConnectTest(unittest.TestCase):
         result = self.connector.poll("4242")
         self.assertEqual(result["state"], "error")
         self.assertIn("ALLOWED_NETWORKS", result["message"])
+        # a real sidecar (Plex Media Server 1.43) refused with them set: the claim at its start is what is left
+        self.assertIn("PLEX_CLAIM", result["message"])
         self.assertEqual(self.done, [])
 
     def test_unknown_or_expired_pins_and_a_missing_sidecar_address(self):
