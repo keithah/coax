@@ -1913,23 +1913,29 @@ class Hub:
             log.exception("[%s] could not check a borrowed stream's game", s.name)
 
     def _return_home(self, s):
-        """Move a session off a borrowed stream whose game moved on, to the channel's best own stream."""
+        """Move a session off a borrowed stream whose game moved on, to the stream a tune would pick now: the
+        channel's own first, but an unblocked stream still carrying the game before a blocked own one."""
         try:
             cfg = self._config()
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
             mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in (ch or {}).get("streams") or []}
             if ch is None or not s.cur_key or (str(s.cur_key[0]), str(s.cur_key[1])) in mine:
                 return      # an engine handoff already put it on its own stream
-            providers, tried = self._providers(cfg), []
-            while (target := self._best_own(ch, providers, tried)) is not None:
+            cur = (str(s.cur_key[0]), str(s.cur_key[1]))
+            ranked = sorted(self._candidates(ch, self._providers(cfg), cfg),     # ranked as a tune ranks them
+                            key=lambda sp: (self._blocked(ch.get("id"), sp), bool(sp[0].get("borrowed_from")),
+                                            self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            for stream, provider in ranked:
+                target = (str(provider.get("id")), str(stream.get("stream_id")))
+                if not provider.get("enabled", True) or target == cur:
+                    continue
                 try:
                     self.switch(s.channel_id, s.instance, target[0], target[1],
-                                "Stream %s no longer carries this game; switched to stream %s"
-                                % (s.cur_key[1], target[1]), session=s)
+                                "Stream %s no longer carries this game; switched to stream %s" % (cur[1], target[1]),
+                                borrowed=bool(stream.get("borrowed_from")), session=s)
                     return
-                except ValueError as exc:       # its provider has no free line (or no address): the next own one
+                except ValueError as exc:       # its provider has no free line (or no address): the next one
                     log.warning("[%s] could not return to stream %s: %s", s.name, target[1], exc)
-                    tried.append(target)
         except (LookupError, ValueError) as exc:
             log.warning("[%s] could not leave a borrowed stream whose game moved on: %s", s.name, exc)
         except Exception:  # noqa: BLE001 - a background move never takes the hub down

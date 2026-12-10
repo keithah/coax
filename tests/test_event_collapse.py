@@ -336,7 +336,7 @@ class BackupOrderTests(unittest.TestCase):
         h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
         calls = []
 
-        def switch(cid, inst, pid, sid, why=None, session=None):
+        def switch(cid, inst, pid, sid, why=None, borrowed=False, session=None):
             calls.append(sid)
             if pid == "p1":
                 raise ValueError("no free line on that stream's provider")
@@ -348,6 +348,35 @@ class BackupOrderTests(unittest.TestCase):
                 h._return_home(s)
             self.assertEqual(calls, ["a", "b"])
             self.assertFalse(s.returning)
+        finally:
+            s.close()
+
+    def test_returning_home_takes_a_stream_still_carrying_the_game_over_a_blocked_own_one(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+
+        class Health:
+            def rank(self, channel_id, key):
+                return (0, 0.0)
+
+            def is_blocked(self, channel_id, key):
+                return key == ("p1", "a")                            # the channel's own stream, blocked for a day
+
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        h.health = Health()
+        calls = []
+        h.switch = lambda cid, inst, pid, sid, why=None, borrowed=False, session=None: calls.append((sid, borrowed))
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p1", "x")                                  # its slot moved on; slot y still has the game
+            with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p1", "stream_id": "y",
+                                                                        "borrowed_from": 3}]):
+                h._return_home(s)
+            self.assertEqual(calls, [("y", True)])
+            calls.clear()
+            with mock.patch.object(events, "borrowed", lambda c, ch: []):
+                h._return_home(s)                                    # nothing else carries it: the blocked own one
+            self.assertEqual(calls, [("a", False)])
         finally:
             s.close()
 

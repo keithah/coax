@@ -2347,7 +2347,8 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   Their streams become the listed channel's backups for the game, after its own streams, without being added to
   it. When one plays, the Status card lists it as *From* the channel it belongs to, and its Disable turns it off
   there, moving anyone watching it back to their channel's own streams. When that
-  slot moves on to another game, a viewer on its stream is moved back to their channel's own streams too. A team
+  slot moves on to another game, a viewer on its stream is moved back to their channel's own streams too, or to
+  another channel's stream still carrying the game when their own are blocked. A team
   channel stays listed through Gracenote's airing of its game when your guide lists it, as its guide entry shows. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
