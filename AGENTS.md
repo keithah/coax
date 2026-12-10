@@ -314,11 +314,11 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
 
 - `problem(ch, key, kind)`: `placeholder` blocks at once (`INSTANT`; HLS emits it only after a 60 s ended
   playlist, TS on a `black.*` redirect); `desync` is also in `INSTANT`, `TEXT` and `RANK_W` but nothing
-  produces it since 1.0.5-3; `drm` (hlsloop: every segment of a playlist read has a key that is not plain
-  AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
+  produces it since 1.0.5-3; `drm` (hlsloop `drm_key`: most segments of a playlist read have a key that is not
+  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
   FastChannels the hub also calls `fastchannels.mark_drm` off the log thread (a week, cleared by `_forgive` on
-  Unblock or Undo; `list_channels` reports it as FC's own DRM flag); hlsloop never fails over to a stream in
-  `DRMS`; `frozen`/`novideo` (the hub's own restarts) are recorded
+  Unblock or Undo of a live block; `list_channels` reports it as FC's own DRM flag from the next catalog refresh);
+  hlsloop never fails over to a stream in `DRMS` (`not_drm`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never
   blocking. tsloop short connections hand off only when reserve plus lead is 15 s or less and never report
