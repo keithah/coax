@@ -312,13 +312,11 @@ class Connector:
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
         base, identity_dir = self._sidecar()
         did = []
-        # A machine Disconnect took out of the account is claimed again whatever it says of itself. One that was
-        # only put aside is claimed again only if it was removed in the account by hand since: while it is still
-        # listed there it is still claimed, and a second claim could be refused.
+        # A machine Disconnect took out of the account is claimed again whatever it says of itself, unless the
+        # account lists it: one only put aside never left it, and one claimed again at its start (PLEX_CLAIM) is
+        # back in it. Either is still claimed, and a real sidecar refuses a second claim (seen: 401).
         identity = tlsmod.read_identity(identity_dir)
-        reclaim = is_disconnected(self.data_dir, identity.machine_id)
-        if reclaim and still_listed(self.data_dir) and self._device(identity):
-            reclaim = False
+        reclaim = is_disconnected(self.data_dir, identity.machine_id) and not self._device(identity)
         if reclaim or not self._claimed(base, identity_dir):
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
