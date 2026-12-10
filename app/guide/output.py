@@ -167,10 +167,12 @@ def listed_channels(config, lineup_id):
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
-def unique_numbers(numbers, keep=bool):
+def unique_numbers(numbers, keep=bool, floor=0):
     """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
-    whole part in the list, so no two channels share one. For outputs that need a number on every channel."""
+    whole part in the list (and above floor), so no two channels share one. For outputs that need a number on
+    every channel."""
     top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    top = max(top, floor)
     seen, out = set(), []
     for n in numbers:
         whole, dot, frac = n.partition(".")
@@ -211,7 +213,9 @@ def _real_numbers(config, tv_lineup, entries):
     wanted = [real[i] or entries[i][0].get("number") or "" for i in range(len(entries))]
     # carried channels claim their numbers first; a channel with no number at all stays out of the sharing
     order = sorted((i for i in range(len(entries)) if wanted[i]), key=lambda i: not real[i])
-    fixed = dict(zip(order, unique_numbers([wanted[i] for i in order])))
+    own = [str(ch.get("number") or "").split(".")[0] for ch, _p, _n in entries]
+    floor = max((int(n) for n in own if n.isdigit()), default=0)    # displaced channels go above every coax number
+    fixed = dict(zip(order, unique_numbers([wanted[i] for i in order], floor=floor)))
     return [(ch, fixed.get(i, ""), name) for i, (ch, _p, name) in enumerate(entries)]
 
 

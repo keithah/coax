@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -281,6 +282,7 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
 _numbers_memo = {}       # path -> (mtime, numbers)
 _numbers_busy = set()    # lineup ids being refreshed in the background
 _numbers_tried = {}      # lineup id -> when its numbers were last fetched (in place or in the background)
+_numbers_first = threading.Lock()   # one in-place fetch at a time; readers arriving meanwhile wait for its file
 
 
 def tv_lineups(cdvr_url, countries):
@@ -347,12 +349,14 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
     most every 5 minutes and for at most 5 s, so the DVR is not handed coax numbers and then renumbered again a
     moment later; {} if that fails. A copy older than a week is refreshed in the background."""
     path = _numbers_path(lineup_id, cache_dir)
-    if not os.path.exists(path) and cdvr_url and time.time() - _numbers_tried.get(lineup_id, 0) > 300:
-        _numbers_tried[lineup_id] = time.time()
-        try:
-            fetch_numbers(cdvr_url, lineup_id, cache_dir, timeout=5)   # Channels DVR is on the LAN
-        except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
-            log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
+    if not os.path.exists(path) and cdvr_url:
+        with _numbers_first:   # a reader during the fetch gets its result, not coax numbers
+            if not os.path.exists(path) and time.time() - _numbers_tried.get(lineup_id, 0) > 300:
+                _numbers_tried[lineup_id] = time.time()
+                try:
+                    fetch_numbers(cdvr_url, lineup_id, cache_dir, timeout=5)   # Channels DVR is on the LAN
+                except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
+                    log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
     try:
         mtime = os.path.getmtime(path)
     except OSError:
@@ -386,7 +390,6 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 log.warning("Could not refresh the channel numbers of lineup %s: %s", lineup_id, e)
             finally:
                 _numbers_busy.discard(lineup_id)
-        import threading
         threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
     return data
 

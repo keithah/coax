@@ -72,6 +72,32 @@ class RealNumbersTest(unittest.TestCase):
                            "number_lineup": "USA-CA04487-X"}]
         self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["56", "", "200"])
 
+    def test_displaced_channel_goes_above_every_coax_number(self):
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        cfg = configmod.default_config()
+        cfg["channels"] = [channel(1, "1000", station="10142"), channel(2, "56")]   # CNN takes 56 from channel 2
+        cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1, 2],
+                           "number_lineup": "USA-CA04487-X"}]
+        self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["56", "1001"])
+
+    def test_a_reader_during_the_first_fetch_gets_its_numbers(self):
+        import threading
+        release, results = threading.Event(), []
+
+        def slow(url, timeout=None):
+            release.wait(5)
+            return ROWS
+        with mock.patch.object(gracenote, "_get_json", side_effect=slow):
+            readers = [threading.Thread(target=lambda: results.append(gracenote.lineup_numbers("http://dvr", "USA-R-X")))
+                       for _ in range(2)]
+            for t in readers:
+                t.start()
+            release.set()
+            for t in readers:
+                t.join(10)
+        self.assertEqual([r.get("stations", {}).get("10142") for r in results], ["56", "56"])
+
     def test_tv_lineups_skip_an_unknown_region(self):
         def get(url, timeout=None):
             if "/99999" in url:
