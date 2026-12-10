@@ -1898,7 +1898,8 @@ class Handler(BaseHTTPRequestHandler):
                 # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
                 with fastchannels.state_lock(provider_id):
                     state = fastchannels.load_state(provider_id)
-                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}})
+                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {},
+                                  "server": fastchannels.base(provider)})   # a late mark from the old server is dropped
                     fastchannels.save_state(provider_id, state)
                 log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
         self.app.catalogs.invalidate(provider_id)

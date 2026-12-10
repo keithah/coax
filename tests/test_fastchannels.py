@@ -540,6 +540,20 @@ class DrmMarkTests(unittest.TestCase):
         fastchannels.mark_drm(self.provider, "1")               # still DRM at its next tune: marked again
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
 
+    def test_a_late_mark_loses_to_an_unblock_and_to_another_server(self):
+        self.channels(1, 2)
+        seen = fastchannels.unmarks(self.provider, "1")          # the engine found it DRM
+        fastchannels.unmark_drm(self.provider, "1")              # the user unblocked before the mark was written
+        fastchannels.mark_drm(self.provider, "1", seen)
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), set())
+        fastchannels.mark_drm(self.provider, "1", fastchannels.unmarks(self.provider, "1"))   # found again: kept
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
+        state = fastchannels.load_state("p9")
+        state["server"] = "http://other.local:5523"              # the provider was pointed at another server
+        fastchannels.save_state("p9", state)
+        fastchannels.mark_drm(self.provider, "2")
+        self.assertNotIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
+
     def test_a_marked_channel_still_resolves(self):
         """Playing it is the engine's and Smart Standby's call: a mark never refuses an address (it logged on every
         backup-list read)."""

@@ -172,14 +172,24 @@ def drm_marks(state, now=None):
     return {i for i, t in state["drm"].items() if isinstance(t, (int, float)) and now - t < DRM_FOR}
 
 
-def mark_drm(provider, fc_id):
+UNMARKS = {}   # (provider id, fc_id) -> times the mark was cleared by hand; a mark found before the last one is dropped
+
+
+def unmarks(provider, fc_id):
+    return UNMARKS.get((provider.get("id"), str(fc_id)), 0)
+
+
+def mark_drm(provider, fc_id, seen=None):
     """coax's engine found this channel DRM-protected. From the next catalog refresh it reads as FC's own DRM flag
     (list_channels): listed only while a channel uses it, never turned on in FC. Playing it is left to the engine and
-    Smart Standby. Lapses after DRM_FOR; Unblock or Undo of the stream's block clears it (unmark_drm)."""
+    Smart Standby. Lapses after DRM_FOR; Unblock or Undo of the stream's block clears it (unmark_drm). seen is
+    unmarks() when the engine found it: a mark the user cleared since, or found on a FastChannels server the provider
+    no longer points at, is not written."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         state = load_state(pid)
-        if fc_id in drm_marks(state):
+        if fc_id in drm_marks(state) or (seen is not None and seen != unmarks(provider, fc_id)) \
+                or (state["server"] and state["server"] != base(provider)):
             return
         live = drm_marks(state)
         state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
@@ -193,6 +203,7 @@ def unmark_drm(provider, fc_id):
     refresh. Returns whether there was a mark."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
+        UNMARKS[(pid, fc_id)] = UNMARKS.get((pid, fc_id), 0) + 1
         state = load_state(pid)
         if fc_id not in state["drm"]:
             return False

@@ -911,10 +911,12 @@ class Hub:
         if (provider or {}).get("type") != "fastchannels":
             return
 
+        from app.providers import fastchannels
+        seen = fastchannels.unmarks(provider, key[1])   # now, so an Unblock before the thread runs still wins
+
         def mark():
             try:
-                from app.providers import fastchannels
-                fastchannels.mark_drm(provider, key[1])
+                fastchannels.mark_drm(provider, key[1], seen)
             except Exception:  # noqa: BLE001
                 log.exception("hub: could not mark stream %s DRM-protected", key)
         threading.Thread(target=mark, name="drm-mark", daemon=True).start()

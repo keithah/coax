@@ -941,7 +941,7 @@ class DrmBlameTest(unittest.TestCase):
         h._config = lambda: cfg
         threads, done = [], threading.Event()
 
-        def mark(provider, fc_id):
+        def mark(provider, fc_id, seen):
             threads.append((threading.current_thread() is threading.main_thread(), fc_id))
             done.set()
         with mock.patch("app.providers.fastchannels.mark_drm", side_effect=mark):
