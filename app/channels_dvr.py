@@ -780,5 +780,5 @@ class Syncer:
 
     def guide_refresh_error(self, lineup_id):
         """Why Channels DVR refused the whole-guide refresh this lineup is still owed, or "" (shown on its card)."""
-        with self.lock:
-            return self._refresh_error if lineup_id in self._owed else ""
+        # No self.lock, like last_result: a pass holds it through the XMLTV rebuild, past the card's 15 s timeout.
+        return self._refresh_error if lineup_id in self._owed else ""
