@@ -1,0 +1,78 @@
+"""A coax lineup numbered from a real TV lineup (Xfinity, DIRECTV...) by Gracenote station."""
+
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+from app import config as configmod
+from app import guide
+from app.guide import gracenote, output
+
+ROWS = [  # the shape /dvr/guide/stations/<cable lineup> returns
+    {"stationId": "10142", "callSign": "CNN", "channel": "56"},
+    {"stationId": "10179", "callSign": "ESPN", "channel": "38"},
+    {"stationId": "10760", "callSign": "KTVU", "channel": "2"},
+    {"stationId": "999", "callSign": "NONUM", "channel": ""},
+    {"stationId": "58646", "callSign": "CNNHD", "channel": "1111"},    # Xfinity: HD feed on its own number
+    {"stationId": "70001", "callSign": "AMCHD", "channel": "720"},     # HD lower than its SD
+    {"stationId": "70002", "callSign": "AMC", "channel": "1720"},
+]
+
+
+def channel(cid, number, station="", call=""):
+    return dict(configmod.default_channel(), id=cid, uuid=f"u-{cid}", number=number, name=f"C{cid}",
+                guide={"mode": "gracenote", "station_id": station, "call_sign": call})
+
+
+class RealNumbersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        patcher = mock.patch.object(guide, "CACHE_DIR", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        gracenote._numbers_memo.clear()
+
+    def test_numbers_from_lineup(self):
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        cfg = configmod.default_config()
+        cfg["channels"] = [
+            channel(1, "101", station="10142"),                 # CNN by station -> 56
+            channel(2, "102", station="58646", call="ESPNHD"),  # HD feed not carried: its SD twin's 38
+            channel(3, "56"),                                   # not carried, own number taken by CNN -> above the highest (106)
+            channel(4, "7"),                                    # not carried, keeps 7
+            channel(5, "105", station="10142"),                 # a second channel on CNN -> above top
+            channel(6, "106", call="KTVU-DT2"),                 # a subchannel is not its main station
+        ]
+        cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1, 2, 3, 4, 5, 6],
+                           "number_lineup": "USA-CA04487-X"}]
+        got = [n for _ch, n, _name in output.numbered(cfg, "cable")]
+        self.assertEqual(got, ["56", "38", "108", "7", "107", "106"])
+
+    def test_hd_feed_takes_lowest_number_of_its_pair(self):
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        numbers = gracenote.lineup_numbers("", "USA-CA04487-X")
+        # CNN HD by station id alone (no call sign saved): its SD twin's 56, not its own 1111
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "58646"}), "56")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "70002"}), "720")   # SD AMC takes HD's 720
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10179"}), "38")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "123"}), "")
+
+    def test_no_cache_keeps_own_numbers(self):
+        cfg = configmod.default_config()
+        cfg["channels"] = [channel(1, "101", station="10142")]
+        cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1],
+                           "number_lineup": "USA-NOPE-X"}]
+        self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["101"])
+
+    def test_lineup_without_numbers_fails(self):
+        with mock.patch.object(gracenote, "_get_json", return_value=[{"stationId": "1", "callSign": "A"}]):
+            with self.assertRaises(gracenote.GracenoteError):
+                gracenote.fetch_numbers("http://dvr", "USA-OTA94112")
+
+
+if __name__ == "__main__":
+    unittest.main()

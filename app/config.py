@@ -273,6 +273,7 @@ def fill_defaults(cfg):
             if lineup.get("sort") not in LINEUP_SORTS:
                 lineup["sort"] = "manual"
             lineup.setdefault("start_number", None)
+            lineup.setdefault("number_lineup", "")   # a real TV lineup's id (Xfinity...) to take numbers from
             lineup.setdefault("enabled", True)
             lineup.setdefault("collections", [])
     guides = {}   # channel id -> the guides of the lineups it is in
@@ -673,6 +674,9 @@ def validate(cfg):
         sn = lineup.get("start_number")
         _require(sn in (None, "") or (isinstance(sn, int) and not isinstance(sn, bool) and 0 <= sn <= 10 ** 7),
                  "lineup %s: start number must be a whole number" % lid)
+        nl = lineup.get("number_lineup") or ""
+        _require(isinstance(nl, str) and re.match(r"^[A-Za-z0-9-]{0,64}$", nl) is not None,
+                 "lineup %s: number_lineup must be a Gracenote lineup id" % lid)
         _require(lineup.get("guide") in LINEUP_GUIDES,
                  "lineup %s: guide must be one of %s" % (lid, ", ".join(LINEUP_GUIDES)))
         _require(isinstance(lineup.get("enabled", True), bool), "lineup %s: enabled must be true or false" % lid)

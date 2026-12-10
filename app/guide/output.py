@@ -188,10 +188,28 @@ def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; else a channel keeps its own number ("" for none)."""
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
-    start = find_lineup(config, lineup_id).get("start_number")
+    lineup = find_lineup(config, lineup_id)
+    if lineup.get("number_lineup"):
+        return _real_numbers(config, lineup["number_lineup"], entries)
+    start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
             for ch, position, name in entries]
+
+
+def _real_numbers(config, tv_lineup, entries):
+    """Numbers from a real TV lineup (number_lineup, e.g. Xfinity): a channel it carries takes its number there;
+    the rest, and a second channel on one station, keep their own number unless taken, else go above the top."""
+    from app.guide import gracenote
+    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
+    numbers = gracenote.lineup_numbers(cdvr, tv_lineup)
+    real = [gracenote.number_for(numbers, ch.get("guide")) for ch, _p, _n in entries]
+    order = sorted(range(len(entries)), key=lambda i: not real[i])    # carried channels claim their numbers first
+    fixed = unique_numbers([real[i] or entries[i][0].get("number") or "" for i in order])
+    out = [None] * len(entries)
+    for i, n in zip(order, fixed):
+        out[i] = (entries[i][0], n, entries[i][2])
+    return out
 
 
 def sends_station(lineup, ch):

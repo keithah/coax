@@ -1668,6 +1668,13 @@ with the same commands; everything coax keeps is in `data`.
 7. **Lineups.** A default lineup holds all channels. Add more lineups if you want separate sources in the
    DVR (for example kids or sports). The switch on a lineup's card turns it off: its playlist is served empty,
    so Channels DVR drops its channels, and they come back with the same numbers when you switch it on.
+   To number a lineup like your cable or satellite box, edit it and pick a lineup under *Use a TV provider's
+   channel numbers* (the cable, satellite and streaming lineups Gracenote lists for your Auto-match region, such as
+   Xfinity or DIRECTV). Each channel takes that lineup's number for its Gracenote station. When the lineup has
+   the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the channel takes
+   the lower one, whichever feed it is. A channel the lineup does not carry keeps its own
+   number, unless a carried channel already has it; then it moves above the lineup's highest number. coax
+   rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
    - **Guide data**: Gracenote, XMLTV, or Gracenote with XMLTV as the fallback.
