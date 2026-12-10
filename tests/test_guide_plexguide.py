@@ -343,7 +343,8 @@ class FailureTest(PlexGuideTestBase):
 
     def test_reads_are_spaced_to_stay_under_the_services_limit(self):
         service = FakeService()
-        self.build(service, wanted=[RACCOON, CATS])
+        with mock.patch.object(plexguide.time, "monotonic", lambda: 1000.0):    # a slow runner's own time is no pause
+            self.build(service, wanted=[RACCOON, CATS])
         self.assertEqual(len(service.grid_calls()), 32)
         self.assertEqual(len(self.pauses), 31)          # before every read but the very first, the fill's too
         self.assertTrue(all(plexguide.PACE - 0.05 < p <= plexguide.PACE for p in self.pauses), self.pauses[:3])
