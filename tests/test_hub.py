@@ -1201,6 +1201,14 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertFalse(self.h._evict_watch({"p9"}, "x", object(), lines={("p9", "bridge")}))
         self.h._slots.pop(("p9", "l1"))
 
+    def test_a_full_provider_cap_lets_a_tune_free_any_line_of_that_provider(self):
+        self.cfg["providers"][0]["max_streams"] = 1
+        s = self.h.open("uuid-3", "ip", "ua")                   # plain line l1: the provider's one stream
+        self.assertEqual(self.h._usable_lines([(self.cfg["providers"][0], "x")]),
+                         {("p9", "bridge"), ("p9", "l1")})       # the bridge is free, but the total is what is full
+        s.close()
+        self.assertEqual(self.h._usable_lines([(self.cfg["providers"][0], "x")]), {("p9", "bridge")})
+
     def test_without_a_bridge_line_every_channel_uses_the_plain_line_as_before(self):
         self.cfg["providers"][0]["lines"].pop()
         s, t = self.h.open("uuid-1", "ip", "ua"), self.h.open("uuid-3", "ip", "ua")

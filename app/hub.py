@@ -1130,7 +1130,7 @@ class Hub:
                 if new is not None:
                     break
                 # Only a watch on another line: one sharing this line frees nothing the move can use.
-                usable = {(session.provider_id, l.get("id")) for l in self._lines(provider, sid_)}
+                usable = self._usable_lines([(provider, sid_)])
                 if attempt or not self._evict_watch(pids, session.name, owner, skip=old, lines=usable):
                     return False
                 evicted = True
@@ -1213,8 +1213,7 @@ class Hub:
             owner = object()   # this tune's own guard: another tune ending never lifts it
             try:
                 # A browser watch gives its line up first, then an on demand play.
-                usable = {(p.get("id"), l.get("id")) for s, p in cands if p.get("enabled", True)
-                          for l in self._lines(p, s.get("stream_id"))}
+                usable = self._usable_lines([(p, s.get("stream_id")) for s, p in cands if p.get("enabled", True)])
                 for evict in (self._evict_watch, self._evict_vod):
                     if evict(pids, channel_cfg.get("name"), owner, lines=usable):
                         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
@@ -1334,6 +1333,19 @@ class Hub:
                      watch.provider_name, watch.line_name)
             return watch
         return None
+
+    def _usable_lines(self, pairs):
+        """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
+        can use, and every line of a provider whose total limit (max_streams) is what is full."""
+        keys = set()
+        with self._lock:
+            for provider, stream_id in pairs:
+                pid = provider.get("id")
+                keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
+                cap = _int(provider.get("max_streams"))
+                if cap > 0 and sum(len(v) for (p, _l), v in self._slots.items() if p == pid) >= cap:
+                    keys |= {k for k in self._slots if k[0] == pid}
+        return keys
 
     def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
@@ -1809,7 +1821,7 @@ class Hub:
                 if line is not None:
                     break
                 # A browser watch on that provider gives its line up, then the switch looks again.
-                usable = {(provider_id, l.get("id")) for l in self._lines(provider, stream_id)}
+                usable = self._usable_lines([(provider, stream_id)])
                 if attempt or same or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
                     raise ValueError("no free line on that stream's provider")
                 evicted = True
