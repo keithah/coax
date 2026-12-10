@@ -1662,6 +1662,11 @@ with the same commands; everything coax keeps is in `data`.
    provider's channel list refresh renumbers a lineup sorted by provider number. There is no *Refresh* button to
    press in Channels DVR. *Sync now* on the lineup card forces it, and the card shows when it last synced.
 
+   When a channel gets a new number, or a channel lands on a number another channel used to have, coax also asks
+   Channels DVR to refresh its whole guide. Channels DVR keeps guide data by channel number, so without that a
+   renumbered Gracenote channel shows no programs (or the old channel's): reloading the source does not fix it. If
+   that refresh does not go through, the lineup card says so, and coax tries again every 5 minutes.
+
    **Channel collections.** Channels DVR's Channel collections are the channel tabs its apps show (Settings >
    Channel Collections, applied to clients in Client Settings). Once a lineup is in Channels DVR, open *Channel
    collections* on its card: it lists the lineup's groups (the provider's grouping, or your own group names) with

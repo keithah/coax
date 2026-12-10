@@ -13,12 +13,15 @@ DVR endpoints used (all JSON, values are strings):
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
+  PUT  /dvr/guide?force=true                   refresh every guide source (after a renumber, see force_guide)
 
 After each pass the Syncer also brings the Channel collections in line (app/dvr_collections.py).
 """
 
 import copy
+import json
 import logging
+import os
 import re
 import threading
 import time
@@ -36,6 +39,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 # plays a stream limit message when a tune finds every line taken (server.STREAM_LIMIT_CLIP).
 TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
+GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
 
 # DVR guide options and how they map to lineup["guide"] in the config.
 GUIDE_OPTIONS = ("gracenote", "xmltv", "gracenote_xmltv")
@@ -207,6 +211,51 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
     return dvr_lineup
 
 
+def force_guide(cfg):
+    """Ask the DVR to refresh every guide source. Channels DVR files programs under the channel number: after a
+    renumber, a Gracenote channel stays empty (its programs show on whoever took its old number) until this call;
+    the lineup's own guide download only heals XMLTV channels (measured on production, AGENTS.md)."""
+    _call(cfg, "PUT", "/dvr/guide?force=true", timeout=REFRESH_TIMEOUT)
+
+
+def _numbers(text, start):
+    """{channel-id: the number the DVR gives it} from an M3U: its channel-number, or, when the DVR source ignores the
+    M3U's numbers and counts from its own start number (start, an int), that number plus its place."""
+    out = {}
+    for place, line in enumerate(re.findall(r"^#EXTINF:.*$", text, re.M)):
+        cid = re.search(r'\bchannel-id="([^"]*)"', line)
+        num = re.search(r'\bchannel-number="([^"]*)"', line)
+        if cid:
+            out[cid.group(1)] = str(start + place) if start is not None else (num.group(1) if num else "")
+    return out
+
+
+def _owners(pairs):
+    """{number: channel id} from (channel id, number) pairs, for the numbers exactly one channel has. An empty number,
+    or one several channels share, belongs to nobody, so it never counts as taken over. A channel may hold several
+    numbers (one per lineup)."""
+    owners = {}
+    for cid, num in pairs:
+        owners.setdefault(num, set()).add(cid)
+    return {num: next(iter(cids)) for num, cids in owners.items() if num != "" and len(cids) == 1}
+
+
+def _renumbered(was, now, freed, others=None):
+    """Whether a channel moved, or a number got another channel (the DVR keeps the old programs on the number).
+    freed ({number: channel id}, kept by the caller until a full guide refresh) remembers numbers their channel
+    left, so another channel taking one in a later pass counts too; it is brought up to date here. others: the
+    (channel id, number) pairs the other lineups last had (DVR numbers are one space), for a number moving between
+    lineups."""
+    was_at = _owners(was.items())
+    owner = {**freed, **_owners(others or ()), **was_at}
+    moved = any(was.get(cid, num) != num or owner.get(num, cid) != cid for cid, num in now.items())
+    taken = set(now.values())
+    freed.update((num, cid) for num, cid in was_at.items() if num not in taken)
+    for num in taken:
+        freed.pop(num, None)
+    return moved
+
+
 def status(cfg, lineup_id):
     """{"in_dvr": bool, "source": dict | None, "error": str}. Never raises for DVR problems."""
     _find_lineup(cfg, lineup_id)
@@ -246,6 +295,15 @@ def add_or_update(store, lineup_id, opts):
     payload = source_payload(cfg, lineup_id, opts)
     _call(cfg, "PUT", "/providers/m3u/sources/%s" % key, payload)
     log.info("%s Channels DVR source %s for lineup %s", "updated" if existed else "added", key, lineup_id)
+
+    # Saved once the DVR has it, before the reload: if the reload fails, the next pass sees the new numbering.
+    def save(c):
+        lineup = _find_lineup(c, lineup_id)
+        previous = lineup.get("dvr") or {}
+        lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
+                         "start_number": opts["start_number"], "logos": opts["logos"],
+                         "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    store.update(save)
     refresh_source(cfg, lineup_id)
     dvr_lineup = ""
     try:
@@ -255,13 +313,6 @@ def add_or_update(store, lineup_id, opts):
     if not dvr_lineup:
         log.info("Channels DVR has no guide lineup for %s yet; it will fetch the guide on its own", key)
 
-    def save(c):
-        lineup = _find_lineup(c, lineup_id)
-        previous = lineup.get("dvr") or {}
-        lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
-                         "start_number": opts["start_number"], "logos": opts["logos"],
-                         "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    store.update(save)
     return {"key": key, "name": opts["name"], "created": not existed, "refreshed": True,
             "guide_lineup": dvr_lineup, "guide_started": bool(dvr_lineup),
             "url": payload["url"], "xmltv_url": payload["xmltv_url"]}
@@ -314,18 +365,23 @@ def _snapshot(cfg, lineup_id, m3u_func):
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
         guide_fields.append((cid, g.get("mode"), g.get("station_id"), g.get("xmltv_id"), g.get("xmltv_provider")))
+    built = True
     try:
         text = m3u_func(cfg, lineup_id)
     except Exception as exc:  # noqa: BLE001 - a broken playlist must not stop the syncer
-        text = "error: %s" % exc
+        text, built = "error: %s" % exc, False
     try:
         from app.guide import events
         event_entries = events.fingerprint(cfg, lineup_id)
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
+    dvr = lineup.get("dvr") or {}
+    first = str(dvr.get("start_number") or "")
+    start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
-            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url")}
+            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
+            "numbers": _numbers(text, start) if built else None}    # None: unknown, the caller keeps the last
 
 
 def _in_event_group(entry):
@@ -380,6 +436,13 @@ class Syncer:
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
+        # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
+        # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
+        self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
+        self._owed, self._freed = self._load_guide_state()
+        self._saved_guide_state = self._guide_state()
+        # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
+        self._refresh_error = "Not sent yet: coax restarted before Channels DVR took it." if self._owed else ""
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001
@@ -437,12 +500,18 @@ class Syncer:
     def _mark_all(self, cfg):
         for lineup in cfg.get("lineups") or []:
             if lineup.get("dvr"):
-                self.baseline[lineup["id"]] = _snapshot(cfg, lineup["id"], self.m3u_func)
+                self.baseline[lineup["id"]] = self._settle(lineup["id"], _snapshot(cfg, lineup["id"], self.m3u_func))
 
     def mark_synced(self, lineup_id, cfg=None):
         cfg = cfg or self.store.get()
         with self.lock:
-            self.baseline[lineup_id] = _snapshot(cfg, lineup_id, self.m3u_func)
+            self.baseline[lineup_id] = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
+
+    def _settle(self, lineup_id, snap):
+        """A snapshot whose playlist failed has unknown numbers: it keeps the last known ones."""
+        if snap["numbers"] is None:
+            snap["numbers"] = (self.baseline.get(lineup_id) or {}).get("numbers") or {}
+        return snap
 
     def sync_all(self, tick=False):
         """Compare every DVR lineup with its last synced state and push what changed, then the Channel collections.
@@ -466,18 +535,76 @@ class Syncer:
             return
         if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
             return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
-        for lineup_id in list(self.baseline):
-            if lineup_id not in lineups:
-                self.baseline.pop(lineup_id, None)
+        with self.lock:
+            for lineup_id in list(self.baseline):
+                if lineup_id not in lineups:
+                    gone = self.baseline.pop(lineup_id, None) or {}
+                    # Its numbers are freed: another lineup's channel landing on one gets its old programs.
+                    self._freed.update(_owners((gone.get("numbers") or {}).items()))
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names first (cached, the next 48 h only) and this pass's fingerprint sees the
         # answer. The five-minute tick never does: nothing it could find is new.
         if not tick:
             self.resolve(cfg)
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
+        renumbered = []
         for lineup_id in lineups:
-            self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick)
+            if (self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}).get("renumbered"):
+                renumbered.append(lineup_id)
+        self._force_guide(cfg, renumbered)
         self._collections(lineups)
+
+    def _force_guide(self, cfg, renumbered):
+        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved or one
+        is owed. A failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
+        with self.lock:                      # decided under the lock: Sync now and a pass never both send it
+            self._owed.update(renumbered)
+            owed = sorted(self._owed)
+            if owed:
+                try:
+                    force_guide(cfg)
+                    self._owed.clear()
+                    self._freed.clear()      # the DVR guide is rewritten for the channels it has now
+                    self._refresh_error = ""
+                    log.info("Channels DVR guide refresh started: channel numbers changed")
+                except DvrError as exc:
+                    # Warned once per failing streak; the retries every pass stay quiet until one works.
+                    (log.debug if self._refresh_error else log.warning)(
+                        "Channels DVR guide refresh after a renumber failed, tried again next pass: %s", exc.message)
+                    self._refresh_error = exc.message or "failed"
+                for lineup_id in owed:
+                    if lineup_id in self.results:
+                        self.results[lineup_id]["guide_forced"] = not self._owed
+            self._save_guide_state()
+
+    def _guide_state(self):
+        return {"owed": sorted(self._owed), "freed": dict(self._freed)}
+
+    def _load_guide_state(self):
+        try:
+            with open(self._guide_state_path, encoding="utf-8") as f:
+                data = json.load(f)
+            owed, freed = data.get("owed") or [], data.get("freed") or {}
+            if not (isinstance(owed, list) and all(isinstance(x, str) for x in owed) and isinstance(freed, dict)
+                    and all(isinstance(v, str) for v in freed.values())):
+                raise ValueError("not a guide state")
+            return set(owed), dict(freed)
+        except FileNotFoundError:
+            return set(), {}
+        except (OSError, ValueError, AttributeError, TypeError):
+            log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
+            return set(), {}
+
+    def _save_guide_state(self):
+        state = self._guide_state()
+        if state == self._saved_guide_state:
+            return
+        try:
+            from app import config as configmod
+            configmod.atomic_write(self._guide_state_path, json.dumps(state).encode("utf-8"))
+            self._saved_guide_state = state
+        except OSError:
+            log.exception("could not write %s", self._guide_state_path)
 
     def _collections(self, lineups):
         """Bring the Channel collections in line, once per pass. A failure is kept in each DVR lineup's last result
@@ -504,13 +631,15 @@ class Syncer:
             return self._due is not None or self._running > 0
 
     def sync_now(self, lineup_id):
-        """Refresh the DVR source and download its guide right away. Returns the result dict."""
+        """Refresh the DVR source and download its guide right away, plus the whole DVR guide refresh when a channel
+        number moved or one is owed. Returns the result dict."""
         cfg = self.store.get()
         _find_lineup(cfg, lineup_id)
         with self._state_lock:
             self._running += 1
         try:
             result = self._sync(cfg, lineup_id, force=True)
+            self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
             with self._state_lock:
@@ -523,7 +652,7 @@ class Syncer:
                       "refreshed": False, "guide_started": False, "source_updated": False}
             try:
                 lineup = _find_lineup(cfg, lineup_id)
-                new = _snapshot(cfg, lineup_id, self.m3u_func)
+                new = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
                 old = self.baseline.get(lineup_id)
                 if old is None and not force:
                     # First sight of this lineup (for example added in another way): just remember it.
@@ -533,7 +662,8 @@ class Syncer:
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
-                playlist_changed = force or old.get("m3u") != new["m3u"]
+                # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
+                playlist_changed = force or old.get("m3u") != new["m3u"] or old.get("numbers") != new["numbers"]
                 # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
                 # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
                 changed_events = set(old.get("events", [])) ^ set(new["events"])
@@ -602,6 +732,8 @@ class Syncer:
                     result["guide_started"] = bool(result["guide_lineup"])
                     if result["guide_started"]:
                         log.info("Channels DVR guide download started for %s", source_key(lineup_id))
+                # Only for a pass that got this far: a failed one is retried whole, renumber included.
+                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -612,15 +744,42 @@ class Syncer:
             self.results[lineup_id] = result
             return copy.deepcopy(result)
 
+    def _moved(self, lineup_id, was, now):
+        """Whether this lineup's numbers moved or took a number someone left, against its own last numbers, the
+        freed ones and the other DVR lineups' last numbers (DVR numbers are one space). Call under self.lock."""
+        others = [(cid, num) for other, snap in list(self.baseline.items()) if other != lineup_id
+                  for cid, num in (snap.get("numbers") or {}).items()]
+        return _renumbered(was, now, self._freed, others)
+
     def add(self, lineup_id, opts):
-        """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it."""
+        """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it. A new
+        source or numbering that moves channel numbers sends the whole-guide refresh (and any owed one); a first Add
+        that fails after its source PUT leaves an empty baseline, so the next pass reloads it."""
         with self.lock:
-            result = add_or_update(self.store, lineup_id, opts)
+            before = self.baseline.get(lineup_id)
+            try:
+                result = add_or_update(self.store, lineup_id, opts)
+            except Exception:
+                # A first Add that failed after saving its source: an empty baseline, so the next pass reloads it
+                # and checks its numbers instead of taking it as first seen.
+                lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
+                if before is None and lineup.get("dvr"):
+                    self.baseline[lineup_id] = {}
+                raise
             self.mark_synced(lineup_id)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
+            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
+            # numbers another lineup has or left.
+            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
+            self._force_guide(self.store.get(), [lineup_id] if moved else [])
             return result
 
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))
+
+    def guide_refresh_error(self, lineup_id):
+        """Why the whole-guide refresh this lineup is still owed failed, or "" (shown on its card)."""
+        # No self.lock, like last_result: a pass holds it through the XMLTV rebuild, past the card's 15 s timeout.
+        return self._refresh_error if lineup_id in self._owed else ""

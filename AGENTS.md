@@ -98,7 +98,9 @@ Always change config through `ConfigStore.update(mutate)`: it deep-copies, valid
 listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
-Channel collection entries coax added, by slug; in backups), `cache/` (catalogs, XMLTV,
+Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
+guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
+as a renumber anyway), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
@@ -332,6 +334,24 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
+Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
+(its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
+fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 8, 2026). So the snapshot keeps
+each channel's DVR number (`_numbers`: the M3U `channel-number`, or the playlist place when the source's numbering
+is `ignore`), and a pass in which a channel moved or a number got another channel (`_renumbered`; an empty or shared
+number belongs to nobody) ends with one `force_guide` after every source is reloaded (Sync now too). Only a pass
+that also finished its guide download counts, so a failed pass retries whole. A failed refresh is owed
+(`_owed`) and retried at the next pass; it never fails the sync. With `ignore` numbering a hidden event slot
+leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
+place). A number its channel left is remembered (`_freed`, one map for every lineup, since DVR numbers are one
+space) until the next full refresh, so another channel taking it in a later pass or another lineup counts too.
+Lineups owed a refresh (`_owed`) and `_freed` are kept in `/data/dvr_guide.json`, so a restart keeps them; a pass
+with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through. While a
+refresh is owed after a failure, `guide_refresh_error` (lineup DVR status) carries the DVR's answer (a fixed note after a
+restart) and the lineup card
+warns that renumbered channels may show the wrong programs. Each lineup also checks the other lineups' last numbers, so a number moving between
+lineups in one pass counts whichever is synced first.
+Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
 The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
 refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
 downloads the guide.
