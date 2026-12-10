@@ -240,12 +240,25 @@ def guide_fills(cfg, provider_id, resolved):
     return fills
 
 
+def guide_ids(provider_id):
+    """{fc_id: {"xmltv_id"}} for guide_fills: each resolved channel's, and each bridged one's from the catalog. The
+    bridge plays those, so they are never resolved, and their catalog guide id is FC's native guide's."""
+    state = fastchannels.load_state(provider_id)
+    ids = dict(state["resolved"])
+    if state["bridged"]:
+        from app.providers import catalog
+        for s in (catalog.load(provider_id) or {}).get("streams") or []:
+            if s.get("stream_id") in state["bridged"] and s.get("tvg_id"):
+                ids.setdefault(s["stream_id"], {"xmltv_id": s["tvg_id"]})
+    return ids
+
+
 def fill_guides(store, provider_id):
     """Give the channels guide_fills() finds FC's XMLTV guide, in one save; no save when there is nothing to fill.
     Never called under the state lock. The fill changes no desired id, so it never schedules another reconcile."""
     from app import config as configmod
 
-    resolved = fastchannels.load_state(provider_id)["resolved"]
+    resolved = guide_ids(provider_id)
     if not guide_fills(store.get(), provider_id, resolved):
         return 0
 
