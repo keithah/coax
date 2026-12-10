@@ -303,7 +303,7 @@ function editModal(l) {
         <span class="hint">Numbers this lineup's channels from here, in the order above (e.g. A to Z from 1000). Only affects this lineup.</span></div>
       <div class="field"><label for="lReal">Use a TV provider's channel numbers <span class="faint">(optional)</span></label><select class="input" id="lReal">
         <option value="">No, use coax numbers</option>${l?.number_lineup ? `<option value="${esc(l.number_lineup)}" selected>${esc(l.number_lineup)}</option>` : ""}</select>
-        <span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
+        <span class="hint" id="lRealErr" style="color:var(--warn);display:none"></span><span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
       ${l ? "" : `<label class="switch"><input type="checkbox" id="lAll"><span class="track"></span><span>Start with every channel</span></label>`}
       <p class="faint small">Add channels to lineups from the Channels page (the Lineups column or a bulk selection).</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${l ? "Save" : "Create lineup"}</button>`,
@@ -315,7 +315,11 @@ function editModal(l) {
     sel.innerHTML = `<option value="">No, use coax numbers</option>` + found.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.id)})</option>`).join("");
     if (cur && !found.some((t) => t.id === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
     sel.value = cur;
-  }).catch(() => {});   // no region or no DVR: the choice stays at coax numbers (or the saved one)
+  }).catch((err) => {   // the choice stays at coax numbers (or the saved one); say why the list is empty
+    const box = $("#lRealErr", m.el);
+    box.textContent = `Could not list TV lineups: ${err?.message || err}`;
+    box.style.display = "";
+  });
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const name = $("#lName", m.el).value.trim();
     if (!name) { toast("Name is required", "", "warn"); return; }
