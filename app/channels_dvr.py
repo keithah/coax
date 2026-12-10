@@ -441,7 +441,8 @@ class Syncer:
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
         self._owed, self._freed = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
-        self._refresh_error = ""             # why the last whole-guide refresh failed; warned once per streak
+        # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
+        self._refresh_error = "Not sent yet: coax restarted before Channels DVR took it." if self._owed else ""
         try:
             self._mark_all(store.get())
         except Exception:  # noqa: BLE001

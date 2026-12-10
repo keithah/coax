@@ -556,9 +556,11 @@ class SyncerTests(DvrTestCase):
             self.syncer.sync_all()
         self.syncer = dvr.Syncer(self.store, xmltv_refresh=self.xmltv_calls.append,
                                  events_refresh=self.events_calls.append, start=False)
+        self.assertNotEqual(self.syncer.guide_refresh_error("cable"), "")    # the card still warns after the restart
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.assertEqual(self.syncer.guide_refresh_error("cable"), "")
         def leave(cfg):
             cfg["lineups"][0]["channels"] = []
         self.store.update(leave)
