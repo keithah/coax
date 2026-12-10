@@ -627,11 +627,12 @@ class DrmMarkTests(unittest.TestCase):
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), set())
         fastchannels.mark_drm(self.provider, "1", fastchannels.unmarks(self.provider, "1"))   # found again: kept
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
-        state = fastchannels.load_state("p9")
-        state["server"] = "http://other.local:5523"              # the provider was pointed at another server
-        fastchannels.save_state("p9", state)
-        fastchannels.mark_drm(self.provider, "2")
+        seen = fastchannels.unmarks(self.provider, "2")          # found on the old server
+        fastchannels.new_server("p9")                            # the provider was pointed at another server
+        fastchannels.mark_drm(self.provider, "2", seen)
         self.assertNotIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
+        fastchannels.mark_drm(self.provider, "2", fastchannels.unmarks(self.provider, "2"))   # found on the new one
+        self.assertIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
 
     def test_a_marked_channel_still_resolves(self):
         """Playing it is the engine's and Smart Standby's call: a mark never refuses an address (it logged on every

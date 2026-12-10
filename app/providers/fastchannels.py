@@ -227,23 +227,33 @@ def bridge_entries(provider):
 
 
 UNMARKS = {}   # (provider id, fc_id) -> times the mark was cleared by hand; a mark found before the last one is dropped
+RESETS = {}    # provider id -> times it was pointed at another FC server; work begun before the last one is dropped
+
+
+def resets(provider_id):
+    return RESETS.get(str(provider_id), 0)
+
+
+def new_server(provider_id):
+    """The provider points at another FC server (call under state_lock): a sync or DRM mark begun before is stale."""
+    RESETS[str(provider_id)] = resets(provider_id) + 1
 
 
 def unmarks(provider, fc_id):
-    return UNMARKS.get((provider.get("id"), str(fc_id)), 0)
+    """What a DRM mark found now is checked against when it is written (mark_drm's seen)."""
+    return UNMARKS.get((str(provider.get("id")), str(fc_id)), 0), resets(provider.get("id"))
 
 
 def mark_drm(provider, fc_id, seen=None):
     """coax's engine found this channel DRM-protected. From the next catalog refresh it reads as FC's own DRM flag
     (list_channels): listed only while a channel uses it, never turned on in FC. Playing it is left to the engine and
     Smart Standby. Lapses after DRM_FOR; Unblock or Undo of the stream's block clears it (unmark_drm). seen is
-    unmarks() when the engine found it: a mark the user cleared since, or found on a FastChannels server the provider
-    no longer points at, is not written."""
+    unmarks() when the engine found it: a mark the user cleared since, or found before the provider was pointed at
+    another FastChannels server, is not written."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         state = load_state(pid)
-        if fc_id in drm_marks(state) or (seen is not None and seen != unmarks(provider, fc_id)) \
-                or (state["server"] and state["server"] != base(provider)):
+        if fc_id in drm_marks(state) or (seen is not None and seen != unmarks(provider, fc_id)):
             return
         live = drm_marks(state)
         state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
@@ -257,7 +267,7 @@ def unmark_drm(provider, fc_id):
     refresh. Returns whether there was a mark."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
-        UNMARKS[(pid, fc_id)] = UNMARKS.get((pid, fc_id), 0) + 1
+        UNMARKS[(str(pid), fc_id)] = UNMARKS.get((str(pid), fc_id), 0) + 1
         state = load_state(pid)
         if fc_id not in state["drm"]:
             return False

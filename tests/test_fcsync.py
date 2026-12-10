@@ -129,6 +129,26 @@ class ReconcileTests(FcCase):
         self.assertEqual((sync["enabled"], sync["disabled"]), (1, 0))
         self.assertEqual(state["sync"], sync)
 
+    def test_a_sync_of_a_server_the_provider_left_writes_nothing(self):
+        from unittest import mock
+        real = fastchannels.list_channels
+
+        def moved_mid_sync(provider):
+            channels = real(provider)
+            with fastchannels.state_lock("p9"):               # what the server change does while the sync runs
+                state = fastchannels.load_state("p9")
+                state.update({"owned": [], "server": "http://fc2.local:5523"})
+                fastchannels.save_state("p9", state)
+                fastchannels.new_server("p9")
+            return channels
+        with mock.patch.object(fastchannels, "list_channels", side_effect=moved_mid_sync), \
+                self.assertLogs("coax.fcsync", "INFO"):
+            fcsync.reconcile(self.provider, self.cfg(COOKING))
+        state = fastchannels.load_state("p9")
+        self.assertEqual((state["owned"], state["server"]), ([], "http://fc2.local:5523"))   # not the old server's
+        fcsync.reconcile(self.provider, self.cfg(COOKING))      # the next sync writes again
+        self.assertEqual(fastchannels.load_state("p9")["server"], fastchannels.base(self.provider))
+
     def test_drm_without_a_bridge_is_not_turned_on(self):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         for page in pages:

@@ -1916,7 +1916,8 @@ class Handler(BaseHTTPRequestHandler):
                 with fastchannels.state_lock(provider_id):
                     state = fastchannels.load_state(provider_id)
                     state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {},
-                                  "server": fastchannels.base(provider)})   # a late mark from the old server is dropped
+                                  "server": fastchannels.base(provider)})
+                    fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
                     fastchannels.save_state(provider_id, state)
                     fastchannels.forget_bridged(provider_id)
                 log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)

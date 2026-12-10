@@ -77,6 +77,7 @@ def _patch(provider, fc_id, on, name):
 def reconcile(provider, cfg):
     """Bring FC in step with the channels using this provider. Returns the sync record; never raises."""
     pid = provider.get("id")
+    gen = fastchannels.resets(pid)   # the provider pointed at another FC server since: this sync's result is stale
     wanted = desired(cfg, pid)
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
     errors = []
@@ -144,6 +145,9 @@ def reconcile(provider, cfg):
         log.warning("FastChannels sync of provider %s: %s", pid, sync["error"])
     try:
         with fastchannels.state_lock(pid):
+            if fastchannels.resets(pid) != gen:
+                log.info("FastChannels provider %s now points at another server; dropping a sync of the old one", pid)
+                return sync
             state = fastchannels.load_state(pid)
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
