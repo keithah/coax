@@ -3814,6 +3814,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or not name.strip():
             raise bad_request("name is required")
         lineup_id = body.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or "lineup"
+        number_lineup = self._number_lineup(body)   # reads the DVR: never inside the store lock
 
         def mutate(cfg):
             ids = {l["id"] for l in cfg["lineups"]}
@@ -3833,17 +3834,18 @@ class Handler(BaseHTTPRequestHandler):
             lineup = {"id": final, "name": name.strip(), "guide": body.get("guide") or "per-channel",
                       "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
                       "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
-                      "number_lineup": self._number_lineup(body),
+                      "number_lineup": number_lineup,
                       "channels": members}
             cfg["lineups"].append(lineup)
             return lineup
         return self.app.store.update(mutate)
 
-    def _number_lineup(self, body):
+    def _number_lineup(self, body, current=""):
         """The real TV lineup a coax lineup takes its numbers from, fetched now so a wrong one fails the save and
-        the first playlist already has the numbers."""
+        the first playlist already has the numbers. An unchanged one is not fetched again, so editing a lineup's
+        name or guide works while the DVR is down."""
         lid = str(body.get("number_lineup") or "").strip()
-        if lid:
+        if lid and lid != current:
             if not re.match(r"^[A-Za-z0-9-]{1,64}$", lid):
                 raise bad_request("number_lineup must be a Gracenote lineup id")
             try:
@@ -3860,7 +3862,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_lineup_update(self, lineup_id):
         body = self._body_object()
-        number_lineup = self._number_lineup(body) if "number_lineup" in body else ""
+        stored = find_lineup(self.app.store.get(), lineup_id).get("number_lineup") or ""
+        number_lineup = self._number_lineup(body, stored) if "number_lineup" in body else ""
 
         def mutate(cfg):
             lineup = find_lineup(cfg, lineup_id)

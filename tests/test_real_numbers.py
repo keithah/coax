@@ -68,6 +68,22 @@ class RealNumbersTest(unittest.TestCase):
                            "number_lineup": "USA-NOPE-X"}]
         self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["101"])
 
+    def test_missing_cache_is_fetched_in_place_and_throttled(self):
+        gracenote._numbers_tried.clear()
+        with mock.patch.object(gracenote, "_get_json", side_effect=gracenote.GracenoteUnreachable("down")) as get:
+            self.assertEqual(gracenote.lineup_numbers("http://dvr", "USA-X1-X"), {})
+            self.assertEqual(gracenote.lineup_numbers("http://dvr", "USA-X1-X"), {})   # no second try within 5 min
+            self.assertEqual(get.call_count, 1)
+        gracenote._numbers_tried.clear()
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            numbers = gracenote.lineup_numbers("http://dvr", "USA-X1-X")    # the first playlist has the numbers
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10142"}), "56")
+
+    def test_damaged_cache_reads_as_empty(self):
+        with open(gracenote._numbers_path("USA-BAD-X"), "w") as f:
+            f.write('["not", "a", "dict"]')
+        self.assertEqual(gracenote.lineup_numbers("", "USA-BAD-X"), {})
+
     def test_lineup_without_numbers_fails(self):
         with mock.patch.object(gracenote, "_get_json", return_value=[{"stationId": "1", "callSign": "A"}]):
             with self.assertRaises(gracenote.GracenoteError):

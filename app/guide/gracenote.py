@@ -280,6 +280,7 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
 
 _numbers_memo = {}       # path -> (mtime, numbers)
 _numbers_busy = set()    # lineup ids being refreshed in the background
+_numbers_tried = {}      # lineup id -> when a missing cache was last fetched in place
 
 
 def tv_lineups(cdvr_url, countries):
@@ -332,9 +333,16 @@ def _call_root(call):
 
 
 def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
-    """The cached numbers for one lineup, {} until the first fetch. A copy older than a week is refreshed in the
-    background, so the M3U never waits on Channels DVR."""
+    """The cached numbers for one lineup. A missing cache (a fresh host, a cleared cache) is fetched in place, at
+    most every 5 minutes, so the DVR is not handed coax numbers and then renumbered again a moment later; {} if
+    that fails. A copy older than a week is refreshed in the background."""
     path = _numbers_path(lineup_id, cache_dir)
+    if not os.path.exists(path) and cdvr_url and time.time() - _numbers_tried.get(lineup_id, 0) > 300:
+        _numbers_tried[lineup_id] = time.time()
+        try:
+            fetch_numbers(cdvr_url, lineup_id, cache_dir)
+        except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
+            log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
     try:
         mtime = os.path.getmtime(path)
     except OSError:
@@ -349,10 +357,10 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 roots[root] = min(roots.get(root, num), num, key=float)
             data["roots"] = roots
             _numbers_memo[path] = (mtime, data)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
             log.warning("Could not read %s: %s", path, e)
     data = _numbers_memo.get(path, (None, {}))[1] if mtime is not None else {}
-    if cdvr_url and lineup_id not in _numbers_busy and (mtime is None or time.time() - mtime > INDEX_MAX_AGE):
+    if cdvr_url and lineup_id not in _numbers_busy and mtime is not None and time.time() - mtime > INDEX_MAX_AGE:
         _numbers_busy.add(lineup_id)
 
         def refresh():
