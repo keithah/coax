@@ -451,6 +451,26 @@ class GuideFillTests(FcCase):
         self.assertEqual((g["mode"], g["xmltv_id"], g["xmltv_provider"], g["station_id"]),
                          ("xmltv", self.XMLTV, "p9", ""))
 
+    def test_a_bridged_main_without_a_guide_gets_its_fc_guide_from_the_catalog(self):
+        from app.providers import catalog
+        state = fastchannels.load_state("p9")
+        state["bridged"] = {"77": "http://wvb.local/fc/s/tv/playlist.m3u8"}
+        fastchannels.save_state("p9", state)
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["G"], "streams": [
+            {"stream_id": "77", "name": "&TV", "tvg_id": "fc.andtv", "fc_tvg": "fc.andtv"},
+            {"stream_id": "78", "name": "X", "tvg_id": "x"},
+            {"stream_id": "79", "name": "Y", "tvg_id": "s.y", "fc_tvg": ""}]})   # only the bridge names it
+        state["bridged"]["79"] = "http://wvb.local/fc/s/y/playlist.m3u8"
+        fastchannels.save_state("p9", state)
+        self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv"})
+        self.assertNotIn("78", fcsync.guide_ids("p9"))                 # not bridged: only a resolve names its guide
+        self.assertNotIn("79", fcsync.guide_ids("p9"))                 # a bridge id is never saved as a guide
+        cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "fc.andtv",
+                                             "xmltv_provider": "p9"})
+        self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
+
     def test_a_channel_with_a_station_or_an_iptv_main_is_untouched(self):
         station = self.add([("p9", COOKING, {})], {"mode": "gracenote", "station_id": "12345"})
         hint = self.add([("p9", AETV, {})], {"mode": "gracenote", "xmltv_id": "other.id", "xmltv_provider": "p9"})

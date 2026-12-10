@@ -218,6 +218,9 @@ def bridge_entries(provider):
     root = line["server"].strip().rstrip("/")
     resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist")
     try:
+        if not resp.content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+            # An error or proxy page, or a bridge still starting: not a list of no channels.
+            raise ProviderError("the DRM bridge answered with something other than a playlist")
         entries = m3u.parse_bytes(resp.content)["entries"]
     finally:
         resp.close()
@@ -383,7 +386,11 @@ def fetch_catalog(provider, save=True):
     if bridge_line(provider) is not None:
         try:
             at_bridge = bridge_entries(provider)
+            if not at_bridge and state["bridged"]:
+                # A bridge starting up, or one that really lists nothing (then remove its address to drop them all).
+                raise ProviderError("the DRM bridge answered with an empty channel list")
         except ProviderError as exc:
+            at_bridge = None
             bridge_error = str(exc)
             # The streams it played still play from the last read; channels new on it wait for the next refresh.
             log.warning("DRM bridge of FastChannels provider %s failed (%s); keeping its last channel list",
@@ -419,11 +426,15 @@ def fetch_catalog(provider, save=True):
             "logo": root + logo if logo.startswith("/") else logo,
             "num": str(channel.get("number") or ""),
             # Number and name both: a renumber between the two reads must not give a channel another one's guide.
-            "tvg_id": (bridge_tvg or resolved.get("xmltv_id") or feed.get((num, name), "")),
+            # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
+            "tvg_id": (resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg),
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": root + play if play.startswith("/") else play,
             "format": "hls",
             "fc_state": reason,
+            # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
+            # only this (a bridge id saved as the guide would outlive FC's feed coming back).
+            **({"fc_tvg": resolved.get("xmltv_id") or feed.get((num, name), "")} if sid in bridge else {}),
         })
     pid = str(provider.get("id"))
     if save:

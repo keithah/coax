@@ -310,6 +310,18 @@ class CatalogTests(unittest.TestCase):
             fastchannels.stream_url(self.provider, self.streams()["A&E"]["stream_id"], bridge)
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {sid: tv["url"]})
 
+    def test_a_bridged_channel_takes_fcs_own_guide_id_before_the_bridges(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b'#EXTM3U\n#EXTINF:-1 tvg-chno="5099" tvg-id="fc.andtv" '
+                                                           b'tvg-name="&TV",&TV\nhttp://fc/x.m3u8\n'))
+        self.assertEqual(self.streams()["&TV"]["tvg_id"], "fc.andtv")   # the guide is FC's
+        self.assertEqual(self.streams()["&TV"]["fc_tvg"], "fc.andtv")
+
+    def test_a_bridged_channel_only_the_bridge_names_has_no_fc_guide_id(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        tv = self.streams()["&TV"]
+        self.assertEqual((tv["tvg_id"], tv["fc_tvg"]), ("s.andtv", ""))   # shown, never saved as the guide
+
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
@@ -330,6 +342,20 @@ class CatalogTests(unittest.TestCase):
         result = providers.test_connection(self.provider)
         self.assertFalse(result["ok"])
         self.assertIn("DRM bridge did not", result["error"])
+
+    def test_a_bridge_page_that_is_no_playlist_or_lists_nothing_keeps_its_last_list(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        url = self.streams()["&TV"]["url"]
+        for body in (b"<html>Bad gateway</html>", b"#EXTM3U\n"):      # a proxy page; a bridge still starting
+            self.fake.set("/wvb/channels.m3u8", (200, {}, body))
+            with self.assertLogs("coax.providers", "WARNING"):
+                self.assertEqual(self.streams()["&TV"]["url"], url)
+            self.assertEqual(len(fastchannels.load_state("p9")["bridged"]), 1)
+
+    def test_a_bridge_that_never_listed_anything_may_list_nothing(self):
+        self.with_bridge("#EXTM3U\n")
+        self.assertNotIn("&TV", self.streams())
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
 
     def test_connection_counts_the_bridge_and_changes_no_state(self):
         self.with_bridge(self.BRIDGE_M3U)

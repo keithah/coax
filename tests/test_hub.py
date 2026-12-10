@@ -1177,6 +1177,38 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertIsNone(self.h.open("uuid-1", "ip", "ua"))
         s.close()
 
+    def test_a_full_bridge_frees_only_the_bridge_line_never_a_plain_watch(self):
+        from unittest import mock
+        s = self.h.open("uuid-1", "ip", "ua")                   # the bridge's one tune
+        t = self.h.open("uuid-4", "ip", "ua")                   # stream a, on the plain line
+        with mock.patch.object(self.h, "_evict_watch", return_value=False) as watch, \
+                mock.patch.object(self.h, "_evict_vod", return_value=False) as vod:
+            self.assertIsNone(self.h.open("uuid-2", "ip", "ua"))
+            self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
+            self.assertEqual(vod.call_args.kwargs["lines"], {("p9", "bridge")})
+            with self.assertRaises(ValueError):
+                self.h.switch(4, 0, "p9", "x")
+            self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
+        t.close()
+        s.close()
+
+    def test_evict_watch_leaves_a_watch_on_a_line_outside_lines(self):
+        from app.hub import WatchSession
+        w = WatchSession.__new__(WatchSession)
+        w.claimed, w.closed = False, False
+        w.stop = lambda *a: self.fail("a watch on the plain line must not be stopped")
+        self.h._slots[("p9", "l1")] = [w]
+        self.assertFalse(self.h._evict_watch({"p9"}, "x", object(), lines={("p9", "bridge")}))
+        self.h._slots.pop(("p9", "l1"))
+
+    def test_a_full_provider_cap_lets_a_tune_free_any_line_of_that_provider(self):
+        self.cfg["providers"][0]["max_streams"] = 1
+        s = self.h.open("uuid-3", "ip", "ua")                   # plain line l1: the provider's one stream
+        self.assertEqual(self.h._usable_lines([(self.cfg["providers"][0], "x")]),
+                         {("p9", "bridge"), ("p9", "l1")})       # the bridge is free, but the total is what is full
+        s.close()
+        self.assertEqual(self.h._usable_lines([(self.cfg["providers"][0], "x")]), {("p9", "bridge")})
+
     def test_without_a_bridge_line_every_channel_uses_the_plain_line_as_before(self):
         self.cfg["providers"][0]["lines"].pop()
         s, t = self.h.open("uuid-1", "ip", "ua"), self.h.open("uuid-3", "ip", "ua")
