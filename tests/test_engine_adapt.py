@@ -251,6 +251,8 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(ns["drm_key"]([seg(fp)] * 6), fp)
         self.assertEqual(ns["drm_key"]([seg(None)] + [seg(fp)] * 5), fp)          # a clear ad insert in a DRM channel
         self.assertIsNone(ns["drm_key"]([seg(None)] * 4 + [seg(fp)] * 2))         # a short DRM stretch in a clear feed
+        self.assertIsNone(ns["drm_key"]([seg(fp)] * 3 + [seg(None)] * 3))         # exactly half: not DRM
+        self.assertEqual(ns["drm_key"]([seg(fp)] * 4 + [seg(None)] * 3), fp)
         self.assertIsNone(ns["drm_key"]([seg(clear)] * 6))
         self.assertIsNone(ns["drm_key"]([]))
 

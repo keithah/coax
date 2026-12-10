@@ -899,9 +899,10 @@ class Hub:
             self._health("problem", session.channel_id, key, "dead")
 
     def _mark_drm(self, key):
-        """A stream the engine found DRM-protected: FastChannels keeps the mark, so the stream leaves the catalog and is
-        never turned on in FC (FC itself flags DRM only after its audit or with a bridge on). Off the engine's log
-        thread: the mark waits on the catalog lock, which a catalog refresh holds across its whole download."""
+        """A stream the engine found DRM-protected: FastChannels keeps the mark, so from the next catalog refresh the
+        stream is listed only while a channel uses it and is never turned on in FC (FC itself flags DRM only after its
+        audit or with a bridge on). Off the engine's log thread, which drains the engine's stderr: the mark writes the
+        provider's state file under its lock, and a slow disk must never hold up the engine's own log writes."""
         try:
             provider = self._providers(self._config()).get(key[0]) if key else None
         except Exception:  # noqa: BLE001 - a mark never breaks streaming
