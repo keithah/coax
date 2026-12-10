@@ -351,6 +351,27 @@ class BackupOrderTests(unittest.TestCase):
         finally:
             s.close()
 
+    def test_an_engine_switch_and_a_return_home_never_run_together(self):
+        from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+        started = []
+        h._return_home = started.append
+        h._failover_plan = lambda cid: started.append("plan") or (None, cfg, [])
+        s = h.open("uuid-1", "ip", "ua")
+        try:
+            s.cur_key = ("p1", "x")
+            s.auto_switching = True                                  # the engine's own switch is under way
+            with mock.patch.object(events, "borrowed", lambda c, ch: []), \
+                    mock.patch.object(events, "lent_moved", return_value=True):
+                h.check_lent(s)
+            self.assertEqual((started, getattr(s, "returning", False)), ([], False))
+            s.auto_switching, s.returning = False, True              # a return home is under way
+            h._engine_stuck(s)
+            self.assertEqual((started, s.auto_switching), ([], False))
+        finally:
+            s.close()
+
     def test_the_byte_loop_checks_its_borrowed_stream(self):
         from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
         cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])

@@ -896,7 +896,8 @@ class Hub:
         Off the log thread: stopping the engine can take seconds while it still writes to that log. charge: the switch
         counts in Smart Standby as a takeover of a dead stream (no failed line from the engine charged it already)."""
         with self._lock:
-            if session.closed or getattr(session, "auto_switching", False):
+            # One background switch per session at a time: a return home from a moved game may be under way.
+            if session.closed or getattr(session, "auto_switching", False) or getattr(session, "returning", False):
                 return
             session.auto_switching = True
 
@@ -1904,8 +1905,8 @@ class Hub:
                     cfg, ch, (str(s.cur_key[0]), str(s.cur_key[1]))):
                 return      # same game, a failed lookup, or a name not looked up yet: never a moved game
             with self._lock:
-                if s.closed or not self._lent_gone(s, ch, found):
-                    return
+                if s.closed or getattr(s, "auto_switching", False) or not self._lent_gone(s, ch, found):
+                    return      # an engine switch under way decides; the next minute's check looks again
                 s.returning = True
             threading.Thread(target=self._return_home, args=(s,), daemon=True, name="coax-return").start()
         except Exception:  # noqa: BLE001 - the stream keeps playing

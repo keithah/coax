@@ -485,9 +485,10 @@ playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning 
 every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
 borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream. A session playing
 a borrowed stream that is no longer among its channel's candidates (the lending slot moved on to another game) is
-moved the same way by `check_lent`, run once a minute (`LENT_CHECK`) from the session's byte loop (`_lent_gone`,
+moved by `check_lent`, run once a minute (`LENT_CHECK`) from the session's byte loop (`_lent_gone`,
 `_return_home`, which does nothing once an engine handoff already reached an own stream), never after a failed
-lookup.
+lookup, and never while `_engine_stuck` switches the session (`auto_switching`; `_engine_stuck` likewise waits while
+`returning`).
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
