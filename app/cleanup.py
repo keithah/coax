@@ -67,6 +67,9 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
     providers = _ids(cfg.get("providers")) | _ids(cfg.get("xmltv_sources"))
     lineups = _ids(cfg.get("lineups"))
     channels = _ids(cfg.get("channels"))
+    # the TV lineups coax lineups number from: their last good numbers stay even when refreshes keep failing
+    numbering = {"lineup-numbers-%s.json" % l.get("number_lineup") for l in cfg.get("lineups") or []
+                 if isinstance(l, dict) and l.get("number_lineup")}
     try:
         names = os.listdir(cache)
     except OSError:
@@ -105,7 +108,7 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
         elif m_index:
             stale = m_index.group(1) not in providers and age > DAY
         elif name.startswith("gracenote-index-") or name.startswith("lineup-numbers-"):
-            stale = age > STALE_DAYS * DAY   # a lineup-numbers file in use is rewritten weekly
+            stale = name not in numbering and age > STALE_DAYS * DAY
         else:
             stale = False
         if stale:
