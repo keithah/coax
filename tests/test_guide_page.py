@@ -77,7 +77,7 @@ S.narrow = { matches: false, removeEventListener() {} };
 S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [], providers: [], collections: [], has: {}, ages: [] };
 (async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
 """ % (plain(read("ui.js")), plain(read("pages", "watch.js")), plain(read("pages", "guide.js")), now * 1000, body)
-        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30, env={**os.environ, "TZ": tz})
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30, env={**os.environ, "TZ": tz})
         if out.returncode:
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)

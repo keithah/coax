@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: [self-hosted, pve3]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,8 +49,10 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: pve3
-    runs-on: [self-hosted, '${{ matrix.runner }}']
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     steps:
@@ -89,7 +91,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # Self-hosted runners persist: clear anything a previous run left behind.
+          # A reused runner may hold a previous run's container: clear it.
           docker rm -f coax >/dev/null 2>&1 || true
           # Docker creates ./data as root, the way a first-time user's would be.
           docker run -d --name coax -p 7780:7780 -v "$PWD/data:/data" coax:smoke
@@ -112,7 +114,7 @@ jobs:
         if: always()
         run: docker logs coax 2>&1 | tail -n 100 || true
 
-      # Self-hosted runners persist: remove the container and its root-owned data so the next run starts clean.
+      # Remove the container and its root-owned data so a reused runner starts clean.
       - name: Clean up
         if: always()
         run: |
@@ -121,7 +123,7 @@ jobs:
 
   publish:
     needs: [test, smoke]
-    runs-on: [self-hosted, pve3]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write

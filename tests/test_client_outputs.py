@@ -288,6 +288,9 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(hdhr.replies(cfg, request), [])                         # no Base URL, no reply
         # Channels DVR's own tuner search is never answered (it has coax by M3U); others still are
         self.assertEqual(hdhr.dvr_addresses({"channels_dvr": {"url": "http://127.0.0.1:8089/"}}), {"127.0.0.1"})
+        hdhr._dvr_hosts.clear()
+        with mock.patch.object(hdhr.time, "monotonic", return_value=10.0):   # a host up for 10 s looks it up too
+            self.assertEqual(hdhr.dvr_addresses({"channels_dvr": {"url": "http://127.0.0.1:8089/"}}), {"127.0.0.1"})
         self.assertEqual(hdhr.dvr_addresses({}), set())
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))

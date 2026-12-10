@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   unittest:
-    runs-on: [self-hosted, pve3]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
