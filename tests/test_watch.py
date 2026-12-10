@@ -35,8 +35,8 @@ def chunks_of(path, size=65536):
             yield data
 
 
-def run_pipe(path, fmt):
-    pipe = watch.Pipe(chunks_of(path), fmt, "cpu")
+def run_pipe(path, fmt, hevc=False):
+    pipe = watch.Pipe(chunks_of(path), fmt, "cpu", hevc=hevc)
     pipe.start()
     data = b"".join(pipe.chunks())
     pipe.close()
@@ -86,6 +86,19 @@ class WatchTest(unittest.TestCase):
 
     def path(self, name="in.ts"):
         return os.path.join(self.tmp.name, name)
+
+    def test_hevc_is_copied_as_hvc1_to_a_browser_that_plays_it_and_never_to_vlc(self):
+        if "libx265" not in subprocess.run([FF, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout:
+            self.skipTest("ffmpeg has no libx265")
+        make_ts(self.path(), ["libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=none"], ["aac"])
+        pipe, data = run_pipe(self.path(), "mp4", hevc=True)
+        self.assertEqual(pipe.how(), "copied")
+        s, _ = streams(data, self.tmp.name)
+        self.assertEqual((s["video"]["codec_name"], s["video"]["codec_tag_string"]), ("hevc", "hvc1"))
+        for fmt, hevc in (("mp4", False), ("ts", True)):
+            pipe, data = run_pipe(self.path(), fmt, hevc=hevc)
+            self.assertEqual(pipe.how(), "converted (CPU)")
+            self.assertEqual(streams(data, self.tmp.name)[0]["video"]["codec_name"], "h264")
 
     def test_h264_is_copied_and_audio_is_aac_stereo(self):
         make_ts(self.path(), ["libx264", "-preset", "ultrafast"], ["ac3", "-ac", "6", "-b:a", "384k"])
@@ -283,6 +296,22 @@ class WatchTest(unittest.TestCase):
         cmd = watch.command(info, "cpu", "mp4")
         self.assertIn("0:a:2", cmd)
         self.assertNotIn("0:a:0", cmd)
+
+    def test_hevc_is_copied_only_for_a_browser_that_plays_it(self):
+        info = {"video": "hevc", "profile": "Main", "height": 720, "fps": 25.0, "audio": True}
+        self.assertEqual(watch.attempts(info, "cpu")[-1][0], "cpu")
+        cmd = watch.command(dict(info, browser_hevc=True), "cpu", "mp4")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertEqual(cmd[cmd.index("-tag:v") + 1], "hvc1")
+        self.assertNotIn("-tag:v", watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4"))
+        # A copy ffmpeg cannot make is converted next; 4K HEVC is never copied.
+        ways = watch.attempts(dict(info, browser_hevc=True), "cpu")
+        self.assertEqual([w[0] for w in ways], ["copy", "cpu"])
+        cmd = watch.command(dict(info, browser_hevc=True), "cpu", "mp4", 1, ways)
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264")
+        self.assertNotIn("-tag:v", cmd)
+        for other in ({"height": 2160}, {"height": 0}, {"profile": "Rext"}):
+            self.assertEqual(watch.attempts(dict(info, browser_hevc=True, **other), "cpu")[0][0], "cpu")
 
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")

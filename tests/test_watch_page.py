@@ -33,6 +33,14 @@ INIT = (
     "YXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAx"
 )
 MIME = 'video/mp4; codecs="avc1.64000d, mp4a.40.2"'
+# An HEVC init segment cut to what codecOf reads: moov > trak > mdia > minf > stbl > stsd > hvc1 > hvcC (Main, level 93,
+# as ffmpeg writes for libx265 720p).
+HEVC_INIT = r"""
+const box = (type, ...parts) => { const body = parts.flatMap((x) => Array.from(x)); const n = body.length + 8;
+  return Uint8Array.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255, ...Buffer.from(type), ...body]); };
+const HEVC = box("moov", box("trak", box("mdia", box("minf", box("stbl", box("stsd", new Uint8Array(8),
+  box("hvc1", new Uint8Array(78), box("hvcC", [1, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93, 0xf0, 0, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0, 0x0f, 0]))))))));
+"""
 DEFAULT = 'video/mp4; codecs="avc1.640028, mp4a.40.2"'
 
 
@@ -275,6 +283,50 @@ return [a, b, c, d];""")
         self.assertEqual(len(set(got)), 4)
 
     # ---- the player
+    def test_hevc_codec_and_support(self):
+        got = self.run_js(HEVC_INIT + """
+return [codecOf(HEVC), playsHevc({ isTypeSupported: () => true }), playsHevc({ isTypeSupported: (t) => !t.includes("hvc1.2") }),
+  playsHevc({})];""")
+        self.assertEqual(got, ["hvc1.1.6.L93.90", True, False, False])
+
+    def test_hevc_that_fails_plays_again_converted(self):
+        got = self.run_js(HEVC_INIT + """
+FakeMediaSource.isTypeSupported = () => true;
+const real = FakeMediaSource.prototype.addSourceBuffer;
+FakeMediaSource.prototype.addSourceBuffer = function (mime) { if (mime.includes("hvc1")) throw new Error("no"); return real.call(this, mime); };
+const p = createPlayer();
+p.play({ row: "c:1", feed: { provider: "p1", stream_id: "5" } }); await settle();
+watches()[0].body.enqueue(HEVC); await settle(30);
+const second = watches()[1];
+second.body.enqueue(INIT); await settle();
+const stopped = stops().length;
+p.play({ row: "c:2" }); await settle();
+return { urls: watches().map((w) => /hevc=1/.test(w.url)), stops: stopped };""")
+        self.assertEqual(got["urls"], [True, False, False])
+        self.assertEqual(got["stops"], 1)
+
+    def test_hevc_the_decoder_rejects_plays_again_converted(self):
+        got = self.run_js(HEVC_INIT + """
+FakeMediaSource.isTypeSupported = () => true;
+video.play = () => Promise.resolve();
+const p = createPlayer();
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(HEVC); await settle(30);
+video.error = { code: 3 }; video.fire("error"); await settle(30);
+return watches().map((w) => /hevc=1/.test(w.url));""")
+        self.assertEqual(got, [True, False])
+
+    def test_h264_that_fails_is_not_blamed_on_hevc(self):
+        got = self.run_js("""
+FakeMediaSource.isTypeSupported = () => true;
+FakeMediaSource.prototype.addSourceBuffer = function () { throw new Error("no"); };
+const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle(30);
+return { gets: watches().length, last: states[states.length - 1] };""")
+        self.assertEqual(got["gets"], 1)
+        self.assertEqual(got["last"], {"state": "ended", "text": "This browser could not play this video."})
+
     def test_play_fetches_and_plays(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));

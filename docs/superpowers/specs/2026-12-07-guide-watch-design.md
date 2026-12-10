@@ -93,8 +93,9 @@ The maintainer wants to watch from the Guide page itself, for two jobs:
   or Channels DVR unreachable).
 - ffmpeg reads the source as MPEG-TS on stdin and writes fragmented MP4 to stdout:
   `-movflags frag_keyframe+empty_moov+default_base_moof`, a fragment at most every 2 s.
-- **Video:** copied when it is H.264 (coax's own transcode output always is). Anything else (MPEG-2 from an antenna,
-  HEVC) is converted with the encoder the on demand conversion uses (`app/plexserver/transcode.py`: GPU when there is
+- **Video:** copied when it is H.264 (coax's own transcode output always is), and HEVC Main or Main 10 up to 1080p (tagged `hvc1`) when the page
+  sends `hevc=1` (its browser says it plays HEVC; if it then fails, the page plays again without it). Anything else
+  (MPEG-2 from an antenna, HEVC otherwise) is converted with the encoder the on demand conversion uses (`app/plexserver/transcode.py`: GPU when there is
   one, else CPU), at most 1080p, keeping the frame rate.
 - **Audio:** always AAC stereo 128k, 48 kHz, whatever the source (Dolby 5.1 included); the first audio track in the
   user's audio language when there are several, like the engine's choice. No sound in the source: a silent track,

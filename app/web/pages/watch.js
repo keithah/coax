@@ -1,4 +1,4 @@
-// Watch: the browser player of the Guide page. coax repackages a live feed as fragmented MP4 (H.264, AAC stereo) in one
+// Watch: the browser player of the Guide page. coax repackages a live feed as fragmented MP4 (H.264, or HEVC to a browser that plays it; AAC stereo) in one
 // long response; this reads it with fetch and hands it to a <video> through Media Source Extensions (ManagedMediaSource
 // on an iPhone). No library. One watch id per player: playing again stops the old watch first, and closing, stopping
 // or leaving the page tells coax at once, so the line comes back without waiting for a failed write.
@@ -23,8 +23,8 @@ const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl"]);
 const SAMPLE_ENTRY = 78;   // bytes of a visual sample entry before its own boxes
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 
-// "avc1.PPCCLL" (profile, constraint flags, level) from the first H.264 track of an init segment; "" when the bytes
-// hold none (or it is cut off).
+// "avc1.PPCCLL" (profile, constraint flags, level) from the first H.264 track of an init segment, or the RFC 6381
+// "hvc1.…" string from an HEVC one; "" when the bytes hold none (or it is cut off).
 export function codecOf(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
   const u32 = (at) => ((b[at] << 24) >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3];
@@ -42,10 +42,10 @@ export function codecOf(bytes) {
       let got = "";
       if (CONTAINERS.has(kind)) got = walk(at + head, at + size, entry);
       else if (kind === "stsd") got = walk(at + head + 8, at + size, entry);
-      else if (kind === "avc1" || kind === "avc3") got = walk(at + head + SAMPLE_ENTRY, at + size, kind);
+      else if (kind === "avc1" || kind === "avc3" || kind === "hvc1" || kind === "hev1") got = walk(at + head + SAMPLE_ENTRY, at + size, kind);
       else if (kind === "avcC" && entry && size - head >= 4) {
         got = `${entry}.${hex2(b[at + head + 1])}${hex2(b[at + head + 2])}${hex2(b[at + head + 3])}`;
-      }
+      } else if (kind === "hvcC" && entry && size - head >= 13) got = hevcString(entry, b.subarray(at + head, at + size));
       if (got) return got;
       at += size;
     }
@@ -54,7 +54,30 @@ export function codecOf(bytes) {
   return walk(0, b.length, "");
 }
 
-const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC in this many bytes plays as VIDEO_CODEC
+// hvcC: byte 1 is profile space, tier and profile; 2-5 the compatibility flags (written bit-reversed); 6-11 the
+// constraint flags (trailing zero bytes left off); 12 the level.
+function hevcString(entry, c) {
+  const space = ["", "A", "B", "C"][c[1] >> 6];
+  let flags = ((c[2] << 24) >>> 0) + (c[3] << 16) + (c[4] << 8) + c[5], rev = 0;
+  for (let i = 0; i < 32; i++) { rev = (rev * 2) + (flags & 1); flags >>>= 1; }
+  const cons = Array.from(c.subarray(6, 12));
+  while (cons.length && !cons[cons.length - 1]) cons.pop();
+  return [`${entry}.${space}${c[1] & 31}`, rev.toString(16), `${c[1] & 32 ? "H" : "L"}${c[12]}`,
+    ...cons.map((x) => x.toString(16))].join(".");
+}
+
+// Whether this browser plays HEVC (8 and 10 bit) through Source: asked of the browser itself, since Chrome's answer
+// depends on the machine's decoder.
+export function playsHevc(Source) {
+  try {
+    return ["hvc1.1.6.L123.90", "hvc1.2.4.L123.90"].every((c) => Source.isTypeSupported(`video/mp4; codecs="${c}, ${AUDIO_CODEC}"`));
+  } catch { return false; }
+}
+
+// HEVC failed in this page once: coax converts it from then on (also for a Watch tab mounted again).
+let hevcFailed = false;
+
+const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC or hvcC in this many bytes plays as VIDEO_CODEC
 // One Uint8Array of the chunks, in order.
 export function joined(chunks) {
   if (chunks.length === 1) return chunks[0];
@@ -263,6 +286,10 @@ export function createPlayer() {
     w.ready();
     describe(w);
   });
+  // A decoder that fails after the bytes were taken reports it here, not on the SourceBuffer (MEDIA_ERR_DECODE).
+  video.addEventListener("error", () => {
+    if (video.error?.code === 3 && state.state === "loading") cur?.broken?.();
+  });
 
   const listeners = new Set();
   let state = { state: "idle", text: "" };
@@ -362,7 +389,9 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
+      w.hevc = !hevcFailed && playsHevc(Source);
+      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq, ...(w.hevc ? { hevc: 1 } : {}) }),
+        { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -373,20 +402,30 @@ export function createPlayer() {
       finish(w, reasonText(body?.reason, { provider: w.provider, message: body?.error }));
       return;
     }
-    // The SourceBuffer failed (a picture the browser cannot decode): end the watch here and at coax.
+    // The SourceBuffer or the decoder failed (a picture the browser cannot decode): end the watch here and at coax.
     const broken = () => {
       if (cur !== w) return;
+      // A browser that said it plays HEVC and could not: once more, converted by coax. Not for a picture read as H.264
+      // (that was never HEVC); an unreadable codec string counts as HEVC.
+      // Only before the picture plays: a later failure is not the codec.
+      if (w.hevc && !hevcFailed && !w.h264 && state.state === "loading") {
+        hevcFailed = true;
+        play(w.args);
+        return;
+      }
       w.ctrl.abort();
       stopAtCoax(w);
       finish(w, "This browser could not play this video.");
     };
+    w.broken = broken;
     let feedIn = null;
-    // The SourceBuffer's type comes from the init segment's avcC box: chunks are held until it is all there.
+    // The SourceBuffer's type comes from the init segment's avcC or hvcC box: chunks are held until it is all there.
     let head = [];
     const open = () => {
       const first = joined(head);
       head = null;
       w.mime = mimeFor(first);
+      w.h264 = codecOf(first).startsWith("avc");
       try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return false; }
       feedIn.push(first);
       return true;
@@ -454,7 +493,7 @@ export function createPlayer() {
     let ready;
     const started = new Promise((resolve) => { ready = resolve; });
     const w = { ctrl: new AbortController(), seq: ++seq, provider, url: "", info: null, infoAt: 0, bytes: [], mime: "",
-      ready };
+      ready, args: { row, feed, provider } };
     cur = w;
     video.controls = true;
     setState("loading");

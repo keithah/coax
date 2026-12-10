@@ -112,8 +112,8 @@ class FakePipe:
 
     made = []
 
-    def __init__(self, source, fmt, hw, language=""):
-        self.source, self.fmt, self.hw, self.language = source, fmt, hw, language
+    def __init__(self, source, fmt, hw, language="", hevc=False):
+        self.source, self.fmt, self.hw, self.language, self.hevc = source, fmt, hw, language, hevc
         FakePipe.made.append(self)
         self.info = {}
         self.closed = False
@@ -265,6 +265,15 @@ class WatchApiTest(ApiTestCase):
         self.assertEqual([p.language for p in FakePipe.made], ["spa"])
         self.request("POST", "/api/watch/language-1/stop")
         conn.close()
+
+    def test_hevc_reaches_the_pipe_only_when_the_page_asks(self):
+        for query, wid, want in (("&hevc=1", "hevc-yes-1", True), ("", "hevc-no-1", False)):
+            FakePipe.made = []
+            conn, response = self.open_stream("row=s:p1:9&wid=%s%s" % (wid, query))
+            self.assertEqual(response.status, 200)
+            self.assertEqual([p.hevc for p in FakePipe.made], [want])
+            self.request("POST", "/api/watch/%s/stop" % wid)
+            conn.close()
 
     def test_a_late_get_with_a_lower_seq_does_not_end_the_newer_watch(self):
         # The page's aborted GET of play 1 reaches coax after the GET of play 2 (same wid): it opens nothing.
