@@ -852,6 +852,8 @@ try:
         off = j.get("off", 0.0)
         oend = j.get("oend")
         rcur = j.get("cur") if j.get("src") == src else None
+        for u, a in (j.get("drm") or {}).items():   # a restarted engine keeps the DRM rest (seconds since found)
+            DRMS[u] = mono() - float(a) - max(time.time() - j["t"], 0.0)
         wlast = last
         rpart = j.get("part")
         dep = j.get("dep") or 0.0
@@ -870,7 +872,7 @@ def save():
     try:
         with sl:
             with open(st + ".tmp", "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass

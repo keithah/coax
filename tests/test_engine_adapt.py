@@ -250,6 +250,8 @@ class DrmKeyTest(unittest.TestCase):
     def test_drm_rest_lapses_and_every_handoff_skips_drm_streams(self):
         src = engine_source("hlsloop")
         self.assertIn("fl = not_drm(fl or feeds(), cur, drms())", src)
+        self.assertIn('"drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}', src)   # saved for a restart
+        self.assertIn('for u, a in (j.get("drm") or {}).items():', src)                         # and read back
         clock = [1000.0]
         ns = extract("hlsloop", {"DRMS", "DRM_REST", "drms"}, dict(base_namespace(), mono=lambda: clock[0]))
         ns["DRMS"]["a"] = 1000.0
