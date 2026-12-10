@@ -432,6 +432,9 @@ def fetch_catalog(provider, save=True):
             "url": root + play if play.startswith("/") else play,
             "format": "hls",
             "fc_state": reason,
+            # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
+            # only this (a bridge id saved as the guide would outlive FC's feed coming back).
+            **({"fc_tvg": resolved.get("xmltv_id") or feed.get((num, name), "")} if sid in bridge else {}),
         })
     pid = str(provider.get("id"))
     if save:

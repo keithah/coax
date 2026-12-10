@@ -315,6 +315,12 @@ class CatalogTests(unittest.TestCase):
         self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b'#EXTM3U\n#EXTINF:-1 tvg-chno="5099" tvg-id="fc.andtv" '
                                                            b'tvg-name="&TV",&TV\nhttp://fc/x.m3u8\n'))
         self.assertEqual(self.streams()["&TV"]["tvg_id"], "fc.andtv")   # the guide is FC's
+        self.assertEqual(self.streams()["&TV"]["fc_tvg"], "fc.andtv")
+
+    def test_a_bridged_channel_only_the_bridge_names_has_no_fc_guide_id(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        tv = self.streams()["&TV"]
+        self.assertEqual((tv["tvg_id"], tv["fc_tvg"]), ("s.andtv", ""))   # shown, never saved as the guide
 
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))

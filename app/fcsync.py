@@ -241,15 +241,16 @@ def guide_fills(cfg, provider_id, resolved):
 
 
 def guide_ids(provider_id):
-    """{fc_id: {"xmltv_id"}} for guide_fills: each resolved channel's, and each bridged one's from the catalog. The
-    bridge plays those, so they are never resolved, and their catalog guide id is FC's native guide's."""
+    """{fc_id: {"xmltv_id"}} for guide_fills: each resolved channel's, and each bridged one's FC guide id from the
+    catalog (the bridge plays those, so they are never resolved). A bridged channel only the bridge names has none
+    yet: a bridge id is never saved as a guide."""
     state = fastchannels.load_state(provider_id)
     ids = dict(state["resolved"])
     if state["bridged"]:
         from app.providers import catalog
         for s in (catalog.load(provider_id) or {}).get("streams") or []:
-            if s.get("stream_id") in state["bridged"] and s.get("tvg_id"):
-                ids.setdefault(s["stream_id"], {"xmltv_id": s["tvg_id"]})
+            if s.get("stream_id") in state["bridged"] and s.get("fc_tvg"):
+                ids.setdefault(s["stream_id"], {"xmltv_id": s["fc_tvg"]})
     return ids
 
 
