@@ -852,8 +852,11 @@ try:
         off = j.get("off", 0.0)
         oend = j.get("oend")
         rcur = j.get("cur") if j.get("src") == src else None
-        for u, a in (j.get("drm") or {}).items():   # a restarted engine keeps the DRM rest (seconds since found)
-            DRMS[u] = mono() - float(a) - max(time.time() - j["t"], 0.0)
+        try:   # a restarted engine keeps the DRM rest (seconds since found); a bad entry never cuts the resume short
+            for u, a in (j.get("drm") or {}).items():
+                DRMS[u] = mono() - float(a) - max(time.time() - j["t"], 0.0)
+        except Exception:
+            pass
         wlast = last
         rpart = j.get("part")
         dep = j.get("dep") or 0.0
