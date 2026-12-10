@@ -810,13 +810,14 @@ class TranscodeFacadeTest(unittest.TestCase):
         self.assertIn(b"00000.ts", body)
         resp, body = self.request("/video/:/transcode/universal/session/h1/base/00001.ts", token=None)
         self.assertEqual((resp.status, body), (200, b"TS1"))   # no token: the address that started it
-        first = [r for r in self.runs() if "h1" in r["args"][-1]][-1]
+        h1 = os.sep + "h1" + os.sep   # the session's folder: a bare "h1" also matches a temp folder's random name
+        first = [r for r in self.runs() if h1 in r["args"][-1]][-1]
         self.assertIn("http://127.0.0.1:7780/vod/p1/e/77.mp4", first["args"])
         # a seek: a new start at the offset replaces the old ffmpeg, which is gone first
         resp, _ = self.request("/video/:/transcode/universal/start.m3u8?path=%s&session=h1&offset=600" % PATH)
         self.assertEqual(resp.status, 200)
         self.assertEqual(self.request("/video/:/transcode/universal/session/h1/base/00000.ts")[0].status, 200)
-        runs = [r for r in self.runs() if "h1" in r["args"][-1]]
+        runs = [r for r in self.runs() if h1 in r["args"][-1]]
         self.assertEqual(len(runs), 2)
         self.assertFalse(self.alive(first["pid"]))
         self.assertIn("600.000", runs[-1]["args"])
