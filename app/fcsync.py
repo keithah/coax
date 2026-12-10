@@ -74,10 +74,12 @@ def _patch(provider, fc_id, on, name):
     return ""
 
 
-def reconcile(provider, cfg):
-    """Bring FC in step with the channels using this provider. Returns the sync record; never raises."""
+def reconcile(provider, cfg, gen=None):
+    """Bring FC in step with the channels using this provider. Returns the sync record; never raises. gen is
+    fastchannels.resets() from before cfg was read: if the provider is pointed at another FC server since, this sync
+    of the old one writes nothing more."""
     pid = provider.get("id")
-    gen = fastchannels.resets(pid)   # the provider pointed at another FC server since: this sync's result is stale
+    gen = fastchannels.resets(pid) if gen is None else gen
     wanted = desired(cfg, pid)
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
     errors = []
@@ -131,6 +133,8 @@ def reconcile(provider, cfg):
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
         for fc_id in sorted((wanted & set(by_id)) - set(at_bridge)):   # the bridge plays the others
+            if fastchannels.resets(pid) != gen:
+                break                                   # another server now: no old play addresses into its state
             try:
                 fastchannels.resolve(provider, fc_id)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
@@ -340,6 +344,7 @@ class FcSync:
 
     def reconcile_all(self):
         try:
+            gens = dict(fastchannels.RESETS)   # before the config: a server change after it makes this sync stale
             cfg = self.store.get()
             providers = _fc_providers(cfg)
         except Exception:  # noqa: BLE001
@@ -349,7 +354,7 @@ class FcSync:
         for provider in providers:
             if self._stop:
                 return
-            failed |= bool(reconcile(provider, cfg).get("error"))
+            failed |= bool(reconcile(provider, cfg, gens.get(str(provider.get("id")), 0)).get("error"))
             try:
                 fill_guides(self.store, provider.get("id"))
             except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer

@@ -146,6 +146,12 @@ class ReconcileTests(FcCase):
             fcsync.reconcile(self.provider, self.cfg(COOKING))
         state = fastchannels.load_state("p9")
         self.assertEqual((state["owned"], state["server"]), ([], "http://fc2.local:5523"))   # not the old server's
+        gen = fastchannels.resets("p9")                          # read before a config snapshot of the old server
+        with fastchannels.state_lock("p9"):
+            fastchannels.new_server("p9")
+        with self.assertLogs("coax.fcsync", "INFO"):
+            fcsync.reconcile(self.provider, self.cfg(COOKING), gen)
+        self.assertEqual(fastchannels.load_state("p9")["server"], "http://fc2.local:5523")
         fcsync.reconcile(self.provider, self.cfg(COOKING))      # the next sync writes again
         self.assertEqual(fastchannels.load_state("p9")["server"], fastchannels.base(self.provider))
 
