@@ -65,9 +65,9 @@ def _carrier(usable, now):
     return carries
 
 
-def _sources(config):
+def _sources(config, needs):
     """{provider or standalone source id: (display name, kind, switched off, XMLTV URL, the provider as the refresh reads
-    it)}."""
+    it)}. needs: the plan's {source id: {xmltv id: ...}}, which a Plex lineup source's address is made of."""
     logins = guide.Logins(config)
     out = {}
     for p in config.get("providers") or []:
@@ -80,7 +80,10 @@ def _sources(config):
         off = x.get("enabled", True) is False
         # As the refresh makes it of a standalone source (xmltv.refresh), so built_from reads its URL the same way.
         spec = {"id": x.get("id"), "name": x.get("name"), "type": "m3u", "xmltv_url": x.get("url") or "", "lines": []}
-        out[pid] = (logins.text(x.get("name")) or pid, "standalone", off, "" if off else (x.get("url") or "").strip(), spec)
+        if isinstance(x.get("plex"), dict):     # Plex's guide has no URL: its address is the lineup and its stations
+            from app.guide import plexguide
+            spec.update(plex=x["plex"], xmltv_url=plexguide.address(x["plex"], needs.get(pid, {}), pid))
+        out[pid] = (logins.text(x.get("name")) or pid, "standalone", off, "" if off else spec["xmltv_url"].strip(), spec)
     return out
 
 
@@ -108,7 +111,7 @@ def summary(config, now=None):
             best.setdefault(key, ch)
             if output.sends_station(lineup, ch):
                 sent.add(key)
-    known = _sources(config)
+    known = _sources(config, needs)
     usable = {pid for pid, (_name, _kind, off, url, _spec) in known.items() if not off and url}
     fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url, _spec in known.values())
     carries = _carrier(usable, now)

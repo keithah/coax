@@ -466,7 +466,7 @@ def _refresh(config, sinks):
             if isinstance(src.get("plex"), dict):
                 # Plex's guide: not downloaded, written by app.guide.plexguide from the stations in use
                 from app.guide import plexguide
-                entry.update(plex=src["plex"], plex_token=plexguide.sidecar_token(config),
+                entry.update(plex=src["plex"], plex_token=plexguide.token(config),
                              xmltv_url=plexguide.address(src["plex"], needs.get(str(src.get("id")), {}),
                                                          str(src.get("id") or "")))
             sources.append(entry)
@@ -530,12 +530,12 @@ def _refresh(config, sinks):
         for lineup_id, deps in lineup_providers.items():
             failed |= {pid for pid in deps if pid not in configured}
 
-        _add_plex(config, writers)
         from app.guide import events, schedule
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
         # Channels DVR's guide, read at most once for every lineup; a scoreboard day read in the last 2 hours from disk
         event_guide = events.Guide(config, espn=events.Espn(fresh=events.RESOLVE_RETRY))
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
+        written = {}
         for lineup_id, writer in writers.items():
             bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:
@@ -546,6 +546,10 @@ def _refresh(config, sinks):
                     "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
                 continue
             _add_events(config, lineup_id, writer, event_guide)
+            written[lineup_id] = writer
+        # Plex's fill comes last, for what is still empty, and only for the lineups that are being written.
+        _add_plex(config, written)
+        for lineup_id, writer in written.items():
             try:
                 writer.finish(guide_path(lineup_id))
                 summary["lineups"][lineup_id] = {
@@ -564,8 +568,9 @@ def _refresh(config, sinks):
 def _add_plex(config, writers):
     """Plex's guide as an enrichment (the plex_guide setting, opt in): a channel that got no programs from its own
     guide in a lineup, and has a Plex station (guide.plex_key), gets that station's. Run after every source was
-    parsed, so "no programs" is known. Only today is read here; the other days are read afterwards (fill_later) and
-    the guide is then rebuilt. A bonus like FastChannels' programs for a station: Plex failing changes no lineup."""
+    parsed, so "no programs" is known, and after the event airings (a channel with one keeps it). Only today is read
+    here; the other days are read afterwards (fill_later) and the guide is then rebuilt. A bonus like FastChannels'
+    programs for a station: Plex failing changes no lineup."""
     if not (config.get("plex_guide") or {}).get("enabled"):
         return
     channels = {}
@@ -640,6 +645,10 @@ def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=F
         out.write("  " + ET.tostring(elem, encoding="unicode"))
     writer.channel_count += len(channels)
     writer.programme_count += len(programs)
+    for program in programs:    # a channel with an airing has its guide: nothing after this fills it in
+        cid = str(program.get("channel") or "")
+        if cid.startswith("coax-") and cid[5:].isdigit():
+            writer.covered.add(int(cid[5:]))
 
 
 def refresh_events(config):

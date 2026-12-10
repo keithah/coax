@@ -81,6 +81,22 @@ class SignInTest(Base):
         mode = stat.S_IMODE(os.stat(plexguide.account_path()).st_mode)
         self.assertEqual(mode, 0o600)
 
+    def test_each_write_of_the_sign_in_goes_through_a_file_of_its_own(self):
+        opened = []
+        real = os.replace
+        with mock.patch.object(plexguide.os, "replace", lambda src, dst: (opened.append(src), real(src, dst))):
+            plexguide.save_account("one")
+            plexguide.save_account("two")
+        self.assertEqual(len(set(opened)), 2)
+        self.assertEqual(plexguide.account_token(), "two")
+        self.assertEqual(os.listdir(os.path.dirname(plexguide.account_path())), ["plex-account.json"])
+
+    def test_a_write_that_fails_leaves_no_file_behind(self):
+        with mock.patch.object(plexguide.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                plexguide.save_account("one")
+        self.assertEqual(os.listdir(os.path.dirname(plexguide.account_path())), [])
+
     def test_an_unknown_sign_in_is_an_error(self):
         self.assertEqual(self.account.poll("7")["state"], "error")
 

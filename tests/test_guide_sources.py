@@ -248,6 +248,20 @@ class SourcesTest(unittest.TestCase):
         row = self.row(sources.summary(cfg, now=NOW), "x1")
         self.assertEqual((row["kind"], row["name"], row["channels"]), ("standalone", "Free guide", 1))
 
+    def test_a_plex_lineup_source_has_no_url_and_is_no_error(self):
+        # Seen on a real Plex lineup source: read, 543 programs in the lineup, and the Guide tab said "no XMLTV URL"
+        # and counted its channel as having no guide.
+        cfg = config(xmltv_sources=[{"id": "x1", "name": "Plex guide", "url": "", "plex": {"lineup": "abc123"}}])
+        cfg["channels"].append(channel(5, "xmltv", xmltv_id="c1", xmltv_provider="x1", pid="p2"))
+        cfg["lineups"][0]["channels"].append(5)
+        before = sources.summary(config(), now=NOW)["no_guide"]
+        self.index("xmltv-x1", NOW + DAY)
+        out = sources.summary(cfg, now=NOW)
+        row = self.row(out, "x1")
+        self.assertEqual((row["error"], row["channels"], row["missing"], row["days_ahead"]), ("", 1, 0, 1.0))
+        self.assertFalse(row["changed"])
+        self.assertEqual(out["no_guide"], before)      # channel 5 has its guide
+
     def build(self, pid, url, provider):
         """Index pid's feed the way the refresh does, which remembers the URL it was built from."""
         sink = index.provider_sink(pid, url, provider)

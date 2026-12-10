@@ -678,6 +678,50 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         for gone in ("data-plexsignin", "data-plexsignout", "guidePlexSignin"):
             self.assertNotIn(gone, js + source("../api.js"))
 
+    PLEX_SOURCE = {"id": "x9", "name": "Plex guide", "plex": {"lineup": "5fc76e78"}, "refresh_hours": 24}
+
+    def test_a_plex_lineup_source_does_not_stop_a_save(self):
+        # it can only be added in config.json and has a lineup in place of an address
+        js = source("settings.js")
+        fns = (re.search(r"^const urlOk.*?\n", js, re.M).group(0)
+               + re.search(r"^function sourceBad\(.*?^}\n", js, re.S | re.M).group(0))
+        bad = lambda s: run(fns + "console.log(JSON.stringify(sourceBad(%s)))" % json.dumps(s))     # noqa: E731
+        self.assertFalse(bad(self.PLEX_SOURCE))
+        self.assertTrue(bad({"id": "x1", "name": "A feed", "url": ""}))
+        self.assertTrue(bad({"id": "x1", "name": "A feed", "url": "ftp://feed.invalid/x.xml"}))
+        self.assertFalse(bad({"id": "x1", "name": "A feed", "url": "http://feed.invalid/x.xml"}))
+        self.assertIn("d.xmltv_sources.some(sourceBad)", source("settings.js"))
+
+    def test_a_save_keeps_a_plex_lineup_source_s_lineup(self):
+        out = self.guide_fn("sourceOut", "sourceOut(%s, 0)" % json.dumps(self.PLEX_SOURCE))
+        self.assertEqual(out, {"id": "x9", "name": "Plex guide", "url": "", "refresh_hours": 24,
+                               "plex": {"lineup": "5fc76e78"}})
+        out = self.guide_fn("sourceOut", "sourceOut(%s, 1)" % json.dumps({"url": "http://feed.invalid/x.xml"}))
+        self.assertEqual(out, {"id": "", "name": "XMLTV 2", "url": "http://feed.invalid/x.xml", "refresh_hours": 24})
+        self.assertIn("d.xmltv_sources.map(sourceOut)", source("settings.js"))
+
+    def test_a_plex_lineup_source_shows_its_lineup_and_no_address_field(self):
+        out = self.guide_fn("xsHtml", "(globalThis.draft = {xmltv_sources: [%s]}, xsHtml())"
+                            % json.dumps(self.PLEX_SOURCE))
+        self.assertIn("Plex lineup", out)
+        self.assertIn("5fc76e78", out)
+        self.assertNotIn('data-xf="url"', out)
+        self.assertIn('data-xf="name"', out)
+
+    def test_a_sign_in_that_ends_in_an_error_still_reads_the_plex_status_again(self):
+        # the sign-in is kept even when the Plex server could not be set up: the badge and Disconnect must follow
+        fn = re.search(r"^function pollConnect\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        stubs = ("const calls = []; const CONNECT_EVERY = 0; const root = { isConnected: true };"
+                 "const drawConnect = () => {}; const toast = (t) => calls.push('toast ' + t);"
+                 "const loadPlexStatus = () => calls.push('status'); const loadGuide = () => calls.push('guide');"
+                 "let answer; const api = { plexConnectPoll: async () => answer }; let connect;")
+        got = run(stubs + fn + "(async () => { const out = [];"
+                  "for (const a of [{ state: 'error', message: 'no sidecar' }, { state: 'done', message: 'ok' }]) {"
+                  " answer = a; calls.length = 0; connect = { pin: 1, until: Date.now() + 60000, timer: null };"
+                  " pollConnect(connect); await new Promise((r) => setTimeout(r, 30)); out.push([...calls]); }"
+                  "console.log(JSON.stringify(out)); })();")
+        self.assertEqual(got, [["status", "guide"], ["toast Connected to Plex", "status", "guide"]])
+
     def test_the_plex_card_and_its_sign_in_are_shown_without_the_plex_server(self):
         _, card = self.card_with("<h2>Plex</h2>")
         before = source("settings.js").split("<h2>Plex</h2>")[0].rsplit("\n", 1)[1]
@@ -908,6 +952,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
                      for head in ("const fixUrl", "const urlOk"))
+        for name in ("sourceBad", "sourceOut"):
+            fn += re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
                  "let cfg = { server: { base_url: 'http://old:7780' } };"

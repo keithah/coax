@@ -80,23 +80,35 @@ def judge_channels(config, stations, own, read_day, now, results):
         had = results.get(str(ch["id"]))
         if isinstance(had, dict) and had.get("sig") == _sig(ch):
             out[str(ch["id"])] = had
-    for ch in channels:
-        cid, had = str(ch["id"]), out.get(str(ch["id"]))
-        if not ch.get("enabled", True) or str((ch.get("guide") or {}).get("plex_key") or "").strip():
+
+    def never(ch):      # switched off, or its station was set by hand
+        return not ch.get("enabled", True) or bool(str((ch.get("guide") or {}).get("plex_key") or "").strip())
+
+    def due(ch):
+        had = out.get(str(ch["id"]))
+        if never(ch) or (had and (had.get("verdict") == "same" or now - (had.get("at") or 0) < RETRY)):
+            return False
+        return not xmltv._is_event_channel(config, ch)
+
+    for at, ch in enumerate(channels):
+        cid = str(ch["id"])
+        if never(ch):
             out.pop(cid, None)
             continue
-        if had and (had.get("verdict") == "same" or now - (had.get("at") or 0) < RETRY):
-            continue
-        if xmltv._is_event_channel(config, ch):
+        if not due(ch):
             continue
         candidates = stations.candidates(ch.get("name"), (ch.get("guide") or {}).get("call_sign") or "")
         try:
             for key in candidates:
                 if key not in read:
                     read[key] = read_day(key, day)
-        except plexguide.Refused:
-            log.warning("Plex matching: too many requests; %d channels wait for the next refresh",
-                        len(channels) - len(out))
+        except plexguide.Refused as e:
+            left = sum(1 for later in channels[at:] if due(later))
+            words = ("1 channel waits" if left == 1 else "%d channels wait" % left) + " for the next refresh"
+            if isinstance(e, plexguide.Resting):     # nothing was asked: not a new refusal
+                log.info("Plex matching: resting after a refusal; %s", words)
+            else:
+                log.warning("Plex matching: too many requests; %s", words)
             break
         except plexguide.PlexGuideError as e:
             log.info("Plex matching: %s not judged (%s)", ch.get("name"), e)

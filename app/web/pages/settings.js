@@ -556,7 +556,8 @@ function pollConnect(c) {
     drawConnect();
     if (c.state === "waiting") { pollConnect(c); return; }
     c.timer = null;
-    if (c.state === "done") { toast("Connected to Plex", c.message || "", "ok"); loadPlexStatus(); loadGuide(); }
+    if (c.state === "done") toast("Connected to Plex", c.message || "", "ok");
+    loadPlexStatus(); loadGuide();   // after an error too: the sign-in is kept even when the Plex server was not set up
   }, CONNECT_EVERY);
 }
 
@@ -690,7 +691,8 @@ function xsHtml() {
   if (!draft.xmltv_sources.length) return `<p class="faint small">None. Provider XMLTV feeds are always available.</p>`;
   return draft.xmltv_sources.map((s, i) => `<div class="line-row xs-row" data-xi="${i}">
     <div class="field"><label>Name</label><input class="input input-sm" data-xf="name" value="${esc(s.name || "")}"></div>
-    <div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>
+    ${s.plex ? `<div class="field"><label>Plex lineup</label><div class="small mono" style="overflow-wrap:anywhere">${esc(s.plex.lineup || "")}</div></div>`
+      : `<div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
     <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
@@ -1113,13 +1115,24 @@ function drawSave() {
 }
 const fixUrl = (u) => String(u || "").trim().replace(/^(https?):\/*/i, "$1://").replace(/\/+$/, "");
 const urlOk = (u) => !u || /^https?:\/\/[^\s/]+/.test(u);
+// A guide source that cannot be saved: no http(s) address. A Plex lineup source (added in config.json) has a lineup
+// in place of an address.
+function sourceBad(s) {
+  return !s.plex && (!s.url || !urlOk(s.url));
+}
+// A guide source as it is saved. A new one goes without an id: the server picks one that no removed source used.
+function sourceOut(s, i) {
+  const out = { id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url || "", refresh_hours: Number(s.refresh_hours) || 24 };
+  if (s.plex) out.plex = s.plex;
+  return out;
+}
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
   if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
-  if (d.xmltv_sources.some((s) => !s.url || !urlOk(s.url))) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
+  if (d.xmltv_sources.some(sourceBad)) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
@@ -1153,8 +1166,7 @@ async function save() {
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
-  // A new source goes without an id: the server picks one that no removed source used.
-  const sources = d.xmltv_sources.map((s, i) => ({ id: s.id || "", name: s.name || `XMLTV ${i + 1}`, url: s.url, refresh_hours: Number(s.refresh_hours) || 24 }));
+  const sources = d.xmltv_sources.map(sourceOut);
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },

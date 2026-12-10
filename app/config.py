@@ -344,7 +344,27 @@ def migrate(cfg):
     if not isinstance(cfg.get("egress"), dict):
         from app import egress as egressmod
         cfg["egress"] = egressmod.default_settings()
+    _rename_plex_source(cfg)
     return cfg
+
+
+def _rename_plex_source(cfg):
+    """A Plex lineup source written by hand with the id "plex" (the plex_guide fill's own store, refused by
+    validate) gets a free id, and the channels that named it follow. Without this the file would not load."""
+    sources = cfg.get("xmltv_sources")
+    if not isinstance(sources, list):
+        return
+    for source in sources:
+        if isinstance(source, dict) and source.get("id") == "plex" and "plex" in source:
+            taken = {s.get("id") for s in sources if isinstance(s, dict)}
+            taken |= {p.get("id") for p in cfg.get("providers") or [] if isinstance(p, dict)}
+            source["id"] = next_id("x", {t for t in taken if isinstance(t, str)})
+            for channel in cfg.get("channels") or []:
+                guide = channel.get("guide") if isinstance(channel, dict) else None
+                if isinstance(guide, dict) and guide.get("xmltv_provider") == "plex":
+                    guide["xmltv_provider"] = source["id"]
+            log.warning('config.json: the Plex guide source with the id "plex" is now %s', source["id"])
+            return
 
 
 def _require(cond, message):
@@ -582,6 +602,8 @@ def validate(cfg):
             plex = source["plex"]
             _require(isinstance(plex, dict) and isinstance(plex.get("lineup"), str)
                      and ID_PATTERN.match(plex["lineup"]), label + ": the Plex lineup id is not valid")
+            # "plex" is where the plex_guide fill keeps its own stations (app.guide.plexguide.ENRICH)
+            _require(sid != "plex", label + ': a Plex guide source cannot have the id "plex"; give it another id')
             _url(source.get("url", ""), label + ": URL")
         else:
             _url(source.get("url", ""), label + ": URL", required=True)
@@ -930,6 +952,7 @@ class ConfigStore:
                                              self.get().get("next_channel_id", 1))
             new_cfg["next_provider_id"] = max(int(new_cfg.get("next_provider_id") or 0),
                                               self.get().get("next_provider_id", 1))
+            _rename_plex_source(new_cfg)    # a backup from before that id was refused must still restore
             new_cfg = fill_defaults(new_cfg)
             validate(new_cfg)
             self._write(new_cfg)

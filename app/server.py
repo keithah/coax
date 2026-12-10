@@ -263,7 +263,8 @@ class App:
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
-        self._browser_lock = threading.Lock()
+        self._plex_account = None   # see plex_account
+        self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -294,7 +295,7 @@ class App:
     def plex_account(self):
         """The one Plex sign-in, Connect to Plex (app.guide.plexaccount.Account), made when first asked for."""
         with self._browser_lock:
-            if getattr(self, "_plex_account", None) is None:
+            if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
                     self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup)
             return self._plex_account
@@ -4130,20 +4131,63 @@ class Handler(BaseHTTPRequestHandler):
     def h_plex_disconnect(self):
         """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
         leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
-        Connect. {message}."""
+        Connect. {message}.
+        Without the Plex server: a sidecar claimed earlier is only put aside (_plex_leave_sidecar), its device
+        stays in the account and the message says so; 409 when there was no sign-in and no sidecar; 500 when the
+        sidecar could not be put aside.
+        With it: "Signed out of Plex." when there was a sign-in but no sidecar, 502 when there was neither; 502
+        when plex.tv could not be asked (after a kept sign-in the message says it was forgotten and Coax is still
+        in the account)."""
         from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
         self.app.plex_account.sign_out()
+        def put_aside(or_else):
+            # The Plex server cannot be reached to take Coax out of the account: a sidecar claimed earlier is at
+            # least no longer used. `or_else` when there was neither a sign-in nor such a sidecar.
+            left = self._plex_leave_sidecar(signed_in)
+            if not signed_in and not left:
+                raise or_else
+            said = ["Signed out of Plex."] if signed_in else []
+            if left:
+                said.append("The Plex server's own sign-in is no longer used; Coax stays listed in your Plex "
+                            "account until you remove it there, or press Disconnect once the Plex server is "
+                            "set up.")
+            return {"message": " ".join(said)}
+
         if not configmod.plex_available() or self.app.plex is None:
-            if not signed_in:
-                raise ApiError(409, "Plex is not connected")
-            return {"message": "Signed out of Plex."}
+            return put_aside(ApiError(409, "Plex is not connected"))
         try:
             return {"message": self.app.plex.connector.disconnect()}
-        except connect.ConnectError as exc:
-            if signed_in:       # nothing of the server's to take out of the account: the sign-in is gone
-                return {"message": "Signed out of Plex."}
-            raise ApiError(502, str(exc))
+        except connect.NoSidecar as exc:    # no identity URL, or no identity
+            return put_aside(ApiError(502, str(exc)))
+        except connect.ConnectError as exc:     # Coax is still in the account: say so
+            raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
+                           if signed_in else str(exc))
+
+    def _plex_leave_sidecar(self, signed_in=False):
+        """Disconnect while coax serves no Plex server, or has no identity URL for it: a sidecar claimed earlier is
+        marked disconnected, so the guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
+        taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
+        written is said (500): the guide would go on reading with the sidecar's token."""
+        from app.plexserver import connect
+        data_dir = self.app.store.data_dir
+        try:
+            identity = connect.claimed_identity(self.app.store.get().get("plex"), data_dir)
+        except Exception:  # noqa: BLE001 - no identity to read: nothing to put aside
+            log.exception("Plex: could not read the sidecar's identity")
+            return False
+        if identity is None or not identity.machine_id:
+            return False
+        try:
+            connect.mark_disconnected(data_dir, identity.machine_id, listed=True)
+        except OSError as exc:
+            log.error("Plex: could not mark the sidecar disconnected: %s", exc)
+            raise ApiError(500, "%she guide still reads with the Plex server's own sign-in: coax could not write "
+                                "to its data folder (%s)."
+                           % ("The Plex sign-in was forgotten, but t" if signed_in else "T",
+                              exc.strerror or type(exc).__name__))
+        log.info("Plex: Disconnect without a Plex server to ask: its sidecar is no longer used")
+        return True
 
     # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
     def _media_server(self, dest):
