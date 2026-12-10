@@ -401,8 +401,9 @@ export function createPlayer() {
     // The SourceBuffer failed (a picture the browser cannot decode): end the watch here and at coax.
     const broken = () => {
       if (cur !== w) return;
-      // A browser that said it plays HEVC and could not: once more, converted by coax.
-      if (w.hevc && !hevcFailed) {
+      // A browser that said it plays HEVC and could not: once more, converted by coax. Not for a picture read as H.264
+      // (that was never HEVC); an unreadable codec string counts as HEVC.
+      if (w.hevc && !hevcFailed && !w.h264) {
         hevcFailed = true;
         play(w.args);
         return;
@@ -418,6 +419,7 @@ export function createPlayer() {
       const first = joined(head);
       head = null;
       w.mime = mimeFor(first);
+      w.h264 = codecOf(first).startsWith("avc");
       try { feedIn = feeder(ms, w.mime, { video, onError: broken }); } catch { broken(); return false; }
       feedIn.push(first);
       return true;

@@ -305,6 +305,17 @@ return { urls: watches().map((w) => /hevc=1/.test(w.url)), stops: stopped };""")
         self.assertEqual(got["urls"], [True, False, False])
         self.assertEqual(got["stops"], 1)
 
+    def test_h264_that_fails_is_not_blamed_on_hevc(self):
+        got = self.run_js("""
+FakeMediaSource.isTypeSupported = () => true;
+FakeMediaSource.prototype.addSourceBuffer = function () { throw new Error("no"); };
+const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
+p.play({ row: "c:1" }); await settle();
+watches()[0].body.enqueue(INIT); await settle(30);
+return { gets: watches().length, last: states[states.length - 1] };""")
+        self.assertEqual(got["gets"], 1)
+        self.assertEqual(got["last"], {"state": "ended", "text": "This browser could not play this video."})
+
     def test_play_fetches_and_plays(self):
         got = self.run_js("""
 const p = createPlayer(); const states = []; p.onState((s) => states.push(s));
