@@ -1051,7 +1051,10 @@ class Hub:
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
-            if pid != session.provider_id and session in self._sessions:
+            # Another provider's line, or a FastChannels provider's DRM bridge line (or back from it). Other lines of
+            # the session's own provider share one URL, so a remembered line there says nothing about the slot.
+            other = pid != session.provider_id or (lid != session.line_id and "bridge" in (lid, session.line_id))
+            if other and session in self._sessions:
                 self._hold_locked(session, (pid, lid))
                 session.extra_slots.append((pid, lid))
             # The engine is now fetching this provider by the session's route, so a probe of it through another
@@ -1073,12 +1076,22 @@ class Hub:
         with self._lock:
             return {lid for (pid, lid), holders in self._slots.items() if pid == provider_id and holders}
 
-    def _lines(self, provider):
-        """Enabled lines, a line released in the last LINE_COOLDOWN seconds last."""
+    def _lines(self, provider, stream_id=None):
+        """Enabled lines that can play stream_id (any stream when None), a line released in the last LINE_COOLDOWN
+        seconds last. A FastChannels channel played through the DRM bridge has the bridge line only, every other
+        stream every line but that one."""
         now = time.monotonic()
-        lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
+        lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
+                 and self._line_serves(provider, l, stream_id)]
         return sorted(lines, key=lambda l: now - self._released.get((provider.get("id"), l.get("id")), -1e9)
                       < LINE_COOLDOWN)
+
+    @staticmethod
+    def _line_serves(provider, line, stream_id):
+        if provider.get("type") != "fastchannels":
+            return True
+        from app.providers import fastchannels
+        return fastchannels.line_serves(provider, line, "" if stream_id is None else stream_id)
 
     def _move_line(self, session):
         """Move a session to another free line of its provider (fresh login). False if there is none.
@@ -1104,7 +1117,9 @@ class Hub:
                     old = (session.provider_id, session.line_id)
                     # This session's own slot must not count against the provider-wide limit when it changes lines.
                     self._drop_locked(session, old)
-                    new = next((l for l in self._lines(provider)
+                    sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id \
+                        else session.stream_id
+                    new = next((l for l in self._lines(provider, sid_)
                                 if l.get("id") != session.line_id and self._free_locked(provider, l)), None)
                     if new is None:
                         self._hold_locked(session, old)
@@ -1216,7 +1231,7 @@ class Hub:
         for stream, provider in cands:
             if not provider.get("enabled", True):
                 continue
-            for line in self._lines(provider):
+            for line in self._lines(provider, stream.get("stream_id")):
                 with self._lock:
                     if not self._free_locked(provider, line):
                         busy = True
@@ -1284,7 +1299,7 @@ class Hub:
             return None
         stream = {"provider": provider_id, "stream_id": str(stream_id)}
         egress_settings = cfg.get("egress") or {}
-        for line in self._lines(provider):
+        for line in self._lines(provider, stream_id):
             with self._lock:
                 if self._evicting_locked(provider_id):
                     return None   # a tune is freeing a line of this provider: it is not for a watch
@@ -1586,13 +1601,18 @@ class Hub:
                     continue
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
-                lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)]
-                if pid == own.provider_id:
-                    line = next((l for l in lines if l.get("id") == own.line_id), None)
+                sid = stream.get("stream_id")
+                lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
+                         and self._line_serves(provider, l, sid)]
+                own_line = next((l for l in lines if l.get("id") == own.line_id), None) \
+                    if pid == own.provider_id else None
+                if pid == own.provider_id and (own_line is not None or provider.get("type") != "fastchannels"):
+                    line = own_line
                 else:
+                    # Another provider, or the other line of a FastChannels provider (its DRM bridge line or back).
                     held = [k[1] for k in own.extra_slots if k[0] == pid]
                     line = next((l for l in lines if l.get("id") in held), None) or \
-                        next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
+                        next((l for l in self._lines(provider, sid) if self._free_locked(provider, l)), None)
                 if line is not None:
                     key = (str(pid), str(stream.get("stream_id")))
                     # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
@@ -1762,17 +1782,22 @@ class Hub:
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
                         if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
-                    same = provider_id == str(s.provider_id)
+                    # Within the session's provider when its line can play the stream: a FastChannels channel played
+                    # through the DRM bridge needs the bridge line (and back), which this treats as another provider.
+                    own_line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
+                    same = provider_id == str(s.provider_id) and \
+                        (own_line is None or self._line_serves(provider, own_line, stream_id))
                     reuse = False
                     if same:
                         line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
                     else:
                         # A line this session already holds for a backup on that provider is free for it to use.
-                        line = next((l for l in self._lines(provider) if (provider_id, l.get("id")) in s.extra_slots),
-                                    None)
+                        line = next((l for l in self._lines(provider, stream_id)
+                                     if (provider_id, l.get("id")) in s.extra_slots), None)
                         reuse = line is not None
                         if line is None:
-                            line = next((l for l in self._lines(provider) if self._free_locked(provider, l)), None)
+                            line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)),
+                                        None)
                             if line is not None:
                                 self._hold_locked(s, (provider_id, line.get("id")))
                 if line is not None:

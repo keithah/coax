@@ -168,6 +168,23 @@ class ReconcileTests(FcCase):
         self.assertEqual(self.patches(), [])
         self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
 
+    def test_drm_the_providers_bridge_plays_is_turned_on_and_not_resolved(self):
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if str(ch["id"]) == COOKING:
+                    ch.update({"requires_drm_bridge": True, "is_enabled": False})
+        self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+        provider = dict(self.provider, lines=list(self.provider.get("lines") or []) +
+                        [{"id": "bridge", "server": "http://wvb.local:8765", "max_streams": 1}])
+        fastchannels._bridged["p9"] = {COOKING: "http://wvb.local:8765/fc/s/c/playlist.m3u8"}
+        self.addCleanup(fastchannels.forget_bridged, "p9")
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual([(p["key"], p["body"]) for p in self.patches()],
+                         [("/api/channels/" + COOKING, {"is_enabled": True})])
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 1))
+        self.assertNotIn(COOKING, fastchannels.load_state("p9")["resolved"], "the bridge plays it, not FC's route")
+
     def test_turns_off_only_what_it_owns(self):
         fastchannels.save_state("p9", {"owned": [AETV]})
         sync = fcsync.reconcile(self.provider, self.cfg())

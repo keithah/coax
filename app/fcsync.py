@@ -42,8 +42,9 @@ def used(cfg, provider_id):
 
 def plan(desired, fc_enabled, owned, drm=frozenset()):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
-    sent, and an owned id it does not list stays owned. An id in drm (DRM, with or without an FC bridge: coax plays
-    FC's plain route, which never goes through a bridge) is never turned on: it would play nothing. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes
+    sent, and an owned id it does not list stays owned. An id in drm (DRM, with or without an FC bridge, that coax does
+    not play through the provider's DRM bridge line: FC's plain route never goes through a bridge) is never turned
+    on: it would play nothing. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes
     are made)."""
     enable = {i for i in desired if fc_enabled.get(i) is False and i not in drm}
     disable = {i for i in owned - desired if fc_enabled.get(i) is True}
@@ -86,7 +87,9 @@ def reconcile(provider, cfg):
         fc_enabled = {i: bool(c.get("is_enabled")) for i, c in by_id.items()}
         with fastchannels.state_lock(pid):
             owned = {str(i) for i in fastchannels.load_state(pid)["owned"]}
-        drm = {i for i, c in by_id.items() if fastchannels.drm(c)}
+        # A bridged channel coax plays at the provider's DRM bridge is not DRM to coax: FC must keep it on.
+        at_bridge = fastchannels.bridged(provider)
+        drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge}
         steps = plan(wanted, fc_enabled, owned, drm)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)
@@ -126,7 +129,7 @@ def reconcile(provider, cfg):
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
-        for fc_id in sorted(wanted & set(by_id)):
+        for fc_id in sorted((wanted & set(by_id)) - set(at_bridge)):   # the bridge plays the others
             try:
                 fastchannels.resolve(provider, fc_id)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
