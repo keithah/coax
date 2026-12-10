@@ -33,7 +33,20 @@ def stream(sid, name, group="News", tvg_id="", **more):
 class GuideApiCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+
+        def cleanup():
+            # A change is audited after its answer is sent, and daemon handler threads are not joined: a handler can
+            # still be writing its audit line here, so retry until it is done.
+            for attempt in range(50):
+                try:
+                    tmp.cleanup()
+                    return
+                except OSError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.05)
+
+        self.addCleanup(cleanup)
         self.cache = os.path.join(tmp.name, "cache")
         os.mkdir(self.cache)
         for owner, name, value in ((guide, "CACHE_DIR", self.cache), (catalog, "DATA_DIR", tmp.name)):
