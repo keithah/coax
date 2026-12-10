@@ -163,6 +163,11 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
         self.assertIn(">Added, turned off<", self.html("rowHtml", row(state="off", **stream), THREE, SIX))
         self.assertNotIn("Added", self.html("rowHtml", row(state="", **stream), THREE, SIX))
 
+    def test_a_fastchannels_stream_says_fc_and_its_group(self):
+        stream = {"kind": "stream", "source_name": "FastChannels", "group": "ESPN"}
+        self.assertIn(">FC - ESPN<", self.html("rowHtml", row(fc=True, **stream), THREE, SIX))
+        self.assertIn(">FastChannels<", self.html("rowHtml", row(fc=False, **stream), THREE, SIX))
+
     def test_logo_sources(self):
         for src, shown in (("https://logos.example/a.png", True), ("/logos/a.png", True), ("", False),
                            ("javascript:alert(1)", False), ("data:image/svg+xml,x", False), ("file:///a.png", False)):

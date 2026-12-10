@@ -867,6 +867,115 @@ class PlaceholderBlameTest(unittest.TestCase):
         s.close()
 
 
+class DrmBlameTest(unittest.TestCase):
+    def test_drm_blocks_the_stream_the_engine_names_and_marks_it_on_fastchannels(self):
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
+        seen, marked = [], []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                seen.append((key, kind))
+
+            def switched(self, *a):
+                pass
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        h._mark_drm = marked.append
+        s = h.open("uuid-1", "ip", "ua")
+        h.backup_urls(1)
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        # Backup b turned out to be DRM while the hub still shows a playing: b is blamed, not a.
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES, com.apple.streamingkeydelivery), which coax "
+                 "cannot decrypt [ref %s]" % ref_b)
+        self.assertEqual(seen, [(("p1", "b"), "drm")])
+        self.assertEqual(marked, [("p1", "b")])
+        # The engine's failover line names the stream it switches to: never read as that stream being DRM.
+        s._watch("[hlsloop stream] this feed needs a DRM license; switching to stream 2 of 2 [ref %s]" % ref_b)
+        s._watch("[hlsloop stream] stream is DRM-protected; switching to stream 2 of 2 [ref %s]" % ref_b)
+        self.assertEqual(marked, [("p1", "b")])
+        s.close()
+
+        # A ref the hub does not know (its map is cleared past 5000): nothing is blocked or marked on a guess.
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref 0badc0de]")
+        self.assertEqual(seen, [(("p1", "b"), "drm")])
+        self.assertEqual(marked, [("p1", "b")])
+
+    def test_drm_on_another_provider_blocks_but_marks_nothing(self):
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
+        seen = []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                seen.append((key, kind))
+
+            def switched(self, *a):
+                pass
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        s = h.open("uuid-1", "ip", "ua")
+        h.backup_urls(1)
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        with mock.patch("app.providers.fastchannels.mark_drm") as mark, mock.patch.object(hubmod.threading, "Thread") as th:
+            s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]" % ref_b)
+        self.assertEqual(seen, [(("p1", "b"), "drm")])          # through the real _mark_drm: not FastChannels
+        mark.assert_not_called()
+        th.assert_not_called()
+        s.close()
+
+    def test_mark_drm_only_touches_fastchannels_off_the_log_thread(self):
+        import threading
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        cfg = h._config()
+        h._config = lambda: cfg
+        threads, done = [], threading.Event()
+
+        def mark(provider, fc_id, seen):
+            threads.append((threading.current_thread() is threading.main_thread(), fc_id))
+            done.set()
+        with mock.patch("app.providers.fastchannels.mark_drm", side_effect=mark):
+            h._mark_drm(("p1", "a"))
+            h._mark_drm(None)
+            self.assertFalse(done.wait(0.3))
+            cfg["providers"][0]["type"] = "fastchannels"
+            h._mark_drm(("p1", "a"))
+            self.assertTrue(done.wait(5))
+        self.assertEqual(threads, [(False, "a")])   # not on the caller's (the engine log's) thread
+
+    def test_a_failed_mark_is_logged_and_never_raises(self):
+        import threading
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        cfg = h._config()
+        cfg["providers"][0]["type"] = "fastchannels"
+        h._config = lambda: cfg
+        done = threading.Event()
+
+        def boom(*a):
+            done.set()
+            raise OSError("disk full")
+        with mock.patch("app.providers.fastchannels.mark_drm", side_effect=boom), \
+                self.assertLogs("coax.hub", "ERROR") as logs:
+            h._mark_drm(("p1", "a"))
+            self.assertTrue(done.wait(5))
+            for _ in range(50):
+                if logs.output:
+                    break
+                threading.Event().wait(0.05)
+        self.assertIn("could not mark stream", logs.output[0])
+
+
 class DisabledStreamTest(unittest.TestCase):
     def test_disabled_streams_are_skipped_and_kept(self):
         from app import hub as h, server
@@ -1010,3 +1119,67 @@ class ProxyErrorBlameTest(unittest.TestCase):
         s._watch("[hlsloop stream] stream 1 of 2 failed; not using it again for 120s [ref %s]" % ref)
         self.assertEqual([c[2] for c in Health.calls], ["dead"])
         s.close()
+
+
+class FastChannelsBridgeLineTest(unittest.TestCase):
+    """A FastChannels channel played through the DRM bridge has the bridge line only (its tune count is the line's
+    limit), every other channel every line but that one."""
+
+    def setUp(self):
+        from app.providers import fastchannels
+        self.fastchannels = fastchannels
+        fc = dict(provider("p9", 0), type="fastchannels")
+        fc["lines"].append({"id": "bridge", "name": "DRM bridge", "server": "http://bridge.local:8765",
+                            "username": "", "password": "", "max_streams": 1})
+        self.cfg = config([fc], [channel(1, [("p9", "x")]), channel(2, [("p9", "y")]), channel(3, [("p9", "a")]),
+                                 channel(4, [("p9", "a"), ("p9", "x")])])
+        fastchannels._bridged["p9"] = {"x": "http://bridge.local:8765/fc/s/x/playlist.m3u8",
+                                       "y": "http://bridge.local:8765/fc/s/y/playlist.m3u8"}
+        self.addCleanup(fastchannels._bridged.pop, "p9", None)
+        self.h, _ = make(self.cfg)
+
+    def test_bridged_channels_take_the_bridge_line_up_to_its_tune_count(self):
+        s = self.h.open("uuid-1", "ip", "ua")
+        self.assertEqual((s.provider_id, s.line_id), ("p9", "bridge"))
+        self.assertIsNone(self.h.open("uuid-2", "ip", "ua"), "the bridge has one tune: no second one")
+        t = self.h.open("uuid-3", "ip", "ua")
+        self.assertEqual(t.line_id, "l1", "a plain FastChannels channel never takes the bridge line")
+        s.close()
+        u = self.h.open("uuid-2", "ip", "ua")
+        self.assertEqual(u.line_id, "bridge")
+        u.close()
+        t.close()
+
+    def test_a_bridged_backup_is_offered_on_the_bridge_line_only_while_it_has_a_free_tune(self):
+        s = self.h.open("uuid-4", "ip", "ua")
+        self.assertEqual(s.line_id, "l1")
+        self.assertEqual([u for u, _ in self.h.backup_streams(4)], ["fake://p9/l1/a", "fake://p9/bridge/x"])
+        t = self.h.open("uuid-1", "ip", "ua")          # takes the bridge's one tune
+        self.assertEqual([u for u, _ in self.h.backup_streams(4)], ["fake://p9/l1/a"])
+        t.close()
+        s.close()
+
+    def test_a_failover_onto_the_bridge_holds_its_tune(self):
+        s = self.h.open("uuid-4", "ip", "ua")
+        self.h.backup_streams(4)
+        self.h._follow(s, next(r for r in self.h._refs if self.h._refs[r][1] == "bridge"))
+        self.assertIn(("p9", "bridge"), s.extra_slots)
+        self.assertIsNone(self.h.open("uuid-1", "ip", "ua"), "the failover holds the bridge's one tune")
+        s.close()
+        t = self.h.open("uuid-1", "ip", "ua")
+        self.assertEqual(t.line_id, "bridge")
+        t.close()
+
+    def test_a_hand_switch_to_a_bridged_stream_moves_to_the_bridge_line(self):
+        s = self.h.open("uuid-4", "ip", "ua")
+        self.h.switch(4, 0, "p9", "x")
+        self.assertEqual((s.provider_id, s.line_id, s.url), ("p9", "bridge", "fake://p9/bridge/x"))
+        self.assertIsNone(self.h.open("uuid-1", "ip", "ua"))
+        s.close()
+
+    def test_without_a_bridge_line_every_channel_uses_the_plain_line_as_before(self):
+        self.cfg["providers"][0]["lines"].pop()
+        s, t = self.h.open("uuid-1", "ip", "ua"), self.h.open("uuid-3", "ip", "ua")
+        self.assertEqual((s.line_id, t.line_id), ("l1", "l1"))
+        s.close()
+        t.close()

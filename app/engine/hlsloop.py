@@ -730,6 +730,34 @@ def pts0(d):
     return fv if abs(fv - fb) > 5 else min(fv, fb)
 keys = {}
 warned = set()
+DRMS = {}   # stream URL -> when it was last found DRM-protected
+DRM_REST = 600   # a stream found DRM is no backup for 10 minutes, then it may be tried again (a provider can drop DRM)
+
+def drms():
+    """Stream URLs found DRM-protected within DRM_REST."""
+    return {u for u, t in DRMS.items() if mono() - t < DRM_REST}
+
+def drm(k):
+    """A segment key coax cannot decrypt: anything but AES-128 with the plain (identity) key format."""
+    return bool(k) and (k[0] != "AES-128" or k[3].lower() not in ("", "identity"))
+
+def keypick(old, new, adjacent):
+    """The key for the segments after a key line. Adjacent key lines of different KEYFORMATs are alternatives for the
+    same segments: a usable AES-128 one beats a DRM one. One of the same format (no KEYFORMAT is identity) replaces
+    the old key (RFC 8216), and METHOD=NONE (None) is no alternative, so a DRM line after either still counts."""
+    fmt = lambda k: (k[3] or "identity").lower()  # noqa: E731
+    return old if adjacent and old and new and fmt(old) != fmt(new) and drm(new) and not drm(old) else new
+
+def drm_key(segs):
+    """The DRM key of a playlist read when most of its segments need a license, else None. Most, not all: a DRM
+    channel's clear ad inserts do not hide it. Not one: a short DRM stretch in a clear feed is passed through."""
+    ks = [q["k"] for q in segs if drm(q["k"])]
+    return ks[-1] if segs and 2 * len(ks) > len(segs) else None
+
+def not_drm(fl, cur, drms):
+    """The failover list without streams found DRM-protected (a probe cannot tell them from a live feed), the playing
+    one kept, so a channel whose streams are all DRM rests instead of switching between them."""
+    return [u for u in fl if u == cur or u not in drms] or [cur]
 
 def tsok(q, d):
     if not q["m"] and d[:3] != b"ID3" and (not (d[:1] == b"G" and (len(d) < 189 or d[188] == 71))):
@@ -824,6 +852,11 @@ try:
         off = j.get("off", 0.0)
         oend = j.get("oend")
         rcur = j.get("cur") if j.get("src") == src else None
+        try:   # a restarted engine keeps the DRM rest (seconds since found); a bad entry never cuts the resume short
+            for u, a in (j.get("drm") or {}).items():
+                DRMS[u] = mono() - float(a) - max(time.time() - j["t"], 0.0)
+        except Exception:
+            pass
         wlast = last
         rpart = j.get("part")
         dep = j.get("dep") or 0.0
@@ -842,7 +875,7 @@ def save():
     try:
         with sl:
             with open(st + ".tmp", "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -946,7 +979,7 @@ def probe(u, socks=None):
 
 def handoff(why, depth=None, fl=None):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
-    fl = fl or feeds()
+    fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
         if not stalled:
             ost = got
@@ -1569,7 +1602,9 @@ while not gone():
         br = None
         pe = {}
         dur = 0.0
+        px = ""
         for x in L:
+            pkey, px = px.startswith("#EXT-X-KEY:"), x
             if x.startswith("#EXT-X-MEDIA-SEQUENCE:"):
                 seq = int(x[22:])
                 hasseq = True
@@ -1577,7 +1612,8 @@ while not gone():
                 tgt = max(float(x[22:]), 1)
             elif x.startswith("#EXT-X-KEY:"):
                 a = attrs(x)
-                key = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(r.url, a.get("URI", "")), a.get("IV"))
+                k = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(r.url, a.get("URI", "")), a.get("IV"), a.get("KEYFORMAT") or "")
+                key = keypick(key, k, pkey)
             elif x.startswith("#EXT-X-MAP:"):
                 mp = up.urljoin(r.url, attrs(x)["URI"])
             elif x.startswith("#EXT-X-BYTERANGE:"):
@@ -1603,6 +1639,19 @@ while not gone():
                 dur = 0.0
         if not segs:
             raise ValueError("empty playlist")
+        dk = drm_key(segs)
+        if dk:
+            # FairPlay, Widevine, PlayReady and SAMPLE-AES need a license coax does not have: what it would send is noise.
+            if cur not in drms():
+                log("stream is DRM-protected (%s%s), which coax cannot decrypt [ref %s]" % (dk[0], ", " + dk[3] if dk[3] else "", ref(cur)))
+            DRMS[cur] = mono()
+            c0 = cur
+            # Not the DRM-protected wording: the hub reads that one as the drm problem.
+            handoff("this feed needs a DRM license")
+            z = 5 if cur == c0 else 0
+            rb = mono() + z
+            time.sleep(z)
+            continue
         if not hasseq:
             for q in segs:
                 if q["p"] not in ids:

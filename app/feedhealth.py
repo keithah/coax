@@ -6,6 +6,7 @@ Rules, in short:
 - Real trouble on a stream:
     desync       its sound is seconds off its picture (content check after a switch)  -> blocked at once
     placeholder  the provider served an offline slate instead of the channel           -> blocked at once
+    drm          its segments need a DRM license (FairPlay, Widevine, PlayReady)        -> blocked at once
     dead         it stopped working and another stream of the channel took over         -> blocked
     frozen / novideo  coax had to restart or retune it; 3 times within an hour         -> blocked
   A stream that dies while no other stream of the channel works is not blocked (that is the provider or the
@@ -40,7 +41,7 @@ log = logging.getLogger("coax.health")
 HOUR = 3600
 DAY = 24 * HOUR
 WEEK = 7 * DAY
-INSTANT = {"desync", "placeholder"}
+INSTANT = {"desync", "placeholder", "drm"}
 REPEATED = {"frozen", "novideo"}
 REPEAT_COUNT = 3
 REPEAT_WINDOW = HOUR
@@ -54,6 +55,7 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
+        "drm": "it is DRM-protected, which coax cannot play",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 
@@ -191,9 +193,20 @@ class FeedHealth:
         block it again at its next failure."""
         rec["ev"] = []
         rec.pop("confirmed", None)
+        self._unmark_drm(key)
         p = self.pending.get(str(ch))
         if p and tuple(key) in (tuple(p[0]), tuple(p[1])):
             del self.pending[str(ch)]
+
+    def _unmark_drm(self, key):
+        """A FastChannels stream coax marked DRM-protected (fastchannels.mark_drm) is unmarked with its block."""
+        try:
+            p = next((x for x in self.store.get().get("providers") or [] if str(x.get("id")) == str(key[0])), None)
+            if (p or {}).get("type") == "fastchannels":
+                from app.providers import fastchannels
+                fastchannels.unmark_drm(p, key[1])
+        except Exception:  # noqa: BLE001 - feed health never takes coax down
+            log.exception("feed health: could not clear the DRM mark of %s", key)
 
     def is_blocked(self, ch, key, now=None):
         return self.blocked_until(ch, key, now) > 0
@@ -312,7 +325,7 @@ class FeedHealth:
         self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
                    {"order": [list(k) for k in keys], "after": [list(k) for k in order]}, now)
 
-    RANK_W = {"desync": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
+    RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
 
     def rank(self, ch, key, now=None):

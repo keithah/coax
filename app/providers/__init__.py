@@ -80,7 +80,7 @@ def stream_url(provider, line, stream_id):
         return m3u.apply_line_rewrite(stream["url"], line)
     if _kind(provider) == "fastchannels":
         from . import fastchannels
-        return fastchannels.stream_url(provider, stream_id)
+        return fastchannels.stream_url(provider, stream_id, line)
     if _kind(provider) == "hdhomerun":
         from . import hdhomerun
         return hdhomerun.stream_url(provider, stream_id)

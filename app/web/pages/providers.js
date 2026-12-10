@@ -81,6 +81,8 @@ async function move(p, step) {
 
 function cardHtml(p) {
   const lines = p.lines || [];
+  // A FastChannels provider's DRM bridge: its second line (address = server, tune count = max_streams).
+  const bridge = lines.find((l) => l.id === "bridge" && l.server);
   const slots = lines.reduce((a, l) => (a === Infinity || !Number(l.max_streams) ? Infinity : a + Number(l.max_streams)), 0);
   const cat = p.catalog || {};
   const r = p.refresh || {};
@@ -108,6 +110,7 @@ function cardHtml(p) {
           <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
+        ${fc && bridge ? `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(redact(bridge.server))}</div>` : ""}
         ${fcLine}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
@@ -207,6 +210,7 @@ function showTest(r) {
   if (r.max_connections != null) bits.push(`${r.active_connections ?? r.active_cons ?? 0}/${r.max_connections} connections`);
   if (Number(r.expires) > 0) bits.push(`expires ${new Date(Number(r.expires) * 1000).toLocaleDateString()}`);
   if (r.streams != null) bits.push(`${fmtInt(r.streams)} streams`);
+  if (r.bridged != null) bits.push(`${fmtInt(r.bridged)} through the DRM bridge`);
   toast("Connection OK", bits.join(" · ") || r.message || "connected", "ok", 6000);
 }
 
@@ -219,6 +223,7 @@ function blankLine(i, type) { return { name: `Line ${i}`, username: "", password
 function editModal(p) {
   const d = p ? JSON.parse(JSON.stringify(p)) : { name: "", type: "xtream", server: "", m3u_url: "", xmltv_url: "", user_agent: "", format: "hls", refresh_hours: 24, max_streams: 0, auto_add: false, lines: [blankLine(1, "xtream")] };
   if (!d.lines?.length) d.lines = [blankLine(1, d.type)];
+  const bridge = d.lines.find((l) => l.id === "bridge" && l.server);   // FastChannels' DRM bridge line
   const m = openModal({
     title: p ? `Edit ${p.name}` : "Add provider",
     wide: true,
@@ -231,6 +236,8 @@ function editModal(p) {
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
         <div class="field" data-xf><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
+        <div class="field" data-fc><label for="fBridge">DRM bridge <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fBridge" value="${esc(bridge?.server || "")}" placeholder="http://host:8765"><span class="hint">The bridge that plays the channels FastChannels marks DRM. coax reads its channels.m3u8 and tunes those channels there.</span></div>
+        <div class="field" data-fc><label for="fBridgeTunes">Bridge tunes</label><input class="input mono" type="number" min="1" max="100" id="fBridgeTunes" value="${esc(Number(bridge?.max_streams) || 1)}"><span class="hint">How many channels the bridge can play at once. coax never asks it for more.</span></div>
         <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
         <div class="field" data-nofc><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
         <div class="field" data-nofc><label for="fFormat">Stream format</label><select class="input" id="fFormat"><option value="hls" ${d.format !== "ts" ? "selected" : ""}>HLS (recommended)</option><option value="ts" ${d.format === "ts" ? "selected" : ""}>MPEG-TS</option></select><span class="hint">Use HLS if your provider supports it: segments can be retried and caught up, so stalls and drops recover far better than with a single MPEG-TS connection.</span></div>
@@ -291,6 +298,7 @@ function editModal(p) {
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked,
+      ...(d.type === "fastchannels" ? { bridge: $("#fBridge", el).value.trim(), bridge_tunes: Math.round(Number($("#fBridgeTunes", el).value)) || 1 } : {}),
       // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.
       lines: ADDRESS_ONLY.includes(d.type) && p?.type !== d.type ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
     };
@@ -299,6 +307,8 @@ function editModal(p) {
     if (!b.name) return "Give the provider a name.";
     if (b.type !== "m3u" && !/^https?:\/\//.test(b.server)) return "Server URL must start with http:// or https://";
     if (b.type === "m3u" && !/^https?:\/\//.test(b.m3u_url)) return "M3U URL must start with http:// or https://";
+    if (b.bridge && !/^https?:\/\//.test(b.bridge)) return "DRM bridge must start with http:// or https://";
+    if (b.bridge && !(b.bridge_tunes >= 1 && b.bridge_tunes <= 100)) return "Bridge tunes must be from 1 to 100.";
     if (b.type === "xtream" && b.lines.some((l) => !l.username || !l.password)) return "Every line needs a username and password.";
     return null;
   };

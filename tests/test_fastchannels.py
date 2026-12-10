@@ -48,6 +48,25 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual((stored["max_streams"], stored["lines"][0]["id"], stored["lines"][0]["max_streams"]),
                          (0, line_id, 0))
 
+    def test_the_drm_bridge_is_a_second_line_with_its_tune_count(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir   # a changed bridge drops its addresses from the state
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        status, data, _ = self.request("POST", "/api/providers",
+                                       dict(FC, bridge="http:/wvb.local:8765/", bridge_tunes=2))
+        self.assertEqual(status, 200, data)
+        lines = self.store.get()["providers"][0]["lines"]
+        self.assertEqual([(l["id"] == "bridge", l["server"], l["max_streams"]) for l in lines],
+                         [(False, "", 0), (True, "http://wvb.local:8765", 2)])
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"], {"name": "FC2", "lines": lines[:1]})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(self.store.get()["providers"][0]["lines"]), 2, "a save without bridge keeps it")
+        status, data, _ = self.request("PUT", "/api/providers/%s" % data["id"], {"bridge": ""})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(self.store.get()["providers"][0]["lines"]), 1, "an empty address removes it")
+        for body in ({"bridge": "wvb.local"}, {"bridge": "http://wvb.local", "bridge_tunes": 0}):
+            status, data2, _ = self.request("PUT", "/api/providers/%s" % data["id"], body)
+            self.assertEqual(status, 400, data2)
+
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
         self.assertEqual(status, 200, data)
@@ -257,6 +276,66 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             catalog.refresh(self.provider)
         self.assertEqual(len(catalog.load("p9")["streams"]), 3)
+
+    # -- DRM bridge line --------------------------------------------------------------------------------------------
+
+    def with_bridge(self, playlist, tunes=1):
+        """&TV (FC's requires_drm_bridge channel) gets number 5099; the provider gets a bridge line at the fake."""
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if ch["name"] == "&TV":
+                    ch["number"] = 5099
+        self.serve_pages = lambda: self.fake.set("/api/channels", *[(200, {"Content-Type": "application/json"},
+                                                                       json.dumps(p).encode()) for p in pages])
+        self.provider["lines"].append({"id": "bridge", "server": self.fake.url + "/wvb/", "username": "",
+                                       "password": "", "max_streams": tunes})
+        if playlist is not None:
+            self.fake.set("/wvb/channels.m3u8", (200, {}, playlist.encode()))
+        self.addCleanup(fastchannels.forget_bridged, "p9")
+
+    BRIDGE_M3U = ('#EXTM3U\n#EXTINF:-1 channel-id="s:tv" channel-number="5099" tvg-chno="5099" tvg-id="s.andtv" '
+                  'tvg-name="&TV",&TV\nhttp://wvb.local:8765/fc/s/tv/playlist.m3u8\n')
+
+    def test_a_bridged_channel_the_bridge_lists_plays_there(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        tv = self.streams()["&TV"]
+        self.assertEqual((tv["fc_state"], tv["url"], tv["tvg_id"]),
+                         ("", "http://wvb.local:8765/fc/s/tv/playlist.m3u8", "s.andtv"))
+        sid, bridge, plain = tv["stream_id"], self.provider["lines"][1], self.provider["lines"][0]
+        self.assertEqual(fastchannels.stream_url(self.provider, sid, bridge), tv["url"])
+        with self.assertRaises(ProviderError):
+            fastchannels.stream_url(self.provider, sid, plain)        # never on FC's plain route
+        with self.assertRaises(ProviderError):
+            fastchannels.stream_url(self.provider, self.streams()["A&E"]["stream_id"], bridge)
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {sid: tv["url"]})
+
+    def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
+        self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
+
+    def test_a_bridge_entry_with_another_name_at_the_number_is_not_taken(self):
+        self.with_bridge(self.BRIDGE_M3U.replace('tvg-name="&TV",&TV', 'tvg-name="Other",Other'))
+        self.assertNotIn("&TV", self.streams())
+        fastchannels.save_state("p9", {"in_use": [self.id_named("&TV")]})
+        self.assertEqual(self.streams()["&TV"]["fc_state"], "not on the DRM bridge")
+
+    def test_a_bridge_that_does_not_answer_keeps_its_last_list(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        url = self.streams()["&TV"]["url"]
+        self.fake.set("/wvb/channels.m3u8", (500, {}, b"down"))
+        with self.assertLogs("coax.providers", "WARNING") as logs:
+            self.assertEqual(self.streams()["&TV"]["url"], url)
+        self.assertIn("DRM bridge", "\n".join(logs.output))
+        result = providers.test_connection(self.provider)
+        self.assertFalse(result["ok"])
+        self.assertIn("DRM bridge did not", result["error"])
+
+    def test_connection_counts_the_bridge_and_changes_no_state(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.serve_pages()
+        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 4, "bridged": 1})
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
 
     def test_connection_counts(self):
         self.serve_pages()
@@ -492,6 +571,85 @@ class OrderTests(ApiTestCase):
                                            "xmltv_provider": ""})
         plain = server.channel_fields_from_stream("p2", {"stream_id": "1", "name": "CNN", "tvg_id": "cnn.us"})
         self.assertEqual(plain["guide"]["xmltv_id"], "cnn.us")
+
+
+class DrmMarkTests(unittest.TestCase):
+    """A channel coax's engine found DRM-protected reads as FC's own DRM flag until the mark lapses or is cleared."""
+    PATH = ResolveTests.PATH
+    setUp, tearDown, previews = ResolveTests.setUp, ResolveTests.tearDown, ResolveTests.previews
+
+    def channels(self, *ids):
+        body = {"pages": 1, "channels": [{"id": i, "name": "ch%d" % i, "is_active": True, "review_state": "approved",
+                                          "stream_type": "hls"} for i in ids]}
+        self.fake.set("/api/channels", (200, {"Content-Type": "application/json"}, json.dumps(body).encode()))
+
+    def test_marked_channel_leaves_catalog_at_the_next_refresh(self):
+        self.channels(1, 2, 3)
+        state = fastchannels.load_state("p9")
+        state["in_use"] = ["2"]
+        fastchannels.save_state("p9", state)
+        fastchannels.mark_drm(self.provider, "1")
+        fastchannels.mark_drm(self.provider, "2")
+        fastchannels.mark_drm(self.provider, "2")      # once only
+        self.assertEqual(sorted(fastchannels.load_state("p9")["drm"]), ["1", "2"])
+        with self.assertLogs("coax.providers", "WARNING"):     # this fake has no sources or feed: names only
+            streams = {s["stream_id"]: s for s in fastchannels.fetch_catalog(self.provider)["streams"]}
+        self.assertNotIn("1", streams)                          # unused: left out
+        self.assertEqual(streams["2"]["fc_state"], "DRM, no bridge")   # used: listed with the reason
+        self.assertEqual(streams["3"]["fc_state"], "")
+
+    def test_list_channels_reads_the_mark_as_fc_drm(self):
+        self.channels(1, 2)
+        fastchannels.mark_drm(self.provider, "1")
+        got = {str(c["id"]): c for c in fastchannels.list_channels(self.provider)}
+        self.assertEqual(fastchannels.drm(got["1"]), "no bridge")
+        self.assertEqual(fastchannels.channel_state(got["1"]), "DRM, no bridge")
+        self.assertEqual(fastchannels.channel_state(got["2"]), "")
+
+    def test_mark_lapses_after_a_week_and_unmark_clears_it(self):
+        self.channels(1, 2)
+        fastchannels.mark_drm(self.provider, "1")
+        fastchannels.mark_drm(self.provider, "2")
+        state = fastchannels.load_state("p9")
+        state["drm"]["1"] -= fastchannels.DRM_FOR + 1
+        fastchannels.save_state("p9", state)
+        self.assertTrue(fastchannels.unmark_drm(self.provider, "2"))
+        self.assertFalse(fastchannels.unmark_drm(self.provider, "2"))
+        self.assertEqual([fastchannels.channel_state(c) for c in fastchannels.list_channels(self.provider)], ["", ""])
+        fastchannels.mark_drm(self.provider, "1")               # still DRM at its next tune: marked again
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
+
+    def test_a_late_mark_loses_to_an_unblock_and_to_another_server(self):
+        self.channels(1, 2)
+        seen = fastchannels.unmarks(self.provider, "1")          # the engine found it DRM
+        fastchannels.unmark_drm(self.provider, "1")              # the user unblocked before the mark was written
+        fastchannels.mark_drm(self.provider, "1", seen)
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), set())
+        fastchannels.mark_drm(self.provider, "1", fastchannels.unmarks(self.provider, "1"))   # found again: kept
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
+        seen = fastchannels.unmarks(self.provider, "2")          # found on the old server
+        fastchannels.new_server("p9")                            # the provider was pointed at another server
+        fastchannels.mark_drm(self.provider, "2", seen)
+        self.assertNotIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
+        fastchannels.mark_drm(self.provider, "2", fastchannels.unmarks(self.provider, "2"))   # found on the new one
+        self.assertIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
+
+    def test_a_resolve_begun_before_a_server_change_keeps_nothing(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        gen = fastchannels.resets("p9")
+        with fastchannels.state_lock("p9"):
+            fastchannels.new_server("p9")
+        fastchannels.resolve(self.provider, "2709", gen=gen)
+        self.assertNotIn("2709", fastchannels.load_state("p9")["resolved"])
+        fastchannels.resolve(self.provider, "2709", gen=fastchannels.resets("p9"))
+        self.assertIn("2709", fastchannels.load_state("p9")["resolved"])
+
+    def test_a_marked_channel_still_resolves(self):
+        """Playing it is the engine's and Smart Standby's call: a mark never refuses an address (it logged on every
+        backup-list read)."""
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        fastchannels.mark_drm(self.provider, "2709")
+        self.assertTrue(fastchannels.stream_url(self.provider, "2709").endswith("/play/aenetworks_tve/aetv.m3u8"))
 
 
 if __name__ == "__main__":

@@ -135,7 +135,11 @@ as a renumber anyway), `cache/` (catalogs, XMLTV,
    `/output/xmltv/<lineup>.xml`.
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
-   (per-line and provider-wide limits; a line released in the last 5 s is used last) and returns a `Session`
+   (per-line and provider-wide limits; a line released in the last 5 s is used last; a FastChannels channel the
+   provider's DRM bridge plays uses only the provider's `bridge` line, whose limit is the bridge's tune count, and no
+   other stream uses that line: `Hub._lines(provider, stream_id)` and `fastchannels.line_serves`, also at a
+   failover, a Switch and `_move_line`; a failover onto or off the bridge line holds its slot like another
+   provider's) and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
@@ -348,7 +352,11 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
 
 - `problem(ch, key, kind)`: `placeholder` blocks at once (`INSTANT`; HLS emits it only after a 60 s ended
   playlist, TS on a `black.*` redirect); `desync` is also in `INSTANT`, `TEXT` and `RANK_W` but nothing
-  produces it since 1.0.5-3; `frozen`/`novideo` (the hub's own restarts) are recorded
+  produces it since 1.0.5-3; `drm` (hlsloop `drm_key`: most segments of a playlist read have a key that is not
+  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
+  FastChannels the hub also calls `fastchannels.mark_drm` off the log thread (a week, cleared by `_forgive` on
+  Unblock or Undo of a live block; `list_channels` reports it as FC's own DRM flag from the next catalog refresh);
+  `handoff` leaves out streams found DRM in the last `DRM_REST` (10 min) on every path (`not_drm`, `drms`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never
   blocking. tsloop short connections hand off only when reserve plus lead is 15 s or less and never report

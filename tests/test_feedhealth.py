@@ -156,6 +156,25 @@ class FeedHealthTest(unittest.TestCase):
         self.assertTrue(h2._proven(5, K("main"), 1000))
 
 
+class DrmTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_drm_blocks_at_once_and_unblock_clears_a_fastchannels_mark(self):
+        from unittest import mock
+        st = Store({"providers": [{"id": "p1", "type": "fastchannels"}],
+                    "channels": [{"id": 5, "name": "ESPN", "streams": [{"provider": "p1", "stream_id": s} for s in ("a", "b")]}]})
+        h = fh.FeedHealth(st, self.tmp.name)
+        h.problem(5, K("a"), "drm", now=1000)
+        self.assertEqual(h.blocked_until(5, K("a"), now=1000), 1000 + fh.BLOCKS[0])
+        self.assertEqual(ids(st), ["a", "b"])                # an FC main stays first; tuning skips it while blocked
+        with mock.patch("app.providers.fastchannels.unmark_drm") as unmark:
+            self.assertTrue(h.unblock(5, K("a"), now=1001))
+        unmark.assert_called_once()
+        self.assertEqual(unmark.call_args[0][1], "a")
+
+
 class TroublePromoteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

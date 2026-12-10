@@ -913,7 +913,7 @@ class GridTest(GuideCase):
         self.assertEqual(rest["rows"], [{
             "key": "s:p1/3", "kind": "stream", "name": "Raccoon News", "number": "",
             "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "provider": "p1",
-            "stream_id": "3", "channel_id": None, "channel_name": "", "state": "",
+            "stream_id": "3", "channel_id": None, "fc": False, "channel_name": "", "state": "",
             "how": "", "plays": True, "programs": []}])
         self.assertEqual(self.grid(offset=9)["rows"], [])
 
@@ -931,6 +931,14 @@ class GridTest(GuideCase):
         self.dvr({"HDHR/1": dvr("1", "Comedy Central", "111")}, ["HDHR/1"])
         self.assertEqual([(r["source_name"], r["how"]) for r in self.grid()["rows"]],
                          [("Tuner", "own"), ("coax", ""), ("One", "name")])
+
+    def test_a_fastchannels_stream_row_is_flagged(self):
+        self.catalog("p1", stream("1", "Comedy Central"))
+        self.config["channels"] = [channel(7, "Raccoon News")]
+        self.assertEqual([r["fc"] for r in self.grid()["rows"] if r["kind"] == "stream"], [False])
+        next(p for p in self.config["providers"] if p["id"] == "p1")["type"] = "fastchannels"
+        self.assertEqual([r["fc"] for r in self.grid()["rows"] if r["kind"] == "stream"], [True])
+        self.assertEqual([r["fc"] for r in self.grid()["rows"] if r["kind"] != "stream"], [False])
 
     def test_grid_search_by_name_number_and_program(self):
         self.catalog("p1", stream("1", "Café Raccoon"), stream("2", "Cat Court", tvg_id="cc"),

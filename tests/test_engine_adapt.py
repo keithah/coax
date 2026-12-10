@@ -224,6 +224,60 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", ""))', engine_source(name))
 
 
+class DrmKeyTest(unittest.TestCase):
+    def test_only_clear_aes128_is_playable(self):
+        drm = extract("hlsloop", {"drm"}, base_namespace())["drm"]
+        self.assertFalse(drm(None))
+        self.assertFalse(drm(("AES-128", "k", None, "")))
+        self.assertFalse(drm(("AES-128", "k", None, "identity")))
+        self.assertTrue(drm(("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")))
+        self.assertTrue(drm(("SAMPLE-AES-CTR", "data:x", None, "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")))
+        self.assertTrue(drm(("AES-128", "skd://x", None, "com.apple.streamingkeydelivery")))
+
+    def test_adjacent_key_lines_are_alternatives(self):
+        ns = extract("hlsloop", {"drm", "keypick"}, base_namespace())
+        pick = ns["keypick"]
+        clear, fp = ("AES-128", "k", None, ""), ("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")
+        self.assertEqual(pick(clear, fp, True), clear)       # clear then FairPlay: the clear key plays
+        self.assertEqual(pick(fp, clear, True), clear)       # FairPlay then clear: the clear key plays
+        self.assertEqual(pick(clear, fp, False), fp)         # not adjacent: the key changed for later segments
+        self.assertEqual(pick(None, fp, True), fp)           # METHOD=NONE is no alternative
+        self.assertEqual(pick(fp, None, False), None)
+        sample = ("SAMPLE-AES", "k2", None, "")
+        self.assertEqual(pick(clear, sample, True), sample)   # same (identity) format: the later line replaces it
+        self.assertEqual(pick(("AES-128", "k", None, "identity"), sample, True), sample)
+
+    def test_drm_rest_lapses_and_every_handoff_skips_drm_streams(self):
+        src = engine_source("hlsloop")
+        self.assertIn("fl = not_drm(fl or feeds(), cur, drms())", src)
+        self.assertIn('"drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}', src)   # saved for a restart
+        self.assertIn('for u, a in (j.get("drm") or {}).items():', src)                         # and read back
+        clock = [1000.0]
+        ns = extract("hlsloop", {"DRMS", "DRM_REST", "drms"}, dict(base_namespace(), mono=lambda: clock[0]))
+        ns["DRMS"]["a"] = 1000.0
+        self.assertEqual(ns["drms"](), {"a"})
+        clock[0] += ns["DRM_REST"]
+        self.assertEqual(ns["drms"](), set())                    # may be tried again: a provider can drop DRM
+
+    def test_a_playlist_is_drm_when_most_segments_are(self):
+        ns = extract("hlsloop", {"drm", "drm_key"}, base_namespace())
+        clear, fp = ("AES-128", "k", None, ""), ("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")
+        seg = lambda k: {"k": k}  # noqa: E731
+        self.assertEqual(ns["drm_key"]([seg(fp)] * 6), fp)
+        self.assertEqual(ns["drm_key"]([seg(None)] + [seg(fp)] * 5), fp)          # a clear ad insert in a DRM channel
+        self.assertIsNone(ns["drm_key"]([seg(None)] * 4 + [seg(fp)] * 2))         # a short DRM stretch in a clear feed
+        self.assertIsNone(ns["drm_key"]([seg(fp)] * 3 + [seg(None)] * 3))         # exactly half: not DRM
+        self.assertEqual(ns["drm_key"]([seg(fp)] * 4 + [seg(None)] * 3), fp)
+        self.assertIsNone(ns["drm_key"]([seg(clear)] * 6))
+        self.assertIsNone(ns["drm_key"]([]))
+
+    def test_failover_leaves_out_streams_found_drm(self):
+        f = extract("hlsloop", {"not_drm"}, base_namespace())["not_drm"]
+        self.assertEqual(f(["a", "b", "c"], "a", {"b"}), ["a", "c"])
+        self.assertEqual(f(["b", "a"], "b", {"a", "b"}), ["b"])                 # all DRM: only the playing one
+        self.assertEqual(f([], "b", {"b"}), ["b"])                               # never empty
+
+
 class InternalApiTest(unittest.TestCase):
     CH = {7: {"uuid": "8c2b0d0e-1111-2222-3333-444455556666",
               "streams": ["http://prov:80/live/u1/p1/100.ts", "http://prov:80/live/u1/p1/200.ts",
