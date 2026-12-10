@@ -1631,14 +1631,15 @@ with the same commands; everything coax keeps is in `data`.
      when the names agree: a shared word, or a rename that keeps the start (*MS NOW* and *MSNBC*, never *FX* and
      *FOX*). Otherwise it is suggested unchecked.
    - **Look-alikes on free streaming services** (groups named Pluto, Tubi, Samsung, Xumo, Plex, Local Now, Peacock
-     and similar) are often a different channel with a similar name (*NHL* for NHL Network). Their streams are
-     suggested as backups only through the channel's own Gracenote station, never by name. FastChannels TVE and
+     Live and similar) are often a different channel with a similar name (*NHL* for NHL Network). Their streams are
+     suggested as backups only through the channel's own Gracenote station or call sign, never by a
+     similar name or a shared guide id. FastChannels TVE and
      Fubo groups are matched by name as usual.
    - **Channel, Network and TV are not always filler.** *NFL Channel* and *NFL Network* are suggested unchecked,
      while *USA* and *USA Network* are the same channel.
    - **Call signs.** A call sign in the name (*CBS 2 WCBS New York*, *NBC WNBC*, *(KSHB)*) is searched first. A call
-     sign that is only a guess (a bare word beside a network name, or the provider's guide id) is taken only by a
-     station of the network the name names, so *NBC 4* with a provider id for WABC never matches WABC, and it never
+     sign that is only a guess (a bare word beside a network name, or the provider's guide id) is taken, when the name
+     names a network, only by a station of that network, so *NBC 4* with a provider id for WABC never matches WABC, and it never
      beats a station with the exact name.
    - **Retired Gracenote records** (*DNU*, *Channel Not Available*, *No longer available*) are never offered. A
      streaming-only record with a channel's short name ranks after the real channel, and a network's national
