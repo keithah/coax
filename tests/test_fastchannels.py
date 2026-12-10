@@ -310,6 +310,12 @@ class CatalogTests(unittest.TestCase):
             fastchannels.stream_url(self.provider, self.streams()["A&E"]["stream_id"], bridge)
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {sid: tv["url"]})
 
+    def test_a_bridged_channel_takes_fcs_own_guide_id_before_the_bridges(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b'#EXTM3U\n#EXTINF:-1 tvg-chno="5099" tvg-id="fc.andtv" '
+                                                           b'tvg-name="&TV",&TV\nhttp://fc/x.m3u8\n'))
+        self.assertEqual(self.streams()["&TV"]["tvg_id"], "fc.andtv")   # the guide is FC's
+
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")

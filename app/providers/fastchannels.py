@@ -425,7 +425,8 @@ def fetch_catalog(provider, save=True):
             "logo": root + logo if logo.startswith("/") else logo,
             "num": str(channel.get("number") or ""),
             # Number and name both: a renumber between the two reads must not give a channel another one's guide.
-            "tvg_id": (bridge_tvg or resolved.get("xmltv_id") or feed.get((num, name), "")),
+            # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
+            "tvg_id": (resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg),
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": root + play if play.startswith("/") else play,
             "format": "hls",
