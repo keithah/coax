@@ -224,6 +224,17 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", ""))', engine_source(name))
 
 
+class DrmKeyTest(unittest.TestCase):
+    def test_only_clear_aes128_is_playable(self):
+        drm = extract("hlsloop", {"drm"}, base_namespace())["drm"]
+        self.assertFalse(drm(None))
+        self.assertFalse(drm(("AES-128", "k", None, "")))
+        self.assertFalse(drm(("AES-128", "k", None, "identity")))
+        self.assertTrue(drm(("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")))
+        self.assertTrue(drm(("SAMPLE-AES-CTR", "data:x", None, "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")))
+        self.assertTrue(drm(("AES-128", "skd://x", None, "com.apple.streamingkeydelivery")))
+
+
 class InternalApiTest(unittest.TestCase):
     CH = {7: {"uuid": "8c2b0d0e-1111-2222-3333-444455556666",
               "streams": ["http://prov:80/live/u1/p1/100.ts", "http://prov:80/live/u1/p1/200.ts",

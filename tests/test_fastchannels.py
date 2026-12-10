@@ -496,3 +496,38 @@ class OrderTests(ApiTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DrmMarkTests(unittest.TestCase):
+    """A channel coax's engine found DRM-protected is treated as FC's own DRM flag everywhere."""
+    PATH = ResolveTests.PATH
+    setUp, tearDown, previews = ResolveTests.setUp, ResolveTests.tearDown, ResolveTests.previews
+
+    def test_marked_channel_leaves_catalog_and_is_never_tuned(self):
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["Fubo TV"], "streams": [
+            {"stream_id": "1", "name": "ESPN"}, {"stream_id": "2", "name": "ABC"}, {"stream_id": "3", "name": "Clear"}]})
+        state = fastchannels.load_state("p9")
+        state["in_use"] = ["2"]
+        state["resolved"] = {"1": {"play_url": "/play/fubo/1.m3u8", "xmltv_id": ""}}
+        fastchannels.save_state("p9", state)
+        fastchannels.mark_drm(self.provider, "1")
+        fastchannels.mark_drm(self.provider, "2")
+        fastchannels.mark_drm(self.provider, "2")      # once only
+        self.assertEqual(fastchannels.load_state("p9")["drm"], ["1", "2"])
+        streams = {s["stream_id"]: s for s in catalog.load("p9")["streams"]}
+        self.assertNotIn("1", streams)                          # unused: gone from the catalog now
+        self.assertEqual(streams["2"]["fc_state"], "DRM, no bridge")   # used: listed with the reason
+        self.assertNotIn("fc_state", streams["3"])
+        with self.assertRaises(fastchannels.ProviderError):
+            fastchannels.stream_url(self.provider, "1")         # resolved, but never handed out again
+        self.assertEqual(self.previews(), [])
+
+    def test_list_channels_reads_the_mark_as_fc_drm(self):
+        self.fake.set("/api/channels", (200, {"Content-Type": "application/json"}, json.dumps({"pages": 1, "channels": [
+            {"id": 1, "name": "ESPN", "is_active": True, "review_state": "approved", "stream_type": "hls"},
+            {"id": 2, "name": "Clear", "is_active": True, "review_state": "approved", "stream_type": "hls"}]}).encode()))
+        fastchannels.mark_drm(self.provider, "1")
+        got = {str(c["id"]): c for c in fastchannels.list_channels(self.provider)}
+        self.assertEqual(fastchannels.drm(got["1"]), "no bridge")
+        self.assertEqual(fastchannels.channel_state(got["1"]), "DRM, no bridge")
+        self.assertEqual(fastchannels.channel_state(got["2"]), "")

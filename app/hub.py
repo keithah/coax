@@ -86,6 +86,7 @@ def _has_video(chunk, pos):
 # Engine log lines that are a problem with the stream playing now (stream switch lines carry their own ref).
 PROBLEMS = [
     (re.compile(r"offline placeholder", re.I), "placeholder"),
+    (re.compile(r"stream is DRM-protected \(", re.I), "drm"),
 ]
 
 
@@ -169,6 +170,8 @@ EVENT_RULES = [
     (_r(r"switching to stream (\d+) of (\d+)"), "failover", "warn",
      lambda m: "Switched to stream %s of %s" % (m.group(1), m.group(2))),
     (_r(r"offline placeholder"), "placeholder", "warn", "Provider showed an offline placeholder; avoiding it"),
+    (_r(r"stream is DRM-protected \(([^)]*)\)"), "drm", "warn",
+     lambda m: "Stream is DRM-protected (%s); coax cannot play it" % m.group(1)),
     (_r(r"audio and video are ([\d.]+)s apart"), "avsync", "warn",
      lambda m: "Audio and video %ss apart in this feed; held back" % m.group(1)),
     (_r(r"audio and video back in step"), "avsync", "ok", "Audio and video back in step"),
@@ -353,7 +356,13 @@ class Session:
                 break
         for pattern, kind in PROBLEMS:
             if pattern.search(line):
-                self.hub._health("problem", self.channel_id, self.cur_key, kind)
+                key = self.cur_key
+                if kind == "drm":
+                    m = REF.search(line)
+                    hit = self.hub._refs.get(m.group(1)) if m else None
+                    key = (hit[0], hit[2]) if hit else key
+                    self.hub._mark_drm(key)
+                self.hub._health("problem", self.channel_id, key, kind)
                 break
         if "failure is not held against it" in line:
             self.stuck_free = True
@@ -884,6 +893,17 @@ class Hub:
             self._mark_bad_locked(key)
         if session is not None and charge:
             self._health("problem", session.channel_id, key, "dead")
+
+    def _mark_drm(self, key):
+        """A stream the engine found DRM-protected: FastChannels keeps the mark, so the stream leaves the catalog, is
+        never turned on in FC and never tuned again (FC itself flags DRM only after its audit or with a bridge on)."""
+        try:
+            provider = self._providers(self._config()).get(key[0]) if key else None
+            if (provider or {}).get("type") == "fastchannels":
+                from app.providers import fastchannels
+                fastchannels.mark_drm(provider, key[1])
+        except Exception:  # noqa: BLE001 - a mark never breaks streaming
+            log.exception("hub: could not mark stream %s DRM-protected", key)
 
     def _mark_bad_locked(self, key):
         strikes = (self._bad.get(key) or [0, 0])[1]

@@ -730,6 +730,11 @@ def pts0(d):
     return fv if abs(fv - fb) > 5 else min(fv, fb)
 keys = {}
 warned = set()
+DRMS = set()   # stream URLs found DRM-protected (logged once each)
+
+def drm(k):
+    """A segment key coax cannot decrypt: anything but AES-128 with the plain (identity) key format."""
+    return bool(k) and (k[0] != "AES-128" or k[3].lower() not in ("", "identity"))
 
 def tsok(q, d):
     if not q["m"] and d[:3] != b"ID3" and (not (d[:1] == b"G" and (len(d) < 189 or d[188] == 71))):
@@ -1569,7 +1574,9 @@ while not gone():
         br = None
         pe = {}
         dur = 0.0
+        px = ""
         for x in L:
+            pkey, px = px.startswith("#EXT-X-KEY:"), x
             if x.startswith("#EXT-X-MEDIA-SEQUENCE:"):
                 seq = int(x[22:])
                 hasseq = True
@@ -1577,7 +1584,10 @@ while not gone():
                 tgt = max(float(x[22:]), 1)
             elif x.startswith("#EXT-X-KEY:"):
                 a = attrs(x)
-                key = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(r.url, a.get("URI", "")), a.get("IV"))
+                k = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(r.url, a.get("URI", "")), a.get("IV"), a.get("KEYFORMAT") or "")
+                # Adjacent key lines are alternatives for the same segments: a clear-key one beats a DRM one.
+                if not (pkey and drm(k) and not drm(key)):
+                    key = k
             elif x.startswith("#EXT-X-MAP:"):
                 mp = up.urljoin(r.url, attrs(x)["URI"])
             elif x.startswith("#EXT-X-BYTERANGE:"):
@@ -1603,6 +1613,18 @@ while not gone():
                 dur = 0.0
         if not segs:
             raise ValueError("empty playlist")
+        dk = next((q["k"] for q in segs if drm(q["k"])), None)
+        if dk:
+            # FairPlay, Widevine, PlayReady and SAMPLE-AES need a license coax does not have: what it would send is noise.
+            if cur not in DRMS:
+                DRMS.add(cur)
+                log("stream is DRM-protected (%s%s), which coax cannot decrypt [ref %s]" % (dk[0], ", " + dk[3] if dk[3] else "", ref(cur)))
+            c0 = cur
+            handoff("this feed needs a DRM license")   # not the DRM-protected wording: the hub reads that as the drm problem
+            z = 5 if cur == c0 else 0
+            rb = mono() + z
+            time.sleep(z)
+            continue
         if not hasseq:
             for q in segs:
                 if q["p"] not in ids:

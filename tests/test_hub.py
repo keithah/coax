@@ -867,6 +867,54 @@ class PlaceholderBlameTest(unittest.TestCase):
         s.close()
 
 
+class DrmBlameTest(unittest.TestCase):
+    def test_drm_blocks_the_stream_the_engine_names_and_marks_it_on_fastchannels(self):
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
+        seen, marked = [], []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                seen.append((key, kind))
+
+            def switched(self, *a):
+                pass
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        h._mark_drm = marked.append
+        s = h.open("uuid-1", "ip", "ua")
+        h.backup_urls(1)
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        # Backup b turned out to be DRM while the hub still shows a playing: b is blamed, not a.
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES, com.apple.streamingkeydelivery), which coax "
+                 "cannot decrypt [ref %s]" % ref_b)
+        self.assertEqual(seen, [(("p1", "b"), "drm")])
+        self.assertEqual(marked, [("p1", "b")])
+        # The engine's failover line names the stream it switches to: never read as that stream being DRM.
+        s._watch("[hlsloop stream] this feed needs a DRM license; switching to stream 2 of 2 [ref %s]" % ref_b)
+        s._watch("[hlsloop stream] stream is DRM-protected; switching to stream 2 of 2 [ref %s]" % ref_b)
+        self.assertEqual(marked, [("p1", "b")])
+        s.close()
+
+    def test_mark_drm_only_touches_fastchannels(self):
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        with mock.patch("app.providers.fastchannels.mark_drm") as mark:
+            h._mark_drm(("p1", "a"))
+            mark.assert_not_called()
+            h._config()["providers"][0]["type"] = "fastchannels"
+            real = h._config
+            cfg = real()
+            h._config = lambda: cfg
+            h._mark_drm(("p1", "a"))
+            mark.assert_called_once()
+            self.assertEqual(mark.call_args[0][1], "a")
+
+
 class DisabledStreamTest(unittest.TestCase):
     def test_disabled_streams_are_skipped_and_kept(self):
         from app import hub as h, server

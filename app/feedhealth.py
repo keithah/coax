@@ -6,6 +6,7 @@ Rules, in short:
 - Real trouble on a stream:
     desync       its sound is seconds off its picture (content check after a switch)  -> blocked at once
     placeholder  the provider served an offline slate instead of the channel           -> blocked at once
+    drm          its segments need a DRM license (FairPlay, Widevine, PlayReady)        -> blocked at once
     dead         it stopped working and another stream of the channel took over         -> blocked
     frozen / novideo  coax had to restart or retune it; 3 times within an hour         -> blocked
   A stream that dies while no other stream of the channel works is not blocked (that is the provider or the
@@ -40,7 +41,7 @@ log = logging.getLogger("coax.health")
 HOUR = 3600
 DAY = 24 * HOUR
 WEEK = 7 * DAY
-INSTANT = {"desync", "placeholder"}
+INSTANT = {"desync", "placeholder", "drm"}
 REPEATED = {"frozen", "novideo"}
 REPEAT_COUNT = 3
 REPEAT_WINDOW = HOUR
@@ -54,6 +55,7 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
+        "drm": "it is DRM-protected, which coax cannot play",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 
@@ -312,7 +314,7 @@ class FeedHealth:
         self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
                    {"order": [list(k) for k in keys], "after": [list(k) for k in order]}, now)
 
-    RANK_W = {"desync": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
+    RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
 
     def rank(self, ch, key, now=None):

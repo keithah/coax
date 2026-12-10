@@ -8,7 +8,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
-   "plain_guide": true when FC's native output is off (see GUIDE)}
+   "plain_guide": true when FC's native output is off (see GUIDE),
+   "drm": [fc_id] coax's engine found DRM-protected (see mark_drm)}
 
 The guide is FC's native feed (GUIDE): every channel with its own programs, those with a Gracenote station included.
 FC's plain /m3u and /epg.xml leave those out (they go to its Gracenote M3U, which has no XMLTV), so coax reads the
@@ -60,7 +61,8 @@ def state_lock(provider_id):
 
 
 def _empty_state():
-    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False}
+    return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
+            "drm": []}
 
 
 def load_state(provider_id):
@@ -135,7 +137,8 @@ def _get_json(provider, path, label, params=None, deadline=None):
 
 
 def list_channels(provider):
-    """Every channel FC knows, all pages."""
+    """Every channel FC knows, all pages. A channel coax found DRM-protected (mark_drm) and FC has not flagged reads as
+    FC's own DRM flag, so the catalog, the syncer and tuning all treat it as DRM."""
     channels = []
     page = 1
     while page <= MAX_PAGES:
@@ -151,7 +154,41 @@ def list_channels(provider):
         if page >= pages:
             break
         page += 1
+    marked = set(load_state(provider.get("id"))["drm"])
+    for channel in channels:
+        if str(channel.get("id")) in marked and not drm(channel):
+            channel["disable_reason"] = SEEN_DRM
     return channels
+
+
+SEEN_DRM = "DRM: found by coax"   # read by drm() and channel_state() like FC's own "DRM:<type>"
+
+
+def mark_drm(provider, fc_id):
+    """coax's engine found this channel DRM-protected: keep it, and take it out of the cached catalog now as
+    fetch_catalog would (a channel coax uses stays listed with the reason). Never cleared: a channel FC really
+    stops encrypting comes back once the provider is removed and added again.
+    shortcut: no way to clear one mark by hand; add one if a provider ever drops DRM on a channel."""
+    pid, fc_id = provider.get("id"), str(fc_id)
+    with state_lock(pid):
+        state = load_state(pid)
+        if fc_id in state["drm"]:
+            return
+        state["drm"].append(fc_id)
+        save_state(pid, state)
+    log.warning("FastChannels channel %s is DRM-protected; coax no longer offers or tunes it", fc_id)
+    with catalog._lock_for(pid):
+        cached = catalog.load(pid)
+        if not cached:
+            return
+        streams = []
+        for stream in cached["streams"]:
+            if stream.get("stream_id") == fc_id:
+                if fc_id not in {str(i) for i in state["in_use"]}:
+                    continue
+                stream = dict(stream, fc_state="DRM, no bridge")
+            streams.append(stream)
+        catalog.atomic_write_json(catalog.cache_path(pid), dict(cached, streams=streams))
 
 
 def source_names(provider):
@@ -307,7 +344,10 @@ def resolve(provider, fc_id, deadline=None):
 
 def stream_url(provider, stream_id):
     """The playable address of one channel; resolves it first when coax has not yet (briefly, see TUNE_DEADLINE)."""
-    entry = load_state(provider.get("id"))["resolved"].get(str(stream_id)) or {}
+    state = load_state(provider.get("id"))
+    if str(stream_id) in state["drm"]:
+        raise ProviderError("FastChannels channel %s is DRM-protected; coax cannot play it" % stream_id)
+    entry = state["resolved"].get(str(stream_id)) or {}
     play = entry.get("play_url")
     if not play:
         pid = str(provider.get("id"))
