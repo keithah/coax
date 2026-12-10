@@ -303,7 +303,7 @@ function editModal(l) {
         <span class="hint">Numbers this lineup's channels from here, in the order above (e.g. A to Z from 1000). Only affects this lineup.</span></div>
       <div class="field"><label for="lReal">Use a TV provider's channel numbers <span class="faint">(optional)</span></label><select class="input" id="lReal">
         <option value="">No, use coax numbers</option>${l?.number_lineup ? `<option value="${esc(l.number_lineup)}" selected>${esc(l.number_lineup)}</option>` : ""}</select>
-        <span class="hint">Channels take their numbers on this cable or satellite lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
+        <span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
       ${l ? "" : `<label class="switch"><input type="checkbox" id="lAll"><span class="track"></span><span>Start with every channel</span></label>`}
       <p class="faint small">Add channels to lineups from the Channels page (the Lineups column or a bulk selection).</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${l ? "Save" : "Create lineup"}</button>`,

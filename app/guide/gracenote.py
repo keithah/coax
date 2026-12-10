@@ -285,10 +285,18 @@ _numbers_tried = {}      # lineup id -> when its numbers were last fetched (in p
 
 def tv_lineups(cdvr_url, countries):
     """[{id, name, type}] of the cable, satellite and streaming lineups at each (country, postal). OTA lineups
-    carry no channel numbers, so they are left out."""
-    out, seen = [], set()
+    carry no channel numbers, so they are left out. A region Gracenote does not know is skipped, as in
+    lineup_index(); an error only when no region answers."""
+    out, seen, failed = [], set(), None
     for country, postal in countries or []:
-        found = _get_json(f"{_base(cdvr_url)}/tms/lineups/{country}/{urllib.parse.quote(postal)}") or []
+        try:
+            found = _get_json(f"{_base(cdvr_url)}/tms/lineups/{country}/{urllib.parse.quote(postal)}") or []
+        except GracenoteUnreachable:
+            raise
+        except GracenoteError as e:
+            log.warning("No lineups for %s %s: %s", country, postal, e)
+            failed = e
+            continue
         for lu in found if isinstance(found, list) else []:
             lid = lu.get("lineupId")
             if not lid or lid in seen or (lu.get("type") or "").upper() == "OTA":
@@ -297,6 +305,8 @@ def tv_lineups(cdvr_url, countries):
             name, where = lu.get("name") or lid, lu.get("location") or ""
             out.append({"id": lid, "name": name if where in name else f"{name} {where}".strip(),
                         "type": lu.get("type") or ""})
+    if failed and not out:
+        raise failed
     return out
 
 
@@ -305,10 +315,10 @@ def _numbers_path(lineup_id, cache_dir=None):
                         "lineup-numbers-%s.json" % re.sub(r"[^A-Za-z0-9-]", "", lineup_id))
 
 
-def fetch_numbers(cdvr_url, lineup_id, cache_dir=None):
+def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     """Fetch and cache {"stations": {station_id: number}, "calls": {call_sign: number},
     "station_calls": {station_id: call_sign}} for one lineup."""
-    rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}") or []
+    rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
     stations, calls, station_calls = {}, {}, {}
     for r in rows if isinstance(rows, list) else []:
         num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
@@ -334,13 +344,13 @@ def _call_root(call):
 
 def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
     """The cached numbers for one lineup. A missing cache (a fresh host, a cleared cache) is fetched in place, at
-    most every 5 minutes, so the DVR is not handed coax numbers and then renumbered again a moment later; {} if
-    that fails. A copy older than a week is refreshed in the background."""
+    most every 5 minutes and for at most 5 s, so the DVR is not handed coax numbers and then renumbered again a
+    moment later; {} if that fails. A copy older than a week is refreshed in the background."""
     path = _numbers_path(lineup_id, cache_dir)
     if not os.path.exists(path) and cdvr_url and time.time() - _numbers_tried.get(lineup_id, 0) > 300:
         _numbers_tried[lineup_id] = time.time()
         try:
-            fetch_numbers(cdvr_url, lineup_id, cache_dir)
+            fetch_numbers(cdvr_url, lineup_id, cache_dir, timeout=5)   # Channels DVR is on the LAN
         except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
             log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
     try:
@@ -351,6 +361,10 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
+            for key in ("stations", "calls", "station_calls"):
+                if not all(isinstance(k, str) and isinstance(v, str)
+                           for k, v in data.setdefault(key, {}).items()):
+                    raise TypeError(f"{key} is not a map of strings")
             roots = {}   # root -> the lowest number of its SD and HD feeds
             for call, num in data.get("calls", {}).items():
                 root = _call_root(call)

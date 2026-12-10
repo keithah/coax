@@ -1673,8 +1673,10 @@ with the same commands; everything coax keeps is in `data`.
    Xfinity or DIRECTV). Each channel takes that lineup's number for its Gracenote station. When the lineup has
    the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the channel takes
    the lower one, whichever feed it is. A channel the lineup does not carry keeps its own
-   number, unless a carried channel already has it; then it moves above the lineup's highest number. coax
-   rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on its own.
+   number, unless a carried channel already has it; then it moves above the highest number in the coax lineup.
+   This replaces *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
+   *Ignore playlist numbers*, step 8). coax rereads the lineup's numbers weekly, so a provider renumbering
+   reaches Channels DVR on its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
    - **Guide data**: Gracenote, XMLTV, or Gracenote with XMLTV as the fallback.

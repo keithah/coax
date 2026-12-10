@@ -186,7 +186,8 @@ def unique_numbers(numbers, keep=bool):
 
 def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
-    number numbers its channels in its own order from there; else a channel keeps its own number ("" for none)."""
+    number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
+    lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
@@ -199,17 +200,19 @@ def numbered(config, lineup_id):
 
 def _real_numbers(config, tv_lineup, entries):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity): a channel it carries takes its number there;
-    the rest, and a second channel on one station, keep their own number unless taken, else go above the top."""
+    the rest, and a second channel on one station, keep their own number unless taken, else go above the highest
+    number in the lineup. A channel with no number and none in the TV lineup stays "" (Channels DVR numbers it)."""
+    if not entries:
+        return []   # switched off or empty: no reason to ask the DVR
     from app.guide import gracenote
     cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
     numbers = gracenote.lineup_numbers(cdvr, tv_lineup)
     real = [gracenote.number_for(numbers, ch.get("guide")) for ch, _p, _n in entries]
-    order = sorted(range(len(entries)), key=lambda i: not real[i])    # carried channels claim their numbers first
-    fixed = unique_numbers([real[i] or entries[i][0].get("number") or "" for i in order])
-    out = [None] * len(entries)
-    for i, n in zip(order, fixed):
-        out[i] = (entries[i][0], n, entries[i][2])
-    return out
+    wanted = [real[i] or entries[i][0].get("number") or "" for i in range(len(entries))]
+    # carried channels claim their numbers first; a channel with no number at all stays out of the sharing
+    order = sorted((i for i in range(len(entries)) if wanted[i]), key=lambda i: not real[i])
+    fixed = dict(zip(order, unique_numbers([wanted[i] for i in order])))
+    return [(ch, fixed.get(i, ""), name) for i, (ch, _p, name) in enumerate(entries)]
 
 
 def sends_station(lineup, ch):

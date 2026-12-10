@@ -33,6 +33,8 @@ class RealNumbersTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         gracenote._numbers_memo.clear()
+        gracenote._numbers_tried.clear()
+        gracenote._numbers_busy.clear()
 
     def test_numbers_from_lineup(self):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
@@ -60,6 +62,28 @@ class RealNumbersTest(unittest.TestCase):
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "70002"}), "720")   # SD AMC takes HD's 720
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "10179"}), "38")
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "123"}), "")
+
+    def test_channel_without_any_number_stays_blank(self):
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        cfg = configmod.default_config()
+        cfg["channels"] = [channel(1, "", station="10142"), channel(2, ""), channel(3, "200")]
+        cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1, 2, 3],
+                           "number_lineup": "USA-CA04487-X"}]
+        self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["56", "", "200"])
+
+    def test_tv_lineups_skip_an_unknown_region(self):
+        def get(url, timeout=None):
+            if "/99999" in url:
+                raise gracenote.GracenoteError("HTTP 400: invalid_lineup 1005")
+            return [{"lineupId": "USA-OTA94112", "name": "Local Over the Air Broadcast", "type": "OTA"},
+                    {"lineupId": "USA-DITV807-X", "name": "DIRECTV San Francisco", "location": "San Francisco",
+                     "type": "SATELLITE"}]
+        with mock.patch.object(gracenote, "_get_json", side_effect=get):
+            found = gracenote.tv_lineups("http://dvr", [("USA", "99999"), ("USA", "94112")])
+            self.assertEqual(found, [{"id": "USA-DITV807-X", "name": "DIRECTV San Francisco", "type": "SATELLITE"}])
+            with self.assertRaises(gracenote.GracenoteError):
+                gracenote.tv_lineups("http://dvr", [("USA", "99999")])
 
     def test_no_cache_keeps_own_numbers(self):
         cfg = configmod.default_config()
@@ -97,9 +121,13 @@ class RealNumbersTest(unittest.TestCase):
         self.assertEqual(numbers["stations"]["10142"], "56")   # the old numbers stay in use
 
     def test_damaged_cache_reads_as_empty(self):
-        with open(gracenote._numbers_path("USA-BAD-X"), "w") as f:
-            f.write('["not", "a", "dict"]')
-        self.assertEqual(gracenote.lineup_numbers("", "USA-BAD-X"), {})
+        for bad in ('["not", "a", "dict"]', '{"stations": [], "calls": {}}', '{"station_calls": "x"}',
+                    '{"calls": {"CNN": 56}}'):
+            gracenote._numbers_memo.clear()
+            with open(gracenote._numbers_path("USA-BAD-X"), "w") as f:
+                f.write(bad)
+            numbers = gracenote.lineup_numbers("", "USA-BAD-X")
+            self.assertEqual(gracenote.number_for(numbers, {"station_id": "1", "call_sign": "CNN"}), "", bad)
 
     def test_lineup_without_numbers_fails(self):
         with mock.patch.object(gracenote, "_get_json", return_value=[{"stationId": "1", "callSign": "A"}]):

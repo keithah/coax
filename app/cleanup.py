@@ -104,8 +104,8 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             stale = m_guide.group(1) not in lineups and age > DAY
         elif m_index:
             stale = m_index.group(1) not in providers and age > DAY
-        elif name.startswith("gracenote-index-"):
-            stale = age > STALE_DAYS * DAY
+        elif name.startswith("gracenote-index-") or name.startswith("lineup-numbers-"):
+            stale = age > STALE_DAYS * DAY   # a lineup-numbers file in use is rewritten weekly
         else:
             stale = False
         if stale:
