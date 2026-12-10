@@ -145,6 +145,17 @@ class ReconcileTests(FcCase):
         self.assertEqual(len(drm_lines), 1)
         self.assertIn("(%s)" % COOKING, drm_lines[0])
 
+    def test_a_channel_coax_marked_drm_is_not_turned_on(self):
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        self.assertTrue(any(str(c["id"]) == COOKING and not c["is_enabled"] for pg in pages for c in pg["channels"]))
+        fastchannels.mark_drm(self.provider, COOKING)
+        with self.assertLogs("coax.fcsync", "INFO") as logs:
+            sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
+        self.assertEqual(self.patches(), [])
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
+        self.assertFalse([line for line in logs.output if "only through a bridge" in line])
+        self.assertTrue([line for line in logs.output if "coax found" in line and "(%s)" % COOKING in line])
+
     def test_drm_with_a_bridge_is_not_turned_on_either(self):
         # FastChannels plays it through its bridge (requires_drm_bridge); coax plays FC's plain route, never the bridge.
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]

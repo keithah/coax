@@ -193,9 +193,20 @@ class FeedHealth:
         block it again at its next failure."""
         rec["ev"] = []
         rec.pop("confirmed", None)
+        self._unmark_drm(key)
         p = self.pending.get(str(ch))
         if p and tuple(key) in (tuple(p[0]), tuple(p[1])):
             del self.pending[str(ch)]
+
+    def _unmark_drm(self, key):
+        """A FastChannels stream coax marked DRM-protected (fastchannels.mark_drm) is unmarked with its block."""
+        try:
+            p = next((x for x in self.store.get().get("providers") or [] if str(x.get("id")) == str(key[0])), None)
+            if (p or {}).get("type") == "fastchannels":
+                from app.providers import fastchannels
+                fastchannels.unmark_drm(p, key[1])
+        except Exception:  # noqa: BLE001 - feed health never takes coax down
+            log.exception("feed health: could not clear the DRM mark of %s", key)
 
     def is_blocked(self, ch, key, now=None):
         return self.blocked_until(ch, key, now) > 0

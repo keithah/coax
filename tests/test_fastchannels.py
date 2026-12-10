@@ -494,40 +494,59 @@ class OrderTests(ApiTestCase):
         self.assertEqual(plain["guide"]["xmltv_id"], "cnn.us")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DrmMarkTests(unittest.TestCase):
-    """A channel coax's engine found DRM-protected is treated as FC's own DRM flag everywhere."""
+    """A channel coax's engine found DRM-protected reads as FC's own DRM flag until the mark lapses or is cleared."""
     PATH = ResolveTests.PATH
     setUp, tearDown, previews = ResolveTests.setUp, ResolveTests.tearDown, ResolveTests.previews
 
-    def test_marked_channel_leaves_catalog_and_is_never_tuned(self):
+    def channels(self, *ids):
+        body = {"pages": 1, "channels": [{"id": i, "name": "ch%d" % i, "is_active": True, "review_state": "approved",
+                                          "stream_type": "hls"} for i in ids]}
+        self.fake.set("/api/channels", (200, {"Content-Type": "application/json"}, json.dumps(body).encode()))
+
+    def test_marked_channel_leaves_catalog_now(self):
         catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["Fubo TV"], "streams": [
             {"stream_id": "1", "name": "ESPN"}, {"stream_id": "2", "name": "ABC"}, {"stream_id": "3", "name": "Clear"}]})
         state = fastchannels.load_state("p9")
         state["in_use"] = ["2"]
-        state["resolved"] = {"1": {"play_url": "/play/fubo/1.m3u8", "xmltv_id": ""}}
         fastchannels.save_state("p9", state)
         fastchannels.mark_drm(self.provider, "1")
         fastchannels.mark_drm(self.provider, "2")
         fastchannels.mark_drm(self.provider, "2")      # once only
-        self.assertEqual(fastchannels.load_state("p9")["drm"], ["1", "2"])
+        self.assertEqual(sorted(fastchannels.load_state("p9")["drm"]), ["1", "2"])
         streams = {s["stream_id"]: s for s in catalog.load("p9")["streams"]}
         self.assertNotIn("1", streams)                          # unused: gone from the catalog now
         self.assertEqual(streams["2"]["fc_state"], "DRM, no bridge")   # used: listed with the reason
         self.assertNotIn("fc_state", streams["3"])
-        with self.assertRaises(fastchannels.ProviderError):
-            fastchannels.stream_url(self.provider, "1")         # resolved, but never handed out again
-        self.assertEqual(self.previews(), [])
 
     def test_list_channels_reads_the_mark_as_fc_drm(self):
-        self.fake.set("/api/channels", (200, {"Content-Type": "application/json"}, json.dumps({"pages": 1, "channels": [
-            {"id": 1, "name": "ESPN", "is_active": True, "review_state": "approved", "stream_type": "hls"},
-            {"id": 2, "name": "Clear", "is_active": True, "review_state": "approved", "stream_type": "hls"}]}).encode()))
+        self.channels(1, 2)
         fastchannels.mark_drm(self.provider, "1")
         got = {str(c["id"]): c for c in fastchannels.list_channels(self.provider)}
         self.assertEqual(fastchannels.drm(got["1"]), "no bridge")
         self.assertEqual(fastchannels.channel_state(got["1"]), "DRM, no bridge")
         self.assertEqual(fastchannels.channel_state(got["2"]), "")
+
+    def test_mark_lapses_after_a_week_and_unmark_clears_it(self):
+        self.channels(1, 2)
+        fastchannels.mark_drm(self.provider, "1")
+        fastchannels.mark_drm(self.provider, "2")
+        state = fastchannels.load_state("p9")
+        state["drm"]["1"] -= fastchannels.DRM_FOR + 1
+        fastchannels.save_state("p9", state)
+        self.assertTrue(fastchannels.unmark_drm(self.provider, "2"))
+        self.assertFalse(fastchannels.unmark_drm(self.provider, "2"))
+        self.assertEqual([fastchannels.channel_state(c) for c in fastchannels.list_channels(self.provider)], ["", ""])
+        fastchannels.mark_drm(self.provider, "1")               # still DRM at its next tune: marked again
+        self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
+
+    def test_a_marked_channel_still_resolves(self):
+        """Playing it is the engine's and Smart Standby's call: a mark never refuses an address (it logged on every
+        backup-list read)."""
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        fastchannels.mark_drm(self.provider, "2709")
+        self.assertTrue(fastchannels.stream_url(self.provider, "2709").endswith("/play/aenetworks_tve/aetv.m3u8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

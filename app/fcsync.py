@@ -90,10 +90,16 @@ def reconcile(provider, cfg):
         steps = plan(wanted, fc_enabled, owned, drm)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)
-        if drm_used:
+        seen = [i for i in drm_used if by_id[i].get("disable_reason") == fastchannels.SEEN_DRM]
+        flagged = [i for i in drm_used if i not in seen]
+        if flagged:
             log.info("FastChannels plays the DRM channel(s) %s used by coax channels only through a bridge, which coax's "
                      "route does not use; not turning them on",
-                     ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in drm_used))
+                     ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in flagged))
+        if seen:
+            log.info("coax found the FastChannels channel(s) %s used by coax channels DRM-protected; not turning them on "
+                     "(they are tried again after a week; Unblock on the Status card clears that sooner)",
+                     ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in seen))
         for fc_id in sorted(steps["enable"]):
             name = by_id[fc_id].get("name") or fc_id
             if fc_id in owned:
