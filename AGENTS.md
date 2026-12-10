@@ -31,9 +31,9 @@ app/
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
                      tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
-                     letters); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
+                     letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
                      streams in a `FAST` group (Pluto, Tubi, Samsung, Plex, Peacock Live ...) are backups only by
-                     Gracenote station, also on the Guide page (`browse`)
+                     Gracenote station or call sign (`by_call`), never by name or tvg-id, also on the Guide page (`browse`)
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
@@ -65,8 +65,8 @@ app/
     gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index.
                      `retired` records (DNU, placeholders) never match; `kind_rank` puts Streaming after a real
                      channel and Network last. `name_callsign`: an explicit call sign is sure, a bare K/W word
-                     beside a network name (and a tvg-id's) only a hint that a station takes when `fits` (its
-                     `AFFILIATE` is the named network) and no station has the exact name; searched first
+                     beside a network name (and a tvg-id's) only a hint that a station takes when `fits` (the name names
+                     no network, or the station's `AFFILIATE` is the named one) and no station has the exact name; searched first
     xmltv.py         download, parse and merge XMLTV sources; picker ids (every display name kept)
     events.py        airings read from event channel names ("NHL 01: A vs. B @ 30 Oct 06:00 PM ET"), from epg3r
     output.py        M3U per lineup
@@ -209,7 +209,7 @@ own while the DVR is connected:
   and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
   `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
   charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
-  it waits while an event session is `returning` home.
+  it does nothing while an event session is `returning` home (the engine's next stall line asks again).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
