@@ -112,8 +112,8 @@ class FakePipe:
 
     made = []
 
-    def __init__(self, source, fmt, hw, language=""):
-        self.source, self.fmt, self.hw, self.language = source, fmt, hw, language
+    def __init__(self, source, fmt, hw, language="", hevc=False):
+        self.source, self.fmt, self.hw, self.language, self.hevc = source, fmt, hw, language, hevc
         FakePipe.made.append(self)
         self.info = {}
         self.closed = False

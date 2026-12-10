@@ -284,6 +284,14 @@ class WatchTest(unittest.TestCase):
         self.assertIn("0:a:2", cmd)
         self.assertNotIn("0:a:0", cmd)
 
+    def test_hevc_is_copied_only_for_a_browser_that_plays_it(self):
+        info = {"video": "hevc", "height": 720, "fps": 25.0, "audio": True}
+        self.assertEqual(watch.attempts(info, "cpu")[-1][0], "cpu")
+        cmd = watch.command(dict(info, browser_hevc=True), "cpu", "mp4")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertEqual(cmd[cmd.index("-tag:v") + 1], "hvc1")
+        self.assertNotIn("-tag:v", watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4"))
+
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")
         self.assertIn("pipe:0", cmd)

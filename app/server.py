@@ -3087,7 +3087,8 @@ class Handler(BaseHTTPRequestHandler):
         watchmod = lazy("app.watch")
         try:
             watch = self.app.watches.play(wid, target, name, fmt,
-                                          self.client_address[0], self.headers.get("User-Agent", ""), seq=seq)
+                                          self.client_address[0], self.headers.get("User-Agent", ""), seq=seq,
+                                          hevc=self.query.get("hevc") == "1")
         except watchmod.Refused as exc:
             raise ApiError(exc.status, exc.message, {"reason": exc.reason})
         self.close_connection = True

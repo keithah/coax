@@ -23,8 +23,8 @@ const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl"]);
 const SAMPLE_ENTRY = 78;   // bytes of a visual sample entry before its own boxes
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 
-// "avc1.PPCCLL" (profile, constraint flags, level) from the first H.264 track of an init segment; "" when the bytes
-// hold none (or it is cut off).
+// "avc1.PPCCLL" (profile, constraint flags, level) from the first H.264 track of an init segment, or the RFC 6381
+// "hvc1.…" string from an HEVC one; "" when the bytes hold none (or it is cut off).
 export function codecOf(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
   const u32 = (at) => ((b[at] << 24) >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3];
@@ -42,16 +42,36 @@ export function codecOf(bytes) {
       let got = "";
       if (CONTAINERS.has(kind)) got = walk(at + head, at + size, entry);
       else if (kind === "stsd") got = walk(at + head + 8, at + size, entry);
-      else if (kind === "avc1" || kind === "avc3") got = walk(at + head + SAMPLE_ENTRY, at + size, kind);
+      else if (kind === "avc1" || kind === "avc3" || kind === "hvc1" || kind === "hev1") got = walk(at + head + SAMPLE_ENTRY, at + size, kind);
       else if (kind === "avcC" && entry && size - head >= 4) {
         got = `${entry}.${hex2(b[at + head + 1])}${hex2(b[at + head + 2])}${hex2(b[at + head + 3])}`;
-      }
+      } else if (kind === "hvcC" && entry && size - head >= 13) got = hevcString(entry, b.subarray(at + head, at + size));
       if (got) return got;
       at += size;
     }
     return "";
   }
   return walk(0, b.length, "");
+}
+
+// hvcC: byte 1 is profile space, tier and profile; 2-5 the compatibility flags (written bit-reversed); 6-11 the
+// constraint flags (trailing zero bytes left off); 12 the level.
+function hevcString(entry, c) {
+  const space = ["", "A", "B", "C"][c[1] >> 6];
+  let flags = ((c[2] << 24) >>> 0) + (c[3] << 16) + (c[4] << 8) + c[5], rev = 0;
+  for (let i = 0; i < 32; i++) { rev = (rev * 2) + (flags & 1); flags >>>= 1; }
+  const cons = Array.from(c.subarray(6, 12));
+  while (cons.length && !cons[cons.length - 1]) cons.pop();
+  return [`${entry}.${space}${c[1] & 31}`, rev.toString(16), `${c[1] & 32 ? "H" : "L"}${c[12]}`,
+    ...cons.map((x) => x.toString(16))].join(".");
+}
+
+// Whether this browser plays HEVC (8 and 10 bit) through Source: asked of the browser itself, since Chrome's answer
+// depends on the machine's decoder.
+export function playsHevc(Source) {
+  try {
+    return ["hvc1.1.6.L120.90", "hvc1.2.4.L120.90"].every((c) => Source.isTypeSupported(`video/mp4; codecs="${c}, ${AUDIO_CODEC}"`));
+  } catch { return false; }
 }
 
 const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC in this many bytes plays as VIDEO_CODEC
@@ -275,6 +295,7 @@ export function createPlayer() {
   // Each play takes the next number, sent with its GET and its stop: coax ignores a request of this wid with a lower
   // number than the watch it has, so a late GET or stop of an earlier play cannot end a newer one.
   let seq = 0;
+  let hevcFailed = false;   // HEVC failed in this player once: coax converts it from then on
 
   function setState(name, text = "") {
     state = { state: name, text };
@@ -362,7 +383,8 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq }), { signal, cache: "no-store" });
+      const hevc = !hevcFailed && playsHevc(Source) ? { hevc: 1 } : {};
+      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq, ...hevc }), { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -376,6 +398,12 @@ export function createPlayer() {
     // The SourceBuffer failed (a picture the browser cannot decode): end the watch here and at coax.
     const broken = () => {
       if (cur !== w) return;
+      // A browser that said it plays HEVC and could not: once more, converted by coax.
+      if (w.mime.includes("hvc1") && !hevcFailed) {
+        hevcFailed = true;
+        play(w.args);
+        return;
+      }
       w.ctrl.abort();
       stopAtCoax(w);
       finish(w, "This browser could not play this video.");
@@ -454,7 +482,7 @@ export function createPlayer() {
     let ready;
     const started = new Promise((resolve) => { ready = resolve; });
     const w = { ctrl: new AbortController(), seq: ++seq, provider, url: "", info: null, infoAt: 0, bytes: [], mime: "",
-      ready };
+      ready, args: { row, feed, provider } };
     cur = w;
     video.controls = true;
     setState("loading");

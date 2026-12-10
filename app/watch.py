@@ -1,7 +1,7 @@
 """Watching a live stream in a browser: MPEG-TS bytes in, one long fragmented MP4 (or MPEG-TS for VLC) out.
 
 ffmpeg reads pipe:0 and writes pipe:1, so no address, and no login, ever reaches its command line or the output.
-The picture is copied when it is H.264 and converted otherwise (at most 1080p, the frame rate kept); the sound is
+The picture is copied when it is H.264 (or HEVC to a browser that says it plays HEVC) and converted otherwise (at most 1080p, the frame rate kept); the sound is
 AAC stereo from the track in Settings' Audio language (as the engines choose), or silence when the stream has none."""
 import http.client
 import importlib
@@ -127,7 +127,7 @@ def probe(head):
 def _plan(info):
     video = info.get("video")
     height = int(info.get("height") or 0) or 720
-    if (video or "").lower() == "h264":
+    if (video or "").lower() == "h264" or ((video or "").lower() == "hevc" and info.get("browser_hevc")):
         return {"video": "copy", "tonemap": False, "source_video": video}
     return {"video": "convert", "height": min(height, 1080), "bitrate": 6000 if height > 720 else 4000,
             "fps": info.get("fps") or 25.0, "tonemap": False, "source_video": video}
@@ -154,6 +154,8 @@ def command(info, hw, fmt, n=0, ways=None):
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
     cmd += ["-sn", "-dn", "-map_metadata", "-1"] + out
+    if way == "copy" and (info.get("video") or "").lower() == "hevc":
+        cmd += ["-tag:v", "hvc1"]   # Safari plays hvc1 only; ffmpeg would write hev1
     cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000"]
     if fmt == "ts":
         cmd += ["-f", "mpegts", "pipe:1"]
@@ -166,8 +168,9 @@ def command(info, hw, fmt, n=0, ways=None):
 class Pipe:
     """One watch: a byte source in, a browser-ready stream out."""
 
-    def __init__(self, source, fmt, hw, language=""):
+    def __init__(self, source, fmt, hw, language="", hevc=False):
         self.source = source
+        self.hevc = hevc and fmt == "mp4"   # the page said its browser plays HEVC in MP4
         self.fmt = fmt
         self.hw = hw
         self.language = language     # Settings' Audio language ("" for the main track's)
@@ -211,6 +214,7 @@ class Pipe:
         blob = b"".join(head)
         info = probe(blob)
         info["audio_index"] = audio_track(info.get("audio_tracks") or [], self.language)
+        info["browser_hevc"] = self.hevc
         self._attempts = attempts(info, self.hw)   # before info: how() reads both once info is set
         self.info = info
         self._sent = [blob]
@@ -598,10 +602,10 @@ class Watches:
                 out.append(session)
         return out
 
-    def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None):
+    def play(self, wid, target, name, fmt, client_ip, user_agent, seq=None, hevc=False):
         """Start a watch of one feed and return it with its pipe started. Raises Refused before any byte. seq is the
         page's play number: a GET with a lower one than this wid already had, or with one already stopped, arrived
-        late and opens nothing."""
+        late and opens nothing. hevc: the page's browser plays HEVC, so an HEVC feed is copied."""
         kind = target.get("kind")
         if kind == "stream" and not (target.get("provider") and target.get("stream_id") not in (None, "")):
             kind = None
@@ -666,7 +670,7 @@ class Watches:
             else:
                 source = watch.session.iter_bytes()
             language = str((self.get_config() or {}).get("audio_language") or "")
-            pipe = self.make_pipe(source, fmt, self._hw(), language=language)
+            pipe = self.make_pipe(source, fmt, self._hw(), language=language, hevc=hevc)
             if not watch.attach(source=source, pipe=pipe):
                 raise Refused(409, "this watch was stopped", "stopped")
             pipe.start()
