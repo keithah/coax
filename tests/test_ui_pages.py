@@ -16,7 +16,8 @@ def source(page):
 
 
 def run(script):
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    # the script on stdin: Linux refuses one argument over 128 KB
+    out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
     if out.returncode:
         raise AssertionError(out.stderr)
     return json.loads(out.stdout)
