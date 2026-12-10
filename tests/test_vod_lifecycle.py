@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -404,6 +405,8 @@ class LifecycleTest(unittest.TestCase):
         seek.close()
         old.close()
 
+    # Only Linux can say how much lies unread in a socket (vodproxy._unread); elsewhere the piece counts as waited on.
+    @unittest.skipUnless(sys.platform.startswith("linux"), "unread socket bytes can only be told on Linux")
     def test_a_seek_past_a_piece_whose_bytes_all_lie_unread_in_its_socket_does_not_wait_either(self):
         self.panel.silent_after, self.panel.silence = 1 * MB, 14.0
         old = Player(self.port, "bytes=0-%d" % (16 * MB - 1))   # asked for, and never read
