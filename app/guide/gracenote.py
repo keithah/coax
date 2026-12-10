@@ -280,7 +280,7 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
 
 _numbers_memo = {}       # path -> (mtime, numbers)
 _numbers_busy = set()    # lineup ids being refreshed in the background
-_numbers_tried = {}      # lineup id -> when a missing cache was last fetched in place
+_numbers_tried = {}      # lineup id -> when its numbers were last fetched (in place or in the background)
 
 
 def tv_lineups(cdvr_url, countries):
@@ -360,8 +360,10 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
         except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
             log.warning("Could not read %s: %s", path, e)
     data = _numbers_memo.get(path, (None, {}))[1] if mtime is not None else {}
-    if cdvr_url and lineup_id not in _numbers_busy and mtime is not None and time.time() - mtime > INDEX_MAX_AGE:
+    if (cdvr_url and lineup_id not in _numbers_busy and mtime is not None and time.time() - mtime > INDEX_MAX_AGE
+            and time.time() - _numbers_tried.get(lineup_id, 0) > 300):    # a failed refresh waits 5 minutes
         _numbers_busy.add(lineup_id)
+        _numbers_tried[lineup_id] = time.time()
 
         def refresh():
             try:

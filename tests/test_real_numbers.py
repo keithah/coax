@@ -79,6 +79,23 @@ class RealNumbersTest(unittest.TestCase):
             numbers = gracenote.lineup_numbers("http://dvr", "USA-X1-X")    # the first playlist has the numbers
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "10142"}), "56")
 
+    def test_stale_cache_refresh_failing_waits_before_retrying(self):
+        import os
+        import time
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-OLD-X")
+        old = time.time() - gracenote.INDEX_MAX_AGE - 60
+        os.utime(gracenote._numbers_path("USA-OLD-X"), (old, old))
+        gracenote._numbers_tried.clear()
+        started = []
+        with mock.patch("threading.Thread") as thread:
+            thread.side_effect = lambda **kw: started.append(kw) or mock.Mock()
+            for _ in range(3):
+                numbers = gracenote.lineup_numbers("http://dvr", "USA-OLD-X")
+                gracenote._numbers_busy.clear()    # as if each refresh had failed and finished
+        self.assertEqual(len(started), 1)
+        self.assertEqual(numbers["stations"]["10142"], "56")   # the old numbers stay in use
+
     def test_damaged_cache_reads_as_empty(self):
         with open(gracenote._numbers_path("USA-BAD-X"), "w") as f:
             f.write('["not", "a", "dict"]')
