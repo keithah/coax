@@ -318,7 +318,7 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
   plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
   FastChannels the hub also calls `fastchannels.mark_drm` off the log thread (a week, cleared by `_forgive` on
   Unblock or Undo of a live block; `list_channels` reports it as FC's own DRM flag from the next catalog refresh);
-  hlsloop never fails over to a stream in `DRMS` (`not_drm`); `frozen`/`novideo` (the hub's own restarts) are recorded
+  `handoff` leaves out streams found DRM in the last `DRM_REST` (10 min) on every path (`not_drm`, `drms`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never
   blocking. tsloop short connections hand off only when reserve plus lead is 15 s or less and never report

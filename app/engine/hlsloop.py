@@ -730,16 +730,23 @@ def pts0(d):
     return fv if abs(fv - fb) > 5 else min(fv, fb)
 keys = {}
 warned = set()
-DRMS = set()   # stream URLs found DRM-protected (logged once each)
+DRMS = {}   # stream URL -> when it was last found DRM-protected
+DRM_REST = 600   # a stream found DRM is no backup for 10 minutes, then it may be tried again (a provider can drop DRM)
+
+def drms():
+    """Stream URLs found DRM-protected within DRM_REST."""
+    return {u for u, t in DRMS.items() if mono() - t < DRM_REST}
 
 def drm(k):
     """A segment key coax cannot decrypt: anything but AES-128 with the plain (identity) key format."""
     return bool(k) and (k[0] != "AES-128" or k[3].lower() not in ("", "identity"))
 
 def keypick(old, new, adjacent):
-    """The key for the segments after a key line. Adjacent key lines are alternatives for the same segments: a usable
-    AES-128 one beats a DRM one. METHOD=NONE (None) is no alternative, so a DRM line after it still counts."""
-    return old if adjacent and old and drm(new) and not drm(old) else new
+    """The key for the segments after a key line. Adjacent key lines of different KEYFORMATs are alternatives for the
+    same segments: a usable AES-128 one beats a DRM one. One of the same format (no KEYFORMAT is identity) replaces
+    the old key (RFC 8216), and METHOD=NONE (None) is no alternative, so a DRM line after either still counts."""
+    fmt = lambda k: (k[3] or "identity").lower()  # noqa: E731
+    return old if adjacent and old and new and fmt(old) != fmt(new) and drm(new) and not drm(old) else new
 
 def drm_key(segs):
     """The DRM key of a playlist read when most of its segments need a license, else None. Most, not all: a DRM
@@ -967,7 +974,7 @@ def probe(u, socks=None):
 
 def handoff(why, depth=None, fl=None):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
-    fl = fl or feeds()
+    fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
         if not stalled:
             ost = got
@@ -1630,12 +1637,12 @@ while not gone():
         dk = drm_key(segs)
         if dk:
             # FairPlay, Widevine, PlayReady and SAMPLE-AES need a license coax does not have: what it would send is noise.
-            if cur not in DRMS:
-                DRMS.add(cur)
+            if cur not in drms():
                 log("stream is DRM-protected (%s%s), which coax cannot decrypt [ref %s]" % (dk[0], ", " + dk[3] if dk[3] else "", ref(cur)))
+            DRMS[cur] = mono()
             c0 = cur
             # Not the DRM-protected wording: the hub reads that one as the drm problem.
-            handoff("this feed needs a DRM license", fl=not_drm(feeds(), cur, DRMS))
+            handoff("this feed needs a DRM license")
             z = 5 if cur == c0 else 0
             rb = mono() + z
             time.sleep(z)

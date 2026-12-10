@@ -243,6 +243,19 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(pick(clear, fp, False), fp)         # not adjacent: the key changed for later segments
         self.assertEqual(pick(None, fp, True), fp)           # METHOD=NONE is no alternative
         self.assertEqual(pick(fp, None, False), None)
+        sample = ("SAMPLE-AES", "k2", None, "")
+        self.assertEqual(pick(clear, sample, True), sample)   # same (identity) format: the later line replaces it
+        self.assertEqual(pick(("AES-128", "k", None, "identity"), sample, True), sample)
+
+    def test_drm_rest_lapses_and_every_handoff_skips_drm_streams(self):
+        src = engine_source("hlsloop")
+        self.assertIn("fl = not_drm(fl or feeds(), cur, drms())", src)
+        clock = [1000.0]
+        ns = extract("hlsloop", {"DRMS", "DRM_REST", "drms"}, dict(base_namespace(), mono=lambda: clock[0]))
+        ns["DRMS"]["a"] = 1000.0
+        self.assertEqual(ns["drms"](), {"a"})
+        clock[0] += ns["DRM_REST"]
+        self.assertEqual(ns["drms"](), set())                    # may be tried again: a provider can drop DRM
 
     def test_a_playlist_is_drm_when_most_segments_are(self):
         ns = extract("hlsloop", {"drm", "drm_key"}, base_namespace())
