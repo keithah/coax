@@ -2047,7 +2047,7 @@ class BackupRouteTest(unittest.TestCase):
             def _rank(self, channel_id, sp):
                 return 0
 
-            def _lines(self, provider):
+            def _lines(self, provider, stream_id=None):
                 return [l for l in provider["lines"] if l.get("enabled", True)]
 
             def _free_locked(self, provider, line):

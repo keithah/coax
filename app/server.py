@@ -1815,14 +1815,31 @@ class Handler(BaseHTTPRequestHandler):
         if provider.get("type") in ("m3u", "fastchannels", "hdhomerun") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
-            # One line with no limit, HLS, no provider-wide cap: the dialog hides these, so values left from another
+            # One line with no limit (plus the optional DRM bridge line below), HLS, no provider-wide cap: the dialog hides these, so values left from another
             # type (an Xtream provider switched to FastChannels) must not cap FastChannels unseen.
             provider["max_streams"], provider["format"] = 0, "hls"
-            keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
+            from app.providers import fastchannels
+            lines = [l for l in provider.get("lines") or [] if isinstance(l, dict)]
+            keep = [l for l in lines if l.get("id") != fastchannels.BRIDGE_LINE][:1]
             if (existing or {}).get("type") != "fastchannels" or not keep:
                 keep = [dict(configmod.default_line(), name="Default")]
             keep[0]["max_streams"] = 0
-            provider["lines"] = keep
+            # The DRM bridge: a second line, its address the line's server and its tune count the line's limit.
+            # "bridge" left out of the body keeps the one there is; an empty address removes it.
+            bridge = fastchannels.bridge_line(existing) if (existing or {}).get("type") == "fastchannels" else None
+            if "bridge" in body or "bridge_tunes" in body:
+                address = body.get("bridge", (bridge or {}).get("server", ""))
+                tunes = body.get("bridge_tunes", (bridge or {}).get("max_streams", 1))
+                if not isinstance(address, str):
+                    raise bad_request("bridge must be an address")
+                address = fix_url(address.strip()) if address.strip() else ""
+                if address and not re.match(r"^https?://[^/\s]+", address):
+                    raise bad_request("the DRM bridge address must start with http:// or https://")
+                if address and (isinstance(tunes, bool) or not isinstance(tunes, int) or not 1 <= tunes <= 100):
+                    raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
+                bridge = dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
+                              server=address, max_streams=tunes) if address else None
+            provider["lines"] = keep + ([bridge] if bridge else [])
         if provider.get("type") == "hdhomerun":
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
             # The dialog hides these, so values left from another type (an Xtream provider switched over) must not
@@ -1898,10 +1915,18 @@ class Handler(BaseHTTPRequestHandler):
                 # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
                 with fastchannels.state_lock(provider_id):
                     state = fastchannels.load_state(provider_id)
-                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {},
+                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {},
                                   "server": fastchannels.base(provider)})   # a late mark from the old server is dropped
                     fastchannels.save_state(provider_id, state)
+                    fastchannels.forget_bridged(provider_id)
                 log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
+            elif (fastchannels.bridge_line(before) or {}).get("server") != (fastchannels.bridge_line(provider) or {}).get("server"):
+                # Another bridge, or none: its play addresses are gone until the catalog reads the new one.
+                with fastchannels.state_lock(provider_id):
+                    state = fastchannels.load_state(provider_id)
+                    state["bridged"] = {}
+                    fastchannels.save_state(provider_id, state)
+                    fastchannels.forget_bridged(provider_id)
         self.app.catalogs.invalidate(provider_id)
         return self._provider_view(provider)
 

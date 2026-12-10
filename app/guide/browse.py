@@ -932,13 +932,14 @@ class _Views:
         self._logins = guide.Logins(config)
         self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
         self._on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+        self._fc = {str(p.get("id")) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
 
     def row(self, row):
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
         return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number,
                 "logo": self._logins.link(row.logo), "group": self._logins.text(row.group),
                 "source_name": row.source_name, "provider": row.provider, "stream_id": row.stream_id,
-                "channel_id": row.channel_id,
+                "channel_id": row.channel_id, "fc": row.kind == "stream" and str(row.provider) in self._fc,
                 "channel_name": channel_name(channel, self._logins) if channel else "",
                 "state": row.state, "how": row.how, "plays": self._plays(row)}
 
