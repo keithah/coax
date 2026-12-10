@@ -179,7 +179,7 @@ def dvr_addresses(config):
     host = urlsplit(((config.get("channels_dvr") or {}).get("url") or "").strip()).hostname
     if not host:
         return set()
-    at, found = _dvr_hosts.get(host, (0, set()))
+    at, found = _dvr_hosts.get(host, (float("-inf"), set()))   # never looked up: now, even on a host up under 5 minutes
     if time.monotonic() - at > 300:
         try:
             found = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
