@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -272,6 +273,137 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
     except OSError as e:
         log.warning("Could not cache the Gracenote lineup index: %s", e)
     return index
+
+
+# ----------------------------------------------------------------------
+# Channel numbers of a real TV lineup (Xfinity, DIRECTV...)
+# ----------------------------------------------------------------------
+
+_numbers_memo = {}       # path -> (mtime, numbers)
+_numbers_busy = set()    # lineup ids being refreshed in the background
+_numbers_tried = {}      # lineup id -> when its numbers were last fetched (in place or in the background)
+_numbers_first = threading.Lock()   # one in-place fetch at a time; readers arriving meanwhile wait for its file
+
+
+def tv_lineups(cdvr_url, countries):
+    """[{id, name, type}] of the cable, satellite and streaming lineups at each (country, postal). OTA lineups
+    carry no channel numbers, so they are left out. A region Gracenote does not know is skipped, as in
+    lineup_index(); an error only when no region answers."""
+    out, seen, failed = [], set(), None
+    for country, postal in countries or []:
+        try:
+            found = _get_json(f"{_base(cdvr_url)}/tms/lineups/{country}/{urllib.parse.quote(postal)}") or []
+        except GracenoteUnreachable:
+            raise
+        except GracenoteError as e:
+            log.warning("No lineups for %s %s: %s", country, postal, e)
+            failed = e
+            continue
+        for lu in found if isinstance(found, list) else []:
+            lid = lu.get("lineupId")
+            if not lid or lid in seen or (lu.get("type") or "").upper() == "OTA":
+                continue
+            seen.add(lid)
+            name, where = lu.get("name") or lid, lu.get("location") or ""
+            out.append({"id": lid, "name": name if where in name else f"{name} {where}".strip(),
+                        "type": lu.get("type") or ""})
+    if failed and not out:
+        raise failed
+    return out
+
+
+def _numbers_path(lineup_id, cache_dir=None):
+    return os.path.join(cache_dir or guide.cache_dir(),
+                        "lineup-numbers-%s.json" % re.sub(r"[^A-Za-z0-9-]", "", lineup_id))
+
+
+def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
+    """Fetch and cache {"stations": {station_id: number}, "calls": {call_sign: number},
+    "station_calls": {station_id: call_sign}} for one lineup."""
+    rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
+    stations, calls, station_calls = {}, {}, {}
+    for r in rows if isinstance(rows, list) else []:
+        num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
+        if not re.match(r"^\d+(\.\d+)?$", num):
+            continue
+        sid = str(r.get("stationId") or "")
+        stations.setdefault(sid, num)
+        if r.get("callSign"):
+            calls.setdefault(str(r["callSign"]).upper(), num)
+            station_calls.setdefault(sid, str(r["callSign"]).upper())
+    if not stations:
+        raise GracenoteError(f"lineup {lineup_id} lists no channel numbers")
+    data = {"built": time.time(), "stations": stations, "calls": calls, "station_calls": station_calls}
+    _write_json_atomic(_numbers_path(lineup_id, cache_dir), data)
+    return data
+
+
+def _call_root(call):
+    """CNNHD and KTVU-DT have the roots CNN and KTVU: SD and HD feeds of one network. KTVU-DT2 is a subchannel,
+    another network, so it keeps its digit."""
+    return re.sub(r"(-?(HD|DT))+$", "", (call or "").upper().replace(" ", ""))
+
+
+def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
+    """The cached numbers for one lineup. A missing cache (a fresh host, a cleared cache) is fetched in place, at
+    most every 5 minutes and for at most 5 s, so the DVR is not handed coax numbers and then renumbered again a
+    moment later; {} if that fails. A copy older than a week is refreshed in the background."""
+    path = _numbers_path(lineup_id, cache_dir)
+    if not os.path.exists(path) and cdvr_url:
+        with _numbers_first:   # a reader during the fetch gets its result, not coax numbers
+            if not os.path.exists(path) and time.time() - _numbers_tried.get(lineup_id, 0) > 300:
+                _numbers_tried[lineup_id] = time.time()
+                try:
+                    fetch_numbers(cdvr_url, lineup_id, cache_dir, timeout=5)   # Channels DVR is on the LAN
+                except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
+                    log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    if mtime is not None and _numbers_memo.get(path, (None,))[0] != mtime:
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            for key in ("stations", "calls", "station_calls"):
+                if not all(isinstance(k, str) and isinstance(v, str)
+                           for k, v in data.setdefault(key, {}).items()):
+                    raise TypeError(f"{key} is not a map of strings")
+            roots = {}   # root -> the lowest number of its SD and HD feeds
+            for call, num in data.get("calls", {}).items():
+                root = _call_root(call)
+                roots[root] = min(roots.get(root, num), num, key=float)
+            data["roots"] = roots
+            _numbers_memo[path] = (mtime, data)
+        except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
+            log.warning("Could not read %s: %s", path, e)
+    data = _numbers_memo.get(path, (None, {}))[1] if mtime is not None else {}
+    if (cdvr_url and lineup_id not in _numbers_busy and mtime is not None and time.time() - mtime > INDEX_MAX_AGE
+            and time.time() - _numbers_tried.get(lineup_id, 0) > 300):    # a failed refresh waits 5 minutes
+        _numbers_busy.add(lineup_id)
+        _numbers_tried[lineup_id] = time.time()
+
+        def refresh():
+            try:
+                fetch_numbers(cdvr_url, lineup_id, cache_dir)
+            except Exception as e:  # noqa: BLE001 - keep the old numbers; try again on a later read
+                log.warning("Could not refresh the channel numbers of lineup %s: %s", lineup_id, e)
+            finally:
+                _numbers_busy.discard(lineup_id)
+        threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
+    return data
+
+
+def number_for(numbers, guide_info):
+    """A channel's number in a real lineup: the lowest of its station's and its SD/HD twin's (CNN HD takes CNN's
+    56 over its own 1111 on Xfinity); "" if neither is carried."""
+    sid = str((guide_info or {}).get("station_id") or "")
+    call = str((guide_info or {}).get("call_sign") or "").upper().replace(" ", "")
+    call = call or numbers.get("station_calls", {}).get(sid, "")
+    found = [n for n in (numbers.get("stations", {}).get(sid) if sid else None,
+                         numbers.get("calls", {}).get(call) if call else None,
+                         numbers.get("roots", {}).get(_call_root(call)) if call else None) if n]
+    return min(found, key=float) if found else ""
 
 
 def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):

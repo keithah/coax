@@ -698,6 +698,29 @@ class GuideAndLineupRoutes(ApiTestCase):
         status, result, _ = self.request("POST", "/api/gracenote/bulk-suggest", {"ids": [1]})
         self.assertEqual(result["results"]["1"]["candidates"][0]["name"], "CNN")
 
+    def test_lineup_real_numbers_fetched_once_outside_unchanged_edits(self):
+        gn = self.stubs["app.guide.gracenote"]
+        fetched = []
+
+        def fetch_numbers(cdvr, lid):
+            fetched.append(lid)
+            if gn.down:
+                raise OSError("DVR down")
+        gn.fetch_numbers, gn.down = fetch_numbers, False
+        self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
+        status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "bad id!"})
+        self.assertEqual(status, 400, err)
+        status, lineup, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-CA04487-X"})
+        self.assertEqual((status, lineup["number_lineup"], fetched), (200, "USA-CA04487-X", ["USA-CA04487-X"]))
+        gn.down = True   # an unchanged pick is not fetched again: a rename works with the DVR down
+        status, lineup, _ = self.request("PUT", "/api/lineups/cable", {"name": "Xfinity", "number_lineup": "USA-CA04487-X"})
+        self.assertEqual((status, lineup["name"], len(fetched)), (200, "Xfinity", 1))
+        status, err, _ = self.request("PUT", "/api/lineups/cable", {"number_lineup": "USA-DITV807-X"})
+        self.assertEqual(status, 400, err)    # a new pick the DVR cannot answer fails the save
+        self.assertIn("could not read the channel numbers", err["error"])
+        status, lineup, _ = self.request("PUT", "/api/lineups/cable", {"number_lineup": ""})
+        self.assertEqual((status, lineup["number_lineup"]), (200, ""))
+
     def test_xmltv_ids(self):
         self.add_provider()
         os.makedirs(os.path.join(self.dir, "cache"), exist_ok=True)

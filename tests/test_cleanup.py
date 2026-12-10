@@ -54,6 +54,18 @@ class CleanupTest(unittest.TestCase):
             for path, (_, keep) in files.items():
                 self.assertEqual(os.path.exists(path), keep, path)
 
+    def test_lineup_numbers_in_use_are_kept_however_old(self):
+        old = (cleanup.STALE_DAYS + 1) * cleanup.DAY
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "data", "cache")
+            names = {"lineup-numbers-USA-CA04487-X.json": True, "lineup-numbers-USA-DITV-X.json": False}
+            for name in names:
+                touch(os.path.join(c, name), old)
+            cleanup.run({"lineups": [{"id": "cable", "number_lineup": "USA-CA04487-X"}, {"id": "main"}]},
+                        os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            for name, keep in names.items():
+                self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
+
     def test_guide_indexes(self):
         old = 2 * cleanup.DAY
         with tempfile.TemporaryDirectory() as d:

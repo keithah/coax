@@ -81,6 +81,7 @@ export const routes = {
   watchM3u: (p) => `/api/watch.m3u${qs(p)}`,
   gracenoteSearch: (q, local, deep) => `/api/gracenote/search${qs(local ? { q, local: 1 } : deep ? { q, deep: 1 } : { q })}`,
   gracenoteSuggest: (p) => `/api/gracenote/suggest${qs(p)}`,
+  tvLineups: () => "/api/gracenote/tv-lineups",
   gracenoteBulkSuggest: () => "/api/gracenote/bulk-suggest",
   xmltvIds: (provider, q, limit = 200, context = "") => `/api/xmltv/ids${qs({ provider, q, limit, context })}`,
   lineups: () => "/api/lineups",
@@ -275,6 +276,7 @@ export const api = {
   xmltvIds: async (provider, q, context = "") => list(await get(routes.xmltvIds(provider, q, 200, context)), "items"),
 
   listLineups: async () => list(await get(routes.lineups()), "lineups"),
+  tvLineups: async () => list(await get(routes.tvLineups(), { timeout: 30000 }), "lineups"),
   createLineup: (l) => post(routes.lineups(), l),
   updateLineup: (id, l) => put(routes.lineup(id), l),
   deleteLineup: (id) => del(routes.lineup(id)),

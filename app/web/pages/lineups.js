@@ -301,11 +301,25 @@ function editModal(l) {
         <span class="hint">Matters when Channels DVR numbers the source itself; auto-number for this lineup follows it too.</span></div>
       <div class="field"><label for="lStart">Start numbering at <span class="faint">(optional)</span></label><input class="input mono" id="lStart" inputmode="numeric" value="${esc(l?.start_number ?? "")}" placeholder="Use each channel's own number">
         <span class="hint">Numbers this lineup's channels from here, in the order above (e.g. A to Z from 1000). Only affects this lineup.</span></div>
+      <div class="field"><label for="lReal">Use a TV provider's channel numbers <span class="faint">(optional)</span></label><select class="input" id="lReal">
+        <option value="">No, use coax numbers</option>${l?.number_lineup ? `<option value="${esc(l.number_lineup)}" selected>${esc(l.number_lineup)}</option>` : ""}</select>
+        <span class="hint" id="lRealErr" style="color:var(--warn);display:none"></span><span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
       ${l ? "" : `<label class="switch"><input type="checkbox" id="lAll"><span class="track"></span><span>Start with every channel</span></label>`}
       <p class="faint small">Add channels to lineups from the Channels page (the Lineups column or a bulk selection).</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${l ? "Save" : "Create lineup"}</button>`,
   });
   $$('input[name="lg"]', m.el).forEach((r) => (r.onchange = () => (guide = r.value)));
+  api.tvLineups().then((found) => {
+    const sel = $("#lReal", m.el);
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">No, use coax numbers</option>` + found.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.id)})</option>`).join("");
+    if (cur && !found.some((t) => t.id === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    sel.value = cur;
+  }).catch((err) => {   // the choice stays at coax numbers (or the saved one); say why the list is empty
+    const box = $("#lRealErr", m.el);
+    box.textContent = `Could not list TV lineups: ${err?.message || err}`;
+    box.style.display = "";
+  });
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const name = $("#lName", m.el).value.trim();
     if (!name) { toast("Name is required", "", "warn"); return; }
@@ -314,8 +328,9 @@ function editModal(l) {
       const startRaw = $("#lStart", m.el).value.trim();
       if (startRaw && !/^\d+$/.test(startRaw)) { toast("Start number must be a whole number", "", "warn"); return; }
       const start_number = startRaw ? Number(startRaw) : null;
-      if (l) await api.updateLineup(l.id, { name, guide, sort, start_number });
-      else await api.createLineup({ name, guide, sort, start_number, all_channels: $("#lAll", m.el).checked });
+      const number_lineup = $("#lReal", m.el).value;
+      if (l) await api.updateLineup(l.id, { name, guide, sort, start_number, number_lineup });
+      else await api.createLineup({ name, guide, sort, start_number, number_lineup, all_channels: $("#lAll", m.el).checked });
       invalidate("lineups");
       m.close();
       toast(l ? "Lineup saved" : "Lineup created", name, "ok");
