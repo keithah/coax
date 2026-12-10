@@ -475,7 +475,7 @@ class ProviderViewTests(ApiTestCase):
         self.assertEqual(status, 200, data)
         pid = data["id"]
         sync = {"at": "2026-12-03T10:00:00Z", "error": "", "enabled": 1, "disabled": 0}
-        seeded = {"owned": [COOKING], "in_use": [COOKING], "sync": sync,
+        seeded = {"owned": [COOKING], "in_use": [COOKING], "sync": sync, "drm": {COOKING: time.time()},
                   "resolved": {COOKING: {"play_url": "/play/x.m3u8", "xmltv_id": "x.y"}}}
         fastchannels.save_state(pid, seeded)
         status, data, _ = self.request("PUT", "/api/providers/%s" % pid, {"name": "FC renamed"})
@@ -484,7 +484,7 @@ class ProviderViewTests(ApiTestCase):
         status, data, _ = self.request("PUT", "/api/providers/%s" % pid, {"server": "http://fc2.local:5523"})
         self.assertEqual(status, 200, data)
         state = fastchannels.load_state(pid)
-        self.assertEqual((state["owned"], state["resolved"], state["in_use"]), ([], {}, []))
+        self.assertEqual((state["owned"], state["resolved"], state["in_use"], state["drm"]), ([], {}, [], {}))
 
     def test_no_fc_sync_for_other_types(self):
         status, data, _ = self.request("POST", "/api/providers",

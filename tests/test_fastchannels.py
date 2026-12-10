@@ -504,9 +504,8 @@ class DrmMarkTests(unittest.TestCase):
                                           "stream_type": "hls"} for i in ids]}
         self.fake.set("/api/channels", (200, {"Content-Type": "application/json"}, json.dumps(body).encode()))
 
-    def test_marked_channel_leaves_catalog_now(self):
-        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["Fubo TV"], "streams": [
-            {"stream_id": "1", "name": "ESPN"}, {"stream_id": "2", "name": "ABC"}, {"stream_id": "3", "name": "Clear"}]})
+    def test_marked_channel_leaves_catalog_at_the_next_refresh(self):
+        self.channels(1, 2, 3)
         state = fastchannels.load_state("p9")
         state["in_use"] = ["2"]
         fastchannels.save_state("p9", state)
@@ -514,10 +513,11 @@ class DrmMarkTests(unittest.TestCase):
         fastchannels.mark_drm(self.provider, "2")
         fastchannels.mark_drm(self.provider, "2")      # once only
         self.assertEqual(sorted(fastchannels.load_state("p9")["drm"]), ["1", "2"])
-        streams = {s["stream_id"]: s for s in catalog.load("p9")["streams"]}
-        self.assertNotIn("1", streams)                          # unused: gone from the catalog now
+        with self.assertLogs("coax.providers", "WARNING"):     # this fake has no sources or feed: names only
+            streams = {s["stream_id"]: s for s in fastchannels.fetch_catalog(self.provider)["streams"]}
+        self.assertNotIn("1", streams)                          # unused: left out
         self.assertEqual(streams["2"]["fc_state"], "DRM, no bridge")   # used: listed with the reason
-        self.assertNotIn("fc_state", streams["3"])
+        self.assertEqual(streams["3"]["fc_state"], "")
 
     def test_list_channels_reads_the_mark_as_fc_drm(self):
         self.channels(1, 2)

@@ -905,6 +905,34 @@ class DrmBlameTest(unittest.TestCase):
         self.assertEqual(seen, [(("p1", "b"), "drm")])
         self.assertEqual(marked, [("p1", "b")])
 
+    def test_drm_on_another_provider_blocks_but_marks_nothing(self):
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
+        seen = []
+
+        class Health:
+            def problem(self, ch, key, kind, *a):
+                seen.append((key, kind))
+
+            def switched(self, *a):
+                pass
+
+            def is_blocked(self, *a):
+                return False
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h.health = Health()
+        s = h.open("uuid-1", "ip", "ua")
+        h.backup_urls(1)
+        ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
+        with mock.patch("app.providers.fastchannels.mark_drm") as mark, mock.patch.object(hubmod.threading, "Thread") as th:
+            s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]" % ref_b)
+        self.assertEqual(seen, [(("p1", "b"), "drm")])          # through the real _mark_drm: not FastChannels
+        mark.assert_not_called()
+        th.assert_not_called()
+        s.close()
+
     def test_mark_drm_only_touches_fastchannels_off_the_log_thread(self):
         import threading
         from unittest import mock

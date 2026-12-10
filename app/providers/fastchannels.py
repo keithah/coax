@@ -173,9 +173,9 @@ def drm_marks(state, now=None):
 
 
 def mark_drm(provider, fc_id):
-    """coax's engine found this channel DRM-protected: keep it, and take it out of the cached catalog now as
-    fetch_catalog would (a channel coax uses stays listed with the reason). Playing it is left to the engine and
-    Smart Standby; Unblock or Undo on the stream clears the mark (unmark_drm)."""
+    """coax's engine found this channel DRM-protected. From the next catalog refresh it reads as FC's own DRM flag
+    (list_channels): listed only while a channel uses it, never turned on in FC. Playing it is left to the engine and
+    Smart Standby. Lapses after DRM_FOR; Unblock or Undo of the stream's block clears it (unmark_drm)."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         state = load_state(pid)
@@ -185,19 +185,7 @@ def mark_drm(provider, fc_id):
         state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
         state["drm"][fc_id] = time.time()
         save_state(pid, state)
-    log.warning("FastChannels channel %s is DRM-protected; coax no longer offers or tunes it", fc_id)
-    with catalog._lock_for(pid):
-        cached = catalog.load(pid)
-        if not cached:
-            return
-        streams = []
-        for stream in cached["streams"]:
-            if stream.get("stream_id") == fc_id:
-                if fc_id not in {str(i) for i in state["in_use"]}:
-                    continue
-                stream = dict(stream, fc_state=channel_state({"disable_reason": SEEN_DRM}))
-            streams.append(stream)
-        catalog.atomic_write_json(catalog.cache_path(pid), dict(cached, streams=streams))
+    log.warning("FastChannels channel %s is DRM-protected; coax leaves it out of the catalog for a week", fc_id)
 
 
 def unmark_drm(provider, fc_id):

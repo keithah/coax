@@ -98,7 +98,7 @@ def reconcile(provider, cfg):
                      ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in flagged))
         if seen:
             log.info("coax found the FastChannels channel(s) %s used by coax channels DRM-protected; not turning them on "
-                     "(they are tried again after a week; Unblock on the Status card clears that sooner)",
+                     "(the mark lapses after a week; Unblock on the Status card clears it while the stream is blocked)",
                      ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in seen))
         for fc_id in sorted(steps["enable"]):
             name = by_id[fc_id].get("name") or fc_id
