@@ -1,4 +1,4 @@
-// Watch: the browser player of the Guide page. coax repackages a live feed as fragmented MP4 (H.264, AAC stereo) in one
+// Watch: the browser player of the Guide page. coax repackages a live feed as fragmented MP4 (H.264, or HEVC to a browser that plays it; AAC stereo) in one
 // long response; this reads it with fetch and hands it to a <video> through Media Source Extensions (ManagedMediaSource
 // on an iPhone). No library. One watch id per player: playing again stops the old watch first, and closing, stopping
 // or leaving the page tells coax at once, so the line comes back without waiting for a failed write.
@@ -74,7 +74,10 @@ export function playsHevc(Source) {
   } catch { return false; }
 }
 
-const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC in this many bytes plays as VIDEO_CODEC
+// HEVC failed in this page once: coax converts it from then on (also for a Watch tab mounted again).
+let hevcFailed = false;
+
+const HEAD_MAX = 1024 * 1024;   // an init segment with no avcC or hvcC in this many bytes plays as VIDEO_CODEC
 // One Uint8Array of the chunks, in order.
 export function joined(chunks) {
   if (chunks.length === 1) return chunks[0];
@@ -295,7 +298,6 @@ export function createPlayer() {
   // Each play takes the next number, sent with its GET and its stop: coax ignores a request of this wid with a lower
   // number than the watch it has, so a late GET or stop of an earlier play cannot end a newer one.
   let seq = 0;
-  let hevcFailed = false;   // HEVC failed in this player once: coax converts it from then on
 
   function setState(name, text = "") {
     state = { state: name, text };
@@ -383,8 +385,9 @@ export function createPlayer() {
     if (signal.aborted) return;
     let res;
     try {
-      const hevc = !hevcFailed && playsHevc(Source) ? { hevc: 1 } : {};
-      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq, ...hevc }), { signal, cache: "no-store" });
+      w.hevc = !hevcFailed && playsHevc(Source);
+      res = await fetch(routes.watch({ row, ...feed, wid, format: "mp4", seq: w.seq, ...(w.hevc ? { hevc: 1 } : {}) }),
+        { signal, cache: "no-store" });
     } catch {
       if (!signal.aborted) finish(w, "Could not reach the coax server.");
       return;
@@ -399,7 +402,7 @@ export function createPlayer() {
     const broken = () => {
       if (cur !== w) return;
       // A browser that said it plays HEVC and could not: once more, converted by coax.
-      if (w.mime.includes("hvc1") && !hevcFailed) {
+      if (w.hevc && !hevcFailed) {
         hevcFailed = true;
         play(w.args);
         return;
@@ -409,7 +412,7 @@ export function createPlayer() {
       finish(w, "This browser could not play this video.");
     };
     let feedIn = null;
-    // The SourceBuffer's type comes from the init segment's avcC box: chunks are held until it is all there.
+    // The SourceBuffer's type comes from the init segment's avcC or hvcC box: chunks are held until it is all there.
     let head = [];
     const open = () => {
       const first = joined(head);

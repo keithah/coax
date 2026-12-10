@@ -35,8 +35,8 @@ def chunks_of(path, size=65536):
             yield data
 
 
-def run_pipe(path, fmt):
-    pipe = watch.Pipe(chunks_of(path), fmt, "cpu")
+def run_pipe(path, fmt, hevc=False):
+    pipe = watch.Pipe(chunks_of(path), fmt, "cpu", hevc=hevc)
     pipe.start()
     data = b"".join(pipe.chunks())
     pipe.close()
@@ -86,6 +86,19 @@ class WatchTest(unittest.TestCase):
 
     def path(self, name="in.ts"):
         return os.path.join(self.tmp.name, name)
+
+    def test_hevc_is_copied_as_hvc1_to_a_browser_that_plays_it_and_never_to_vlc(self):
+        if "libx265" not in subprocess.run([FF, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout:
+            self.skipTest("ffmpeg has no libx265")
+        make_ts(self.path(), ["libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=none"], ["aac"])
+        pipe, data = run_pipe(self.path(), "mp4", hevc=True)
+        self.assertEqual(pipe.how(), "copied")
+        s, _ = streams(data, self.tmp.name)
+        self.assertEqual((s["video"]["codec_name"], s["video"]["codec_tag_string"]), ("hevc", "hvc1"))
+        for fmt, hevc in (("mp4", False), ("ts", True)):
+            pipe, data = run_pipe(self.path(), fmt, hevc=hevc)
+            self.assertEqual(pipe.how(), "converted (CPU)")
+            self.assertEqual(streams(data, self.tmp.name)[0]["video"]["codec_name"], "h264")
 
     def test_h264_is_copied_and_audio_is_aac_stereo(self):
         make_ts(self.path(), ["libx264", "-preset", "ultrafast"], ["ac3", "-ac", "6", "-b:a", "384k"])

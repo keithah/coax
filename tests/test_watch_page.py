@@ -299,8 +299,10 @@ p.play({ row: "c:1", feed: { provider: "p1", stream_id: "5" } }); await settle()
 watches()[0].body.enqueue(HEVC); await settle(30);
 const second = watches()[1];
 second.body.enqueue(INIT); await settle();
-return { urls: watches().map((w) => /hevc=1/.test(w.url)), stops: stops().length };""")
-        self.assertEqual(got["urls"], [True, False])
+const stopped = stops().length;
+p.play({ row: "c:2" }); await settle();
+return { urls: watches().map((w) => /hevc=1/.test(w.url)), stops: stopped };""")
+        self.assertEqual(got["urls"], [True, False, False])
         self.assertEqual(got["stops"], 1)
 
     def test_play_fetches_and_plays(self):

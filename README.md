@@ -1958,8 +1958,9 @@ The buttons under the feeds:
 One player per tab: Watch on another row replaces what plays. Closing the player, leaving the page or closing the tab
 ends the stream and gives the line back at once.
 
-coax hands the browser H.264 video and AAC stereo sound. An H.264 picture is passed through as it is; anything else
-(MPEG-2 from an antenna, HEVC) is converted, at most 1080p, on the GPU when coax has one, else on the CPU. Surround
+coax hands the browser H.264 video (or HEVC, when the browser says it plays HEVC) and AAC stereo sound. An H.264
+picture is passed through as it is, and so is HEVC to such a browser; if that browser then cannot play it, the player
+starts again with the picture converted. Anything else (MPEG-2 from an antenna, HEVC elsewhere) is converted, at most 1080p, on the GPU when coax has one, else on the CPU. Surround
 sound is mixed down to stereo, and a stream without sound gets silence. The line under the player says how it plays,
 and *Stats* shows the resolution, the frame rate, the source's video codec, the bitrate, the buffer and dropped frames.
 
