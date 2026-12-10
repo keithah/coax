@@ -56,6 +56,7 @@ STOP_TIMEOUT = 3.0
 STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is startup, not a correction
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
+LENT_CHECK = 60.0          # how often a session on a borrowed stream checks that stream still carries its game
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
@@ -464,6 +465,7 @@ class Session:
             started = time.monotonic()
             last_byte = last_video = None
             last_gone_check = 0.0
+            lent_at = started
             try:
                 fd = proc.stdout.fileno()
                 while True:
@@ -472,6 +474,9 @@ class Session:
                     except (OSError, ValueError):
                         break
                     now = time.monotonic()
+                    if now - lent_at >= LENT_CHECK:
+                        lent_at = now
+                        self.hub.check_lent(self)
                     if not ready:
                         if self._dvr_left():
                             return
@@ -737,9 +742,10 @@ class Hub:
         return {p.get("id"): p for p in cfg.get("providers") or [] if p.get("id") is not None}
 
     @staticmethod
-    def _candidates(channel_cfg, providers, cfg=None):
+    def _candidates(channel_cfg, providers, cfg=None, failed=None):
         """(stream ref, provider) for each stream the channel can play, its own in its order, then (with cfg) the
-        streams of the other channels carrying the same game right now (events.borrowed), as backups."""
+        streams of the other channels carrying the same game right now (events.borrowed), as backups. A lookup that
+        fails is logged and appended to failed (a list) when given."""
         streams = list(channel_cfg.get("streams") or [])
         if cfg is not None:
             try:
@@ -747,6 +753,8 @@ class Hub:
                 streams += events.borrowed(cfg, channel_cfg)
             except Exception:  # noqa: BLE001 - the channel's own streams always play
                 log.exception("hub: could not read the backups of a game on other channels")
+                if failed is not None:
+                    failed.append(True)
         for stream in streams:
             if stream.get("disabled"):
                 continue   # disabled by hand: never played, never a backup
@@ -888,7 +896,8 @@ class Hub:
         Off the log thread: stopping the engine can take seconds while it still writes to that log. charge: the switch
         counts in Smart Standby as a takeover of a dead stream (no failed line from the engine charged it already)."""
         with self._lock:
-            if session.closed or getattr(session, "auto_switching", False):
+            # One background switch per session at a time: a return home from a moved game may be under way.
+            if session.closed or getattr(session, "auto_switching", False) or getattr(session, "returning", False):
                 return
             session.auto_switching = True
 
@@ -1144,7 +1153,7 @@ class Hub:
             return None, False
         providers = self._providers(cfg)
         cands = sorted(self._candidates(channel_cfg, providers, cfg),
-                       key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
+                       key=lambda sp: (self._blocked(channel_cfg.get("id"), sp), bool(sp[0].get("borrowed_from")),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
@@ -1519,7 +1528,7 @@ class Hub:
                 # then stays on its own stream.
                 return None, cfg, []
             own = mine[0]
-            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
+            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp), bool(sp[0].get("borrowed_from")),
                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
@@ -1532,8 +1541,9 @@ class Hub:
             # Failover order is by score: the stream that has been least bad comes first. The playing stream
             # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
             if self.health is not None:
+                # A stream borrowed from another channel has no score here: it stays after the channel's own.
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                           self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                           bool(sp[0].get("borrowed_from")), self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
@@ -1571,7 +1581,19 @@ class Hub:
         except (OSError, ValueError, TypeError):
             return None
 
-    def _stream_no(self, cfg, s):
+    @staticmethod
+    def _lent(cfg, ch, memo):
+        """events.borrowed for the channel, asked once per Status poll and session (memo: a dict)."""
+        if "refs" not in memo:
+            from app.guide import events
+            try:
+                memo["refs"] = events.borrowed(cfg, ch)
+            except Exception:  # noqa: BLE001 - the channel's own rows still show
+                log.exception("hub: could not read the backups of a game on other channels")
+                memo["refs"] = []
+        return memo["refs"]
+
+    def _stream_no(self, cfg, s, memo=None):
         """Which enabled stream plays, in the channel's current order (1 = main), for the card's badge. Worked out
         from the stream playing now, so a tune that skipped a blocked main, a drag or a promotion cannot leave
         the badge stale."""
@@ -1581,16 +1603,17 @@ class Hub:
                    if not r.get("disabled")]
         if cur in enabled:
             return enabled.index(cur) + 1
+        if cur is None:
+            return s.stream_no     # tuning: nothing plays yet
         try:     # a stream borrowed from another channel with the same game: numbered after the channel's own
-            from app.guide import events
-            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in events.borrowed(cfg, ch)]
+            lent = [(str(r.get("provider")), str(r.get("stream_id"))) for r in Hub._lent(cfg, ch, {} if memo is None else memo)]
             if cur in lent:
                 return len(enabled) + lent.index(cur) + 1
         except Exception:  # noqa: BLE001 - the badge falls back to the engine's count
             pass
         return s.stream_no
 
-    def _feeds_view(self, cfg, s):
+    def _feeds_view(self, cfg, s, memo=None):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""
         try:
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None) or {}
@@ -1620,6 +1643,32 @@ class Hub:
                             "name": info.get("name", ""), "group": info.get("group", ""),
                             "disabled": bool(ref.get("disabled")), "playing": (pid, sid) == cur, "blocked": bool(blk),
                             "blocked_until": blk["until"] if blk else None, "block_why": blk["why"] if blk else ""})
+            if cur and not any(f["playing"] for f in out):
+                # A backup borrowed from another channel with the same game: shown playing, with that channel.
+                ref = next((r for r in Hub._lent(cfg, ch, {} if memo is None else memo)
+                            if (str(r.get("provider")), str(r.get("stream_id"))) == cur), None)
+                if ref is not None:
+                    owner = next((c for c in cfg.get("channels") or []
+                                  if str(c.get("id")) == str(ref["borrowed_from"])), None) or {}
+                    info = {}
+                    if cat is not None:
+                        try:
+                            info = cat.find_stream(cur[0], cur[1]) or {}
+                        except Exception:  # noqa: BLE001
+                            info = {}
+                    blk = None
+                    if self.health is not None:
+                        try:
+                            blk = self.health.block_info(s.channel_id, cur)
+                        except Exception:  # noqa: BLE001
+                            blk = None
+                    out.append({"provider": cur[0], "provider_name": (providers.get(cur[0]) or {}).get("name") or cur[0],
+                                "stream_id": cur[1], "name": info.get("name", ""), "group": info.get("group", ""),
+                                "disabled": False, "playing": True, "blocked": bool(blk), "blocked_until": blk["until"] if blk else None,
+                                "block_why": blk["why"] if blk else "", "borrowed_from": ref["borrowed_from"],
+                                "borrowed_from_name": owner.get("name") or str(ref["borrowed_from"]),
+                                # the owner's only enabled stream cannot be disabled (the server keeps one on)
+                                "borrowed_last": sum(1 for r in owner.get("streams") or [] if not r.get("disabled")) <= 1})
             return out
         except Exception:  # noqa: BLE001
             log.exception("could not list the streams of channel %s for the Status page", s.channel_id)
@@ -1775,38 +1824,124 @@ class Hub:
         return msg
 
     def feed_disabled(self, channel_id, provider_id, stream_id):
-        """A stream was disabled: a session playing it (or tuned to it) moves to an enabled stream at once."""
+        """A stream was disabled: a session playing it (or tuned to it) moves to an enabled stream at once, also a
+        session of another channel playing it as a borrowed backup."""
         key = (str(provider_id), str(stream_id))
         cfg = self._config()
-        ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
-        if ch is None:
+        by_id = {str(c.get("id")): c for c in cfg.get("channels") or []}
+        if str(channel_id) not in by_id:
             return None
         providers = self._providers(cfg)
+
+        def cur_of(x):
+            return (str(x.cur_key[0]), str(x.cur_key[1])) if x.cur_key else None
+
+        def owned(ch):
+            """The channel's own enabled streams: the disabled flag of another channel's copy never moves these."""
+            return {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
+                    if not r.get("disabled")}
+
+        def affected(x):
+            here = str(x.channel_id) == str(channel_id)
+            uses = key in (cur_of(x), (str(x.provider_id), str(x.stream_id)))
+            return uses and (here or key not in owned(by_id[str(x.channel_id)]))   # elsewhere: only when borrowed
         with self._lock:
-            mine = [x for x in self._sessions if str(x.channel_id) == str(channel_id) and not x.closed]
+            mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id and affected(x)]
         said = []
         for s in mine:
-            cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
-            if key not in (cur, (str(s.provider_id), str(s.stream_id))):
-                continue
-            if cur and cur != key:
+            ch = by_id[str(s.channel_id)]
+            cur = cur_of(s)
+            if cur and cur != key and cur in owned(ch):
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
-                # The same choice a tune makes: unblocked before blocked, then not recently failed, then saved order.
-                ranked = sorted(self._candidates(ch, providers),
-                                key=lambda sp: (self._blocked(ch.get("id"), sp),
-                                                self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-                nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
-                            and (str(p.get("id")), str(st.get("stream_id"))) != key), None)
-                if nxt is None:
+                target = self._best_own(ch, providers, (key,))
+                if target is None:
                     continue
-                target = (str(nxt[1].get("id")), str(nxt[0].get("stream_id")))
             try:
-                said.append(self.switch(channel_id, s.instance, target[0], target[1],
+                said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
                                         "Stream %s was disabled; switched to stream %s" % (key[1], target[1])))
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
         return " ".join(said) or None
+
+    def _best_own(self, ch, providers, skip=()):
+        """The channel's own stream a tune would pick, as (provider id, stream id), never one in skip; None if none.
+        Unblocked before blocked, then not recently failed, then saved order."""
+        ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
+                        key=lambda sp: (self._blocked(ch.get("id"), sp),
+                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+        nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
+                    and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
+        return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None
+
+    @staticmethod
+    def _lent_gone(s, ch, found):
+        """Whether the session plays a stream of another channel that no longer carries this channel's game (the
+        slot moved on to another game): not the channel's own and not among its borrowed backups now."""
+        if not s.cur_key or getattr(s, "returning", False):
+            return False
+        cur = (str(s.cur_key[0]), str(s.cur_key[1]))
+        mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}
+        if cur in mine:
+            return False        # its own stream (a disabled one is feed_disabled's)
+        return cur not in {(str(p.get("id")), str(st.get("stream_id"))) for st, p in found}
+
+    def check_lent(self, s):
+        """Called once a minute (LENT_CHECK) from the session's byte loop: a session playing a stream borrowed from
+        another channel whose game moved on is moved to its channel's best own stream, in the background. A failed
+        lookup never counts as a moved game. Never raises."""
+        try:
+            if not s.cur_key or getattr(s, "returning", False):
+                return
+            cfg = self._config()
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
+            if ch is None or (str(s.cur_key[0]), str(s.cur_key[1])) in {
+                    (str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}:
+                return      # on its own stream (nearly always): no game lookup on the stream's thread
+            from app.guide import events
+            failed = []
+            found = list(self._candidates(ch, self._providers(cfg), cfg, failed))
+            if failed or not self._lent_gone(s, ch, found) or not events.lent_moved(
+                    cfg, ch, (str(s.cur_key[0]), str(s.cur_key[1]))):
+                return      # same game, a failed lookup, or a name not looked up yet: never a moved game
+            with self._lock:
+                if s.closed or getattr(s, "auto_switching", False) or not self._lent_gone(s, ch, found):
+                    return      # an engine switch under way decides; the next minute's check looks again
+                s.returning = True
+            threading.Thread(target=self._return_home, args=(s,), daemon=True, name="coax-return").start()
+        except Exception:  # noqa: BLE001 - the stream keeps playing
+            log.exception("[%s] could not check a borrowed stream's game", s.name)
+
+    def _return_home(self, s):
+        """Move a session off a borrowed stream whose game moved on, to the stream a tune would pick now: the
+        channel's own first, but an unblocked stream still carrying the game before a blocked own one."""
+        try:
+            cfg = self._config()
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
+            mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in (ch or {}).get("streams") or []}
+            if ch is None or not s.cur_key or (str(s.cur_key[0]), str(s.cur_key[1])) in mine:
+                return      # an engine handoff already put it on its own stream
+            cur = (str(s.cur_key[0]), str(s.cur_key[1]))
+            ranked = sorted(self._candidates(ch, self._providers(cfg), cfg),     # ranked as a tune ranks them
+                            key=lambda sp: (self._blocked(ch.get("id"), sp), bool(sp[0].get("borrowed_from")),
+                                            self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+            for stream, provider in ranked:
+                target = (str(provider.get("id")), str(stream.get("stream_id")))
+                if not provider.get("enabled", True) or target == cur:
+                    continue
+                try:
+                    self.switch(s.channel_id, s.instance, target[0], target[1],
+                                "Stream %s no longer carries this game; switched to stream %s" % (cur[1], target[1]),
+                                borrowed=bool(stream.get("borrowed_from")), session=s)
+                    return
+                except ValueError as exc:       # its provider has no free line (or no address): the next one
+                    log.warning("[%s] could not return to stream %s: %s", s.name, target[1], exc)
+        except (LookupError, ValueError) as exc:
+            log.warning("[%s] could not leave a borrowed stream whose game moved on: %s", s.name, exc)
+        except Exception:  # noqa: BLE001 - a background move never takes the hub down
+            log.exception("[%s] could not leave a borrowed stream whose game moved on", s.name)
+        finally:
+            s.returning = False
 
     def status(self):
         now = time.time()
@@ -1817,6 +1952,7 @@ class Hub:
         for s in sessions:
             up = max(now - s.started_at, 0.001)
             proc = s.proc
+            lent = {}   # the channel's borrowed streams, looked up at most once for the badge and the list
             out.append({
                 "channel_id": s.channel_id, "uuid": s.uuid, "instance": s.instance, "channel": s.name, "state": "running",
                 "provider_id": s.provider_id, "provider": s.provider_name,
@@ -1829,9 +1965,9 @@ class Hub:
                 "speed": {"slow": s.slow, "since": s.slow_since,
                           "reserve": self._live_reserve(s) if self._live_reserve(s) is not None else s.reserve,
                           "empty": s.reserve_empty},
-                "stream_no": self._stream_no(cfg, s),
+                "stream_no": self._stream_no(cfg, s, lent),
                 "input": s.input_fmt,
-                "feeds": self._feeds_view(cfg, s),
+                "feeds": self._feeds_view(cfg, s, lent),
                 "degraded": s.degraded,
                 "events": list(s.events),
                 "engine_pid": proc.pid if proc is not None and proc.poll() is None else None,

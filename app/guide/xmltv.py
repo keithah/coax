@@ -533,7 +533,8 @@ def _refresh(config, sinks):
         _add_plex(config, writers)
         from app.guide import events, schedule
         schedule.refresh(config)    # team schedules: the only place they are fetched, before the entries read them
-        event_guide = events.Guide(config)   # Channels DVR's guide, read at most once for every lineup
+        # Channels DVR's guide, read at most once for every lineup; a scoreboard day read in the last 2 hours from disk
+        event_guide = events.Guide(config, espn=events.Espn(fresh=events.RESOLVE_RETRY))
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         for lineup_id, writer in writers.items():
             bad = sorted(lineup_providers[lineup_id] & failed)

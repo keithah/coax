@@ -50,8 +50,8 @@ def tearDownModule():
 NOW = datetime.datetime(2026, 10, 30, 12, 0, tzinfo=NY)
 
 
-def parse(name, now=NOW):
-    return events.parse(name, NY, now)
+def parse(name, now=NOW, **kw):
+    return events.parse(name, NY, now, **kw)
 
 
 class ParseTests(unittest.TestCase):
@@ -154,6 +154,15 @@ class ParseTests(unittest.TestCase):
         p = parse("MLB 03: Yankees vs Red Sox (09.08 1:00 PM ET) (FOX)", now)
         self.assertEqual((p["event"], p["notes"]), ("Yankees vs Red Sox", ["FOX"]))
         self.assertEqual(p["key"], parse("MLB 05: Red Sox at Yankees @ Sep 8 1:05 PM ET", now)["key"])
+        # A dashed feed note after the schedule (seen on a live NFL Game Pass slot) is a note, not an untimed name.
+        p = parse("NFL Game Pass 05: Dallas Cowboys vs. Seattle Seahawks @ 7 Sep 08:15 PM ET - Special Feed", now,
+                  group_zone=NY)
+        self.assertEqual((p["kind"], p["event"], p["notes"], p["start"]),
+                         ("event", "Dallas Cowboys vs. Seattle Seahawks", ["Special Feed"],
+                          datetime.datetime(2026, 9, 7, 20, 15, tzinfo=NY)))
+        self.assertEqual(p["key"], parse("NFL Game Pass 01: Dallas Cowboys vs. Seattle Seahawks @ 7 Sep 08:15 PM ET",
+                                         now, group_zone=NY)["key"])
+        self.assertEqual(parse("NBA 02: Lakers - Celtics", now, group_zone=NY)["event"], "Lakers - Celtics")
 
     def test_league_is_the_whole_label(self):
         self.assertEqual(parse("USA NBA 03: Hawks vs Cavaliers @ 30 Oct 08:00 PM ET")["league"], "NBA")
@@ -437,14 +446,47 @@ class FillerNameTests(unittest.TestCase):
         return p and p["kind"]
 
     def test_label_and_number_alone_is_an_empty_slot(self):
-        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)"):
+        for name in ("EVENT 26", "PPV 07", "ESPN+ 07", "NFL Game Pass 03", "Event (12)", "[PPV EVENT 37]",
+                     "LIVE EVENT 29"):
             self.assertEqual(self.kind(name), "idle", name)
         for name in ("UFC 323", "Bellator 301", "Super Bowl 60", "Formula 1", "NBA Finals Game 7"):
             self.assertNotEqual(self.kind(name), "idle", name)
         self.assertIsNone(events.parse("EVENT 26", NY, NOW))     # outside a slot group it is not an event channel
 
+    def test_a_slot_label_of_the_group_makes_any_number_an_empty_slot(self):
+        p = lambda name, labels: events.parse(name, NY, NOW, group_zone=NY, slot_labels=labels)   # noqa: E731
+        self.assertEqual(p("ESPN+ 12", {"espn+"})["kind"], "idle")
+        self.assertIsNone(p("ESPN+ 12", ()))                        # alone it could be an event: listed
+        self.assertNotEqual((p("UFC 323", {"espn+"}) or {}).get("kind"), "idle")
+        self.assertNotEqual((p("UFC 323", {"ufc"}) or {}).get("kind"), "idle")   # slots are numbered 1 to 99
+
+    def test_slot_labels_are_counted_from_the_group(self):
+        streams = [{"group": "ESPN+", "name": n} for n in ("ESPN+ 01: Lakers at Celtics 7pm", "ESPN+ 02", "ESPN+ 03",
+                                                          "ESPN+ 04", "ESPN+ 12")]
+        # Numbered events, not slots: three digits, or too few to be a slot set.
+        streams += [{"group": "PPV", "name": n} for n in ("UFC 321: Early Prelims", "UFC 322", "UFC 323", "UFC 324",
+                                                        "UFC 325", "Formula 1", "Formula 2", "Formula 3")]
+        with mock.patch("app.providers.catalog.load", lambda pid: {"streams": streams}):
+            events._labels_memo.clear()
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
+            self.assertEqual(events.slot_labels("p1", "PPV"), frozenset())
+
+    def test_slot_labels_follow_the_catalog(self):
+        five = [{"group": "ESPN+", "name": "ESPN+ %02d" % i} for i in range(1, 6)]
+        cats = {"cat": {"streams": five}}
+        events._labels_memo.clear()
+        with mock.patch("app.providers.catalog.load", lambda pid: cats["cat"]):
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), {"espn+"})
+            cats["cat"] = {"streams": five[:4]}          # a refresh: a new catalog, counted again
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+            cats["cat"] = None                           # no catalog file: no labels
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+        with mock.patch("app.providers.catalog.load", side_effect=RuntimeError("boom")):
+            self.assertEqual(events.slot_labels("p1", "ESPN+"), frozenset())
+
     def test_24_7_is_an_empty_slot(self):
         self.assertEqual(self.kind("PPV 07: 24/7"), "idle")
+        self.assertEqual(self.kind("24/7"), "idle")
 
     def test_an_event_is_still_an_event(self):
         self.assertEqual(self.kind("EVENT 26: UFC 323 Main Card"), "untimed")
@@ -457,6 +499,18 @@ class FillerNameTests(unittest.TestCase):
         # A feed's name beside the card part is still the same main card.
         cards = {parse(base % note)["key"] for note in ("(Main Card) ", "(ESPN+ Main Card) ", "(Main Card - PPV) ")}
         self.assertEqual(len(cards), 1)
+        self.assertEqual(len({events.game_key("espn:1", [n]) for n in ("Main Card", "ESPN+ Main Card")}), 1)
+        # Another distinct word beside the card part is another program.
+        self.assertEqual(len({parse(base % note)["key"] for note in ("(Main Card) ", "(Spanish Main Card) ",
+                                                                    "(Women's Main Card) ")}), 3)
+        # The same words in another order are the same program.
+        self.assertEqual(parse(base % "(Spanish Main Card) ")["key"], parse(base % "(Main Card Spanish) ")["key"])
+
+    def test_other_notes_stay_whole(self):
+        # Two events of one day that differ only past the distinct word are still two programs.
+        one = parse("PPV 05: Wimbledon (Women's Singles Final) 10/30 9:00 AM ET")["key"]
+        two = parse("PPV 06: Wimbledon (Women's Doubles Final) 10/30 9:00 AM ET")["key"]
+        self.assertNotEqual(one, two)
 
 
 class TeamNameTests(unittest.TestCase):

@@ -259,6 +259,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
   airing now, hiding never edits config (the one config edit is the channels switching to XMLTV when a group is tagged), and a
   channel is always Gracenote or XMLTV.
+- **A game is listed once, on the kind Settings picks** (Dec 8). When a team channel and event slots carry the same game,
+  Settings > Sports schedules > *Games on team and event channels* (Team, the default; Event; Both) picks which is listed,
+  the first in lineup order; the others keep their numbers and lend their streams as backups after the channel's own,
+  never written into it. Asked for by the maintainer: a deliberate exception to the no-knobs rule. Slot names are looked
+  up against real schedules after each refresh (never the 5-minute tick), 6 h back to 48 h ahead.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s

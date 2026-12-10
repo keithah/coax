@@ -2030,7 +2030,7 @@ class BackupRouteTest(unittest.TestCase):
             def _providers(self, c):
                 return {p["id"]: p for p in c["providers"]}
 
-            def _candidates(self, channel, providers, cfg=None):
+            def _candidates(self, channel, providers, cfg=None, failed=None):
                 out = []
                 for ref in channel["streams"]:
                     p = providers.get(ref["provider"])

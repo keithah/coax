@@ -113,6 +113,14 @@ class SeenDayTests(unittest.TestCase):
             json.dump({"p1/2": {"name": "NFL 02: 4pm Eagles at Giants", "day": "2026-12-03"}}, f)
         self.assertEqual(list(events._read_names()), ["p1/2"])
 
+    def test_a_write_is_read_back_whatever_the_files_stamp(self):
+        events._write_names({"p1/1": {"name": "A", "day": "2026-12-03"}})
+        st = os.stat(names_path())
+        events._read_names()
+        events._write_names({"p1/1": {"name": "B", "day": "2026-12-03"}})       # same size
+        os.utime(names_path(), ns=(st.st_atime_ns, st.st_mtime_ns))              # a coarse clock: the same stamp
+        self.assertEqual(events._read_names()["p1/1"]["name"], "B")
+
     def test_new_name_records_today(self):
         with at(3):
             self.assertEqual(events.seen_day("p1", "10", "LIVE EVENT 04 - 8pm UFC", "America/Chicago"),
@@ -394,6 +402,14 @@ class SlotM3uTests(unittest.TestCase):
             self.assertIn('channel-id="coax-%d" tvg-id="coax-%d" tvg-name="%s"' % (cid, cid, name), text)
         self.assertEqual(len(logs.records), 1)
 
+    def test_game_check_failure_lists_every_channel(self):
+        cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
+        with mock.patch.object(events, "slot_game", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "WARNING") as logs:
+            text = self.m3u(cfg, streams)
+        self.assertIn('tvg-id="coax-99"', text)
+        self.assertEqual(len(logs.records), 1)
+
     def test_catalog_gone_lists_channel(self):
         # No catalog file at all (fresh install, failed first refresh): the group is unknown, so the channel is
         # listed as a regular one under its own name.
@@ -632,6 +648,25 @@ class TeamTests(unittest.TestCase):
         self.assertTrue(self.state("Lakers", day=3, hour=0, league="basketball/nba")["visible"])
         self.assertTrue(self.state("Lakers", day=3, hour=2, league="basketball/nba")["visible"])
         self.assertFalse(self.state("Lakers", day=3, hour=3, league="basketball/nba")["visible"])
+
+    def test_team_listed_through_gracenotes_airing(self):
+        # Gracenote airs the 20:00 UTC game until 23:30; the schedule's 2 h plus overtime would end it at 23:00.
+        class Listed(events.Guide):
+            def match(self, p):
+                return {"program": "EP9", "title": "Premier League Soccer", "event": "Chelsea at Arsenal",
+                        "summary": "", "image": "", "genres": [], "categories": [], "live": True, "new": True,
+                        "start": datetime.datetime(2026, 12, 3, 20, tzinfo=UTC),
+                        "stop": datetime.datetime(2026, 12, 3, 23, 30, tzinfo=UTC)}
+        self.addCleanup(lambda: os.path.exists(events._team_aired_path()) and os.remove(events._team_aired_path()))
+        cfg, streams = team_config(["Arsenal"])
+        with finder(streams), at_ny(3, 12), boards():
+            events.entries(cfg, "L", guide=Listed({}, espn=events.Espn(offline=True)))
+        self.assertTrue(self.state("Arsenal", hour=18)["visible"])     # 23:00 UTC: Gracenote still has it on
+        self.assertFalse(self.state("Arsenal", hour=20)["visible"])    # 01:00 UTC: past its stop and overtime
+        # ESPN moves the game a day (same id): the old airing no longer decides; listed by tomorrow's schedule.
+        moved = dict(BOARDS[("soccer/eng.1", "20261203")][0], start=datetime.datetime(2026, 12, 4, 20, tzinfo=UTC))
+        with mock.patch.dict(BOARDS, {("soccer/eng.1", "20261203"): [], ("soccer/eng.1", "20261204"): [moved]}):
+            self.assertTrue(self.state("Arsenal", day=4, hour=16)["visible"])   # 21:00 UTC Dec 4: on
 
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")

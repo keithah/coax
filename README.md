@@ -2320,18 +2320,19 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   was already over when the name appeared, and comes round again within 12 hours, is the next day's: `1am` posted
   at 10pm is tonight's 1am, not last night's.
 - **Slots show up only when something is on.** The M3U lists a slot only when it has an event today (by coax's
-  own time zone) or one airing now. `NO EVENT`, `24/7`, a bare slot number (`EVENT 26`), finished events, events
+  own time zone) or one airing now. `NO EVENT`, `24/7`, a bare slot number (`EVENT 26`, `PPV 07`, or `ESPN+ 12` in a group of
+  `ESPN+` slots), finished events, events
   on a later day and slots with no name are left out, so Channels DVR shows the ones worth looking at. A game
   stays listed an hour past its expected end (overtime, delays), and its guide entry's title covers that hour. A name coax cannot read, or one with no time
   (`NFL Game Pass 03: Bills`), is listed, because something is probably on. A slot that is left out keeps its
   channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
-  (`NFL Game Pass 01`) rather than the event. Until the provider's channel list has been fetched once, the
+  (`NFL Game Pass 01`) until coax matches the name to a real game. Until the provider's channel list has been fetched once, the
   slots look like ordinary channels and stay listed.
 - **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
   scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
   scheduled*. Matching to your Gracenote guide and ESPN works as above.
-- **Slot names are looked up as they appear.** After each provider refresh (the only time slot names change) and
-  each full guide refresh, coax takes each slot whose name says a game is on in the next 48 hours (or started up
+- **Slot names are looked up as they appear.** After each provider refresh (the only time slot names change), each
+  settings or channel change, and each full guide refresh, coax takes each slot whose name says a game is on in the next 48 hours (or started up
   to 6 hours ago) and looks it up: your Gracenote guide first, then ESPN's
   scoreboards, the league's own when the label names one. A name with two teams and no time
   (`PPV 07: 49ers vs Seahawks`) matches when exactly one game of those teams falls in that window; a name with one
@@ -2342,9 +2343,13 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 - **One channel per game.** When the same game is on a team channel and an event slot (or on several slots and
   providers), the playlist lists it once. Settings > General > Sports schedules > *Games on team and event
   channels* picks the kind: **Team channel** (the default), **Event channel**, or **Both** (one of each). The first
-  channel of that kind in lineup order is listed; the others keep their numbers and come back when the game ends.
+  channel of that kind in lineup order is listed; the others keep their numbers and come back when they are next listed on their own.
   Their streams become the listed channel's backups for the game, after its own streams, without being added to
-  it. Prelims, main card and a multiview are different programs and are never folded together. An answer is kept, so a name is asked about once;
+  it. When one plays, the Status card lists it as *From* the channel it belongs to, and its Disable turns it off
+  there, moving anyone watching it back to their channel's own streams. When that
+  slot moves on to another game, a viewer on its stream is moved back to their channel's own streams too, or to
+  another channel's stream still carrying the game when their own are blocked. A team
+  channel stays listed through Gracenote's airing of its game when your guide lists it, as its guide entry shows. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
   separate programs, so a recording of one never stands in for another.
