@@ -136,7 +136,7 @@ def reconcile(provider, cfg, gen=None):
             if fastchannels.resets(pid) != gen:
                 break                                   # another server now: no old play addresses into its state
             try:
-                fastchannels.resolve(provider, fc_id)   # FC's play address can move; tuning then needs no retry
+                fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
                 errors.append("%s: %s" % (by_id[fc_id].get("name") or fc_id, exc))
     except ProviderError as exc:

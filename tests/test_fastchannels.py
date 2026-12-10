@@ -634,6 +634,16 @@ class DrmMarkTests(unittest.TestCase):
         fastchannels.mark_drm(self.provider, "2", fastchannels.unmarks(self.provider, "2"))   # found on the new one
         self.assertIn("2", fastchannels.drm_marks(fastchannels.load_state("p9")))
 
+    def test_a_resolve_begun_before_a_server_change_keeps_nothing(self):
+        self.fake.json(self.PATH, "fc_preview_aetv.json")
+        gen = fastchannels.resets("p9")
+        with fastchannels.state_lock("p9"):
+            fastchannels.new_server("p9")
+        fastchannels.resolve(self.provider, "2709", gen=gen)
+        self.assertNotIn("2709", fastchannels.load_state("p9")["resolved"])
+        fastchannels.resolve(self.provider, "2709", gen=fastchannels.resets("p9"))
+        self.assertIn("2709", fastchannels.load_state("p9")["resolved"])
+
     def test_a_marked_channel_still_resolves(self):
         """Playing it is the engine's and Smart Standby's call: a mark never refuses an address (it logged on every
         backup-list read)."""

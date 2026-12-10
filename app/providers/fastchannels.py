@@ -439,8 +439,9 @@ def fetch_catalog(provider, save=True):
     return result
 
 
-def resolve(provider, fc_id, deadline=None):
-    """Ask FC for a channel's play address and XMLTV id, and keep them in the state."""
+def resolve(provider, fc_id, deadline=None, gen=None):
+    """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
+    from before, moved: the address is the old server's)."""
     fc_id = str(fc_id)
     data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
                      params={"detect": 0}, deadline=deadline)
@@ -452,6 +453,8 @@ def resolve(provider, fc_id, deadline=None):
     source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
     entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
     with state_lock(provider.get("id")):
+        if gen is not None and gen != resets(provider.get("id")):
+            return entry
         state = load_state(provider.get("id"))
         state["resolved"][fc_id] = entry
         save_state(provider.get("id"), state)
