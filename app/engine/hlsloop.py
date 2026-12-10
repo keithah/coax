@@ -741,6 +741,17 @@ def keypick(old, new, adjacent):
     AES-128 one beats a DRM one. METHOD=NONE (None) is no alternative, so a DRM line after it still counts."""
     return old if adjacent and old and drm(new) and not drm(old) else new
 
+def drm_key(segs):
+    """The DRM key of a playlist read when most of its segments need a license, else None. Most, not all: a DRM
+    channel's clear ad inserts do not hide it. Not one: a short DRM stretch in a clear feed is passed through."""
+    ks = [q["k"] for q in segs if drm(q["k"])]
+    return ks[-1] if segs and 2 * len(ks) > len(segs) else None
+
+def not_drm(fl, cur, drms):
+    """The failover list without streams found DRM-protected (a probe cannot tell them from a live feed), the playing
+    one kept, so a channel whose streams are all DRM rests instead of switching between them."""
+    return [u for u in fl if u == cur or u not in drms] or [cur]
+
 def tsok(q, d):
     if not q["m"] and d[:3] != b"ID3" and (not (d[:1] == b"G" and (len(d) < 189 or d[188] == 71))):
         raise ValueError("segment is not MPEG-TS (%d bytes)" % len(d))
@@ -1616,17 +1627,15 @@ while not gone():
                 dur = 0.0
         if not segs:
             raise ValueError("empty playlist")
-        # Every segment, not one: a short DRM stretch (an inserted ad break) in a clear feed passes as before.
-        dk = segs[-1]["k"] if all(drm(q["k"]) for q in segs) else None
+        dk = drm_key(segs)
         if dk:
             # FairPlay, Widevine, PlayReady and SAMPLE-AES need a license coax does not have: what it would send is noise.
             if cur not in DRMS:
                 DRMS.add(cur)
                 log("stream is DRM-protected (%s%s), which coax cannot decrypt [ref %s]" % (dk[0], ", " + dk[3] if dk[3] else "", ref(cur)))
             c0 = cur
-            # Known DRM streams are no backup (a probe cannot tell): with every stream DRM this rests in the stalled path
-            # instead of switching between them at network speed. Not the DRM-protected wording: the hub reads that one.
-            handoff("this feed needs a DRM license", fl=[u for u in feeds() if u == cur or u not in DRMS] or [cur])
+            # Not the DRM-protected wording: the hub reads that one as the drm problem.
+            handoff("this feed needs a DRM license", fl=not_drm(feeds(), cur, DRMS))
             z = 5 if cur == c0 else 0
             rb = mono() + z
             time.sleep(z)

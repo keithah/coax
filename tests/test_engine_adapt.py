@@ -244,6 +244,22 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(pick(None, fp, True), fp)           # METHOD=NONE is no alternative
         self.assertEqual(pick(fp, None, False), None)
 
+    def test_a_playlist_is_drm_when_most_segments_are(self):
+        ns = extract("hlsloop", {"drm", "drm_key"}, base_namespace())
+        clear, fp = ("AES-128", "k", None, ""), ("SAMPLE-AES", "skd://x", None, "com.apple.streamingkeydelivery")
+        seg = lambda k: {"k": k}  # noqa: E731
+        self.assertEqual(ns["drm_key"]([seg(fp)] * 6), fp)
+        self.assertEqual(ns["drm_key"]([seg(None)] + [seg(fp)] * 5), fp)          # a clear ad insert in a DRM channel
+        self.assertIsNone(ns["drm_key"]([seg(None)] * 4 + [seg(fp)] * 2))         # a short DRM stretch in a clear feed
+        self.assertIsNone(ns["drm_key"]([seg(clear)] * 6))
+        self.assertIsNone(ns["drm_key"]([]))
+
+    def test_failover_leaves_out_streams_found_drm(self):
+        f = extract("hlsloop", {"not_drm"}, base_namespace())["not_drm"]
+        self.assertEqual(f(["a", "b", "c"], "a", {"b"}), ["a", "c"])
+        self.assertEqual(f(["b", "a"], "b", {"a", "b"}), ["b"])                 # all DRM: only the playing one
+        self.assertEqual(f([], "b", {"b"}), ["b"])                               # never empty
+
 
 class InternalApiTest(unittest.TestCase):
     CH = {7: {"uuid": "8c2b0d0e-1111-2222-3333-444455556666",
