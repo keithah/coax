@@ -70,7 +70,7 @@ function hevcString(entry, c) {
 // depends on the machine's decoder.
 export function playsHevc(Source) {
   try {
-    return ["hvc1.1.6.L120.90", "hvc1.2.4.L120.90"].every((c) => Source.isTypeSupported(`video/mp4; codecs="${c}, ${AUDIO_CODEC}"`));
+    return ["hvc1.1.6.L123.90", "hvc1.2.4.L123.90"].every((c) => Source.isTypeSupported(`video/mp4; codecs="${c}, ${AUDIO_CODEC}"`));
   } catch { return false; }
 }
 

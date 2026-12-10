@@ -112,6 +112,7 @@ def probe(head):
         kind = stream.get("codec_type")
         if kind == "video" and info["video"] is None:
             info["video"] = stream.get("codec_name")
+            info["profile"] = stream.get("profile") or ""
             info["height"] = int(stream.get("height") or 0)
             info["fps"] = _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
         elif kind == "audio":
@@ -127,8 +128,9 @@ def probe(head):
 def _plan(info):
     video = info.get("video")
     height = int(info.get("height") or 0) or 720
-    # HEVC only up to 1080p: the page asks the browser about level 4.0, and conversion caps there too.
-    if (video or "").lower() == "h264" or ((video or "").lower() == "hevc" and info.get("browser_hevc") and height <= 1080):
+    # HEVC only as the page asked the browser: Main or Main 10, a known height up to 1080p (level 4.1).
+    if (video or "").lower() == "h264" or ((video or "").lower() == "hevc" and info.get("browser_hevc")
+                                           and info.get("profile") in ("Main", "Main 10") and 0 < int(info.get("height") or 0) <= 1080):
         return {"video": "copy", "tonemap": False, "source_video": video}
     return {"video": "convert", "height": min(height, 1080), "bitrate": 6000 if height > 720 else 4000,
             "fps": info.get("fps") or 25.0, "tonemap": False, "source_video": video}
