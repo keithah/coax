@@ -190,7 +190,7 @@ function dvrBlock(l) {
     : String(e || "").split("\n")[0].slice(0, 160);
   const err = d.error && !d.in_dvr ? `<p class="faint small" style="color:var(--bad)" data-pop="${esc(d.error)}" data-pop-sub="Details (also on the Logs page)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${esc(plain(d.error))}</p>` : "";
   // Channels DVR files programs by number: until a renumber's whole-guide refresh goes through, moved channels can show the wrong programs.
-  const refresh = d.guide_refresh_error ? `<p class="faint small" style="color:var(--warn)" data-pop="${esc(d.guide_refresh_error)}" data-pop-sub="Details (also on the Logs page)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Channels DVR refused the guide refresh after a channel number changed, so renumbered channels may show no programs or another channel's. coax tries again every 5 minutes.</p>` : "";
+  const refresh = d.guide_refresh_error ? `<p class="faint small" style="color:var(--warn)" data-pop="${esc(d.guide_refresh_error)}" data-pop-sub="Details (also on the Logs page)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} The guide refresh Channels DVR needs after a channel number changed has not gone through, so renumbered channels may show no programs or another channel's. coax tries again every 5 minutes.</p>` : "";
   return `${err}${refresh}<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
     <span class="faint small">${syncText}</span>
     <div class="row" style="flex-wrap:wrap;gap:8px">${d.in_dvr || d.dvr ? `<button class="btn btn-ghost btn-sm" data-act="dvr-sync">${icon("refresh")}Sync now</button>` : ""}

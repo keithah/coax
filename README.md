@@ -1665,7 +1665,7 @@ with the same commands; everything coax keeps is in `data`.
    When a channel gets a new number, or a channel lands on a number another channel used to have, coax also asks
    Channels DVR to refresh its whole guide. Channels DVR keeps guide data by channel number, so without that a
    renumbered Gracenote channel shows no programs (or the old channel's): reloading the source does not fix it. If
-   Channels DVR refuses that refresh, the lineup card says so, and coax tries again every 5 minutes.
+   that refresh does not go through, the lineup card says so, and coax tries again every 5 minutes.
 
    **Channel collections.** Channels DVR's Channel collections are the channel tabs its apps show (Settings >
    Channel Collections, applied to clients in Client Settings). Once a lineup is in Channels DVR, open *Channel
