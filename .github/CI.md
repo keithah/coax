@@ -9,6 +9,18 @@ edits; the image name comes from the repository itself.
 ### `tests.yml`: unit tests on every push and pull request
 
 - Runs `python -m unittest discover tests -v` on Python 3.11 and 3.13.
+- One run per ref and event. A newer push to a branch cancels the older push run, and a
+  newer pull request run cancels the older run for that pull request, so runs for commits
+  already replaced stop instead of taking runners. A push and a pull request never cancel
+  each other: one tests the branch head, the other the merge commit with the base. A tag
+  push has its own ref, so it never shares a branch's group. A cancelled check means a
+  newer run of the same event covers that ref.
+- `main` gets its own group per run. A group holds one running and one pending run even
+  with `cancel-in-progress: false`, so a third merge would otherwise displace the second
+  commit's pending run.
+- A re-run gets its own group too, because it keeps its original ref and would otherwise
+  cancel the current head's run. The trade-off is deliberate: re-running is a human
+  action, and a newer push does not cancel a re-run.
 - Installs `requirements.txt` with `--require-hashes --no-deps --only-binary=:all:`, so a dependency must be
   pinned with hashes or the install fails. To add or bump a dependency, follow the header of
   `requirements.txt`: set the exact version, then replace its hashes with every file hash listed at
