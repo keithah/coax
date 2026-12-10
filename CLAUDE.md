@@ -274,6 +274,24 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Smart Standby rules:** the user picks the streams, coax picks the order. Act only on real trouble; what
   the reserve absorbs is ignored. Block for long periods (12 h, 24 h, 3 days), never delete. Only a proven
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
+- **Provider priority is the order of the Providers page** (Dec 9). Auto-match saves backups in that order (your own
+  order still wins), and a main stream from the channel's top-priority provider is never moved below a
+  lower-priority provider's stream; only a proven stream of the same provider may take its place.
+- **HDHomeRun as a provider: transcoding decides the route** (Dec 9). Transcoding on, coax plays the tuner and fails
+  over to other providers by starting the other engine; transcoding off, the M3U points straight at the tuner and
+  there is no failover (Settings > Transcode warns). No passthrough switch from the tuner's MPEG-2 to H.264
+  mid-stream (it can freeze the player).
+- **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a
+  tuner source would list every channel twice.
+- **A renumber is fixed with a whole-guide refresh, never by removing and re-adding the source** (Dec 9). Channels
+  DVR files guide programs by channel number, and only `PUT /dvr/guide?force=true` repairs it (measured on production
+  Dec 8); a re-added source loses favorites, hidden channels and manual mappings.
+- **Event slots and fight cards** (Dec 9): a fight card's early prelims, prelims, main card and a multiview are
+  separate programs, never one listing; a game stays listed an hour past its expected end; in a slot group a bare
+  slot number (`EVENT 26`, `PPV 07`, `[PPV EVENT 37]`; padded, a plain label, or the group's own slot label) is idle.
+- **Auto-match does not trust provider tvg-ids or FAST look-alikes on their own** (Dec 9, from live lineups): a
+  shared tvg-id is sure only when the names agree, and streams in a FAST service's group (Pluto, Tubi, Samsung, Plex,
+  Peacock Live ...) are backups only through the channel's Gracenote station or call sign.
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
@@ -403,7 +421,17 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Channels DVR:** tuner sharing `dvr.tuner-sharing` (stays on); joiners attach at the write head; about a 6 s
   watchdog; "901 Tuner Unreachable" after 20 s; `/dvr/activity` lists live streams and recordings separately;
   `PUT /dvr/jobs/{id}` with a new end time works on a running job; custom M3U sources at
-  `/providers/m3u/sources/<key>`; loads the first 750 channels of a custom source; uses mpv.
+  `/providers/m3u/sources/<key>`; loads the first 750 channels of a custom source; uses mpv. Guide programs are
+  filed by channel number: after a renumber only `PUT /dvr/guide?force=true` fixes them (a source reload and the
+  lineup's guide download do not; measured Dec 8). Its own HDHomeRun search is never answered by coax.
+- **Event lookups:** slot names starting 6 h back (`RESOLVE_BACK`) to 48 h ahead (`RESOLVE_AHEAD`), after each
+  pass that is not the 5-minute tick; a miss is asked again after 2 h (`RESOLVE_RETRY`); one team and a time match
+  within 30 min (`CLOCK_NEAR`); a Gracenote airing and an ESPN game within 1 h are one game (`AIRING_NEAR`);
+  listed 1 h past the expected end (`OVERTIME`); a borrowed stream is checked once a minute (`LENT_CHECK`).
+- **HDHomeRun:** discovery on UDP 65001 and SSDP UDP 1900 (Linux only, through the discovery compose files);
+  TunerCount sums each provider switched on (its line limits, capped by its total stream limit), 10 when a
+  provider has no limit at all (FastChannels always). As a provider: `/lineup.json`,
+  plays from `:5004/auto/v<channel>`, DRM channels left out, two to four tuners not counted by coax.
 - **coax engine constants:** HLS reserve about 56 s plus a 4 s player lead; TS reserve about 20 s, lead 3 s;
   5 s head start per joining device; keepalive after 2 s (HLS) / 3 s (TS); no new video 60 s hands off (sooner
   near an empty reserve); A/V timestamp hold 3 s; refill 3% below half reserve (after 75 s HLS / 60 s TS, not
@@ -425,7 +453,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **The test lineup:** 247 channels, 207 Gracenote stations; Gracenote region US <zip>. Bravo: main `45446`,
   backups `174571`, `2151823` (11 to 12 s sound ahead). Comedy Central HE-AAC backup `2151800` is out of sync at
   the provider and disabled. Real stream ids never go in the README.
-- **Tests:** 353 after the audio inputs (1.0.7-4), about 50 s.
+- **Tests:** 2,668 on Dec 9, 2026 (353 after the audio inputs in 1.0.7-4), about 8.5 minutes on the development machine.
 
 ---
 
@@ -605,6 +633,31 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   cannot decode, and the converted audio is AAC stereo. Tested on the Apple TV (Native Player, Plex app); not Infuse, Plezy, Plozz,
   NVENC or interlaced MPEG-2. Measured, not assumed: reconnects do not slow the provider; it does go silent for 5 to 30 s.
 
+- **1.2** (Dec 9) from parallel side sessions working off an IPTV setup guide,
+  Teamarr's event channels and a Dispatcharr parity study (PRs 13 to 19, 23):
+  - event channels: a fight card's early prelims, prelims, main card and multiview are separate programs; slot names
+    are looked up against Gracenote, then ESPN, 6 h back to 48 h ahead, after each pass that is not the 5-minute tick,
+    and a match names the channel after the game; a game on a team channel and a slot is listed once (Settings >
+    Sports schedules, Team by default), the others lend their streams as backups (never written to config), shown on
+    the Status card as *From* their channel, and a viewer is moved home when the slot moves on (`check_lent`, ranked
+    like a tune, sharing a guard with the stuck-engine switch); bare and bracketed slot numbers are idle; a game stays
+    listed an hour past its end;
+  - outputs: an Xtream Codes server (`xcapi.py`; any login at home, an account's app password from outside) and an
+    HDHomeRun tuner per lineup for Plex (`hdhr.py`, UDP 65001 and SSDP), found on its own through
+    `docker-compose.discovery.yml` / `docker-compose.vpn-discovery.yml` (listen-only macvlan card on the LAN broadcast
+    address); the Channels DVR in Settings is never answered;
+  - providers: provider priority (the Providers page order) for Auto-match and Smart Standby; HDHomeRun as a provider
+    (direct URL with transcoding off, played and failed over with it on); failover across engines with transcoding
+    (`_engine_stuck`; the output clock carries over and HLS joins at the viewer's depth); deinterlacing one frame per
+    field on 50/59.94 presets;
+  - Channels DVR: a whole-guide refresh (`PUT /dvr/guide?force=true`) after a renumber, owed and retried across
+    restarts (`dvr_guide.json`), with a warning on the lineup card while it fails;
+  - Plex: guide data from Plex for channels without programs (needs only a Plex sign-in), Connect to Plex as the one
+    sign-in, Disconnect and reconnect fixes, a refused claim pointing to `PLEX_CLAIM`;
+  - Auto-match: retired Gracenote records never offered, tvg-ids checked against names, FAST look-alikes by station
+    only, Channel/Network/TV filler weak, call signs searched first and tied to the named network.
+  Tested offline and by the full suite (each PR); none of it run live on the production server.
+
 ---
 
 ## 8. Open items
@@ -623,3 +676,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   support soon (per its developer): retest then.
 - Converted audio is AAC stereo, so the old formats switch loses surround.
 - `plexserver/server.py` `_background_sync` has no caller since browsing stopped reading files.
+- Dec 9 batch, nothing run live on the production server yet. Not tested:
+  - HDHomeRun as a provider on real hardware, ATSC 3.0 tuners, and failover gap timing on the Linux server. An HLS
+    to MPEG-TS failover still drops the HLS reserve (the viewer skips forward); building HDHomeRun as HLS waits on
+    that measurement.
+  - The VAAPI and NVENC deinterlace paths (one frame per field).
+  - HDHomeRun discovery (the README's "Not tested yet" list): Plex actually adding coax, an app on Windows, networks
+    with IGMP snooping, older Docker versions, Unraid's Compose Manager and Portainer, and a Channels DVR on another
+    machine being ignored.
+  - An offline end-to-end engine run with borrowed event backups. Still proposals in
+    `docs/research/teamarr-events.md`: the Groups dialog's zone hint, D1 group detection, E3 combat lengths, P3, P4.
+  - Auto-match's Dec 9 rules on a live lineup (dry run over 1,439 real names only).

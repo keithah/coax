@@ -6,8 +6,10 @@ The README is the user guide; this file is the engineering guide.
 
 ## What coax is
 
-A self-hosted Docker appliance that sits between IPTV providers (Xtream Codes or M3U) and Channels DVR. It gives
-Channels DVR one steady MPEG-TS tuner stream per channel, M3U lineups with Gracenote station IDs, and XMLTV.
+A self-hosted Docker appliance that sits between IPTV providers (Xtream Codes or M3U, plus FastChannels and
+HDHomeRun tuners) and Channels DVR. It gives Channels DVR one steady MPEG-TS tuner stream per channel, M3U lineups
+with Gracenote station IDs, and XMLTV. The same lineups also go out as an Xtream Codes server for IPTV apps and as
+HDHomeRun tuners for Plex Live TV (and Emby or Jellyfin set up that way).
 It hides provider stalls with a reserve, fails over between streams, confirms a backup answers before switching,
 and keeps each channel's streams in their most stable order (Smart Standby). It does not judge a feed's sound
 against its picture; feeds that are out of sync are disabled by hand.
@@ -27,7 +29,11 @@ app/
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
-  backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups)
+  backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
+                     tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
+                     letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
+                     streams in a `FAST` group (Pluto, Tubi, Samsung, Plex, Peacock Live ...) are backups only by
+                     Gracenote station or call sign (`by_call`), never by name or tvg-id, also on the Guide page (`browse`)
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
@@ -45,13 +51,22 @@ app/
   hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
                      device.xml (the first lineup switched on also at the root); TunerCount from the provider line
                      limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
-                     per lineup switched on, LAN only, valid HDHomeRun device ids); no SSDP
+                     per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
+                     (upnp:rootdevice, MediaServer:1 or the lineup's uuid; never unprompted NOTIFY). Never
+                     answers the Channels DVR set in Settings (`dvr_addresses`, resolved at most every 5 minutes):
+                     it has coax by M3U, so a tuner source would list every channel twice. A taken port leaves
+                     coax running without that listener. Found on its own only with docker-compose.discovery.yml
+                     or docker-compose.vpn-discovery.yml (listen-only macvlan card at the LAN broadcast address)
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
-    gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index
+    gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index.
+                     `retired` records (DNU, placeholders) never match; `kind_rank` puts Streaming after a real
+                     channel and Network last. `name_callsign`: an explicit call sign is sure, a bare K/W word
+                     beside a network name (and a tvg-id's) only a hint that a station takes when `fits` (the name names
+                     no network, or the station's `AFFILIATE` is the named one) and no station has the exact name; searched first
     xmltv.py         download, parse and merge XMLTV sources; picker ids (every display name kept)
     events.py        airings read from event channel names ("NHL 01: A vs. B @ 30 Oct 06:00 PM ET"), from epg3r
     output.py        M3U per lineup
@@ -69,7 +84,9 @@ app/
     plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
                      the Coax server, sets it up (App._plex_setup); works without PLEX=1
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
-                     vod.py (movie and series lists, episodes, title cleanup, M3U VOD split)
+                     vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
+                     tuner's /lineup.json, DRM channels left out, one group). The order of config `providers`
+                     is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js,
                      pages/watch.js (the browser player), pages/watchpage.js (the Watch tab)
@@ -183,6 +200,16 @@ own while the DVR is connected:
   An engine with no backup it can play logs "no backup stream on this channel" and no failed line; the hub's
   engine switch then reports `dead` before `switched` itself, unless the engine first logged "this feed's
   failure is not held against it" (proxy errors, or TS short connections).
+- **Switching engines** (`_failover_plan`, `backup_urls`, `_engine_stuck`). An engine plays only its own format,
+  and tsloop reaches every stream by its own tuned route. `_failover_plan` lists the channel's candidates
+  (borrowed event streams included) with `reach` (same format; for TS also the same route); `backup_urls`
+  gives the engine the playing stream plus the reachable ones ranked before the first it cannot reach, so the
+  channel's order holds across engines. When the engine logs "no backup stream ... staying on this feed" (or a
+  backup it was still trying then stops answering), `_engine_stuck`, transcoding only, marks the old stream bad
+  and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
+  `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
+  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
+  it does nothing while an event session is `returning` home (the engine's next stall line asks again).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -289,7 +316,14 @@ threads). `hlsloop.py` is the recommended path.
   form `/<u>/<p>/<id>` without `/live/` or an extension, is TS (no HLS form); anything else follows the
   provider's setting.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
-  not the old engine's last failover stream. The silent-audio guard's "has had sound" flag resets on every
+  not the old engine's last failover stream. After a switch from the other engine, `newer()` reads that engine's
+  state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the
+  viewer's depth carry over. hlsloop then joins only as deep as the viewer was behind (`xgap`: the TS engine's
+  unsent reserve plus the time since it wrote), not the whole playlist. TS taking over from HLS starts at the
+  live edge (the HLS reserve is lost; measured live timing still open).
+- **Deinterlacing:** `bwdif`/`bwdif_cuda` `deint=interlaced`, `deinterlace_vaapi auto=1`; one frame per field
+  (`send_field`, VAAPI `rate=field`) when the preset is above 40 fps (50, 59.94), else one per frame. Decided by
+  the preset, since the source rate is unknown when the command is built. The silent-audio guard's "has had sound" flag resets on every
   stream switch.
 - **TS transcode pacing:** like hlsloop, while the encoder's output has been silent for 0.7 s (`OWT`) the
   writer keeps feeding it (within the lead cap), because a GPU encoder holds a few seconds.
@@ -329,6 +363,10 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
   check) has had no producer since 1.0.5-3. An unproven stream never becomes main.
 - After trouble and a switch, `_try_promote` moves the stream that proves stable ahead of the troubled one
   (main if needed). No other code moves the order back.
+- Provider priority (`_top_main`): a main stream whose provider ranks highest among the channel's enabled
+  streams (first in config `providers`), with at least one stream from a lower-ranked provider, is never moved
+  below a lower-priority provider's stream. Only a proven stream of its own provider may replace it, and it then
+  stays right behind. Channels with one provider are unaffected; the FastChannels rule takes precedence.
 - `rank()` = (blocked, weighted fading problems minus clean minutes). Used by `backup_urls`.
 - Every change goes to the bell (`notifications.json`, max 200) with Undo (restores the old order and lifts the
   block; refuses with 409 if the channel's streams changed), dismiss and clear. Messages are plain English with
@@ -439,7 +477,7 @@ channels (the channels list marks them `event`, the UI shows "XMLTV · event" an
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
 coax's zone or airing now (a resolved game's own start and stop, else `LEAGUES` hours or `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
 which includes `24/7`, also as the whole name in a slot group; and in a slot group `BARE_SLOT`, a label and number
-alone, when the number is padded ("PPV 07"), the label says nothing ("EVENT 26"), or the label is the group's slot
+alone, also inside square brackets ("[PPV EVENT 37]"), when the number is padded ("PPV 07"), the label says nothing ("EVENT 26"), or the label is the group's slot
 label (`slot_labels`: five or more streams numbered 1 to 99) and the number has at most two digits ("ESPN+ 12");
 "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
 end; team channels the same, by Gracenote's airing when a guide build matched it: `entries` keeps the matched
@@ -938,7 +976,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 
 ## Build, test, release
 
-- Tests: on the development machine, `cd ~/src/coax && .venv/bin/python -m unittest discover tests` (309, about 40 s).
+- Tests: on the development machine, `cd ~/src/coax && .venv/bin/python -m unittest discover tests` (2,668 on Dec 9, 2026, about 8.5 minutes on the development machine).
 - A change to a Status or card function is run against the live config (or a test that exercises it) before a
   build; a syntax check is not enough.
 - UI checks: The development machine has no Node. Copy `app/web` to a machine with Node and drive the real page modules with
@@ -969,6 +1007,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   the VPN file it is on its own network, never `network_mode: service:gluetun`; its
   `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
   published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499,65001`), and UDP 65001 for HDHomeRun discovery.
+  `docker-compose.discovery.yml` and `docker-compose.vpn-discovery.yml` (Linux only, named with `COMPOSE_FILE` in
+  `.env`) add a listen-only macvlan card on `DISCOVERY_PARENT` whose only address is `DISCOVERY_BROADCAST`/32
+  (`arp_ignore=8`, no announce, `rp_filter=2`), so broadcast and SSDP searches reach coax; the VPN file puts it on
+  gluetun and opens UDP 1900 and 65001 off `tun0` through Gluetun's `/iptables/post-rules.txt`. Both are embedded
+  in the README too.
 - Deploy on the production server (only when the maintainer agrees): back up `config.json`, then in
   `/boot/config/plugins/compose.manager/projects/coax`: `docker compose -p coax -f compose.yaml -f
   compose.override.yaml pull coax && ... up -d --no-deps coax`.
@@ -989,6 +1032,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - coax does not judge sound against picture; an out-of-sync feed is disabled by hand.
 - Never promote an unchecked stream; never move the order without real trouble; never rubber-band.
 - Never delete a user's stream; block it.
+- A main stream from the channel's top-priority provider is never moved below a lower-priority provider's stream.
+- Borrowed event streams are never written into a channel's config.
+- coax never answers the HDHomeRun search of the Channels DVR set in Settings.
+- Never remove and re-add a Channels DVR source to fix its guide (it loses favorites, hidden channels and
+  mappings); `PUT /dvr/guide?force=true` after a renumber.
 - A disabled stream is never tuned, used as a backup or promoted; at least one stream of a channel stays
   enabled.
 - Config changes only through `ConfigStore.update`.

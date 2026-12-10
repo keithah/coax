@@ -101,6 +101,8 @@ Channel names, providers and logos below are made up for the demo.
 - **Xtream Codes and M3U providers**, several side by side, with test connection and scheduled refresh.
 - **FastChannels as a provider**: its TVE and FAST channels play with no stream limit, with your IPTV provider as the backup. See [FastChannels](#fastchannels).
 - **HDHomeRun as a provider**: your antenna channels first, with FastChannels and IPTV as backups. See [HDHomeRun](#hdhomerun).
+- **Provider priority**: the order of the Providers page decides which provider's stream plays first and which
+  ones back it up (for example HDHomeRun, then FastChannels, then IPTV).
 - **Group selection** like Dispatcharr: pick which provider groups to bring in from a searchable checklist.
 - **Connection pools**: several lines (logins) per provider, each with its own max streams. A tune takes the
   first stream of the channel that has a free line, across providers.
@@ -125,13 +127,16 @@ Channel names, providers and logos below are made up for the demo.
 - **IPTV apps and Plex**: an Xtream Codes login for TiviMate and similar apps, and each lineup as an HDHomeRun
   tuner for Plex Live TV. See [Settings reference](#settings-reference).
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a
-  *Deep search* for names that are hard to find, or **XMLTV** from your provider.
+  *Deep search* for names that are hard to find, or **XMLTV** from your provider. Channels with no programs of
+  their own can be filled from Plex's guide for Kodi, Jellyfin and other players (*Plex guide data*).
 - **A Guide page** to find where something is on: one grid and one search across your channels, Channels DVR and
   your providers, with a stream you find there added as a channel or a backup on the spot. See [Guide](#guide).
 - **Guide data for event channels**: the numbered sports and PPV channels whose name changes with each game
   ("NHL 01: Devils vs. Golden Knights @ 30 Oct 06:00 PM ET") get a real, recordable airing, matched to the
-  game's Gracenote listing in Channels DVR when your guide has it. Built on ideas from
-  [epg3r](https://github.com/maddox/epg3r) by Jon Maddox. See [Event channels](#event-channels).
+  game's Gracenote listing in Channels DVR when your guide has it, else to ESPN's scoreboards. A game on a team
+  channel and an event slot is listed once, and the other channels' streams become its backups. Built on ideas
+  from [epg3r](https://github.com/maddox/epg3r) by Jon Maddox and [Teamarr](https://github.com/Pharaoh-Labs/teamarr).
+  See [Event channels](#event-channels).
 - **Transcoding (recommended)** to one fixed format (1080p or 720p, 60/30/50/25 fps, AAC stereo or Dolby
   Digital 5.1 audio) on Intel or AMD graphics (VAAPI), NVIDIA (NVENC), or the CPU. It is also what makes
   automatic failover possible.
@@ -347,7 +352,7 @@ PLEX=0
 
 # ----- PLEX_PORT (on demand in Plex) -----------------------------------------------------------------
 # The port where the Plex apps reach coax's Plex server, the same number on this machine and inside coax.
-# If you change it, type the same port as Port in coax Settings > Plex.
+# If you change it, type the same port as Port in coax Settings > Outputs > Plex.
 # Default: 32499
 PLEX_PORT=32499
 
@@ -796,7 +801,7 @@ PLEX=0
 # The port where the Plex apps reach coax's Plex server, the same number on this machine and inside coax.
 # Because coax lives inside Gluetun's network, this port is published on the Gluetun container and
 # allowed in its firewall. That is LAN traffic from the Plex apps, not VPN traffic.
-# If you change it, type the same port as Port in coax Settings > Plex.
+# If you change it, type the same port as Port in coax Settings > Outputs > Plex.
 # Default: 32499
 PLEX_PORT=32499
 
@@ -1619,6 +1624,27 @@ with the same commands; everything coax keeps is in `data`.
    that already has a guide, or that you marked *Left as is*, gets backup suggestions only. The filters above the
    table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) match the counters at
    the top; *No backups* counts only backups that can play (not disabled, not vanished from the provider).
+
+   What Auto-match trusts, learned from real lineups:
+   - **Provider guide ids are checked against the name.** Providers reuse one guide id on unrelated channels (one
+     lineup had the same id on a CBS, an NBC Sports and a local station). A shared id makes a sure backup only
+     when the names agree: a shared word, or a rename that keeps the start (*MS NOW* and *MSNBC*, never *FX* and
+     *FOX*). Otherwise it is suggested unchecked.
+   - **Look-alikes on free streaming services** (groups named Pluto, Tubi, Samsung, Xumo, Plex, Local Now, Peacock
+     Live and similar) are often a different channel with a similar name (*NHL* for NHL Network). Their streams are
+     suggested as backups only through the channel's own Gracenote station or call sign, never by a
+     similar name or a shared guide id. FastChannels TVE and
+     Fubo groups are matched by name as usual.
+   - **Channel, Network and TV are not always filler.** *NFL Channel* and *NFL Network* are suggested unchecked,
+     while *USA* and *USA Network* are the same channel.
+   - **Call signs.** A call sign in the name (*CBS 2 WCBS New York*, *NBC WNBC*, *(KSHB)*) is searched first. A call
+     sign that is only a guess (a bare word beside a network name, or the provider's guide id) is taken, when the name
+     names a network, only by a station of that network, so *NBC 4* with a provider id for WABC never matches WABC, and it never
+     beats a station with the exact name.
+   - **Retired Gracenote records** (*DNU*, *Channel Not Available*, *No longer available*) are never offered. A
+     streaming-only record with a channel's short name ranks after the real channel, and a network's national
+     record (no schedule of its own) last.
+
    Saved backups follow the **provider priority**, the order of the Providers page (move a provider with the
    up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
    lower ones, so with an HDHomeRun first, FastChannels second and IPTV last, a local channel plays from the
@@ -1720,8 +1746,8 @@ and tends to stay that way. Disable it and coax will not use it again.
 
 ## Settings reference
 
-The *Settings* page, in five sections picked from the menu beside it (above it on narrower screens): **General**,
-**Guide**, **Transcode**, **Outputs** and **VPN**. Outputs is where channels and on demand titles go: Channels DVR, Plex,
+The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
+**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR, Plex,
 Jellyfin and Emby, any number of them at once. The menu shows what three of them are set to: the transcode format, which outputs
 are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
 section. Everything is saved in `data/config.json`.
@@ -1737,12 +1763,16 @@ section. Everything is saved in `data/config.json`.
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
+| General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down. *Games on team and event channels* (Team channel, the default; Event channel; Both): when the same game is on a team channel and an event slot, it is listed once on this kind, the first in lineup order, and its other channels become its backups. See [Event channels](#event-channels). |
+| Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex** (any Plex account; no Plex server) and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
 | Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
+| Access | Accounts | The user names and passwords for signing in from outside your home network and Tailscale, and each account's *App password* for IPTV apps. See [Remote access](#remote-access). |
+| Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
 The **Guide** section shows where each channel's guide comes from. *Where your guide comes from* lists the sources in
@@ -1996,7 +2026,7 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 
 **Transcoding decides the route.**
 
-- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The reserve the tuner's stream had built up is not carried over, so the backup plays from its own join point. The same happens the other way, from an HLS stream to an HDHomeRun backup.
+- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
 - **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
 
 **Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
@@ -2322,7 +2352,7 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
   was already over when the name appeared, and comes round again within 12 hours, is the next day's: `1am` posted
   at 10pm is tonight's 1am, not last night's.
 - **Slots show up only when something is on.** The M3U lists a slot only when it has an event today (by coax's
-  own time zone) or one airing now. `NO EVENT`, `24/7`, a bare slot number (`EVENT 26`, `PPV 07`, or `ESPN+ 12` in a group of
+  own time zone) or one airing now. `NO EVENT`, `24/7`, a bare slot number (`EVENT 26`, `PPV 07`, `[PPV EVENT 37]`, or `ESPN+ 12` in a group of
   `ESPN+` slots), finished events, events
   on a later day and slots with no name are left out, so Channels DVR shows the ones worth looking at. A game
   stays listed an hour past its expected end (overtime, delays), and its guide entry's title covers that hour. A name coax cannot read, or one with no time
@@ -3306,6 +3336,16 @@ Actions by commit SHA.
   scoreboards (`site.api.espn.com`, images on `a.espncdn.com`). Matching games to Channels DVR's guide and to
   ESPN's scoreboards, placing a name with no date that way, the team name matching, and never guessing a time
   zone are coax's own.
+- Event channels (`app/guide/events.py`) also borrow from
+  [Teamarr](https://github.com/Pharaoh-Labs/teamarr) by Pharaoh Labs (AGPL-3.0). No code was copied: coax
+  reimplements these ideas in its own Python, with its own patterns and word lists. Every concept taken from it:
+  - a fight card's early prelims, prelims and main card are separate programs, and a multiview is its own;
+  - keeping a game listed for an hour past its expected end, for overtime and delays;
+  - a slot label and number with nothing after it (`EVENT 26`, `PPV 07`) and `24/7` mean nothing is on;
+  - a stream is matched to a real fixture from a schedule (ESPN, TheSportsDB) before it gets the game's details.
+
+  How a slot name is looked up (Gracenote first, then ESPN), one listing per game across team and event
+  channels, and borrowing the other channels' streams as backups are coax's own.
 - coax's Plex server (`app/plexserver/`) adapts the design of
   [WonkVOD](https://github.com/WonkWorks/wonkvod) by Evan Cash / WonkWorks (MIT): a virtual Plex server whose identity,
   certificate and access checks come from a small claimed Plex Media Server beside it, with two control
