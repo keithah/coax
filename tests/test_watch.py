@@ -304,6 +304,13 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
         self.assertEqual(cmd[cmd.index("-tag:v") + 1], "hvc1")
         self.assertNotIn("-tag:v", watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4"))
+        # A copy ffmpeg cannot make is converted next; 4K HEVC is never copied.
+        ways = watch.attempts(dict(info, browser_hevc=True), "cpu")
+        self.assertEqual([w[0] for w in ways], ["copy", "cpu"])
+        cmd = watch.command(dict(info, browser_hevc=True), "cpu", "mp4", 1, ways)
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264")
+        self.assertNotIn("-tag:v", cmd)
+        self.assertEqual(watch.attempts(dict(info, browser_hevc=True, height=2160), "cpu")[0][0], "cpu")
 
     def test_command_has_no_login(self):
         cmd = watch.command({"video": "h264", "height": 720, "fps": 25.0, "audio": True}, "cpu", "mp4")

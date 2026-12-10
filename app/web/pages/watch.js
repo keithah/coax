@@ -403,7 +403,8 @@ export function createPlayer() {
       if (cur !== w) return;
       // A browser that said it plays HEVC and could not: once more, converted by coax. Not for a picture read as H.264
       // (that was never HEVC); an unreadable codec string counts as HEVC.
-      if (w.hevc && !hevcFailed && !w.h264) {
+      // Only before the picture plays: a later failure is not the codec.
+      if (w.hevc && !hevcFailed && !w.h264 && state.state === "loading") {
         hevcFailed = true;
         play(w.args);
         return;

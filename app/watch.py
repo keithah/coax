@@ -127,24 +127,29 @@ def probe(head):
 def _plan(info):
     video = info.get("video")
     height = int(info.get("height") or 0) or 720
-    if (video or "").lower() == "h264" or ((video or "").lower() == "hevc" and info.get("browser_hevc")):
+    # HEVC only up to 1080p: the page asks the browser about level 4.0, and conversion caps there too.
+    if (video or "").lower() == "h264" or ((video or "").lower() == "hevc" and info.get("browser_hevc") and height <= 1080):
         return {"video": "copy", "tonemap": False, "source_video": video}
     return {"video": "convert", "height": min(height, 1080), "bitrate": 6000 if height > 720 else 4000,
             "fps": info.get("fps") or 25.0, "tonemap": False, "source_video": video}
 
 
 def attempts(info, hw):
-    """The ways to run this stream, in order (a GPU way can fail; the CPU is the last)."""
-    return transcode.attempts(_plan(info), hw)
+    """The ways to run this stream, in order (a GPU way can fail; the CPU is the last). An HEVC copy that ffmpeg cannot
+    make is followed by the ways to convert it."""
+    ways = transcode.attempts(_plan(info), hw)
+    if info.get("browser_hevc") and ways == [("copy", False)] and (info.get("video") or "").lower() == "hevc":
+        ways += transcode.attempts(_plan(dict(info, browser_hevc=False)), hw)
+    return ways
 
 
 def command(info, hw, fmt, n=0, ways=None):
     """The ffmpeg command: stdin to stdout. fmt is "mp4" (the browser) or "ts" (VLC). n picks the way to try, from
     `ways` (attempts(info, hw) when not given)."""
-    plan = _plan(info)
     if ways is None:
-        ways = transcode.attempts(plan, hw)
+        ways = attempts(info, hw)
     way, tonemap = ways[min(n, len(ways) - 1)]
+    plan = _plan(info if way == "copy" else dict(info, browser_hevc=False))
     pre, out = transcode.video_args(plan, way, tonemap)
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
     cmd += ["-drc_scale:a", "0", "-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
