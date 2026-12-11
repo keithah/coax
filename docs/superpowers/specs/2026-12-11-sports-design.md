@@ -75,6 +75,21 @@ button. At phone width it becomes a row of chips.
   found*, or *Over the 50 limit*.
 - Tapping a team opens its own schedule across every competition, with its *Add to guide* switch.
 
+**Every game opens.** Clicking any game opens its panel:
+- **Live now, with a source:** a *Watch* button opens coax's watch page (`#/watch/<row>?provider=&stream_id=`) on
+  the game's best stream (HD before 4K), under the usual line rules (a TV or a recording wins the line).
+- **Not started:** a *Record* button. It puts that one game in the guide (a guide entry of kind *game*, counted in
+  the 50 cap like any other) and asks coax to record it. coax holds the request; when the game channel is in
+  Channels DVR's guide (from 24 hours before the start, after the playlist and guide sync), coax schedules the
+  recording in Channels DVR on that channel, and retries until Channels DVR has it. The panel and the game row show
+  where it stands: *Record requested*, *Recording scheduled*, or in red *Could not schedule* with the reason.
+  Cancelling removes the request (and the Channels DVR recording, if coax made one).
+- **Ended, or no source:** the panel says so; *Record* still works for a game with no source yet (it is scheduled
+  once a source is found, if before the start).
+
+coax schedules a recording only when the user presses *Record*; *Add to guide* never records (a Channels DVR pass
+may).
+
 **Browse view.** It keeps phase 1's tree look (rows that open in place, crests, weekly counts), with the
 *Add to guide* switches added. Sport, then country (*International* first: UEFA Champions League, FIFA World Cup, the Ashes),
 then league or cup (marked *league* or *cup*), then club or team, each with its *Add to guide* switch and its game
@@ -236,10 +251,12 @@ Each phase ships and is tested offline on its own.
 2. **Schedule and Browse views, Pin and Add to guide, the cap.** The page above, as in the approved mockup,
    replaces phase 1's tree page; pins and guide choices saved in config; the index widened to 14 days; game
    sources never default to 4K (HD or lower first); the 24-hour cap check and its message; overflow ranking.
-   Still no channels.
+   Every game opens a panel; *Watch* for a live game with a source. Still no channels.
 3. **Game channels.** The pool, the outputs, the hub's candidate list, DVR sync, Status. Offline end to end:
    real hub, real engine, local feeds standing in for a FastChannels event row and an IPTV country channel.
-4. **Recording check** (above), then the guide entry's final form.
+4. **Recording check** (above), then the guide entry's final form, then the *Record* button: held requests,
+   scheduling in Channels DVR once the game channel is in its guide, status on the row, cancel. The Channels DVR
+   call that schedules one airing is checked against its API first (a live test on the maintainer's go).
 5. **More sources** if the Sports page still shows many *No source* games: livesoccertv, wheresthematch,
    futbolenlatv.
 
@@ -300,6 +317,9 @@ replay words and other squads. What is left, by phase:
   the server. The day strip covers 14 days. The page opens on today with the pinned sports. Games without a source
   are shown, highlighted.
 - **4K.** Game sources rank HD and lower before 4K; a 4K stream plays only when nothing else carries the game.
+- **Watch and Record (Dec 11).** Every game opens; a live game offers *Watch* in coax, an upcoming one *Record*,
+  which coax holds until the game channel is in Channels DVR's guide and then schedules. This changes the earlier
+  "coax never schedules recordings": it does, but only for a game the user pressed *Record* on.
 
 ## Measured on Dec 11, 2026 (production, read-only, over the API)
 
