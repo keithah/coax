@@ -1335,7 +1335,7 @@ class EventIndexTest(unittest.TestCase):
         self.build([{"name": "NFL Game Pass 03: MNF Field Pass"}], tags=tags)
         [p] = self.programs()[1]["p1/1"]
         self.assertEqual(p.start, int(datetime.datetime(2026, 12, 6, 9, tzinfo=NY).timestamp()))
-        self.assertEqual(p.stop - p.start, 3 * 3600)
+        self.assertEqual(p.stop - p.start, events.FILLER_HOURS * 3600)   # as long as the provider keeps the name there
         self.assertIn("MNF Field Pass", p.title)
 
     def test_team_channel_game(self):

@@ -375,11 +375,15 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
                     raise TypeError(f"{key} is not a map of strings")
-            roots = {}   # root -> the lowest number of its SD and HD feeds
+            # The numbers of HD feeds (CNNHD, KTVU-DT): where a network has an SD and an HD number, the HD one is used.
+            data["hd"] = {num for call, num in data.get("calls", {}).items() if _call_root(call) != call}
+            roots = {}   # root -> the number of its HD feed, else its lowest
             for call, num in data.get("calls", {}).items():
                 root = _call_root(call)
-                roots[root] = min(roots.get(root, num), num, key=float)
+                roots[root] = _hd_first(data, [roots.get(root, num), num])
             data["roots"] = roots
+            # an SD number -> its network's HD number, for a match that only finds the SD station (by name)
+            data["twin"] = {num: roots[_call_root(call)] for call, num in data.get("calls", {}).items()}
             _numbers_memo[path] = (mtime, data)
         except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
             log.warning("Could not read %s: %s", path, e)
@@ -401,23 +405,30 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
     return data
 
 
+def _hd_first(numbers, found):
+    """Of a network's numbers in a real lineup, its HD feed's (the lowest of them), else the lowest."""
+    hd = [n for n in found if n in numbers.get("hd", ())]
+    return min(hd or found, key=float)
+
+
 def number_for(numbers, guide_info):
-    """A channel's number in a real lineup: the lowest of its station's and its SD/HD twin's (CNN HD takes CNN's
-    56 over its own 1111 on Xfinity); "" if neither is carried."""
+    """A channel's number in a real lineup: its HD feed's, of its station's and its SD/HD twin's (CNN takes CNN
+    HD's 1111 over its own 56 on Xfinity), else the lowest; "" if neither is carried."""
     sid = str((guide_info or {}).get("station_id") or "")
     call = str((guide_info or {}).get("call_sign") or "").upper().replace(" ", "")
     call = call or numbers.get("station_calls", {}).get(sid, "")
     found = [n for n in (numbers.get("stations", {}).get(sid) if sid else None,
                          numbers.get("calls", {}).get(call) if call else None,
                          numbers.get("roots", {}).get(_call_root(call)) if call else None) if n]
-    return min(found, key=float) if found else ""
+    return _hd_first(numbers, found) if found else ""
 
 
 def number_by_name(numbers, matcher, guide_info, channel_name):
     """A channel's number in a real lineup by name, for when number_for finds none: the lineup carries the network
     under another station (TNT's Pacific feed on a West coast lineup, where the channel has the East station) or
     the channel has no station at all. Names must be the same words once feed and quality words are gone, or the
-    channel's name run together is a call sign there (Reelz, REELZ); the lowest number of those. "" for none."""
+    channel's name run together is a call sign there (Reelz, REELZ); the HD feed's number of those, else the
+    lowest. "" for none."""
     if not numbers.get("stations"):
         return ""
     by_id = matcher.by_id if matcher is not None else {}
@@ -427,13 +438,13 @@ def number_by_name(numbers, matcher, guide_info, channel_name):
         for sid, num in numbers["stations"].items():
             key = tokens((by_id.get(sid) or {}).get("name") or "") - {"pacific"}
             if key:
-                names[key] = min(names.get(key, num), num, key=float)
+                names[key] = _hd_first(numbers, [names.get(key, num), num])
         memo = numbers["_names"] = (matcher, names)
     own = (by_id.get(str((guide_info or {}).get("station_id") or "")) or {}).get("name") or ""
     for name in (own, channel_name):
         found = memo[1].get(tokens(name) - {"pacific"})
         if found:
-            return found
+            return numbers.get("twin", {}).get(found, found)
     compact = re.sub(r"[^A-Z0-9]", "", search_phrase(channel_name).upper())
     return numbers.get("roots", {}).get(_call_root(compact), "") if len(compact) >= 3 else ""
 
@@ -449,7 +460,7 @@ def number_near(numbers, matcher, guide_info, channel_name):
     the most shared words, then the shortest name, then the lowest number. "" for none."""
     sid = str((guide_info or {}).get("station_id") or "")
     if sid and numbers.get("affiliates", {}).get(sid):
-        return numbers["affiliates"][sid]
+        return numbers.get("twin", {}).get(numbers["affiliates"][sid], numbers["affiliates"][sid])
     by_id = matcher.by_id if matcher is not None else {}
     memo = numbers.get("_words")
     if memo is None or memo[0] is not matcher:
@@ -463,7 +474,7 @@ def number_near(numbers, matcher, guide_info, channel_name):
         return sum(1 for a in mine if any(a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)) for b in theirs))
     best = min(((-shared(words), len(words), float(num), num) for words, num in memo[1] if words and shared(words)),
                default=None)
-    memo[2][(sid, channel_name)] = best[3] if best else ""
+    memo[2][(sid, channel_name)] = numbers.get("twin", {}).get(best[3], best[3]) if best else ""
     return memo[2][(sid, channel_name)]
 
 
@@ -1199,7 +1210,7 @@ def lineup_stations(numbers, matcher, have=()):
     """The networks of a real TV lineup, for backups.for_lineup: [{"number", "name", "ids": [(station id, call
     sign)], "pacific": the ids that are Pacific feeds, "east": the network's own station in the index or ""}] in
     number order. The stations of one network (SD, HD, a Pacific feed: the same name once feed and
-    quality words are gone) are one entry under its lowest number. `have`: the numbers channels already take
+    quality words are gone) are one entry under its HD feed's number, else its lowest. `have`: the numbers channels already take
     there; a network with any of them is left out. A station with no name in the index is too."""
     by_id = matcher.by_id if matcher is not None else {}
     calls = numbers.get("station_calls", {})
@@ -1221,7 +1232,7 @@ def lineup_stations(numbers, matcher, have=()):
         name = search_phrase(full)
         if name and (not g["name"] or len(name) < len(g["name"])):
             g["name"] = name                      # "CNN" over "CNN HD"
-        g["number"] = min(g["number"], num, key=float)
+        g["number"] = _hd_first(numbers, [g["number"], num])
     taken = set(have)
     return sorted(({"number": g["number"], "name": g["name"], "ids": g["ids"], "pacific": g["pacific"],
                     "east": g["east"]} for g in groups.values()

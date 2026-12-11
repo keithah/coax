@@ -121,7 +121,8 @@ usually after a mistake.
 - Screenshots use made-up channels (Raccoon Network HD, Cat Courtroom...). No Unraid labels in repo compose files.
 - Issues and pull requests are not accepted; provided as is; forks welcome (MIT). Rare updates are deliberate.
 - **Images:** published only by manual dispatch (`gh workflow run image.yml -f version=X -f tag=latest`),
-  amd64 and arm64. The maintainer names versions: a significant change gets a new number, follow-ups are `-1`, `-2`.
+  amd64 and arm64. The maintainer names versions: a feature gets a new number, a fix build is
+  `<version>-<YYYYMMDD>-<n>` (n counts that day's builds from 1; Dec 10, 2026).
   Every build is stamped: `scripts/stamp-version.sh <version>` writes `app/VERSION` (gitignored; CI runs it
   with the version input, else `<tag>-<commit>`), the UI shows it at the bottom of the sidebar, `/api/version`
   returns it and the startup log line includes it. Local builds: `scripts/build-image.sh <version>`.
@@ -657,6 +658,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - Auto-match: retired Gracenote records never offered, tvg-ids checked against names, FAST look-alikes by station
     only, Channel/Network/TV filler weak, call signs searched first and tied to the named network.
   Tested offline and by the full suite (each PR); none of it run live on the production server.
+- **1.2.1 to 1.2.4** (Dec 10) FastChannels DRM channels and the DRM bridge line (PRs 25, 29); a lineup can take a TV
+  provider's real channel numbers, in blocks, applied at output and never written to the channel (PRs 28, 30).
+- **1.2.4-20261210-1, -2** (Dec 10) the Providers Groups dialog suggests event slot and team groups from the stream
+  names (a Use button, the zone only when the names state one; `events.suggest_group`); held Auto-match suggestions
+  of event channels are dropped; the Channels page shows the number a TV lineup gives a channel (*DVR 38*).
+- **1.2.5** (Dec 11) a UFC slot's guide description lists the card from ESPN's scoreboard (`events.fight_card`: main
+  event, bouts with weight classes, venue; card parts read from the bouts' shared start times, a title fight
+  inferred from a belt holder's five-round bout, neither given by ESPN). With transcoding off, a stream that is dead
+  at the tune fails over (the passthrough no-failover rule starts at the first video, `had_video`): found when 8
+  FastChannels channels answering HTTP 500 sat on keepalive beside a working IPTV backup. Event slots never read
+  "No event scheduled" (nothing after an event, an untimed name for `FILLER_HOURS`, no program for an idle slot)
+  and *Up next* carries the event's description, artwork and genres. A TV lineup's numbers are the HD feed's
+  (CNN 1111, not 56, on Xfinity; `gracenote._hd_first`): this renumbers a lineup on deploy. Tested offline only.
 
 ---
 

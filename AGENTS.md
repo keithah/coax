@@ -434,7 +434,7 @@ its own in a lineup (`guide_source` is "", or "xmltv" and the provider's XMLTV w
 refresh: `_LineupWriter.covered`; a new channel's tvg-id hint is the guide in a both or xmltv lineup; a
 gracenote-only lineup takes no XMLTV) whose first enabled stream's current catalog name parses (`parse`) gets
 entries in the lineup XMLTV (`xmltv._add_events` -> `entries`): *Up next* filler from the hour it was built, the
-airing, *No event scheduled* to 24 h. Names read: a slot label first (`NHL 01:`, `NFL | 02 -`, `US (Peacock 002) |`)
+airing, then nothing (no filler after an event or on an idle slot; a team channel reads *No game today*). Names read: a slot label first (`NHL 01:`, `NFL | 02 -`, `US (Peacock 002) |`)
 or last (`... | US: ESPN+ PPV 13`), then a date, a time and a zone at the end. Not read: a time with no day, a time
 with no zone, a `start: ... stop:` window, a date more than 30 days away; anything else is not an event channel and
 gets nothing. The airing: league title and genre from `LEAGUES` (else the event's name), live, new, "Sports event"
@@ -498,8 +498,8 @@ end; team channels the same, by Gracenote's airing when a guide build matched it
 start and stop in `cache/event-team-airings.json`, read by `team_aired` in `_team`), later day, no catalog name. `entries` fills the hour after an airing's stop with its
 title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
-programs (`_is_event_channel`); hidden slots keep their `<channel>` and a "No event scheduled" block; a listed untimed
-or unreadable slot gets its name for `GENERIC_HOURS`, then "No event scheduled". A gracenote-only lineup gets no
+programs (`_is_event_channel`); idle and nameless slots keep their `<channel>` and get no program (a slot hidden until a later day keeps its *Up next* and airing); a listed untimed
+or unreadable slot gets its name for `FILLER_HOURS`. A gracenote-only lineup gets no
 event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
 the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the scoreboard days a full rebuild kept in
 `cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
@@ -530,6 +530,18 @@ a team channel's game the same way (`team_game_id`, Gracenote overlay through `G
 listing on team and slot channels. A resolved slot's M3U and XMLTV name is `state["title"]`
 ("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
 includes card parts (early prelims, prelims, main card, multiview).
+
+UFC cards (`fight_card`, called by `entries` and `stream_airing` for an event or untimed name saying "UFC", in
+the name or the slot label): `board_games` keeps every bout of an `mma` event as `card` (`_card`: fighters by
+ESPN's `order`, weight class from `type.abbreviation`, the bout's `date`, and `title` for a five-round bout at
+the weight of a `Belt` accolade one fighter holds), plain values that pass through `espn-days.json`, so
+`Espn(offline=True)` gives the same text. It reads `Espn._day` for `_espn_days` (the days `_espn_find` uses; a day
+whose kept copy is `RESOLVE_RETRY` old is read from ESPN again on the full rebuild), an event only from `RESOLVE_BACK` ago to `ESPN_AHEAD_DAYS` ahead. The card is the one
+with the name's number, else one with a fighter's last name in the name, else (a name with no fighters) the only card; a numbered name
+never takes another card. The scoreboard has no segment field: bouts of a segment share a start time, two times
+are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
+(the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
+bout ESPN changes does not by itself push the guide to Channels DVR again.
 
 One listing per game (`config.events.prefer`: "team" default, "event", "both"; `events.prefer`): `output._entries`
 collects `events.slot_game(slot)` / `events.team_game(team)` (kind and `game_key`) for each listed channel and drops

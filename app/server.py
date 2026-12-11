@@ -1593,10 +1593,13 @@ class Handler(BaseHTTPRequestHandler):
         if pairs is None:
             pairs = [(u, None) for u in fallback_stream_urls(cfg, channel)]
         out = []
+        only = hub is not None and hasattr(hub, "passthrough_locked") and hub.passthrough_locked(channel_id)
         for u, route in pairs:
             if not u:
                 continue
             row = {"url": u}
+            if only:
+                row["only"] = True                # the engine must not add the stream it was tuned on back
             if route is not None:
                 row["socks"] = route              # "" is direct, a real route the engine must honour
             out.append(row)

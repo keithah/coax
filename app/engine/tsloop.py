@@ -719,7 +719,9 @@ def feeds(quiet=False):
     if not chid.isdigit():
         return [src]
     try:
-        urls = [u for u in (x.get("url") for x in iapi("/internal/channels/%d/streams" % int(chid))) if u]
+        rows = iapi("/internal/channels/%d/streams" % int(chid))
+        urls = [u for u in (x.get("url") for x in rows) if u]
+        only = any(x.get("only") for x in rows)   # passthrough after the first video: no backups
     except Exception as x:
         if not quiet:
             log("could not read backup streams (%s)" % x)
@@ -734,7 +736,7 @@ def feeds(quiet=False):
     for u in urls:
         if u not in out and XC.sub("/", u) != XC.sub("/", here):
             out.append(u)
-    if src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
+    if not only and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
         out.append(src)
     return out
 stalled = False

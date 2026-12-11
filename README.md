@@ -1677,7 +1677,7 @@ with the same commands; everything coax keeps is in `data`.
      name. The name covers a network the lineup lists under another station (a West coast lineup has TNT's
      Pacific feed, your channel the East one) and a channel with no station yet (FOX Sports 1 is FS1). When the
      lineup has the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the
-     channel takes the lower one, whichever feed it is.
+     channel takes the HD one, whichever feed it is.
    - **A second channel on one number** (two feeds of FS1) takes the first free number after it, never a number
      the TV lineup uses for something else.
    - **A channel the lineup does not carry** stands beside the channel most like it there, on the first
@@ -1695,8 +1695,8 @@ with the same commands; everything coax keeps is in `data`.
 
    Event channels hidden right now keep their numbers, so a game starting or ending moves nobody. This replaces
    *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
-   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number: a channel can be
-   in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
+   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number, with the number it has
+   in Channels DVR under it (*DVR 38*): a channel can be in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
    its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
@@ -1899,7 +1899,8 @@ last resort.
 to a backup is seamless. With transcoding off, the provider's stream reaches Channels untouched, and a backup
 often uses a different audio format (AAC on one, Dolby on the other) or frame rate. Players set their decoders
 up when a stream starts, so that change freezes the picture until you retune. With transcoding off, coax
-therefore never switches to a backup on its own: wherever the table below says coax switches to the next
+therefore switches to a backup on its own only while a channel has not shown any picture yet (a stream that
+is dead when you tune): no player has set anything up at that point. After the first picture it never does: wherever the table below says coax switches to the next
 stream, with transcoding off it keeps retrying the stream you tuned instead. A new tune still starts on the
 best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works,
 after a warning that the picture may freeze and need a retune.
@@ -2032,7 +2033,7 @@ block ends, does not move back on its own, so channels do not flip back and fort
 never changed, and neither is a channel with only one stream left enabled. A disabled stream never becomes the
 main stream.
 
-**With transcoding off,** coax does not fail over on its own, so Smart Standby mostly works at the next tune:
+**With transcoding off,** coax does not fail over on its own once a channel is playing, so Smart Standby mostly works at the next tune:
 the channel starts on the best stream, and offline slates still block a stream at once. Blocks for streams
 that stop working while another takes over, and moving a stable stream up, follow failovers, so they need
 transcoding on (or a **Switch** by hand).
@@ -2077,7 +2078,7 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 **Transcoding decides the route.**
 
 - **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
-- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
+- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
 
 **Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
 
@@ -2362,9 +2363,9 @@ For both:
   episode id that is the same on every channel showing that event. When three channels carry the same game
   (the home feed, the away feed, a backup), Channels DVR lists it once and records it once. A Spanish
   broadcast, a women's game or game 2 of a doubleheader counts as a separate event.
-- **Before and after.** The hours before the event read *Up next: ...*, the hours after it and a channel with
-  nothing on (`NO EVENT`, `TBD`, a slot number with no event after it) read *No event scheduled*, so the guide
-  never looks broken.
+- **Before and after.** The hours before the event read *Up next: ...* with its start time, description and
+  artwork. After the event the guide lists nothing, and a channel with nothing on (`NO EVENT`, `TBD`, a slot
+  number with no event after it) is hidden, so the guide never shows an empty slot as a program.
 - **Kept up to date.** The guide is rebuilt after each refresh of the provider's channel list, and when an
   event changed, coax has Channels DVR download the guide again. How quickly a new event appears depends on
   the provider's *Refresh every (hours)* setting (24 by default); a few hours suits a provider whose event
@@ -2417,9 +2418,8 @@ not save the group without one.
   channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
   (`NFL Game Pass 01`) until coax matches the name to a real game. Until the provider's channel list has been fetched once, the
   slots look like ordinary channels and stay listed.
-- **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
-  scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
-  scheduled*. Matching to your Gracenote guide and ESPN works as above.
+- **The guide is coax's airing, never the provider's programs.** A hidden slot has no program in the XMLTV. A
+  listed slot with no time or an unreadable name shows that name for as long as the provider keeps it there. Matching to your Gracenote guide and ESPN works as above.
 - **Slot names are looked up as they appear.** After each provider refresh (the only time slot names change), each
   settings or channel change, and each full guide refresh, coax takes each slot whose name says a game is on in the next 48 hours (or started up
   to 6 hours ago) and looks it up: your Gracenote guide first, then ESPN's
@@ -2441,7 +2441,12 @@ not save the group without one.
   channel stays listed through Gracenote's airing of its game when your guide lists it, as its guide entry shows. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
-  separate programs, so a recording of one never stands in for another.
+  separate programs, so a recording of one never stands in for another. A UFC slot's description says who is
+  fighting, from ESPN's UFC scoreboard: the main event first, then the other bouts from the top of the card
+  down with their weight classes (a champion's five-round fight at their weight is marked as a title fight),
+  and the venue. A slot for one part of the card lists that part's bouts, and a long card is cut short with a
+  count of the rest. The card is found by its number in the name (`UFC 334`), else by a fighter's name, else as
+  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only
@@ -3268,7 +3273,8 @@ it.
   shown under [GPU transcoding](#gpu-transcoding), and check `GPU_DEVICE` or `DOCKER_RUNTIME` in `.env`.
 - **VPN: coax cannot reach the DVR.** Check `LAN_SUBNETS` in `.env` (passed to Gluetun as
   `FIREWALL_OUTBOUND_SUBNETS`).
-- **No automatic failover.** With transcoding off coax never switches to a backup on its own; turn on a
+- **No automatic failover.** With transcoding off coax switches to a backup on its own only before a channel
+  shows its first picture; turn on a
   *Transcode* preset. See [Offline placeholders and failover](#offline-placeholders-and-failover).
 - **Video on demand titles do not appear.** Open the *On demand* page: it says when the Imports folder is not
   mounted or not writable, or when the *DVR server URL* or *Base URL* is missing, and shows progress. A title
@@ -3322,7 +3328,8 @@ Common lines:
 - **A provider outage longer than the reserve** on a channel with no working backup. The picture freezes;
   when the provider comes back coax recovers on its own, but video from the outage is lost.
 - **Feeds with a different resolution, frame rate or audio format** freeze or upset the player at a switch
-  when transcoding is off, which is why coax then only switches when you press **Switch**. Transcoding hides
+  when transcoding is off, which is why coax then switches on its own only before the first picture, and
+  after that only when you press **Switch**. Transcoding hides
   this.
 - **A drained reserve** only comes back on a retune unless transcoding is on (MPEG-TS can also top it up with
   a fresh connection).
@@ -3369,7 +3376,6 @@ Actions by commit SHA.
     zone, then trailing notes, each piece classified on its own;
   - what "nothing on" looks like: `NO EVENT`, `TBD`, an empty slot, and a far-future sentinel date
     (`2098 12 31`);
-  - a "No event scheduled" block for an empty slot, so the guide never looks broken;
   - `EST` meaning New York all year (providers never write `EDT`), a day-first date when the month is over 12,
     and the year that puts the date nearest today;
   - a time with no day is not today (providers keep a finished game's name on the slot);

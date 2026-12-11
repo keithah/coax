@@ -41,8 +41,8 @@ class RealNumbersTest(unittest.TestCase):
             gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
         cfg = configmod.default_config()
         cfg["channels"] = [
-            channel(1, "101", station="10142"),                 # CNN by station -> 56
-            channel(2, "102", station="58646", call="ESPNHD"),  # HD feed not carried: its SD twin's 38
+            channel(1, "101", station="10142"),                 # CNN by station -> its HD feed's 1111
+            channel(2, "102", call="ESPNHD"),                   # HD feed not carried: its SD twin's 38
             channel(3, "56"),                                   # not carried: the block (after the lineup's 1720: 2000)
             channel(4, "7"),                                    # not carried: the block
             channel(5, "105", station="10142"),                 # a second channel on CNN -> right after it
@@ -51,17 +51,18 @@ class RealNumbersTest(unittest.TestCase):
         cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1, 2, 3, 4, 5, 6],
                            "number_lineup": "USA-CA04487-X"}]
         got = [n for _ch, n, _name in output.numbered(cfg, "cable")]
-        self.assertEqual(got, ["56", "38", "2000", "2001", "57", "2002"])
+        self.assertEqual(got, ["1111", "38", "2000", "2001", "1112", "2002"])
         cfg["lineups"][0]["block_start"] = 37     # a block set inside the TV lineup never takes its numbers (38)
         got = [n for _ch, n, _name in output.numbered(cfg, "cable")]
-        self.assertEqual(got, ["56", "38", "37", "39", "57", "40"])
+        self.assertEqual(got, ["1111", "38", "37", "39", "1112", "40"])
 
-    def test_hd_feed_takes_lowest_number_of_its_pair(self):
+    def test_a_network_takes_its_hd_feeds_number(self):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
             gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
         numbers = gracenote.lineup_numbers("", "USA-CA04487-X")
-        # CNN HD by station id alone (no call sign saved): its SD twin's 56, not its own 1111
-        self.assertEqual(gracenote.number_for(numbers, {"station_id": "58646"}), "56")
+        # CNN by station id alone (no call sign saved): its HD twin's 1111, not its own 56
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10142"}), "1111")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "58646"}), "1111")
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "70002"}), "720")   # SD AMC takes HD's 720
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "10179"}), "38")
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "123"}), "")
@@ -73,7 +74,7 @@ class RealNumbersTest(unittest.TestCase):
         cfg["channels"] = [channel(1, "", station="10142"), channel(2, ""), channel(3, "200")]
         cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [1, 2, 3],
                            "number_lineup": "USA-CA04487-X"}]
-        self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["56", "2000", "2001"])
+        self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["1111", "2000", "2001"])
 
     def test_the_block_starts_a_thousand_after_the_lineup_and_leaves_it_room(self):
         for top, start in ((1500, 2000), (1799, 2000), (1800, 3000), (1999, 3000), (2000, 3000), (56, 1000), (950, 2000)):
@@ -117,12 +118,12 @@ class RealNumbersTest(unittest.TestCase):
             named(7, "NFL Game Pass 05: NO EVENT"),
         ])
         # Discovery Turbo: not carried, so right after the channel most like it (Discovery on 68)
-        self.assertEqual(self.numbers(cfg), ["37", "68", "408", "272", "150", "69", "2000"])
+        self.assertEqual(self.numbers(cfg), ["1404", "68", "408", "272", "150", "69", "2000"])
 
     def test_a_number_from_another_feed_never_changes_the_channels_guide(self):
         cfg = self.cable([dict(channel(1, "4000", station="11164", call="TNT"), name="TNT")])   # the East feed
         line = next(l for l in output.m3u(cfg, "cable").splitlines() if l.startswith("#EXTINF"))
-        self.assertIn('channel-number="37"', line)             # the Pacific feed's number on the West coast lineup
+        self.assertIn('channel-number="1404"', line)           # the Pacific HD feed's number on the West coast lineup
         self.assertIn('tvc-guide-stationid="11164"', line)     # and still the East station's schedule: it is the East stream
         self.assertNotIn("18510", line)
 
@@ -173,7 +174,7 @@ class RealNumbersTest(unittest.TestCase):
             self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")][4], "418")
             with mock.patch.object(output, "_is_event", side_effect=lambda _cfg, ch: ch["id"] == 5):
                 got = [n for _c, n, _x in output.numbered(cfg, "cable")]
-            self.assertEqual(got, ["3", "62", "40", "1000", "1001"])     # 39 is the lineup's ESPN2: never handed out
+            self.assertEqual(got, ["703", "62", "40", "1000", "1001"])   # beside KTVU's HD number; 39 is ESPN2's: never handed out
             self.assertEqual([names for _c, names in output.grouped(dict(cfg, lineups=[dict(
                 cfg["lineups"][0], number_lineup_name="X")]), "cable")], [[], [], [], [], []])   # beside is not carried
 
@@ -208,9 +209,9 @@ class RealNumbersTest(unittest.TestCase):
         cfg = self.cable([channel(1, "4000", station="10142"), xml(2, "4001"), channel(3, "4002", station="161567"),
                           xml(4, ""), dict(xml(5, "4004"), name="CNN")], block_start=3000)
         # 2, 3 (a station the lineup does not carry) and 4 are the block; 5 is XMLTV but carried by name: a second CNN
-        self.assertEqual(self.numbers(cfg), ["56", "3000", "3001", "3002", "57"])
+        self.assertEqual(self.numbers(cfg), ["1111", "3000", "3001", "3002", "1112"])
         cfg["lineups"][0]["block_start"] = None    # the lineup's highest number is 1720: the block is 2000
-        self.assertEqual(self.numbers(cfg), ["56", "2000", "2001", "2002", "57"])
+        self.assertEqual(self.numbers(cfg), ["1111", "2000", "2001", "2002", "1112"])
 
     def test_a_hidden_event_channel_keeps_its_place_in_the_block(self):
         xml = lambda cid: dict(channel(cid, ""), guide={"mode": "xmltv", "xmltv_id": "x%d" % cid})
@@ -225,9 +226,9 @@ class RealNumbersTest(unittest.TestCase):
         cfg["providers"] = [{"id": "hd", "type": "hdhomerun", "enabled": True}, {"id": "p1", "type": "xtream"}]
         cfg["channels"][0]["streams"] = [{"provider": "hd", "stream_id": "2.1"}]
         cfg["channels"][2]["streams"] = [{"provider": "hd", "stream_id": "56"}]
-        self.assertEqual(self.numbers(cfg), ["2.1", "57", "56"])   # the tuner's 56 wins; CNN goes right after it
+        self.assertEqual(self.numbers(cfg), ["2.1", "1111", "56"])   # the tuner keeps 56; CNN is on its HD number
         cfg["lineups"][0]["tuner_numbers"] = False
-        self.assertEqual(self.numbers(cfg), ["2", "56", "38"])
+        self.assertEqual(self.numbers(cfg), ["2", "1111", "38"])
 
     def test_a_reader_during_the_first_fetch_gets_its_numbers(self):
         import threading
@@ -275,7 +276,7 @@ class RealNumbersTest(unittest.TestCase):
         gracenote._numbers_tried.clear()
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
             numbers = gracenote.lineup_numbers("http://dvr", "USA-X1-X")    # the first playlist has the numbers
-        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10142"}), "56")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10142"}), "1111")
 
     def test_stale_cache_refresh_failing_waits_before_retrying(self):
         import os
@@ -336,7 +337,7 @@ class MatchTheLineupTest(unittest.TestCase):
         numbers = gracenote.lineup_numbers("", "USA-CA04487-X")
         matcher = gracenote.cached_matcher([])
         got = {s["name"]: (s["number"], len(s["ids"])) for s in gracenote.lineup_stations(numbers, matcher)}
-        self.assertEqual(got["CNN"], ("56", 2))          # SD and HD: one network, its lowest number
+        self.assertEqual(got["CNN"], ("1111", 2))        # SD and HD: one network, its HD feed's number
         self.assertEqual(got["AMC"], ("720", 2))
         left = [s["name"] for s in gracenote.lineup_stations(numbers, matcher, have={"56"})]
         self.assertNotIn("CNN", left)
@@ -379,10 +380,10 @@ class MatchTheLineupTest(unittest.TestCase):
         self.assertTrue(new["SundanceTV"].get("lineup_match"))   # the Channels page lists it under To review
         self.assertNotIn("lineup_match", cnn)
         self.assertLess(new["SundanceTV"]["guide"]["confidence"], 0.9)
-        self.assertEqual(store.get()["lineups"][0]["channels"], [1, cnn["id"], new["SundanceTV"]["id"]])
+        self.assertEqual(store.get()["lineups"][0]["channels"], [1, new["SundanceTV"]["id"], cnn["id"]])   # in number order: CNN is on its HD number
         self.assertEqual((job["created"], job["off"], job["missing"]), (1, 1, 3))   # KTVU, AMC, Raccoon
         numbered = {ch["id"]: n for ch, n, _ in output.numbered(store.get(), "cable")}
-        self.assertEqual(numbered[cnn["id"]], "56")
+        self.assertEqual(numbered[cnn["id"]], "1111")
         servermod.Handler._lineup_match(h, "cable", job)          # a second run adds nothing
         self.assertEqual(len(store.get()["channels"]), 3)
 

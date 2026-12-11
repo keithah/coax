@@ -1562,6 +1562,14 @@ class Hub:
                     self._ref_routes[ref] = route
         return out
 
+    def passthrough_locked(self, channel_id):
+        """True once the channel's one session plays in passthrough and video has reached the DVR: its engine has
+        no backups from then on, the stream it was tuned on included (it may have left it before the first video)."""
+        with self._lock:
+            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
+        return (len(mine) == 1 and mine[0].had_video and not mine[0].encoder
+                and str(self._config().get("transcode") or "off") == "off")
+
     def _failover_plan(self, channel_id):
         """(session, config, plan): every usable stream of the channel in failover order for its one session, as
         (provider, line, stream id, route, reach, bad, playing). `reach`: the session's engine can play it itself
@@ -1602,10 +1610,12 @@ class Hub:
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
-            if not own.encoder and str(cfg.get("transcode") or "off") == "off":
-                # Passthrough: no automatic failover. A backup can carry other codecs or another frame rate,
-                # and a player that set its decoders up for the first stream freezes on it. The engine gets
-                # only the stream playing now; Switch on the Status page still moves it by hand.
+            if own.had_video and not own.encoder and str(cfg.get("transcode") or "off") == "off":
+                # Passthrough: no automatic failover once video has reached the DVR. A backup can carry other
+                # codecs or another frame rate, and a player that set its decoders up for the first stream
+                # freezes on it. The engine gets only the stream playing now; Switch on the Status page still
+                # moves it by hand. Before the first stream data (had_video: any packet but keepalive) no player
+                # has set anything up, so a stream that is dead at the tune fails over like any other.
                 cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing]
             # Failover order is by score: the stream that has been least bad comes first. The playing stream
             # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
