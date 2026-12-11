@@ -384,7 +384,7 @@ def _open():
 
 
 def _games(con, where="1", args=()):
-    rows = con.execute("SELECT g.key, g.league_key, l.name, g.start, g.stop, g.title FROM game g "
+    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title FROM game g "
                        "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
     sub = "SELECT g.key FROM game g WHERE %s" % where
     teams, casts, found = {}, {}, {}
@@ -398,10 +398,10 @@ def _games(con, where="1", args=()):
         casts.setdefault(gk, []).append({"country": country, "name": name, "kind": kind, "source": source})
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
-    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "start": start, "stop": stop,
-             "title": title, "teams": teams.get(k, []), "broadcasts": casts.get(k, []),
+    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "sport": sport, "start": start,
+             "stop": stop, "title": title, "teams": teams.get(k, []), "broadcasts": casts.get(k, []),
              "sources": found.get(k, ([], None))[0], "badge": found.get(k, ([], None))[1]}
-            for k, lk, ln, start, stop, title in rows]
+            for k, lk, ln, sport, start, stop, title in rows]
 
 
 def _read(fn, default=None):
@@ -482,20 +482,83 @@ def games(start, stop, league=None, team=None):
     return _read(lambda con: _games(con, where, tuple(args)), [])
 
 
+def followed(leagues, teams):
+    """Every game of these league keys and of these team keys (in any competition), by start."""
+    leagues, teams = list(leagues), list(teams)
+    if not leagues and not teams:
+        return []
+    where = "g.league_key IN (%s) OR g.key IN (SELECT game_key FROM game_team WHERE team_key IN (%s))" % (
+        ",".join("?" * len(leagues)) or "NULL", ",".join("?" * len(teams)) or "NULL")
+    return _read(lambda con: _games(con, where, tuple(leagues + teams)), [])
+
+
+def starting(start, stop, sport):
+    """The games of one sport starting in [start, stop), by start."""
+    return _read(lambda con: _games(con, "g.start >= ? AND g.start < ? AND g.league_key IN "
+                                         "(SELECT key FROM league WHERE sport = ?)", (start, stop, sport)), [])
+
+
+def starts():
+    """[(sport, start)] of every game."""
+    return _read(lambda con: con.execute(
+        "SELECT l.sport, g.start FROM game g JOIN league l ON l.key = g.league_key").fetchall(), [])
+
+
+def leagues_of(keys):
+    """{key: {key, name, sport, country, kind, logo}} of these league keys."""
+    keys = list(keys)
+    return _read(lambda con: {r[0]: dict(zip(("key", "name", "sport", "country", "kind", "logo"), r)) for r in
+                              con.execute("SELECT key, name, sport, country, kind, logo FROM league WHERE key IN (%s)"
+                                          % ",".join("?" * len(keys)), keys)}, {}) if keys else {}
+
+
+def exists(kind, key):
+    """Whether the index knows this league or team key."""
+    table = {"league": "league", "team": "team"}[kind]
+    return bool(_read(lambda con: con.execute("SELECT 1 FROM %s WHERE key = ?" % table, (key,)).fetchone()))
+
+
+def browse(sport):
+    """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, games}]}]}] of one sport:
+    "International" first, then countries, leagues and teams by name. A team's games are all of its games, in any
+    competition; leagues without games are left out."""
+    def q(con):
+        teams = {}
+        for lk, tk, name, logo, n in con.execute(
+                "SELECT DISTINCT g.league_key, t.key, t.name, t.logo, "
+                "(SELECT COUNT(*) FROM game_team x WHERE x.team_key = t.key) FROM game g "
+                "JOIN league l ON l.key = g.league_key JOIN game_team gt ON gt.game_key = g.key "
+                "JOIN team t ON t.key = gt.team_key WHERE l.sport = ?", (sport,)):
+            teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "games": n})
+        countries = {}
+        for key, name, country, kind, n in con.execute(
+                "SELECT l.key, l.name, l.country, l.kind, COUNT(*) FROM league l JOIN game g ON g.league_key = l.key "
+                "WHERE l.sport = ? GROUP BY l.key", (sport,)):
+            countries.setdefault(country or "International", []).append(
+                {"key": key, "name": name, "kind": kind, "games": n,
+                 "teams": sorted(teams.get(key, []), key=lambda t: t["name"].lower())})
+        return [{"country": c, "leagues": sorted(ls, key=lambda x: x["name"].lower())}
+                for c, ls in sorted(countries.items(), key=lambda kv: (kv[0] != "International", kv[0]))]
+    return _read(q, [])
+
+
 def search(text, limit=50):
-    """{"leagues": [{key, name, sport, country, games}], "teams": [{key, name, sport, country, league_names}]} whose
-    names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    """{"leagues": [{key, name, sport, country, kind, games}], "teams": [{key, name, sport, country, league_names,
+    games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
     needle = events._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
 
     def q(con):
-        leagues = [{"key": k, "name": n, "sport": s, "country": c, "games": g} for k, n, s, c, g in con.execute(
-            "SELECT l.key, l.name, l.sport, l.country, COUNT(*) FROM league l JOIN game g ON g.league_key = l.key "
-            "GROUP BY l.key ORDER BY l.name") if needle in events._key(n)][:limit]
-        teams = [{"key": k, "name": n, "sport": s, "country": c, "league_names": sorted(json.loads(ls))}
-                 for k, n, s, c, ls in con.execute(
-                     "SELECT t.key, t.name, t.sport, t.country, json_group_array(DISTINCT l.name) FROM team t "
+        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "games": g}
+                   for k, n, s, c, kd, g in con.execute(
+                       "SELECT l.key, l.name, l.sport, l.country, l.kind, COUNT(*) FROM league l "
+                       "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
+                   if needle in events._key(n)][:limit]
+        teams = [{"key": k, "name": n, "sport": s, "country": c, "league_names": sorted(json.loads(ls)), "games": g}
+                 for k, n, s, c, ls, g in con.execute(
+                     "SELECT t.key, t.name, t.sport, t.country, json_group_array(DISTINCT l.name), "
+                     "COUNT(DISTINCT g.key) FROM team t "
                      "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
                      "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
                  if needle in events._key(n)][:limit]

@@ -8,6 +8,7 @@ See AGENTS.md for an overview of the routes.
 
 import collections
 import copy
+import datetime
 import email.utils
 import importlib
 import inspect
@@ -23,6 +24,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
@@ -860,6 +862,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/sports/league", "h_sports_league"),
         ("GET", r"/api/sports/team", "h_sports_team"),
         ("GET", r"/api/sports/search", "h_sports_search"),
+        ("GET", r"/api/sports/day", "h_sports_day"),
+        ("GET", r"/api/sports/browse", "h_sports_browse"),
+        ("POST", r"/api/sports/pin", "h_sports_pin"),
+        ("POST", r"/api/sports/guide", "h_sports_guide"),
         ("GET", r"/api/watch", "h_watch"),
         ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
         ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
@@ -3199,20 +3205,164 @@ class Handler(BaseHTTPRequestHandler):
         index = lazy("app.sports.index")
         return {"status": index.status(), "sports": index.tree()}
 
+    def _sports_plan(self, cfg, now):
+        """The followed games, their game channel plan and the counter."""
+        index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
+        games = index.followed(*sguide.follows(cfg))
+        plan = sguide.plan(games, cfg, now)
+        return plan, sguide.counter(games, plan, now)
+
+    @staticmethod
+    def _sports_games(games, plan):
+        return [dict(sports_game(g), guide=plan.get(g["key"])) for g in games]
+
     def h_sports_league(self):
         found = lazy("app.sports.index").league(self.query.get("key") or "")
         if found is None:
             raise not_found("unknown league")
-        return {**found, "games": [sports_game(g) for g in found["games"]]}
+        cfg = self.app.store.get()
+        plan = self._sports_plan(cfg, time.time())[0]
+        leagues = lazy("app.sports.guide").follows(cfg)[0]
+        return {**found, "in_guide": found["league"]["key"] in leagues, "games": self._sports_games(found["games"], plan)}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
         if found is None:
             raise not_found("unknown team")
-        return {**found, "games": [sports_game(g) for g in found["games"]]}
+        cfg = self.app.store.get()
+        plan = self._sports_plan(cfg, time.time())[0]
+        teams = lazy("app.sports.guide").follows(cfg)[1]
+        return {**found, "in_guide": found["team"]["key"] in teams, "games": self._sports_games(found["games"], plan)}
 
     def h_sports_search(self):
-        return lazy("app.sports.index").search(self.query.get("q") or "")
+        found = lazy("app.sports.index").search(self.query.get("q") or "")
+        leagues, teams = lazy("app.sports.guide").follows(self.app.store.get())
+        for kind, keys in (("leagues", leagues), ("teams", teams)):
+            for row in found[kind]:
+                row["in_guide"] = row["key"] in keys
+        return found
+
+    def _sports_sport(self, cfg, counts):
+        """The sport asked for (400 when not a sport label), else the first pinned, else the first with games."""
+        taxonomy = lazy("app.sports.taxonomy")
+        sport = (self.query.get("sport") or "").strip()
+        if sport:
+            if sport not in taxonomy.SPORTS:
+                raise bad_request("unknown sport %s" % sport)
+            return sport
+        pinned = cfg["sports"]["pinned"]
+        return (pinned[0] if pinned else next((s for s in taxonomy.SPORTS if counts.get(s)), taxonomy.SPORTS[0]))
+
+    def h_sports_day(self):
+        """One day of one sport (days in coax's time zone): its games by league, the next 14 days' counts, each
+        sport's count that day and the game channel counter."""
+        index, taxonomy = lazy("app.sports.index"), lazy("app.sports.taxonomy")
+        cfg, now = self.app.store.get(), time.time()
+        zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+        today = datetime.datetime.fromtimestamp(now, zone).date()
+        text = (self.query.get("date") or "").strip()
+        try:
+            date = datetime.date.fromisoformat(text) if text else today
+        except ValueError:
+            raise bad_request("date must be YYYY-MM-DD")
+
+        def bounds(day):
+            first = datetime.datetime.combine(day, datetime.time(), zone)
+            return int(first.timestamp()), int((first + datetime.timedelta(days=1)).timestamp())
+
+        dates = [today + datetime.timedelta(days=i) for i in range(index.DAYS)]
+        lo, hi = bounds(date)
+        by_sport, by_day = {}, {}
+        for sport, start in index.starts():
+            if lo <= start < hi:
+                by_sport[sport] = by_sport.get(sport, 0) + 1
+            by_day[(sport, datetime.datetime.fromtimestamp(start, zone).date())] = by_day.get(
+                (sport, datetime.datetime.fromtimestamp(start, zone).date()), 0) + 1
+        sport = self._sports_sport(cfg, by_sport)
+        plan, counter = self._sports_plan(cfg, now)
+        followed = lazy("app.sports.guide").follows(cfg)[0]
+        games = index.starting(lo, hi, sport)
+        info = index.leagues_of({g["league_key"] for g in games})
+        leagues = {}
+        for g in games:
+            lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
+                                                "kind": "league", "logo": ""}
+            row = leagues.setdefault(g["league_key"], {k: lg[k] for k in ("key", "name", "country", "kind", "logo")}
+                                     | {"in_guide": g["league_key"] in followed, "games": []})
+            row["games"].append(dict(sports_game(g), guide=plan.get(g["key"])))
+        pinned = cfg["sports"]["pinned"]
+        sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
+                  for s in pinned + [s for s in taxonomy.SPORTS if s not in pinned and by_sport.get(s)]]
+        return {"date": date.isoformat(), "sport": sport,
+                "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
+                "leagues": sorted(leagues.values(), key=lambda x: (not x["in_guide"], x["games"][0]["start"])),
+                "sports": sports, "counter": counter}
+
+    def h_sports_browse(self):
+        """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide."""
+        index = lazy("app.sports.index")
+        cfg = self.app.store.get()
+        counts = {}
+        for s, _ in index.starts():
+            counts[s] = counts.get(s, 0) + 1
+        sport = self._sports_sport(cfg, counts)
+        leagues, teams = lazy("app.sports.guide").follows(cfg)
+        countries = index.browse(sport)
+        for c in countries:
+            for lg in c["leagues"]:
+                lg["in_guide"] = lg["key"] in leagues
+                for t in lg["teams"]:
+                    t["in_guide"] = t["key"] in teams
+        return {"sport": sport, "countries": countries}
+
+    def h_sports_pin(self):
+        body = self._body_object()
+        sport, pinned = body.get("sport"), body.get("pinned")
+        if sport not in lazy("app.sports.taxonomy").SPORTS:
+            raise bad_request("unknown sport %s" % sport)
+        if not isinstance(pinned, bool):
+            raise bad_request("pinned must be true or false")
+
+        def mutate(cfg):
+            pins = [p for p in cfg["sports"]["pinned"] if p != sport]
+            cfg["sports"]["pinned"] = pins + [sport] if pinned else pins
+            return list(cfg["sports"]["pinned"])
+        return {"pinned": self.app.store.update(mutate)}
+
+    def h_sports_guide(self):
+        """Add a league or team to the guide, or take it out. Refused (409) when it would put more than 50 game
+        channels in a 24-hour window."""
+        index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
+        body = self._body_object()
+        kind, key, on = body.get("kind"), body.get("key"), body.get("on")
+        if kind == "sport":
+            raise bad_request("a whole sport cannot be added to the guide: add its leagues or teams")
+        if kind not in ("league", "team"):
+            raise bad_request("kind must be league or team")
+        if not isinstance(key, str) or not key.strip():
+            raise bad_request("key is required")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        key = key.strip()
+        # an unknown key can always be taken out (a league with no games left drops out of the index)
+        if on and not index.exists(kind, key):
+            raise bad_request("unknown %s %s" % (kind, key))
+        entry, now = {"kind": kind, "key": key}, time.time()
+
+        def mutate(cfg):
+            old = copy.deepcopy(cfg)
+            rest = [e for e in cfg["sports"]["guide"] if e != entry]
+            cfg["sports"]["guide"] = rest + [entry] if on else rest
+            if on:
+                leagues, teams = sguide.follows(cfg)
+                over = sguide.check(index.followed(leagues, teams), old, cfg, now)
+                if over:
+                    zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+                    raise ApiError(409, sguide.message(over, zone),
+                                   {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
+        self.app.store.update(mutate)
+        cfg = self.app.store.get()
+        return {"guide": cfg["sports"]["guide"], "counter": self._sports_plan(cfg, now)[1]}
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""
