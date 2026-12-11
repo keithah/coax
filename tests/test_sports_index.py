@@ -180,6 +180,15 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(self.merged(("Real Sociedad II", "Real Sociedad B"), ("Real Sociedad", "Real Sociedad B"),
                                      ("Real Sociedad II", "Real Sociedad")), [True, False, False])
 
+    def test_spelling_and_city_suffix(self):
+        self.assertEqual(self.merged(("Al Hazem", "Al-Hazm"), ("AlFateh", "Al Fateh"), ("Hertha BSC", "Hertha Berlin"),
+                                     country="Saudi Arabia"), [True, True, True])
+
+    def test_clubs_that_must_stay_apart(self):
+        self.assertEqual(self.merged(("Al Ittihad", "Al Ittifaq"), ("Al Nassr", "Al Nasr"),
+                                     ("Hertha Berlin", "Union Berlin"), ("Manchester City", "Manchester United"),
+                                     ("AC Milan", "Milan Futuro"), country="Saudi Arabia"), [False] * 5)
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])

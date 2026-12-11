@@ -91,7 +91,34 @@ def _bucket_keys(name):
     share a key, so a merge compares a team only with the teams of its keys, never with every team of the sport."""
     words = [w for w in events._key(name).split() if w not in events._STOP]
     initials = "".join(w[0] for w in words)
-    return set(words) | {initials[i:i + n] for n in (2, 3) for i in range(len(initials) - n + 1)}
+    return set(words) | {initials[i:i + n] for n in (2, 3) for i in range(len(initials) - n + 1)} | {
+        "~" + _skeleton("".join(words))}
+
+
+FORM = {"bsc", "sv", "ssv", "tsv", "vfl", "vfb", "tsg", "fk", "sk", "bk", "ac", "cd", "ud", "sd", "ssc"}
+VOWELS = "aeiou"
+
+
+def _skeleton(joined):
+    return "".join(c for c in joined if c not in VOWELS)
+
+
+def _close(a, b):
+    """Two bases (_base) of one club written apart: a club-form word in place of the city (Hertha BSC, Hertha
+    Berlin), or the same letters but for spacing, a hyphen or one vowel of transliteration (Al-Hazm, AlHazm, Al
+    Hazem). Al Nassr is never Al Nasr, Al Ittihad never Al Ittifaq."""
+    wa, wb = a.split(), b.split()
+    if len(wa) == len(wb) >= 2:
+        diff = [(x, y) for x, y in zip(wa, wb) if x != y]
+        if len(diff) == 1 and (diff[0][0] in FORM) != (diff[0][1] in FORM):
+            return True
+    ja, jb = sorted(("".join(wa), "".join(wb)), key=len)
+    if ja == jb:
+        return bool(ja)
+    if len(jb) != len(ja) + 1 or len(ja) < 6:
+        return False
+    i = next((i for i in range(len(ja)) if ja[i] != jb[i]), len(ja))
+    return jb[i] in VOWELS and ja[i:] == jb[i + 1:]
 
 
 def _days(now, zone):
@@ -287,6 +314,8 @@ def _build(raw, now):
                      and squad(x["name"]) == squad(name)]
             hits = [x for x in cands if events._same_team(_base(name), _base(x["name"]), 0)] or [
                 x for x in cands if events._same_team(_base(name), _base(x["name"]), 1)]
+            if not hits and country:    # looser, so only within one country
+                hits = [x for x in cands if x["country"] == country and _close(_base(name), _base(x["name"]))]
             if len(hits) == 1:      # "Kansas" is never Kansas State, Barcelona SC never one of two Barcelonas
                 found = hits[0]["key"]
         if not found:
