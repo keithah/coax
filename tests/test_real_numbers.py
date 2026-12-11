@@ -52,6 +52,9 @@ class RealNumbersTest(unittest.TestCase):
                            "number_lineup": "USA-CA04487-X"}]
         got = [n for _ch, n, _name in output.numbered(cfg, "cable")]
         self.assertEqual(got, ["56", "38", "2000", "2001", "57", "2002"])
+        cfg["lineups"][0]["block_start"] = 37     # a block set inside the TV lineup never takes its numbers (38)
+        got = [n for _ch, n, _name in output.numbered(cfg, "cable")]
+        self.assertEqual(got, ["56", "38", "37", "39", "57", "40"])
 
     def test_hd_feed_takes_lowest_number_of_its_pair(self):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
@@ -379,3 +382,13 @@ class MatchTheLineupTest(unittest.TestCase):
         self.assertEqual(numbered[cnn["id"]], "56")
         servermod.Handler._lineup_match(h, "cable", job)          # a second run adds nothing
         self.assertEqual(len(store.get()["channels"]), 3)
+
+    def test_a_stream_one_network_is_sure_of_is_no_doubtful_match_of_another(self):
+        from app import backups
+        hit = lambda sure: {"provider": "p1", "stream_id": "9", "name": "FS1", "score": 1.0 if sure else 0.7, "sure": sure,
+                            "reason": ""}
+        stations = [{"number": "2", "name": "FOX", "ids": [("1", "KTVU")]},
+                    {"number": "400", "name": "FS1", "ids": [("2", "FS1")]}]
+        with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c: [hit(ch["name"] == "FS1")]):
+            got = backups.for_lineup(stations, {"p1": {"streams": []}})
+        self.assertEqual([(f["name"], len(f["sure"]), len(f["doubt"])) for f in got], [("FS1", 1, 0)])

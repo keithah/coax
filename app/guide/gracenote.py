@@ -454,14 +454,17 @@ def number_near(numbers, matcher, guide_info, channel_name):
     memo = numbers.get("_words")
     if memo is None or memo[0] is not matcher:
         memo = numbers["_words"] = (matcher, [(_words((by_id.get(s) or {}).get("name") or ""), num)
-                                              for s, num in numbers.get("stations", {}).items()])
+                                              for s, num in numbers.get("stations", {}).items()], {})
+    if (sid, channel_name) in memo[2]:    # every playlist asks for every channel: answered once
+        return memo[2][(sid, channel_name)]
     mine = _words((by_id.get(sid) or {}).get("name") or "") | _words(channel_name)
 
     def shared(theirs):
         return sum(1 for a in mine if any(a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)) for b in theirs))
     best = min(((-shared(words), len(words), float(num), num) for words, num in memo[1] if words and shared(words)),
                default=None)
-    return best[3] if best else ""
+    memo[2][(sid, channel_name)] = best[3] if best else ""
+    return memo[2][(sid, channel_name)]
 
 
 def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):

@@ -308,7 +308,7 @@ def _real_numbers(config, lineup, entries, carried=None):
             while (n, "") in taken or (n, "") in reserved:
                 n += 1
         else:                           # 4: the block
-            while (block, "") in taken:
+            while (block, "") in taken or (block, "") in reserved:
                 block += 1
             n = block
         claim(i, str(n))

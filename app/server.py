@@ -3784,8 +3784,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_lineup_match_start(self, lineup_id):
         app = self.app
-        if not find_lineup(app.store.get(), lineup_id).get("number_lineup"):
+        lineup = find_lineup(app.store.get(), lineup_id)
+        if not lineup.get("number_lineup"):
             raise bad_request("pick a TV provider's channel numbers for this lineup first")
+        if lineup.get("enabled", True) is False:
+            raise bad_request("switch the lineup on first: a lineup switched off takes no new channels")
         with app.automatch_lock:
             job = app.lineup_match
             if job and job["state"] == "running":
@@ -4036,7 +4039,7 @@ class Handler(BaseHTTPRequestHandler):
                 bs = body["block_start"]
                 if bs not in (None, "") and not str(bs).strip().isdigit():
                     raise bad_request("block start must be a whole number")
-                lineup["block_start"] = None if bs in (None, "") else int(str(bs).strip())
+                lineup["block_start"] = None if bs in (None, "") else (int(str(bs).strip()) or None)   # 0: the default
             if "tuner_numbers" in body:
                 if not isinstance(body["tuner_numbers"], bool):
                     raise bad_request("tuner_numbers must be true or false")
