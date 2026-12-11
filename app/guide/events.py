@@ -2286,8 +2286,11 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
             p = None
         if not p:
             continue
+        matchup = len(p.get("sides") or _sides(p.get("event") or "")) == 2
+        if p["kind"] == "untimed" and not matchup:
+            continue      # "Sports 03: Sky Sports Football": any text after a numbered label, a channel as likely
         slots += 1
-        if _NOTHING_ON.search(name) or p["kind"] == "event" or p.get("sides"):
+        if _NOTHING_ON.search(name) or p["kind"] == "event" or matchup:
             said += 1
         z = _SAID_ZONE.search(name) if p["kind"] in ("event", "undated") else None
         if z:
@@ -2306,9 +2309,8 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
             # No list on disk yet (they are kept for tagged leagues): ESPN's is read once, only for a group whose
             # name names the league, and kept ESPN_DAYS like any other.
             teams = memo[("teams", league)] = Espn()._load(league)
-        # "NFL Teams: 49ers": the team is what follows the provider's own label
-        bare = [re.split(r"[:|]", name)[-1].strip() or name for name in names]
-        one = sum(1 for name in bare if len(_hits(
+        # the whole name, as _team reads it: a name it could not resolve once tagged does not count
+        one = sum(1 for name in names if len(_hits(
             lambda level, name=name: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == _women(name)
                                       and Espn._is(name, t, level)})) == 1)   # the same match as _team
         if one >= SUGGEST_TEAMS:

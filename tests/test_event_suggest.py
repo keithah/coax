@@ -43,13 +43,24 @@ class SuggestGroupTest(unittest.TestCase):
         self.assertIsNone(self.suggest("UK | Sports", ["Sky Sports %d" % i for i in range(1, 10)], labels={"sky sports"}))
         self.assertIsNone(self.suggest("PPV", ["Movie Channel 24/7 %d" % i for i in range(1, 8)]))
 
+    def test_numbered_channels_beside_two_matchups_are_not_slots(self):
+        names = slots("Sports", 10, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET", "Cats vs. Dogs @ 9 Dec 10:00 PM ET"]
+                      + ["Raccoon Sports Football"] * 8)
+        self.assertIsNone(self.suggest("UK | Sports Events", names, labels={"sports"}))
+
+    def test_matchups_with_no_time_count_and_a_country_prefix_is_not_the_zone(self):
+        got = self.suggest("PPV", ["PPV %02d: Otters vs Badgers" % i for i in range(1, 5)])
+        self.assertEqual((got["kind"], got["zone"]), ("slots", ""))
+        got = self.suggest("PPV", ["UK | PPV %02d: Otters vs Badgers @ 8pm ET" % i for i in range(1, 5)])
+        self.assertEqual(got["zone"], "America/New_York")
+
     def test_too_few_streams(self):
         self.assertIsNone(self.suggest("PPV Events", slots("PPV", 3, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET"])))
 
     def test_team_group_needs_the_league_in_its_name_and_teams_in_the_names(self):
         teams = [{"name": n, "abbreviation": a} for n, a in (("San Francisco 49ers", "SF"), ("Dallas Cowboys", "DAL"),
                                                              ("Seattle Seahawks", "SEA"), ("New York Jets", "NYJ"))]
-        names = ["NFL Teams: 49ers", "NFL Teams: Cowboys", "NFL Teams: Seahawks", "NFL Teams: Jets"]
+        names = ["49ers", "Dallas Cowboys", "Seahawks", "NY Jets", "NFL Teams: Raccoons"]
         with mock.patch.object(events, "_league_teams", return_value=teams):
             got = self.suggest("USA | NFL Teams", names)
             self.assertEqual((got["kind"], got["league"]), ("teams", "football/nfl"))
