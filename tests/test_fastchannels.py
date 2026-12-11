@@ -130,14 +130,14 @@ class CatalogTests(unittest.TestCase):
 
     def test_filter(self):
         names = set(self.streams())
-        self.assertEqual(names, {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+        self.assertEqual(names, {"A&E", "Cooking Channel", "12 News Beaumont TX", "CBS Sports Champions League"})
 
     def test_sources_failure_falls_back_to_source_name(self):
         self.fake.set("/api/sources", (500, {}, b"boom"))
         with self.assertLogs("coax.providers", "WARNING") as logs:
             streams = self.streams()
         self.assertIn("FastChannels sources", "\n".join(logs.output))
-        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX", "CBS Sports Champions League"})
         channels = {c["name"]: c for p in ("fc_channels_p1.json", "fc_channels_p2.json")
                     for c in json.loads(fixture_bytes(p))["channels"]}
         self.assertEqual(streams["A&E"]["group"], channels["A&E"]["source_name"])
@@ -152,7 +152,7 @@ class CatalogTests(unittest.TestCase):
         ids = [self.id_named(n) for n in ("CBS Sports Champions League", "Bravo (East)", "&TV", "20/20")]
         fastchannels.save_state("p9", {"in_use": ids})
         streams = self.streams()
-        self.assertEqual(streams["CBS Sports Champions League"]["fc_state"], "pending review")
+        self.assertEqual(streams["CBS Sports Champions League"]["fc_state"], "")   # still in FC's review: offered
         self.assertEqual(streams["Bravo (East)"]["fc_state"], "DRM, no bridge")   # DRM says more than DASH
         self.assertEqual(streams["&TV"]["fc_state"], "DRM via bridge")
         self.assertEqual(streams["20/20"]["fc_state"], "duplicate")
@@ -260,7 +260,7 @@ class CatalogTests(unittest.TestCase):
         with self.assertLogs("coax.providers", "WARNING") as logs:
             streams = self.streams()
         self.assertIn("FastChannels feed", "\n".join(logs.output))
-        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX"})
+        self.assertEqual(set(streams), {"A&E", "Cooking Channel", "12 News Beaumont TX", "CBS Sports Champions League"})
 
     def test_state_roundtrip_and_default(self):
         self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
@@ -275,7 +275,7 @@ class CatalogTests(unittest.TestCase):
                                                              "total": 0}).encode()))
         with self.assertRaises(ProviderError):
             catalog.refresh(self.provider)
-        self.assertEqual(len(catalog.load("p9")["streams"]), 3)
+        self.assertEqual(len(catalog.load("p9")["streams"]), 4)
 
     # -- DRM bridge line --------------------------------------------------------------------------------------------
 
@@ -360,12 +360,12 @@ class CatalogTests(unittest.TestCase):
     def test_connection_counts_the_bridge_and_changes_no_state(self):
         self.with_bridge(self.BRIDGE_M3U)
         self.serve_pages()
-        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 4, "bridged": 1})
+        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 5, "bridged": 1})
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
 
     def test_connection_counts(self):
         self.serve_pages()
-        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 3})
+        self.assertEqual(providers.test_connection(self.provider), {"ok": True, "streams": 4})
         self.fake.set("/api/channels", (401, {}, b"no"))
         result = providers.test_connection(self.provider)
         self.assertFalse(result["ok"])

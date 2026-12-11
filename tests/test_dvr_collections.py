@@ -284,6 +284,35 @@ class SyncTest(unittest.TestCase):
         with open(self.state_path) as f:   # the write did not land: only coax's earlier entry stays claimed
             self.assertEqual(json.load(f), {"2": ["coax-9"]})
 
+    def test_import_every_group_switches_them_on_keeps_yours_and_leaves_out_the_ones_switched_off(self):
+        cfg = base_config()
+        cfg["channels"].append(channel(6, "Movies"))
+        cfg["lineups"][0]["channels"].append(6)
+        cfg["lineups"][0].update(collections_all=True, collections_off=["Movies"])
+        self.save(cfg)
+        call = FakeCall([col("2", "news", ["hand-added"])])    # the user's own collection, with their channel in it
+        result = dc.sync(self.store, self.state_path, call=call)
+        self.assertTrue(result["ok"], result)
+        cfg = self.store.get()
+        self.assertEqual(cfg["lineups"][0]["collections"], ["News", "Sports"])    # Movies was switched off by hand
+        self.assertEqual((cfg["dvr_collections"]["News"]["mode"], cfg["dvr_collections"]["News"]["slug"]), ("shared", "2"))
+        self.assertEqual(cfg["dvr_collections"]["Sports"]["mode"], "mine")        # no such collection: coax made it
+        puts = [body["items"] for method, path, body in call.calls if method == "PUT" and path.endswith("/2")]
+        self.assertEqual(puts, [["hand-added", "coax-1", "coax-5"]])              # theirs stays
+        # a group that appears later is switched on by the next pass
+        def add(c):
+            c["channels"].append(channel(7, "Kids"))
+            c["lineups"][0]["channels"].append(7)
+        self.store.update(add)
+        call.cols.append(col("3", "Kids", []))    # (the fake DVR gives every collection it makes the same id)
+        dc.sync(self.store, self.state_path, call=call)
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News", "Sports", "Kids"])
+
+    def test_without_import_every_group_nothing_is_switched_on(self):
+        self.save(base_config())
+        self.assertEqual(dc.import_all(self.store, FakeCall([])), 0)
+        self.assertEqual(self.store.get()["lineups"][0].get("collections"), [])
+
     def test_nothing_switched_on_makes_no_calls(self):
         self.save(base_config())
         call = FakeCall([])

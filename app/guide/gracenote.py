@@ -319,9 +319,10 @@ def _numbers_path(lineup_id, cache_dir=None):
 
 def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     """Fetch and cache {"stations": {station_id: number}, "calls": {call_sign: number},
-    "station_calls": {station_id: call_sign}} for one lineup."""
+    "station_calls": {station_id: call_sign}, "affiliates": {network station id: its local station's number}} for
+    one lineup."""
     rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
-    stations, calls, station_calls = {}, {}, {}
+    stations, calls, station_calls, affiliates = {}, {}, {}, {}
     for r in rows if isinstance(rows, list) else []:
         num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
         if not re.match(r"^\d+(\.\d+)?$", num):
@@ -331,9 +332,13 @@ def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
         if r.get("callSign"):
             calls.setdefault(str(r["callSign"]).upper(), num)
             station_calls.setdefault(sid, str(r["callSign"]).upper())
+        if r.get("affiliateId"):   # KTVU is FOX here: the network's own station is found beside it
+            aid = str(r["affiliateId"])
+            affiliates[aid] = min(affiliates.get(aid, num), num, key=float)
     if not stations:
         raise GracenoteError(f"lineup {lineup_id} lists no channel numbers")
-    data = {"built": time.time(), "stations": stations, "calls": calls, "station_calls": station_calls}
+    data = {"built": time.time(), "stations": stations, "calls": calls, "station_calls": station_calls,
+            "affiliates": affiliates}
     _write_json_atomic(_numbers_path(lineup_id, cache_dir), data)
     return data
 
@@ -365,7 +370,8 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            for key in ("stations", "calls", "station_calls"):
+            data["_old"] = "affiliates" not in data   # written before affiliates were kept: read again now
+            for key in ("stations", "calls", "station_calls", "affiliates"):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
                     raise TypeError(f"{key} is not a map of strings")
@@ -378,7 +384,8 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
         except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
             log.warning("Could not read %s: %s", path, e)
     data = _numbers_memo.get(path, (None, {}))[1] if mtime is not None else {}
-    if (cdvr_url and lineup_id not in _numbers_busy and mtime is not None and time.time() - mtime > INDEX_MAX_AGE
+    if (cdvr_url and lineup_id not in _numbers_busy and mtime is not None
+            and (time.time() - mtime > INDEX_MAX_AGE or data.get("_old"))
             and time.time() - _numbers_tried.get(lineup_id, 0) > 300):    # a failed refresh waits 5 minutes
         _numbers_busy.add(lineup_id)
         _numbers_tried[lineup_id] = time.time()
@@ -404,6 +411,60 @@ def number_for(numbers, guide_info):
                          numbers.get("calls", {}).get(call) if call else None,
                          numbers.get("roots", {}).get(_call_root(call)) if call else None) if n]
     return min(found, key=float) if found else ""
+
+
+def number_by_name(numbers, matcher, guide_info, channel_name):
+    """A channel's number in a real lineup by name, for when number_for finds none: the lineup carries the network
+    under another station (TNT's Pacific feed on a West coast lineup, where the channel has the East station) or
+    the channel has no station at all. Names must be the same words once feed and quality words are gone, or the
+    channel's name run together is a call sign there (Reelz, REELZ); the lowest number of those. "" for none."""
+    if not numbers.get("stations"):
+        return ""
+    by_id = matcher.by_id if matcher is not None else {}
+    memo = numbers.get("_names")
+    if memo is None or memo[0] is not matcher:   # built once per cached lineup and station index
+        names = {}
+        for sid, num in numbers["stations"].items():
+            key = tokens((by_id.get(sid) or {}).get("name") or "") - {"pacific"}
+            if key:
+                names[key] = min(names.get(key, num), num, key=float)
+        memo = numbers["_names"] = (matcher, names)
+    own = (by_id.get(str((guide_info or {}).get("station_id") or "")) or {}).get("name") or ""
+    for name in (own, channel_name):
+        found = memo[1].get(tokens(name) - {"pacific"})
+        if found:
+            return found
+    compact = re.sub(r"[^A-Z0-9]", "", search_phrase(channel_name).upper())
+    return numbers.get("roots", {}).get(_call_root(compact), "") if len(compact) >= 3 else ""
+
+
+def _words(name):
+    return frozenset(t for t in tokens(search_phrase(name)) if t not in GENERIC and t != "pacific")
+
+
+def number_near(numbers, matcher, guide_info, channel_name):
+    """The number of the channel in a real lineup most like one it does not carry, to stand beside: the local
+    station of its network (the FOX network's own station beside KTVU), else a station sharing a word of its name,
+    whole or inside a longer one (AccuWeather beside The Weather Channel, ESPN8 The Ocho beside ESPN). Of several,
+    the most shared words, then the shortest name, then the lowest number. "" for none."""
+    sid = str((guide_info or {}).get("station_id") or "")
+    if sid and numbers.get("affiliates", {}).get(sid):
+        return numbers["affiliates"][sid]
+    by_id = matcher.by_id if matcher is not None else {}
+    memo = numbers.get("_words")
+    if memo is None or memo[0] is not matcher:
+        memo = numbers["_words"] = (matcher, [(_words((by_id.get(s) or {}).get("name") or ""), num)
+                                              for s, num in numbers.get("stations", {}).items()], {})
+    if (sid, channel_name) in memo[2]:    # every playlist asks for every channel: answered once
+        return memo[2][(sid, channel_name)]
+    mine = _words((by_id.get(sid) or {}).get("name") or "") | _words(channel_name)
+
+    def shared(theirs):
+        return sum(1 for a in mine if any(a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)) for b in theirs))
+    best = min(((-shared(words), len(words), float(num), num) for words, num in memo[1] if words and shared(words)),
+               default=None)
+    memo[2][(sid, channel_name)] = best[3] if best else ""
+    return memo[2][(sid, channel_name)]
 
 
 def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):
@@ -470,6 +531,8 @@ ALIASES = [
     (re.compile(r"\bhln\b"), "headline news"),
     (re.compile(r"\bgsn\b"), "game show network"),
     (re.compile(r"\bnyc\b"), "new york"),
+    (re.compile(r"\bfs ?([12])\b"), r"fox sports \1"),
+    (re.compile(r"\bdiscovery science\b"), "science"),
 ]
 GENERIC = {"news", "sports", "sport", "movies", "movie", "plus", "pacific", "central", "live",
            "music", "kids", "family", "national", "television", "america", "american"}
@@ -1130,3 +1193,36 @@ def deep_search(cdvr_url, text, limit=40, search_fn=None, workers=6):
             reason += ", " + foreign_label(st)
         out.append(dict(st, confidence=round(min(score, 1.0), 2), reason=reason))
     return out
+
+
+def lineup_stations(numbers, matcher, have=()):
+    """The networks of a real TV lineup, for backups.for_lineup: [{"number", "name", "ids": [(station id, call
+    sign)], "pacific": the ids that are Pacific feeds, "east": the network's own station in the index or ""}] in
+    number order. The stations of one network (SD, HD, a Pacific feed: the same name once feed and
+    quality words are gone) are one entry under its lowest number. `have`: the numbers channels already take
+    there; a network with any of them is left out. A station with no name in the index is too."""
+    by_id = matcher.by_id if matcher is not None else {}
+    calls = numbers.get("station_calls", {})
+    plain = {}      # a network's own (East) station anywhere in the index, for a stream that is not the Pacific feed
+    for sid in sorted(by_id, key=lambda s: (s not in numbers.get("stations", {}), s)):
+        plain.setdefault(frozenset(tokens(by_id[sid].get("name") or "")), sid)
+    groups = {}
+    for sid, num in numbers.get("stations", {}).items():
+        full = (by_id.get(sid) or {}).get("name") or ""
+        key = tokens(full) - {"pacific"}
+        if not key:
+            continue
+        g = groups.setdefault(frozenset(key), {"number": num, "name": "", "ids": [], "numbers": set(), "pacific": set(),
+                                               "east": plain.get(frozenset(key), "")})
+        g["ids"].append((sid, calls.get(sid, "")))
+        if "pacific" in tokens(full):
+            g["pacific"].add(sid)
+        g["numbers"].add(num)
+        name = search_phrase(full)
+        if name and (not g["name"] or len(name) < len(g["name"])):
+            g["name"] = name                      # "CNN" over "CNN HD"
+        g["number"] = min(g["number"], num, key=float)
+    taken = set(have)
+    return sorted(({"number": g["number"], "name": g["name"], "ids": g["ids"], "pacific": g["pacific"],
+                    "east": g["east"]} for g in groups.values()
+                   if g["name"] and not g["numbers"] & taken), key=lambda g: float(g["number"]))

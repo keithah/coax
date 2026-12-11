@@ -130,7 +130,8 @@ const backupsOf = (c) => (c.streams || []).slice(1);
 // Backups that can actually play: enabled streams still in the catalog, after the first one.
 const liveBackups = (c) => (c.streams || []).filter((s) => !s.disabled && !s.missing).slice(1);
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
-const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)); };
+// So is a doubtful match of a lineup's Match button: added switched off, to review until switched on or left as is.
+const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed); };
 const leftAsIs = (c) => !!(c.guide || {}).reviewed;
 // Which guide a channel needs, from its lineups: a Gracenote-only lineup needs a station ID,
 // an XMLTV-only lineup needs an XMLTV ID, anything else is happy with either.
@@ -561,6 +562,7 @@ async function onChange(e) {
       const v = await api.updateChannel(id, { enabled: t.checked });
       Object.assign(c, v && typeof v === "object" ? v : { enabled: t.checked });
       tr.classList.toggle("disabled", !t.checked);
+      if (c.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
     } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
   } else if (t.matches("[data-num]")) {
     const c = chById(id);
@@ -1412,7 +1414,7 @@ async function loadCatalog() {
   S.cat.loading = false;
   renderCatalogList();
 }
-// FastChannels says why a channel it lists cannot play right now ("pending review", "inactive"...); other providers send none.
+// FastChannels says why a channel it lists cannot play right now ("inactive", "DRM, no bridge"...); other providers send none.
 const fcPill = (s) => (s && s.fc_state ? `<span class="badge badge-warn" style="max-width:100%;min-width:0;align-self:flex-start" title="FastChannels: ${esc(s.fc_state)}">${icon("alert", 'style="width:11px;height:11px"')}<span class="ellip">${esc(s.fc_state)}</span></span>` : "");
 function renderCatalogList() {
   const list = $("#catList", root), foot = $("#catFoot", root), tot = $("#catTotal", root);

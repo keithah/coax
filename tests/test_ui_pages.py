@@ -462,7 +462,8 @@ const out = { shown, hidden, back: list.innerHTML };"""
         html = got[0]
         self.assertIn("2 groups in Channels DVR", html)
         self.assertEqual(html.count("<sw on"), 2)
-        self.assertEqual(html.count("<sw off"), 1)
+        self.assertEqual(html.count("<sw off"), 2)     # Kids, and Import every group (not set here)
+        self.assertIn("<sw off data-col-all", html)
         self.assertIn('data-col="Kids"', html)
         self.assertIn("Added to your collection", html)
         self.assertIn("In Channels DVR", html)

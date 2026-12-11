@@ -58,14 +58,44 @@ def desired(cfg):
         groups = lineup.get("collections") or []
         if not lineup.get("dvr") or not groups:
             continue
-        listed = output.listed_channels(cfg, lineup["id"])
+        listed = output.grouped(cfg, lineup["id"])   # its own group, and its TV lineup's when numbered from it
         for name in groups:
             entries = out.setdefault(name, [])
-            for ch in listed:
+            for ch, names in listed:
                 e = entry(ch.get("id"))
-                if (ch.get("group") or "") == name and e not in entries:
+                if name in names and e not in entries:
                     entries.append(e)
     return out
+
+
+def import_all(store, call=None):
+    """Lineups that import every group (collections_all): each group of theirs not switched on yet, and not switched
+    off by hand there (collections_off), is switched on, a group that appeared since too. A name Channels DVR
+    already has is added to, so the channels the user put there stay; else coax makes the collection. Returns how
+    many groups it switched on. Raises DvrError."""
+    count = 0
+    for lineup_id in [l["id"] for l in store.get().get("lineups") or [] if l.get("dvr") and l.get("collections_all")]:
+        cfg = store.get()
+        lineup = output.find_lineup(cfg, lineup_id)
+        if lineup is None:
+            continue
+        skip = set(lineup.get("collections") or []) | set(lineup.get("collections_off") or [])
+        for name in dict.fromkeys(g for _ch, names in output.grouped(cfg, lineup_id) for g in names):
+            if name in skip:
+                continue
+            cfg = store.get()
+            rec = None if name in (cfg.get("dvr_collections") or {}) else new_record(cfg, name, "shared", call)
+
+            def mutate(c, name=name, rec=rec):
+                target = output.find_lineup(c, lineup_id)
+                if target is None or name in (target.get("collections") or []):
+                    return False
+                target["collections"] = list(target.get("collections") or []) + [name]
+                if rec is not None:
+                    c.setdefault("dvr_collections", {}).setdefault(name, rec)
+                return True
+            count += bool(store.update(mutate))
+    return count
 
 
 def find_clash(dvr_cols, name):
@@ -246,8 +276,13 @@ def sync(store, state_path, call=None):
     halfway leaves nothing that the next run would misread. Returns {"ok", "error", "changed"}; never raises.
     Callers hold the Syncer's collections_lock, as the API does around a switch, so the two never interleave."""
     call = call or channels_dvr._call
-    cfg = store.get()
     result = {"ok": True, "error": "", "changed": 0}
+    try:
+        result["changed"] += import_all(store, call)
+    except Exception as exc:  # noqa: BLE001 - the groups already on are still kept current below
+        log.warning("Channel collections: could not switch new groups on: %s", exc)
+        result.update(ok=False, error="could not switch new groups on: %s" % exc)   # shown; the next pass retries
+    cfg = store.get()
     wanted = desired(cfg)
     if not cfg.get("dvr_collections") and not wanted:
         return result

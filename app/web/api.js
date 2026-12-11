@@ -89,6 +89,7 @@ export const routes = {
   lineupDvr: (id) => `/api/lineups/${enc(id)}/dvr`,
   lineupDvrSync: (id) => `/api/lineups/${enc(id)}/dvr/sync`,
   lineupCollections: (id) => `/api/lineups/${enc(id)}/collections`,
+  lineupMatch: (id) => `/api/lineups/${enc(id)}/match`,
   collectionMode: () => "/api/collections/mode",
   status: () => "/api/status",
   egress: () => "/api/egress",
@@ -289,6 +290,8 @@ export const api = {
   // already has answers 409 with err.body.clash = {name, items}; send it again with clash "shared" or "mine".
   lineupCollections: (id) => get(routes.lineupCollections(id), { timeout: 15000 }),
   setLineupCollection: (id, body) => post(routes.lineupCollections(id), body, { timeout: 30000 }),
+  lineupMatch: (id) => get(routes.lineupMatch(id), { timeout: 15000 }),
+  startLineupMatch: (id) => post(routes.lineupMatch(id), {}, { timeout: 15000 }),
   setCollectionMode: (body) => post(routes.collectionMode(), body, { timeout: 30000 }),
 
   status: () => get(routes.status(), { timeout: 8000 }),
