@@ -2058,7 +2058,7 @@ class BackupRouteTest(unittest.TestCase):
 
         # `closed` and `on_air` are read by `_live_egress_locked`, which `backup_urls` consults to keep a provider
         # off two exits at once; a session this test builds is live by definition.
-        own = type("S", (), {"channel_id": 1, "provider_id": own_provider, "line_id": "l1",
+        own = type("S", (), {"channel_id": 1, "provider_id": own_provider, "line_id": "l1", "had_video": False,
                              "egress_socks": own_socks, "home_socks": own_socks, "extra_slots": [],
                              "closed": False, "on_air": True, "cur_key": (own_provider, "11"), "encoder": True})()
         hub = Fake()
