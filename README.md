@@ -56,6 +56,7 @@ server. Everything you set lives in one folder, `./data`.
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
 - [Guide](#guide)
+- [Sports](#sports)
 - [Event channels](#event-channels)
 - [Video on demand](#video-on-demand)
 - [On demand in Plex](#on-demand-in-plex)
@@ -2310,6 +2311,23 @@ your lineups' own guide, coax stops writing a new file when less than 500 MB of 
 "not enough disk space" and keeps showing the last copy. The last step of a new file can still use some of those 500 MB.
 
 Apart from *Watch*, nothing on this page opens a stream or uses a provider line.
+
+## Sports
+
+The *Sports* page lists the games of today and the next 7 days, by sport, then country, then league or cup.
+International competitions come first in each sport. Open a league to see its teams and games; open a team to see
+all of its games, in every competition it plays in, so a club's cup game shows up next to its league games. The
+search box finds leagues and teams by name, ignoring case and accents.
+
+Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
+highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
+coax thinks it carries the game.
+
+The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
+carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do
+not cover. When the same game comes from more than one place it is listed once. coax checks for new games on its own
+every hour, never while you browse, and keeps the last good schedule when a source does not answer. The page shows
+when it last updated and names any source that failed.
 
 ## Event channels
 

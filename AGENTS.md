@@ -21,8 +21,8 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 
 ```
 app/
-  main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, backups, cleanup,
-                     scheduler, HTTP
+  main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, sports index timer
+                     (start_sports), backups, cleanup, scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
@@ -83,12 +83,17 @@ app/
                      plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
     plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
                      the Coax server, sets it up (App._plex_setup); works without PLEX=1
+  sports/            Sports page: the sports index (cache/sports.db) of today and the next 7 days. taxonomy.py
+                     (fixed sport labels, source sport and league names onto them), sources.py (ESPN and
+                     TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
+                     index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
+                     games, search)
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
                      tuner's /lineup.json, DRM channels left out, one group). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
-                     popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js,
+                     popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,
                      pages/watch.js (the browser player), pages/watchpage.js (the Watch tab)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
@@ -126,7 +131,7 @@ Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway), `cache/` (catalogs, XMLTV,
-`guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
+`guide-<source>.db`, `sports.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
 ## Request flow
@@ -707,6 +712,20 @@ position is only an older playlist's), `GET /api/watch.m3u` (a playlist for VLC,
 for a line ends it with 409). The page's player (`createPlayer` in pages/watch.js) feeds MediaSource (or
 ManagedMediaSource), takes the codec from the init segment's avcC box, keeps the last minute, and stops its watch at
 coax on every exit.
+
+## Sports page (app/sports/, pages/sports.js)
+
+Read-only. `main.start_sports` refreshes the index in its own thread 60 s after start, then every hour (never on a
+request). A refresh reads only what is due (today and tomorrow hourly, later days about every 6 h), keeps each
+source's answers, and builds `cache/sports.db` again in a temporary file renamed over the old one. A source that fails
+or answers with nothing keeps its previous rows; TheSportsDB is `off` without `thesportsdb_key`. The file can always
+be rebuilt and is in no backup.
+
+**Routes** (`server.py`): `GET /api/sports` (`{status: {state: ready|building, refreshed_at, sources}, sports: tree}`;
+no file yet answers `building` and an empty tree), `/api/sports/league?key=`, `/api/sports/team?key=` (404 for an
+unknown key), `/api/sports/search?q=` (leagues and teams by name, case and accents ignored, 50 of each). Every game
+goes through `server.sports_game`: listed fields only, each stream source cut to provider, provider_kind, name and why.
+Stream ids, URLs and credentials never reach the browser.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 
