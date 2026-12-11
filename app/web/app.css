@@ -1216,6 +1216,8 @@ body.watch-only .shell { padding-left: 0; }
 .sp-node[open] > summary > svg { transform: none; }
 .sp-node > summary .num { margin-left: auto; white-space: nowrap; }
 .sp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a search row's leagues wrap before its name is cut ("Chelsea Women" read "Chelsea ..." on a phone) */
+.sp-node > summary:has(> .sp-name + .faint:not(.num)) > .sp-name { flex-shrink: 0; max-width: 60%; }
 .sp-kids { padding-left: 16px; }
 .sp-label { padding: 10px 14px 4px; text-transform: uppercase; letter-spacing: .08em; }
 .sp-games { list-style: none; margin: 0; padding: 0; }
