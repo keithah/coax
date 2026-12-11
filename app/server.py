@@ -714,8 +714,9 @@ def channel_fields_from_stream(provider_id, stream, event=False):
     }
 
 
-def sports_game(g):
-    """A sports index game for the browser: only the listed fields, each stream source cut to who carries it and why,
+def sports_game(g, follows=(frozenset(), frozenset())):
+    """A sports index game for the browser: only the listed fields, its league and teams marked "in_guide" from
+    follows (league keys, team keys), each stream source cut to who carries it and why,
     and "watch": the Guide page row and feed of its best source that is not 4K (else the best), None without one. The
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
@@ -726,8 +727,9 @@ def sports_game(g):
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
         pid, sid = str(best["provider"]), str(best["stream_id"])
         watch = {"row": "s:%s/%s" % (pid, sid), "provider": pid, "stream_id": sid}
-    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], "league": g["league"],
-            "teams": g["teams"], "badge": g["badge"],
+    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"],
+            "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0]},
+            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
@@ -3223,8 +3225,8 @@ class Handler(BaseHTTPRequestHandler):
         return plan, sguide.counter(games, plan, now)
 
     @staticmethod
-    def _sports_games(games, plan):
-        return [dict(sports_game(g), guide=plan.get(g["key"])) for g in games]
+    def _sports_games(games, plan, follows):
+        return [dict(sports_game(g, follows), guide=plan.get(g["key"])) for g in games]
 
     def h_sports_league(self):
         found = lazy("app.sports.index").league(self.query.get("key") or "")
@@ -3232,8 +3234,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown league")
         cfg = self.app.store.get()
         plan = self._sports_plan(cfg, time.time())[0]
-        leagues = lazy("app.sports.guide").follows(cfg)[0]
-        return {**found, "in_guide": found["league"]["key"] in leagues, "games": self._sports_games(found["games"], plan)}
+        follows = lazy("app.sports.guide").follows(cfg)
+        return {**found, "in_guide": found["league"]["key"] in follows[0],
+                "games": self._sports_games(found["games"], plan, follows)}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
@@ -3241,8 +3244,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown team")
         cfg = self.app.store.get()
         plan = self._sports_plan(cfg, time.time())[0]
-        teams = lazy("app.sports.guide").follows(cfg)[1]
-        return {**found, "in_guide": found["team"]["key"] in teams, "games": self._sports_games(found["games"], plan)}
+        follows = lazy("app.sports.guide").follows(cfg)
+        return {**found, "in_guide": found["team"]["key"] in follows[1],
+                "games": self._sports_games(found["games"], plan, follows)}
 
     def h_sports_search(self):
         found = lazy("app.sports.index").search(self.query.get("q") or "")
@@ -3290,7 +3294,8 @@ class Handler(BaseHTTPRequestHandler):
                 (sport, datetime.datetime.fromtimestamp(start, zone).date()), 0) + 1
         sport = self._sports_sport(cfg, by_sport)
         plan, counter = self._sports_plan(cfg, now)
-        followed = lazy("app.sports.guide").follows(cfg)[0]
+        follows = lazy("app.sports.guide").follows(cfg)
+        followed = follows[0]
         games = index.starting(lo, hi, sport)
         info = index.leagues_of({g["league_key"] for g in games})
         leagues = {}
@@ -3299,7 +3304,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 "kind": "league", "logo": ""}
             row = leagues.setdefault(g["league_key"], {k: lg[k] for k in ("key", "name", "country", "kind", "logo")}
                                      | {"in_guide": g["league_key"] in followed, "games": []})
-            row["games"].append(dict(sports_game(g), guide=plan.get(g["key"])))
+            row["games"].append(dict(sports_game(g, follows), guide=plan.get(g["key"])))
         pinned = cfg["sports"]["pinned"]
         sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
                   for s in pinned + [s for s in taxonomy.SPORTS if s not in pinned and by_sport.get(s)]]

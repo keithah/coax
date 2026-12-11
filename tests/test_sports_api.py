@@ -191,6 +191,8 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual((first["key"], first["in_guide"]), (self.EPL, True))
         self.assertEqual(first["games"][0]["guide"], {"state": "in_guide", "channel": 6000,
                                                       "from": first["games"][0]["start"] - 24 * H, "by": "league"})
+        self.assertTrue(first["games"][0]["league"]["in_guide"])          # the game panel's switches
+        self.assertEqual([t["in_guide"] for t in first["games"][0]["teams"]], [False, False])
         self.assertEqual(self.request("/api/sports/day", date="12/11")[0], 400)
         self.assertEqual(self.request("/api/sports/day", sport="Soccer")[0], 400)
 
@@ -201,6 +203,9 @@ class SportsGuideApiTest(SportsBase):
         self.assertTrue(team["in_guide"])
         self.assertEqual([(g["guide"]["state"], g["guide"]["channel"], g["guide"]["by"]) for g in team["games"]],
                          [("in_guide", 6000, "team"), ("no_source", 6001, "team")])
+        self.assertEqual([{t["name"]: t["in_guide"] for t in g["teams"]} for g in team["games"]],
+                         [{"Arsenal": True, "Bournemouth": False}, {"Chelsea": False, "Arsenal": True}])
+        self.assertFalse(team["games"][0]["league"]["in_guide"])
         found = self.get("/api/sports/search", q="arsenal")["teams"][0]
         self.assertEqual((found["in_guide"], found["games"]), (True, 2))
         self.assertFalse(self.get("/api/sports/search", q="english")["leagues"][0]["in_guide"])
