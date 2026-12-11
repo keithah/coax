@@ -76,6 +76,15 @@ class DayTest(Base):
         self.assertNotIn("{", betis["teams"][1]["logo"])
         self.assertEqual({g["sport"] for g in games}, {"Basketball", "Unamerican Football"})
 
+    def test_college_leagues_are_american(self):
+        page = load("justwatch-es-20261212.json")
+        comp = page["data"]["sportEventBucketsV2"]["edges"][0]["key"]["competition"]
+        e = page["data"]["sportEventBucketsV2"]["edges"][0]["node"]["edges"][0]["node"]
+        for name, country in (("NCAA Regular Season", "United States"), ("FBS Post Season", "United States"),
+                              ("LaLiga", ""), ("Copa del Rey", "")):
+            got = justwatch._game(e, dict(comp, content=dict(comp["content"], name=name)), "ES")
+            self.assertEqual(got["country"], country, name)
+
     def test_tv_and_skipped(self):
         page = load("justwatch-es-20261212.json")
         edges = page["data"]["sportEventBucketsV2"]["edges"]

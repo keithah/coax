@@ -46,6 +46,9 @@ SPORTS = {      # JustWatch sport type -> label; esports have none
     "ICE_HOCKEY": "Hockey", "NASCAR": "Motorsport", "RUGBY": "Rugby Union", "TENNIS": "Tennis",
 }
 assert set(SPORTS.values()) <= set(taxonomy.SPORTS)
+# JustWatch names no country, and an NCAA competition ("NCAA Regular Season", "FBS Post Season") shares its name with
+# no other source's league: it is American college sport.
+US_COLLEGE = re.compile(r"\b(?:ncaa|fbs|fcs|college)\b", re.I)
 
 QUERY = """query GetSportDay($country: Country!, $language: Language!, $platform: Platform!, $first: Int!,
     $bucketSize: Int, $after: String, $filter: SportEventFilter) {
@@ -117,7 +120,8 @@ def _game(e, comp, country):
         if name and not any(c["name"] == name for c in casts):
             casts.append({"country": country, "name": name,
                           "kind": "tv" if o.get("monetizationType") in TV else "streaming"})
-    return {"source": "justwatch", "id": e["id"], "sport": label, "country": "", "league": league,
+    return {"source": "justwatch", "id": e["id"], "sport": label,
+            "country": taxonomy.US if US_COLLEGE.search(league) else "", "league": league,
             "league_id": comp.get("id") or "", "kind": kind, "start": start,
             "stop": sources._unix(content["endAt"]) if content.get("endAt") else None,
             "title": content.get("name") or "", "teams": teams if all(teams) else [], "broadcasts": casts}
