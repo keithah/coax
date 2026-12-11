@@ -97,7 +97,10 @@ def desc(name, source):
     STREAMS["10"] = {"stream_id": "10", "name": name, "group": "Events"}
     cfg = config()
     _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, now=NOW, espn=source))
-    shown = [p for p in progs if not p.findtext("title").startswith(("Up next", "No event"))]
+    shown = [p for p in progs if not p.findtext("title").startswith("Up next")]
+    for soon in (p for p in progs if p.findtext("title").startswith("Up next")):
+        if "Main event" in (shown[0].findtext("desc") or ""):   # Up next says when, then the card, once
+            assert soon.findtext("desc").startswith("Starts ") and soon.findtext("desc").count("Main event") == 1
     return shown[0].findtext("desc")
 
 
@@ -136,6 +139,9 @@ class FightCardTests(unittest.TestCase):
                          "Main event: Hal Heron vs. Stu Stoat (Heavyweight). Also: Gia Gull vs. Tess Tern "
                          "(Women's Bantamweight); Lou Lynx vs. Mo Mole (Middleweight). "
                          "T-Mobile Arena, Las Vegas, NV.")
+        # A slot of a UFC group ("UFC 01:") is not card number 1: the name after it says which card.
+        self.assertIn("Hal Heron vs. Stu Stoat", desc("UFC 01: UFC Fight Night: Heron vs. Stoat @ 12 Dec 01:00 PM ET",
+                                                      espn(NUMBERED, FIGHT_NIGHT)))
         # Two cards that day: the fighter in the name says which, and the part which bouts.
         self.assertEqual(desc("ESPN+ 12: UFC Fight Night: Heron vs. Stoat (Prelims)", espn(NUMBERED, FIGHT_NIGHT)),
                          "Bouts: Gia Gull vs. Tess Tern (Women's Bantamweight); Lou Lynx vs. Mo Mole (Middleweight). "

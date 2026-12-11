@@ -338,8 +338,9 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual([p.findtext("title") for p in one],
                          ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey"])
         # Up next says what is coming, not only when: the event's genres with the start time.
-        self.assertTrue(one[0].findtext("desc").startswith("Starts "))
-        self.assertEqual([c.text for c in one[0].findall("category")], [c.text for c in one[1].findall("category")])
+        self.assertEqual(one[0].findtext("desc"), "Starts Fri Oct 30, 6:00 PM")   # a description that is only the name adds nothing
+        self.assertTrue(one[0].findall("category"))
+        self.assertEqual(one[0].find("icon").get("src"), one[1].find("icon").get("src"))
         airing = one[1]
         self.assertEqual((airing.get("start"), airing.get("stop")), ("20261030214500 +0000", "20261031010000 +0000"))
         # An hour of overtime after it, under its title with no episode id (nothing records it on its own).

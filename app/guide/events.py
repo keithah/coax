@@ -2023,8 +2023,9 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             # The event's own description, artwork and genres, so the cell says what is coming, not only when.
             starts = "Starts " + airing["kickoff"].astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
             about = airing["desc"] if airing["desc"] and airing["desc"] != airing["name"] else ""
-            soon = _program(cid, hour, start, "Up next: " + airing["name"],
-                            starts + (". " + about if about else ""), airing["image"] or logo)
+            if starts[7:] not in about:    # a resolved game's description already ends with its start
+                about = starts + (". " + about if about else "")
+            soon = _program(cid, hour, start, "Up next: " + airing["name"], about, airing["image"] or logo)
             for cat in airing["categories"]:
                 _text(soon, "category", cat, lang="en")
             programs.append(soon)
@@ -2086,8 +2087,10 @@ def fight_card(p, guide, now):
                                      <= now + datetime.timedelta(days=ESPN_AHEAD_DAYS)):
         return ""     # as Espn.game: a name left up from last week, or a card far ahead, asks nothing
     cards = list({g["id"]: g for day in _espn_days(p, now) for g in guide.espn._day(day) if g.get("card")}.values())
-    # "UFC 334: Main Card" parses as the label UFC and the slot 334, so the number is read from those too.
-    number = _UFC_NUMBER.search("%s %s %s" % (p.get("label") or "", p.get("slot") or "", said))
+    # "UFC 334: Main Card" parses as the label UFC and the slot 334: a three-digit slot is the card's number
+    # ("UFC 01:" is a slot of a UFC group, and the name after it says which card).
+    number = _UFC_NUMBER.search(said) or _UFC_NUMBER.search(
+        "%s %s" % (p.get("label") or "", p.get("slot") or "") if len(str(p.get("slot") or "")) == 3 else "")
     if number:
         hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
     else:

@@ -634,7 +634,7 @@ class CrossEngineFailoverTest(unittest.TestCase):
                        "[tsloop] this feed's failure is not held against it (short connections)"):
             self.assertEqual(self._charged(marker, self.NO_BACKUP), [("switched", ("p1", "a"), ("p2", "b"))])
 
-    def test_passthrough_never_switches_engines(self):
+    def test_passthrough_never_switches_engines_after_video(self):
         cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
                      transcode="off")
         h, eng = make(cfg)
