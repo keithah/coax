@@ -667,7 +667,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   event, bouts with weight classes, venue; card parts read from the bouts' shared start times, a title fight
   inferred from a belt holder's five-round bout, neither given by ESPN). With transcoding off, a stream that is dead
   at the tune fails over (the passthrough no-failover rule starts at the first video, `had_video`): found when 8
-  FastChannels channels answering HTTP 500 sat on keepalive beside a working IPTV backup. Tested offline only.
+  FastChannels channels answering HTTP 500 sat on keepalive beside a working IPTV backup. Event slots never read
+  "No event scheduled" (nothing after an event, an untimed name for `FILLER_HOURS`, no program for an idle slot)
+  and *Up next* carries the event's description, artwork and genres. A TV lineup's numbers are the HD feed's
+  (CNN 1111, not 56, on Xfinity; `gracenote._hd_first`): this renumbers a lineup on deploy. Tested offline only.
 
 ---
 

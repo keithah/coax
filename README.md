@@ -1677,7 +1677,7 @@ with the same commands; everything coax keeps is in `data`.
      name. The name covers a network the lineup lists under another station (a West coast lineup has TNT's
      Pacific feed, your channel the East one) and a channel with no station yet (FOX Sports 1 is FS1). When the
      lineup has the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the
-     channel takes the lower one, whichever feed it is.
+     channel takes the HD one, whichever feed it is.
    - **A second channel on one number** (two feeds of FS1) takes the first free number after it, never a number
      the TV lineup uses for something else.
    - **A channel the lineup does not carry** stands beside the channel most like it there, on the first
