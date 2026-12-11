@@ -242,7 +242,7 @@ class FightCardTests(unittest.TestCase):
         # The list drops a card once it starts: it stays from the kept copy while it airs.
         started = {"id": 9, "title": "OKFC 97: Heron vs. Stoat", "startsAt": (NOW - datetime.timedelta(hours=1)).isoformat()}
         answers = iter([[started], []])
-        os.remove(os.path.join(guide.cache_dir(), "whofights-events.json"))
+        os.remove(os.path.join(_TMP.name, "whofights-events.json"))
         first = events.Whofights(get_json=lambda url: next(answers))
         with mock.patch.object(events, "clock", lambda: NOW - datetime.timedelta(hours=2)):
             first._events()
