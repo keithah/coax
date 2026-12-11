@@ -168,6 +168,9 @@ class FightCardTests(unittest.TestCase):
         self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(weigh_in, guide, now))
         as_slot = events.parse("UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(as_slot, guide, now))
+        self.assertEqual(weigh_in["event"], "UFC 334: Weigh-In Show")    # the provider's "UFC:" tag adds nothing
+        studio = events.parse("Paramount+ 04: cbssportshq: Just Football @ 11 Dec 01:00 PM ET", ny, now)
+        self.assertEqual(studio["event"], "CBS Sports HQ: Just Football")
         other = events.parse("Paramount+ 03: UFC: UFC 999: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertEqual(events.fight_card(other, guide, now), "")
 

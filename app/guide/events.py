@@ -303,11 +303,29 @@ def _league(label):
     return words[0] if len(words) == 1 and words[0] in LEAGUES else ""
 
 
+# A provider's run-together channel tag at the front of an event name, written out.
+_TAGS = {"cbssportshq": "CBS Sports HQ"}
+_LEAD_TAG = re.compile(r"^(?P<tag>[^:|]{2,20}?):\s+(?P<rest>.+)$")
+
+
+def _tidy(body):
+    """"cbssportshq: Just Football" reads "CBS Sports HQ: Just Football"; "UFC: UFC 335" reads "UFC 335" (a
+    leading tag the rest of the name already says)."""
+    m = _LEAD_TAG.match(body)
+    if not m:
+        return body
+    tag, rest = m.group("tag").strip(), m.group("rest")
+    if _key(tag) and re.search(r"\b%s\b" % re.escape(_key(tag)), _key(rest)):
+        return rest
+    full = _TAGS.get(tag.lower())
+    return full + ": " + rest if full else body
+
+
 def _peel_notes(body, notes):
     while True:
         p = _TRAIL_PAREN.search(body)
         if not p or p.start() == 0:
-            return body
+            return _tidy(body)
         notes.insert(0, p.group(1).strip())
         body = body[:p.start()].strip()
 
