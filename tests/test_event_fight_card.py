@@ -302,7 +302,7 @@ class FightCardTests(unittest.TestCase):
             self.assertEqual(11, 1 + desc.count("; Fighter") + int(re.search(r"and (\d+) more", desc).group(1)))
             for n in range(8):
                 source._card("/events/x-%d" % n)
-            self.assertEqual(pages.call_count, 1 + events.SHERDOG_PAGES)
+            self.assertEqual(pages.call_count, 2 + events.SHERDOG_PAGES)    # the list, a card again, new cards
         os.remove(os.path.join(_TMP.name, "sherdog-events.json"))
         guide = events.Guide(cfg, now=NOW, espn=espn())
         guide.sherdog = events.Sherdog(get_text=get_text)

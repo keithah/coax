@@ -747,6 +747,7 @@ class Sherdog:
 
     def __init__(self, offline=False, get_text=None):
         self.offline, self.get_text, self._kept, self._pages, self._down = offline, get_text, None, 0, False
+        self._again = 0
 
     @staticmethod
     def _path():
@@ -803,9 +804,12 @@ class Sherdog:
         """[[bout, weight]] of a card's page, main event first; the kept ones when it is not read."""
         kept, stamp = self._load(), clock().timestamp()
         card = kept["cards"].get(url) or {}
-        if (not self.offline and not self._down and self._pages < SHERDOG_PAGES and re.fullmatch(r"/events/[\w.%-]+", url)
-                and stamp - card.get("at", 0) > SHERDOG_FRESH):
-            self._pages += 1
+        # Pages read again are counted apart (SPORTSDB_AGAIN of them), so they never crowd out a card not read yet.
+        again = bool(card)
+        if (not self.offline and not self._down and re.fullmatch(r"/events/[\w.%-]+", url)
+                and stamp - card.get("at", 0) > SHERDOG_FRESH
+                and (self._again < SPORTSDB_AGAIN if again else self._pages < SHERDOG_PAGES)):
+            self._pages, self._again = self._pages + (not again), self._again + again
             card = {"at": stamp, "bouts": card.get("bouts") or []}
             try:
                 bouts = []
