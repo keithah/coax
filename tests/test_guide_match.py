@@ -19,6 +19,8 @@ class FillerTest(unittest.TestCase):
             ("No event scheduled", []),
             ("No game today", []),
             ("Up next: Late Show", []),
+            ("3:00 PM PST / 6:00 PM EST: Spurs at Celtics", []),
+            ("Sat 5:00 PM PST / 8:00 PM EST: UFC 335", []),
         ]:
             self.assertTrue(is_filler(title, names), title)
 

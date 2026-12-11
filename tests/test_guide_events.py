@@ -335,10 +335,15 @@ class EntriesTests(unittest.TestCase):
         # CNN is not an event channel, channel 5 has a station: neither gets entries.
         self.assertEqual([c.get("id") for c in chans], ["coax-1", "coax-2", "coax-3"])
         one = [p for c, p in progs if c == "coax-1"]
+        # The hours before it, one program an hour: the start on both coasts in the title, a countdown in the text.
+        before = [p for p in one if events._NOT_A_PROGRAM.match(p.findtext("title"))]
+        one = before[:1] + [p for p in one if p not in before]
         self.assertEqual([p.findtext("title") for p in one],
-                         ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey"])
-        # Up next says what is coming, not only when: the event's genres with the start time.
-        self.assertEqual(one[0].findtext("desc"), "Starts Fri Oct 30, 6:00 PM")   # a description that is only the name adds nothing
+                         ["3:00 PM PDT / 6:00 PM EDT: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey"])
+        self.assertEqual({p.findtext("title") for p in before}, {one[0].findtext("title")})
+        self.assertEqual([(p.get("start")[8:12], p.get("stop")[8:12], p.findtext("sub-title")) for p in before],
+                         [("1600", "1700", "Starts in 6 h"), ("1700", "1800", "Starts in 5 h"), ("1800", "1900", "Starts in 4 h"),
+                          ("1900", "2000", "Starts in 3 h"), ("2000", "2100", "Starts in 2 h"), ("2100", "2145", "Starts in 1 h")])
         self.assertTrue(one[0].findall("category"))
         self.assertEqual(one[0].find("icon").get("src"), one[1].find("icon").get("src"))
         airing = one[1]
@@ -348,7 +353,8 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual((tail.get("start"), tail.get("stop"), tail.find("episode-num")),
                          ("20261031010000 +0000", "20261031020000 +0000", None))
         self.assertEqual(airing.findtext("sub-title"), "New Jersey Devils vs. Vegas Golden Knights")
-        self.assertEqual(one[0].findtext("desc"), "Starts Fri Oct 30, 6:00 PM")     # the game's time, not the padded start
+        # The game's time, not the padded start; a description that is only the name adds nothing.
+        self.assertEqual(one[0].findtext("desc"), "Starts Fri Oct 30, 3:00 PM PDT / 6:00 PM EDT, in 6 h.")
         self.assertEqual(airing.findtext("video/quality"), "HDTV")
         self.assertEqual([c.text for c in airing.findall("category")], ["Hockey", "Sports event", "Sports"])
         self.assertTrue(airing.findtext("episode-num").startswith("episode/"))
@@ -358,7 +364,7 @@ class EntriesTests(unittest.TestCase):
                          ["title", "sub-title", "desc", "date", "category", "category", "category", "icon",
                           "episode-num", "video", "new", "live"])
         # The second feed of the same game has the same episode id: Channels DVR records it once.
-        two = [p for c, p in progs if c == "coax-2"][1]
+        two = [p for c, p in progs if c == "coax-2" and not events._NOT_A_PROGRAM.match(p.findtext("title"))][0]
         self.assertEqual(two.findtext("episode-num"), airing.findtext("episode-num"))
         self.assertEqual(two.findtext("desc"), "New Jersey Devils vs. Vegas Golden Knights (Devils Broadcast)")
         idle = [p for c, p in progs if c == "coax-3"]

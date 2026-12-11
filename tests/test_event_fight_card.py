@@ -104,9 +104,10 @@ def desc(name, source):
     STREAMS["10"] = {"stream_id": "10", "name": name, "group": "Events"}
     cfg = config()
     _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, now=NOW, espn=source))
-    shown = [p for p in progs if not p.findtext("title").startswith("Up next")]
-    for soon in (p for p in progs if p.findtext("title").startswith("Up next")):
-        if "Main event" in (shown[0].findtext("desc") or ""):   # Up next says when, then the card, once
+    before = [p for p in progs if events._NOT_A_PROGRAM.match(p.findtext("title"))]
+    shown = [p for p in progs if p not in before]
+    for soon in before:
+        if "Main event" in (shown[0].findtext("desc") or ""):   # the hours before say when, then the card, once
             assert soon.findtext("desc").startswith("Starts ") and soon.findtext("desc").count("Main event") == 1
     return shown[0].findtext("desc")
 

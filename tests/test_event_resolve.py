@@ -346,7 +346,7 @@ class ResolveTests(Base):
         with at(NOW):
             self.assertNotEqual(events.fingerprint(cfg, "main"), before)        # the sync rewrites the guide
             _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, espn=events.Espn(offline=True)))
-        game = [p for p in progs if p.findtext("sub-title")]
+        game = [p for p in progs if p.findtext("sub-title") and not events._NOT_A_PROGRAM.match(p.findtext("title"))]
         self.assertEqual(len(game), 1)
         self.assertEqual((game[0].findtext("title"), game[0].findtext("sub-title"), game[0].get("start")),
                          ("NFL Football", "San Francisco 49ers at Seattle Seahawks", "20261214004500 +0000"))
@@ -363,7 +363,7 @@ class SharedAiringTests(Base):
         cfg = config()
         with at(NOW):
             _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, espn=events.Espn(offline=True)))
-        return _chans, [p for p in progs if p.findtext("sub-title")][0]
+        return _chans, [p for p in progs if p.findtext("sub-title") and not events._NOT_A_PROGRAM.match(p.findtext("title"))][0]
 
     def test_team_channel_and_slot_share_the_entry(self):
         _chans, slot_prog = self.slot_airing()
