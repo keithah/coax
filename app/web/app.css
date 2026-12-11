@@ -1297,9 +1297,9 @@ div.sp-pop { padding-left: 12px; }
 .sp-play svg { width: 11px; height: 11px; fill: currentColor; margin-left: 1px; }
 .sp-modal { max-width: 520px; }
 .sp-panel { display: flex; flex-direction: column; gap: 12px; }
-.sp-match { display: flex; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 4px 0; }
+.sp-match { display: flex; align-items: flex-start; justify-content: center; gap: 14px; text-align: center; padding: 4px 0; }
 .sp-side { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; overflow-wrap: anywhere; }
-.sp-vs { flex: none; font-size: 13px; }
+.sp-vs { flex: none; align-self: center; font-size: 13px; }
 .sp-meta { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 14px; margin: 0; color: var(--text-2); }
 .sp-now { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
 .sp-now .btn svg { fill: currentColor; }
