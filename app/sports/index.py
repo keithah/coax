@@ -8,7 +8,8 @@ a day where some scoreboards failed never deletes the games of the leagues that 
 
 Canonical keys: league '<sport>/<country or intl>/<slug>', team '<sport>/<country or intl>/<slug>', game
 '<source>:<id>' of its first source in SOURCES order. Teams of different sources are one team when their names
-are (events._same_team) in the same sport and country; a game in an international competition finds its clubs in
+are (events._same_team) in the same sport and country with the same squad words (a women's league's
+clubs get " Women"); a game in an international competition finds its clubs in
 any country. Games are one game when they have the same teams (or, without teams, the same title) and start
 within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a club follows itself into a cup.
 
@@ -29,6 +30,7 @@ from app import guide
 from app.guide import events
 
 from . import taxonomy
+from .match import SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
 
@@ -40,6 +42,7 @@ FAR_AGE = 6 * 3600 - 10 * 60
 PAUSE = 2                   # seconds between two source reads, so a low-power host is not hammered
 SOURCES = ("espn", "justwatch", "thesportsdb")
 NEAR = int(events.CLOCK_NEAR.total_seconds())
+WOMEN = {"women", "womens", "ladies"}
 
 _SCHEMA = """
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
@@ -64,6 +67,10 @@ _lock = threading.Lock()
 
 def path():
     return os.path.join(guide.cache_dir(), "sports.db")
+
+
+def squad(name):
+    return SQUAD.intersection(_words(name))
 
 
 def _slug(text):
@@ -247,23 +254,29 @@ def _build(raw, now):
 
     def team_of(g, t):
         sport, country = g["sport"], g.get("country") or ""
+        name = t["name"]
+        # a women's league names its clubs like the men's ("Chelsea"): the squad word keeps them apart
+        if WOMEN & set(_words(g.get("league") or "")) and not squad(name):
+            name += " Women"
         # source team ids are per sport and, for US sports, per league: the id must also name the team
         sid = "%s|%s" % (sport, t["id"]) if t.get("id") else ""
         found = aliases.get((g["source"], sid, "team")) if sid else None
-        if found and not events._same_team(t["name"], teams[found]["name"], 1):
+        if found and (not events._same_team(name, teams[found]["name"], 1)
+                      or squad(name) != squad(teams[found]["name"])):
             found = None
         if not found:
-            cands = [x for x in by_sport.get(sport, []) if not country or x["country"] == country]
-            hits = [x for x in cands if events._same_team(t["name"], x["name"], 0)] or [
-                x for x in cands if events._same_team(t["name"], x["name"], 1)]
+            cands = [x for x in by_sport.get(sport, []) if (not country or x["country"] == country)
+                     and squad(x["name"]) == squad(name)]
+            hits = [x for x in cands if events._same_team(name, x["name"], 0)] or [
+                x for x in cands if events._same_team(name, x["name"], 1)]
             if len(hits) == 1:      # "Kansas" is never Kansas State, Barcelona SC never one of two Barcelonas
                 found = hits[0]["key"]
         if not found:
-            base = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(t["name"]) or "team")
+            base = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "team")
             found, n = base, 2
             while found in teams:
                 found, n = "%s-%d" % (base, n), n + 1
-            teams[found] = {"key": found, "sport": sport, "country": country, "name": t["name"], "logo": "",
+            teams[found] = {"key": found, "sport": sport, "country": country, "name": name, "logo": "",
                             "sources": []}
             by_sport.setdefault(sport, []).append(teams[found])
         team = teams[found]

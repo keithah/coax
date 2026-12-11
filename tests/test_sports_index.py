@@ -119,6 +119,22 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(teams, ["american-football/usa/bears", "american-football/usa/packers"])
         self.assertEqual(index.team("unamerican-football/england/wrexham")["team"]["name"], "Wrexham")
 
+    def test_womens_league_club_is_another_team(self):
+        # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
+        wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
+                   ("London City Lionesses", "81"), ("Chelsea", "82"))
+        jw = dict(game("justwatch", "se-8", "Super League Women", "", NOW + 5 * H, ("London City Lionesses", ""),
+                       ("Chelsea FC", "")), country="")
+        self.fakes.espn["20261211"] = [ONE, PREM, wsl]
+        self.refresh(NOW + H)
+        index.refresh({}, now=NOW + H, sleep=lambda s: None,
+                      sources={"justwatch": lambda c, d: [jw] if d == "20261211" else [],
+                               "justwatch_countries": lambda: ["US"]})
+        found = index.games(NOW + 5 * H, NOW + 5 * H + 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual([t["name"] for t in found[0]["teams"]], ["London City Lionesses Women", "Chelsea Women"])
+        self.assertEqual([g["key"] for g in index.team("unamerican-football/england/chelsea")["games"]], ["espn:3"])
+
     def test_justwatch_countries_merge(self):
         jw = dict(game("justwatch", "se-1", "English Premier League", "", NOW + 3 * H, ("Arsenal", ""),
                        ("Bournemouth", "")), country="")
