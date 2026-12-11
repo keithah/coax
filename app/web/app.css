@@ -1308,7 +1308,9 @@ div.sp-pop { padding-left: 12px; }
 .sp-plist li { display: flex; align-items: baseline; gap: 8px; }
 .sp-plist .badge { flex: none; }
 .sp-follow .sp-row { padding: 6px 0; border-bottom: 0; }
-.sp-follow .sp-name { flex: 1 1 auto; }
+.sp-follow .sp-row { flex-wrap: nowrap; }
+.sp-follow .sp-name { flex: 1 1 0; min-width: 0; }
+.sp-follow .sp-switch { flex: none; }
 @media (max-width: 900px) {   /* the sports list becomes a row of chips over the view */
   .sp-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .sp-sports { position: static; flex-direction: row; overflow-x: auto; gap: 6px; padding: 0 0 4px; border-right: 0; scrollbar-width: thin; }

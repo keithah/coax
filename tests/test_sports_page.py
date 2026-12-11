@@ -147,10 +147,11 @@ Date.now = () => %d;
         self.assertLess(html.index("<b>Sunderland</b>"), html.index("<b>Leeds</b>"))   # home first, with crests
         self.assertEqual(html.count('class="logo logo-lg"'), 2)
         self.assertIn("EFL Championship", html)
-        self.assertIn("Sunday, Dec 6, 14:30", html)                    # the local start
+        self.assertIn("since 14:30", html)                             # the local start
         self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
         self.assertNotIn("Record", html)
-        self.assertRegex(html, r"FastChannels</span><span><b>FastChannels</b> Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*<b>My IPTV</b> EPL 03")
+        # the kind as a badge, the provider's own name only when it is not the kind's
+        self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*IPTV</span><span><b>My IPTV</b> EPL 03")
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
         self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
@@ -166,7 +167,7 @@ Date.now = () => %d;
         self.assertNotIn("Record", soon)
         self.assertIn("<b>Arsenal v. Bournemouth</b>", soon)            # no teams: the title
         ended = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE, "start": NOW - 20000, "stop": NOW - 10000}))
-        self.assertIn("Ended", ended)
+        self.assertIn("<span>Ended</span><span class=\"faint small\">started Sunday, Dec 6, 09:26</span>", ended)
         self.assertNotIn("Watch", ended)
         self.assertNotIn("Record", ended)
 
