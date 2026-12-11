@@ -1695,8 +1695,8 @@ with the same commands; everything coax keeps is in `data`.
 
    Event channels hidden right now keep their numbers, so a game starting or ending moves nobody. This replaces
    *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
-   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number: a channel can be
-   in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
+   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number, with the number it has
+   in Channels DVR under it (*DVR 38*): a channel can be in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
    its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
