@@ -1,7 +1,7 @@
 """FastChannels (FC): catalog, and the state coax keeps about it.
 
 FC is a local aggregator with no sign-in. Its channels come from /api/channels (paged), the source display names
-from /api/sources. Only usable channels are offered: active, approved, not a duplicate, HLS, no DRM bridge. A channel
+from /api/sources. Only usable channels are offered: active, approved or still in review, not a duplicate, HLS, no DRM bridge. A channel
 coax already uses stays in the catalog with a short reason in "fc_state" so the user sees why it stopped working.
 
 A DRM channel FC serves only through a bridge plays in coax when the provider has a DRM bridge line (BRIDGE_LINE: the
@@ -355,9 +355,9 @@ def channel_state(channel):
         return "DASH"
     if channel.get("is_duplicate"):
         return "duplicate"
-    if channel.get("review_state") == "pending":
-        return "pending review"
-    if channel.get("review_state") != "approved":
+    # A channel still in FC's review is offered like any other: coax turning it on or off (fcsync) is the review,
+    # since FC approves a channel at any explicit enable or disable.
+    if channel.get("review_state") not in ("approved", "pending"):
         return "not approved"
     if not channel.get("is_active", True):
         return channel.get("disable_reason") or "inactive"
