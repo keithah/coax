@@ -861,10 +861,190 @@ class Sherdog:
                 "whole": True}
 
 
+_LD_JSON = re.compile(r"<script[^>]*type=\"application/ld\+json\"[^>]*>(.*?)</script>", re.S)
+
+
+def _ld_event(page):
+    """The schema.org SportsEvent a web page describes itself with, or {}."""
+    for block in _LD_JSON.findall(page):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("@type") == "SportsEvent":
+            return data
+    return {}
+
+
+def _iso_time(text):
+    """An ISO time as an aware datetime (UTC when it names no zone), or None."""
+    try:
+        at = datetime.datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
+
+
+class _Site:
+    """A streaming service's public pages as a source for the events it carries: a list of them (one or two
+    pages, read when an event with no league asks and the kept copy in cache/<FILE> is older than FRESH), then the
+    page of each event a name fits (PAGES new pages per rebuild, SPORTSDB_AGAIN read again). No key, no event name
+    sent, asked as "coax". A page that does not answer ends the asking for that rebuild and the kept copy serves.
+    A name fits a listing when one's words are all in the other's (a year in the listing aside) and, where the
+    list gives start times, the two are within NEAR; the event's own page must then start within PAGE_NEAR of the
+    name's time, and exactly one event may be left."""
+
+    HOST = FILE = LABEL = ""
+    FRESH, PAGES = 6 * 3600, 4
+    NEAR, PAGE_NEAR = datetime.timedelta(hours=3), datetime.timedelta(hours=12)
+
+    def __init__(self, offline=False, get_text=None):
+        self.offline, self.get_text, self._kept = offline, get_text, None
+        self._new = self._again = 0
+        self._down = False
+
+    def _get(self, path):
+        return (self.get_text or _web_text)(self.HOST + path)
+
+    def _list(self):
+        """[{"url", "name", "start" (ISO or "")}] of the service's events."""
+        raise NotImplementedError
+
+    def _path(self):
+        from app import guide
+        return os.path.join(guide.cache_dir(), self.FILE)
+
+    def _save(self):
+        try:
+            from app.providers import catalog
+            catalog.atomic_write_json(self._path(), self._kept)
+        except OSError as exc:
+            log.warning("could not keep the %s events (%s)", self.LABEL, exc)
+
+    def _load(self):
+        if self._kept is not None:
+            return self._kept
+        try:
+            with open(self._path(), encoding="utf-8") as f:
+                kept = json.load(f)
+            ok = (isinstance(kept, dict) and isinstance(kept.get("at"), (int, float))
+                  and isinstance(kept.get("events"), list) and isinstance(kept.get("pages"), dict))
+            kept = kept if ok else {}
+        except (OSError, ValueError):
+            kept = {}
+        self._kept = kept = {"at": kept.get("at", 0), "events": [e for e in kept.get("events") or [] if isinstance(e, dict)],
+                             "pages": kept.get("pages") or {}}
+        stamp = clock().timestamp()
+        if not self.offline and stamp - kept["at"] > self.FRESH:
+            kept["at"] = stamp      # a failure waits as long
+            try:
+                new = self._list()
+                if not new:
+                    raise ValueError("no events in the page")
+                # A list of upcoming events drops one that has started: it stays from the kept copy for 2 days.
+                listed, since = {e["url"] for e in new}, clock() - datetime.timedelta(days=2)
+                kept["events"] = new + [e for e in kept["events"] if e.get("url") not in listed and _iso_time(e.get("start"))
+                                        and since <= _iso_time(e["start"]) <= clock()]
+                kept["pages"] = {u: c for u, c in kept["pages"].items() if u in {e["url"] for e in kept["events"]}}
+            except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                log.warning("%s events not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
+                self._down = True
+            self._save()
+        return kept
+
+    def _page(self, url):
+        """The kept facts of an event's page {"name", "start", "desc", "image", "place"}, read when due."""
+        kept, stamp = self._load(), clock().timestamp()
+        page = kept["pages"].get(url) or {}
+        again = bool(page)
+        if (not self.offline and not self._down and stamp - page.get("at", 0) > self.FRESH
+                and (self._again < SPORTSDB_AGAIN if again else self._new < self.PAGES)):
+            self._new, self._again = self._new + (not again), self._again + again
+            page = dict(page, at=stamp)
+            try:
+                page.update(self._facts(_ld_event(self._get(url))))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("a %s event page not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
+                self._down = True
+            kept["pages"][url] = page
+            self._save()
+        return page
+
+    @staticmethod
+    def _facts(ld):
+        """What an event page's SportsEvent says, in the shape _page keeps; {} when it has none."""
+        if not ld:
+            return {}
+        place = next((x for x in (ld.get("location") if isinstance(ld.get("location"), list) else [ld.get("location")])
+                      if isinstance(x, dict) and x.get("@type") == "Place"), {})
+        address = place.get("address")
+        if isinstance(address, dict):
+            address = ", ".join(str(address[k]) for k in ("addressLocality", "addressRegion") if address.get(k))
+        image = ld.get("image")
+        return {"name": str(ld.get("name") or ""), "start": str(ld.get("startDate") or ""),
+                "desc": str(ld.get("description") or ""), "image": str((image[0] if isinstance(image, list) and image else image) or ""),
+                "place": ", ".join(str(x) for x in (place.get("name"), address) if x)}
+
+    def _text(self, page):
+        """The description a guide entry gets from an event page's facts."""
+        return page.get("name", "").rstrip(".") + "."
+
+    def event(self, p, now):
+        """The one event that fits a name parse read, shaped as Sportsdb.event's, or None."""
+        if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
+            return None
+        name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        mine = Sportsdb._words(name)
+        if len(mine) < 2:
+            return None
+        fits = []
+        for e in self._load()["events"]:
+            theirs = frozenset(w for w in Sportsdb._words(e.get("name") or "") if not re.fullmatch(r"20\d\d", w))
+            at = _iso_time(e.get("start"))
+            if len(theirs) >= 2 and (mine <= theirs or theirs <= mine) and (at is None or abs(at - when) <= self.NEAR):
+                fits.append(e)
+        if not 1 <= len(fits) <= 3:     # more than a few is a name too plain to look up
+            return None
+        pages = [(e, self._page(str(e["url"]))) for e in fits]
+        pages = [(e, page) for e, page in pages
+                 if _iso_time(page.get("start") or e.get("start")) and abs(_iso_time(page.get("start") or e.get("start")) - when) <= self.PAGE_NEAR]
+        if len(pages) != 1:
+            return None
+        e, page = pages[0]
+        page = dict(page, name=page.get("name") or e.get("name") or "")
+        return {"name": page["name"], "desc": self._text(page), "image": page.get("image") or e.get("image") or "",
+                "place": page.get("place") or "", "league": ""}
+
+
+class Trillertv(_Site):
+    """TrillerTV's schedule (wrestling, bare knuckle, boxing and MMA pay-per-views: GCW, BKFC ...): the
+    promotion's own description, poster and venue from the event's page."""
+
+    HOST, FILE, LABEL = "https://www.trillertv.com", "trillertv-events.json", "TrillerTV"
+    _LINK = re.compile(r"href=\"(?:https://www\.trillertv\.com)?(/watch/[\w./%-]+)\"[^>]*>\s*(?:<span[^>]*></span>)?"
+                       r"\s*([^<]+?)\s*</a>")
+    _TIME = re.compile(r"<time[^>]*datetime=\"([^\"]+)\"")
+
+    def _list(self):
+        rows = [(self._LINK.search(row), self._TIME.search(row))       # one row at a time, its fields in any order
+                for row in self._get("/schedule/").split("sch-item")[1:]]
+        return [{"url": link.group(1), "name": html.unescape(link.group(2)), "start": at.group(1)}
+                for link, at in rows if link and at]
+
+    def _text(self, page):
+        # "Official Live Stream: ✓ Promotion ✓ ... ✓ the description, cut short…": the last part, whole sentences.
+        text = page.get("desc", "").rsplit("✓", 1)[-1].strip()
+        if text.endswith(("…", "...")):
+            whole = re.match(r"(.*[.!?])\s", text, re.S)
+            text = whole.group(1) if whole else ""
+        return text or super()._text(page)
+
+
 def event_blurb(p, guide, now):
     """(description, picture) for an event only its name describes, from TheSportsDB, else Sherdog's card, else
-    the WhoFights list, or ("", "")."""
-    e = guide.sportsdb.event(p, now) or guide.sherdog.event(p, now) or guide.whofights.event(p, now)
+    TrillerTV's page, else the WhoFights list, or ("", "")."""
+    e = (guide.sportsdb.event(p, now) or guide.sherdog.event(p, now) or guide.trillertv.event(p, now)
+         or guide.whofights.event(p, now))
     if not e:
         return "", ""
     text = e["desc"]
@@ -890,6 +1070,7 @@ class Guide:
                                  clean=filters.Logins(config).text)
         self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
         self.sherdog = Sherdog(offline=self.espn.offline)
+        self.trillertv = Trillertv(offline=self.espn.offline)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing
