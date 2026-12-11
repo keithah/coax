@@ -222,6 +222,10 @@ class FightCardTests(unittest.TestCase):
         want = "OKFC 97: Heron vs. Stoat. Otter Knuckle Fighting. At Otter Hall, Riverton."
         self.assertIn(want, [p.findtext("desc") for p in progs])
         self.assertEqual(asked.count(events.WHOFIGHTS), 1)
+        # Within WHOFIGHTS_FRESH another online rebuild reads the kept copy.
+        again = events.Guide(cfg, now=NOW, espn=events.Espn(get_json=get_json))
+        self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=again)[1]])
+        self.assertEqual(asked.count(events.WHOFIGHTS), 1)
         # Kept: an offline rebuild says the same and asks nothing; a server that fails leaves the kept copy.
         offline = events.Guide(cfg, now=NOW, espn=events.Espn(offline=True))
         self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=offline)[1]])
@@ -231,6 +235,17 @@ class FightCardTests(unittest.TestCase):
             self.assertEqual(down.event(events.parse("LIVE EVENT 03 - 6pm OKFC 97", cfg_zone(), NOW, group_zone=cfg_zone()),
                                         NOW)["place"], "Otter Hall, Riverton")
         self.assertEqual(down.get_json.call_count, 1)
+        with mock.patch.object(events, "clock", lambda: later):     # and the failure is not asked about again
+            retry = events.Whofights(get_json=mock.Mock(side_effect=OSError("down")))
+            retry._events()
+        self.assertEqual(retry.get_json.call_count, 0)
+        # Two cards that fit are neither; the same card listed twice is one.
+        card = {"id": 1, "title": "OKFC 97: Heron vs. Stoat Jr.", "startsAt": "2026-12-13T00:00:00+00:00"}
+        slot = events.parse("LIVE EVENT 03 - 6pm OKFC 97", cfg_zone(), NOW, group_zone=cfg_zone())
+        for listed, said in (([card, dict(card, id=2)], None), ([card, dict(card)], "OKFC 97: Heron vs. Stoat Jr.")):
+            source = events.Whofights(offline=True)
+            source._list = listed
+            self.assertEqual((source.event(slot, NOW) or {}).get("desc"), said)
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")
