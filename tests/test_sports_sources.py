@@ -96,7 +96,7 @@ class EspnLeaguesTest(Base):
                                             "name": "English League Championship", "abbreviation": "EFL Championship",
                                             "country": "England", "kind": "league"})
         self.assertEqual((by_slug["uefa.champions"]["kind"], by_slug["uefa.champions"]["country"]), ("international", ""))
-        self.assertEqual(by_slug["nfl"]["country"], "USA")
+        self.assertEqual(by_slug["nfl"]["country"], "United States")
         self.assertFalse(any("field-hockey" in u for u in fake.asked))
         again = Fake(fail=("https://*",))
         self.assertEqual(sources.espn_leagues(again), leagues)
@@ -132,7 +132,7 @@ class EspnDayTest(Base):
         self.assertEqual((epl["league"], epl["league_id"]), ("English Premier League", ""))
         self.assertEqual([t["name"] for t in epl["teams"]], ["Brentford", "Fulham"])
         nfl = games["Kansas City Chiefs at Cincinnati Bengals"]
-        self.assertEqual((nfl["sport"], nfl["country"], nfl["league_id"]), ("American Football", "USA", "football/nfl"))
+        self.assertEqual((nfl["sport"], nfl["country"], nfl["league_id"]), ("American Football", "United States", "football/nfl"))
         self.assertEqual(nfl["broadcasts"], [{"country": "US", "name": "Fox", "kind": "tv"}])
         cricket = games["Australia v New Zealand"]
         self.assertEqual((cricket["sport"], cricket["kind"], cricket["country"]), ("Cricket", "international", ""))

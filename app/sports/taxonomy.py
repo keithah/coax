@@ -31,13 +31,13 @@ _SPORTSDB = {   # TheSportsDB strSport -> label
 }
 
 # ESPN's league detail names a country only for national football leagues; these are the other national ones.
+US = "United States"     # as TheSportsDB names it, so every source files a US league and its teams in one country
 ESPN_COUNTRY = {
-    "nfl": "USA", "college-football": "USA", "ufl": "USA", "xfl": "USA", "cfl": "Canada", "nba": "USA",
-    "wnba": "USA", "nba-development": "USA", "mens-college-basketball": "USA", "womens-college-basketball": "USA",
-    "nhl": "USA", "pwhl": "USA", "mens-college-hockey": "USA", "womens-college-hockey": "USA", "mlb": "USA",
-    "college-baseball": "USA", "college-softball": "USA", "nascar-premier": "USA", "nascar-secondary": "USA",
-    "nascar-truck": "USA", "irl": "USA", "mens-college-volleyball": "USA", "womens-college-volleyball": "USA",
-    "afl": "Australia", "nbl": "Australia",
+    "nfl": US, "college-football": US, "ufl": US, "xfl": US, "cfl": "Canada", "nba": US, "wnba": US,
+    "nba-development": US, "mens-college-basketball": US, "womens-college-basketball": US, "nhl": US, "pwhl": US,
+    "mens-college-hockey": US, "womens-college-hockey": US, "mlb": US, "college-baseball": US,
+    "college-softball": US, "nascar-premier": US, "nascar-secondary": US, "nascar-truck": US, "irl": US,
+    "mens-college-volleyball": US, "womens-college-volleyball": US, "afl": "Australia", "nbl": "Australia",
 }
 
 

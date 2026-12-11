@@ -115,11 +115,11 @@ class SportsIndexTest(unittest.TestCase):
 
     def test_same_team_id_in_another_sport_is_another_team(self):
         nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + 4 * H, ("Bears", "11"), ("Packers", "12"),
-                        country="USA"), sport="American Football")
+                        country="United States"), sport="American Football")
         self.fakes.espn["20261211"] = [ONE, PREM, nfl]
         self.refresh(NOW + H)
         teams = [t["key"] for t in index.games(NOW + 4 * H, NOW + 4 * H + 1)[0]["teams"]]
-        self.assertEqual(teams, ["american-football/usa/bears", "american-football/usa/packers"])
+        self.assertEqual(teams, ["american-football/united-states/bears", "american-football/united-states/packers"])
         self.assertEqual(index.team("unamerican-football/england/wrexham")["team"]["name"], "Wrexham")
 
     def test_womens_league_club_is_another_team(self):
