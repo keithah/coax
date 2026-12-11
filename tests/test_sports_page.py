@@ -129,6 +129,14 @@ Date.now = () => %d;
         self.assertRegex(fc, r'class="badge badge-ok" data-src[^>]*>FastChannels<')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
 
+    def test_games_live_first_then_by_start(self):
+        ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
+        html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_FC, GAME_NONE, ended, GAME_LIVE]))
+        at = [html.index(x) for x in ("LIVE", "Sun 09:26", "Sun 17:00", "Mon 16:00")]   # a team's games
+        self.assertEqual(at, sorted(at))
+        day = self.run_js("await pickDay(undefined); return bodyHtml();")          # a league's games on the day
+        self.assertLess(day.index("sp-live"), day.index(">17:00<"))
+
     def test_switch_on_then_off(self):
         got = self.run_js("""await pickDay(undefined);
 await setGuide("league", "l:efl", true); const on = bodyHtml();

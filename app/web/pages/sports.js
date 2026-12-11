@@ -270,14 +270,16 @@ export function scheduleHtml(d) {
   return `<div class="sp-days">${strip}</div>${body}`;
 }
 
+const isLive = (g, now = Date.now() / 1000) => g.start <= now && now < (g.stop || g.start + LIVE_FOR);
+
+// LIVE games first, then the rest, each by start time
 export function gamesHtml(games, withDay = false) {
-  return games?.length ? `<ul class="sp-games">${games.map((g) => gameHtml(g, withDay)).join("")}</ul>` : '<p class="faint small sp-pad">No games in the next 14 days.</p>';
+  const order = [...games || []].sort((a, b) => isLive(b) - isLive(a) || a.start - b.start);
+  return order.length ? `<ul class="sp-games">${order.map((g) => gameHtml(g, withDay)).join("")}</ul>` : '<p class="faint small sp-pad">No games in the next 14 days.</p>';
 }
 
 export function gameHtml(g, withDay = false) {
-  const now = Date.now() / 1000;
-  const live = g.start <= now && now < (g.stop || g.start + LIVE_FOR);
-  const time = live ? '<span class="sp-live">LIVE</span>' : esc(withDay ? when(g.start) : clock(g.start));
+  const time = isLive(g) ? '<span class="sp-live">LIVE</span>' : esc(withDay ? when(g.start) : clock(g.start));
   // teams come as [away, home]; shown home first
   const teams = (g.teams || []).length
     ? [...g.teams].reverse().map((t) => `<button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button>`).join(" v ")
