@@ -60,6 +60,13 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=[cast("BTN"), cast("NBC Sports BA"), cast("NBC Sports BO")])], cats)["g1"]
         self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2, 3])
 
+    def test_package_tier_is_the_package(self):
+        # JustWatch names the tier ("Paramount Plus Essential"); the provider group is just "Paramount+"
+        cats = {1: {"streams": [stream(4, "English Football League - Cardiff City vs. Southampton", "Paramount+")]}}
+        got = find([game(teams=("Southampton", "Cardiff City"), casts=[cast("Paramount Plus Essential", "streaming")])],
+                   cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], [4])
+
     def test_country_prefix_must_agree(self):
         cats = {3: {"streams": [stream(1, "AU: Fox Footy"), stream(2, "AU: FOX"), stream(3, "FOX", "UK Sports")]}}
         self.assertEqual(find([game(casts=[cast("Fox")])], cats)["g1"], [])
