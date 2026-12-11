@@ -80,6 +80,13 @@ Date.now = () => %d;
         self.assertIn('data-league="l:efl"', html)
         self.assertNotIn("Soccer", html)
 
+    def test_second_league_shows_no_stray_index(self):
+        # leagues.map(leagueRowHtml) passed the row index as the "where" text: "English League One 1"
+        html = self.run_js('return treeHtml([{sport: "S", games: 2, countries: [{country: "England", games: 2, leagues: ['
+                           '{key: "a", name: "A", kind: "league", logo: "", games: 1}, '
+                           '{key: "b", name: "B", kind: "league", logo: "", games: 1}]}]}]);')
+        self.assertNotIn('<span class="faint small">1</span>', html)
+
     def test_status_shows_refresh_and_only_real_errors(self):
         html = self.run_js("const d = await api.sports(); return statusHtml(d.status);")
         self.assertIn("Updated 10 min ago", html)

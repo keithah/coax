@@ -73,7 +73,7 @@ export function treeHtml(sports) {
     const countries = (s.countries || []).map((c) => {
       const ls = c.leagues || [];
       return ls.length ? `<details class="sp-node"><summary>${icon("chevron")}<span class="sp-name">${esc(c.country)}</span><span class="faint small num">${fmtInt(c.games)}</span></summary>
-        <div class="sp-kids">${ls.map(leagueRowHtml).join("")}</div></details>` : "";
+        <div class="sp-kids">${ls.map((l) => leagueRowHtml(l)).join("")}</div></details>` : "";
     }).join("");
     return countries ? `<details class="sp-node sp-sport"><summary>${icon("chevron")}<b class="sp-name">${esc(s.sport)}</b><span class="faint small num">${fmtInt(s.games)} games</span></summary>
       <div class="sp-kids">${countries}</div></details>` : "";
