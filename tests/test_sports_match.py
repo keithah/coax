@@ -132,6 +132,15 @@ class FindTest(unittest.TestCase):
         casts = [cast("FOX: Chelsea vs Everton"), cast("Peacock", "streaming")]
         self.assertEqual(find([game(casts=casts)], cats)["g1"], [])
 
+    def test_womens_league_row_names_both_sides(self):
+        # Paramount+ writes the league once: "Barclays Women's Super League - Chelsea vs. London City Lionesses"
+        cats = {1: {"streams": [stream(5, "Barclays Women's Super League - Chelsea vs. London City Lionesses",
+                                       "Paramount+")]}}
+        women = game(teams=("London City Lionesses Women", "Chelsea Women"), casts=[cast("Paramount+", "streaming")])
+        self.assertEqual([s["stream_id"] for s in find([women], cats)["g1"]], [5])
+        men = game(teams=("London City Lionesses", "Chelsea"), casts=[cast("Paramount+", "streaming")])
+        self.assertEqual(find([men], cats)["g1"], [])
+
     def test_squad_words_are_another_team(self):
         for name in ("Arsenal Women v. Bournemouth Women", "Arsenal (W) v. Bournemouth (W)",
                      "Arsenal U21 v. Bournemouth U21", "Arsenal B v. Bournemouth II", "Arsenal Reserves v. Bournemouth"):

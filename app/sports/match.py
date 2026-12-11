@@ -90,6 +90,13 @@ def _sides(name):
     return parts if len(parts) == 2 and all(parts) else None
 
 
+def _both_women(name, sides):
+    """A name that says Women once ("Barclays Women's Super League - Chelsea vs. Arsenal") says it of both sides."""
+    if not sides or not {"women", "womens", "ladies"} & set(_words(name)):
+        return sides
+    return [side if SQUAD.intersection(_words(side)) else side + " Women" for side in sides]
+
+
 def _women(text):
     return WOMEN.sub(" Women ", text or "")
 
@@ -167,10 +174,10 @@ class _Streams:
                     self.by_tvg.setdefault((pid, tvg), []).append(rec)
                 parsed = events.parse(_women(name), zone, now) if events._SIDES.search(name) else None
                 if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
-                    rec["sides"], rec["parsed"] = parsed["sides"], parsed
-                    self._row(rec, parsed["sides"], parsed)
+                    rec["sides"], rec["parsed"] = _both_women(name, parsed["sides"]), parsed
+                    self._row(rec, rec["sides"], parsed)
                 elif events._SIDES.search(name):
-                    rec["sides"], rec["parsed"] = _sides(name), {}
+                    rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
         self.tvgs = {}
         for pid, tvg in self.by_tvg:
             self.tvgs.setdefault(pid, []).append(tvg)
