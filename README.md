@@ -2314,20 +2314,45 @@ Apart from *Watch*, nothing on this page opens a stream or uses a provider line.
 
 ## Sports
 
-The *Sports* page lists the games of today and the next 7 days, by sport, then country, then league or cup.
-International competitions come first in each sport. Open a league to see its teams and games; open a team to see
-all of its games, in every competition it plays in, so a club's cup game shows up next to its league games. The
-search box finds leagues and teams by name, ignoring case and accents.
+The *Sports* page shows the games of today and the next 13 days. A search box across the top finds teams and leagues
+in every sport by name, ignoring case and accents: pick a team to see its games, or a league to find it in Browse.
+Press Esc or clear the box to go back.
+
+The page has two views and a list of sports on the left (a row of chips on a phone):
+
+- **Schedule** opens on today. Pick a day in the strip and a sport in the list to see that day's games, grouped by
+  league, with the leagues in your guide first. Each game shows its start time in your time zone (*LIVE* while it
+  is on) and its teams; tap a team to see all of its games, in every competition it plays in, so a club's cup game
+  shows up next to its league games.
+- **Browse** lists a sport's competitions by country, then league or cup, then club or team, with the number of
+  games each has in the next 14 days. International competitions come first.
 
 Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
 highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
 coax thinks it carries the game.
 
+There are two controls, and they do different things:
+
+- **Pin** (on a sport) keeps that sport at the top of the list under *Pinned sports*, and the page opens on your
+  first pinned sport. It only changes this page and adds nothing to your guide.
+- **Add to guide** (a switch on a league, a cup, a club or a team; never on a whole sport) gives each of its games
+  its own channel in Channels DVR, from 24 hours before the start until the game ends. A league or cup brings every
+  game of it; a team brings every game it plays, in any competition. Under each game the page says which channel it
+  gets and from when, or *In guide when a source is found* when none of your sources carries it yet. Switching it
+  off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
+  page.
+
+**Why at most 50 game channels a day.** coax keeps the game channels to 50 in any 24 hours; the counter at the top
+right shows how many the next 24 hours already have. Channels DVR lists only the first 750 channels of a source and
+takes time to sync each change, so a playlist of hundreds of channels that each live for a few hours would make the
+guide slow and unusable. A switch that would push any 24 hours of the known schedule past 50 is refused, and the
+page says why next to the switch, naming the busiest window and its count (for example "Saturday 12:00 to Sunday
+12:00 would have 63 game channels"). A game that would go past the limit reads *Over the 50 limit*.
+
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do
 not cover. When the same game comes from more than one place it is listed once. coax checks for new games on its own
-every hour, never while you browse, and keeps the last good schedule when a source does not answer. The page shows
-when it last updated and names any source that failed.
+every hour, never while you browse, and keeps the last good schedule when a source does not answer.
 
 ## Event channels
 
