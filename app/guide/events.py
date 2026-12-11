@@ -601,7 +601,7 @@ class Sportsdb:
         asks.append("eventsday.php?d=%s&s=Fighting" % when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
         for rest in asks:
             data = get_json(schedule._sportsdb_url(self.key, rest)) or {}
-            found = {e.get("strEvent"): e for e in ((data.get("event") or data.get("events") or [])
+            found = {e.get("idEvent") or id(e): e for e in ((data.get("event") or data.get("events") or [])
                                                     if isinstance(data, dict) else [])
                      if isinstance(e, dict) and self._fits(name, when, e)}
             if len(found) == 1:     # two listings that fit say nothing about which one it is
@@ -620,7 +620,8 @@ class Sportsdb:
         if self.clean(name) != name:
             return None     # a stream named by its address: nothing of it goes to TheSportsDB
         # A name with no time is kept under the name alone: its listing must not go with the UTC day.
-        key = _key(name) + ("|" + when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d")
+        # A timed one under its start: a kept listing is not checked against the time again.
+        key = _key(name) + ("|" + when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M")
                             if p["kind"] == "event" else "")
         with _SPORTSDB_LOCK:
             kept = self._load()
