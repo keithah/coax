@@ -2,9 +2,10 @@
 // Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
 // sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
 import { api } from "../api.js";
-import { $, esc, icon, fmtInt, emptyState, logo, switchHtml, toastError } from "../ui.js";
+import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, switchHtml, toastError } from "../ui.js";
 
 export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", iptv: "IPTV" };
+const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
 const LIVE_FOR = 3 * 3600;
 
@@ -14,7 +15,7 @@ let root, asks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
-    q: "", found: null, counter: null, open: new Set(), teams: {}, error: null });
+    q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, error: null });
 }
 reset();
 
@@ -38,7 +39,14 @@ export async function mount(el) {
     const i = e.target.closest("input[data-guide]");
     if (i) setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
   });
+  loadStatus();
   await loadDay();
+}
+
+// The index's last refresh and any source that failed, once per visit; nothing when it cannot be read.
+export async function loadStatus() {
+  try { st.status = (await api.sports()).status; } catch { return; }
+  draw();
 }
 
 export function unmount() { hideRefused(); root = null; }
@@ -230,7 +238,7 @@ export function bodyHtml() {
   const tab = st.view === "team" ? st.back : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
   const view = st.view === "team" ? teamHtml(st.team) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
-  return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}</span></div>
+  return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
   <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
   <div class="sp-view">${st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
@@ -238,6 +246,14 @@ export function bodyHtml() {
 
 export function counterHtml(c) {
   return c ? `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h` : "";
+}
+
+// Quiet text under the counter: the last refresh, and every source that failed ("off" is a source not switched on).
+export function statusHtml(s) {
+  if (!s) return "";
+  const when = s.state === "building" ? "Building the sports index..." : s.refreshed_at ? `Updated ${fmtAgo(s.refreshed_at)}` : "Not refreshed yet";
+  const bad = Object.entries(s.sources || {}).filter(([, v]) => v !== "ok" && v !== "off").map(([k, v]) => ` · ${SOURCE[k] || k}: ${v}`).join("");
+  return `<span class="sp-status">${esc(when + bad)}</span>`;
 }
 
 // Pinned sports first, then the rest, in the server's order; each with the selected day's games and its pin.
