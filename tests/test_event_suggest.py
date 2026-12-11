@@ -23,6 +23,11 @@ class SuggestGroupTest(unittest.TestCase):
                                                  for i in range(1, 9)], labels={"live event"})
         self.assertEqual((got["kind"], got["zone"]), ("slots", ""))
 
+    def test_a_zone_word_in_the_label_is_not_the_names_zone(self):
+        got = self.suggest("UK | Raccoon Events", slots("Raccoon UK", 8, ["Otters vs. Badgers @ 9 Dec 03:00 PM",
+                                                                        "Cats vs. Dogs @ 9 Dec 05:00 PM"]))
+        self.assertEqual((got["kind"], got["zone"]), ("slots", ""))
+
     def test_ordinary_and_numbered_channels_are_not_suggested(self):
         self.assertIsNone(self.suggest("US| NEWS", ["CNN HD", "FOX News", "MSNBC", "Raccoon Network HD", "Newsmax"]))
         # numbered channels and nothing else: no name says an event or that nothing is on

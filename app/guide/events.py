@@ -2247,7 +2247,8 @@ _SLOT_WORD = re.compile(r"\b(?:ppv|pay[\s-]?per[\s-]?view|events?|game\s?pass|pe
 _NOTHING_ON = re.compile(r"\bno (?:scheduled )?(?:events?|games?|match(?:es)?)\b", re.I)
 _ALWAYS_ON = re.compile(r"\b24\s?/\s?7\b")
 _REPLAY = re.compile(r"\b(?:replays?|encore|classics?|highlights)\b", re.I)
-_SAID_ZONE = re.compile(r"\b(%s)\b" % "|".join(sorted(ZONES, key=len, reverse=True)))
+# a zone counts only straight after a time ("08:15 PM ET"), never in a label ("DAZN UK 01") or a title
+_SAID_ZONE = re.compile(r"(?:\d|[apAP]\.?[mM]\.?)\s*\(?(%s)\b" % "|".join(sorted(ZONES, key=len, reverse=True)))
 
 
 def suggest_group(provider_id, group, names, now=None, memo=None):

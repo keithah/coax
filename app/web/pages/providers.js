@@ -450,6 +450,8 @@ async function groupsModal(p) {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
       // Only the tags changed here (null removes one), so a tag saved meanwhile elsewhere is kept. A tag on a group
       // that is not selected is kept but has no effect.
+      // A suggestion used on a group then deselected, its zone never picked: the unfinished tag is dropped.
+      for (const [n, t] of [...tags]) if (!sel.has(n) && t.kind === "slots" && !t.zone) loaded.has(n) ? tags.set(n, loaded.get(n)) : tags.delete(n);
       const eventGroups = {};
       for (const [n, t] of tags) if (JSON.stringify(loaded.get(n)) !== JSON.stringify(t)) eventGroups[n] = t;
       for (const n of loaded.keys()) if (!tags.has(n)) eventGroups[n] = null;
