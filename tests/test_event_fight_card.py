@@ -145,6 +145,8 @@ class FightCardTests(unittest.TestCase):
         for name in ("LIVE EVENT 27 - UFC 999: Multiview",                    # a number no card has
                      "LIVE EVENT 26 - 10am UFC Fight Night",                  # two cards and nothing to choose by
                      "LIVE EVENT 28 - 10am Boxing: Lynx vs. Mole",            # not UFC
+                     "UFC 999: Main Card @ 12 Dec 10:00 PM ET",               # the number as the slot's own
+                     "LIVE EVENT 29 - 10am UFC Fight Night: Wren vs. Finch",  # fighters no card has
                      "NFL 01: 49ers at Seahawks @ 12 Dec 08:00 PM ET"):       # another sport's game
             with self.subTest(name=name):
                 self.assertEqual(desc(name, espn(NUMBERED, FIGHT_NIGHT)), desc(name, espn()))

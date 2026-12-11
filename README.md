@@ -2447,7 +2447,7 @@ not save the group without one.
   down with their weight classes (a champion's five-round fight at their weight is marked as a title fight),
   and the venue. A slot for one part of the card lists that part's bouts, and a long card is cut short with a
   count of the rest. The card is found by its number in the name (`UFC 334`), else by a fighter's name, else as
-  the only UFC card that day; when none fits, the entry keeps its name alone.
+  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only
@@ -3274,7 +3274,8 @@ it.
   shown under [GPU transcoding](#gpu-transcoding), and check `GPU_DEVICE` or `DOCKER_RUNTIME` in `.env`.
 - **VPN: coax cannot reach the DVR.** Check `LAN_SUBNETS` in `.env` (passed to Gluetun as
   `FIREWALL_OUTBOUND_SUBNETS`).
-- **No automatic failover.** With transcoding off coax never switches to a backup on its own; turn on a
+- **No automatic failover.** With transcoding off coax switches to a backup on its own only before a channel
+  shows its first picture; turn on a
   *Transcode* preset. See [Offline placeholders and failover](#offline-placeholders-and-failover).
 - **Video on demand titles do not appear.** Open the *On demand* page: it says when the Imports folder is not
   mounted or not writable, or when the *DVR server URL* or *Base URL* is missing, and shows progress. A title

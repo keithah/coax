@@ -2066,10 +2066,10 @@ CARD_ALSO = 5    # bouts listed after the first one; a guide cell has little roo
 def fight_card(p, guide, now):
     """The description of a UFC card for a name parse read, or "": the main event, then the other bouts from the
     top of the card down, each with its weight class, then the venue and the name's notes. From the mma/ufc
-    scoreboard day Espn._day already reads (no request of its own; the events-only rebuild reads the kept copy,
-    so both give the same text). The card is the one with the name's number ("UFC 334"), else the one with a
-    fighter whose last name is in the name, else the only card of the day; a name with a number never takes
-    another card. "UFC" is all the name must say, so "Fight Nigh" still matches. A name for one part (early
+    scoreboard days Espn._day reads for a lookup (read again once the kept copy is RESOLVE_RETRY old; the
+    events-only rebuild reads the kept copy, so both give the same text). The card is the one with the name's
+    number ("UFC 334"), else the one with a fighter whose last name is in the name, else, for a name with no
+    fighters, the only card of its days; a name with a number never takes another card. "UFC" is all the name must say, so "Fight Nigh" still matches. A name for one part (early
     prelims, prelims, main card) lists that part's bouts when the card has it."""
     if p is None or p.get("kind") not in ("event", "untimed"):
         return ""
@@ -2081,17 +2081,19 @@ def fight_card(p, guide, now):
                                      <= now + datetime.timedelta(days=ESPN_AHEAD_DAYS)):
         return ""     # as Espn.game: a name left up from last week, or a card far ahead, asks nothing
     cards = list({g["id"]: g for day in _espn_days(p, now) for g in guide.espn._day(day) if g.get("card")}.values())
-    number = _UFC_NUMBER.search(said)
+    # "UFC 334: Main Card" parses as the label UFC and the slot 334, so the number is read from those too.
+    number = _UFC_NUMBER.search("%s %s %s" % (p.get("label") or "", p.get("slot") or "", said))
     if number:
         hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
     else:
         hits = [g for g in cards
                 if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
-        hits = hits or cards
+        if not hits and len(p.get("sides") or _sides(p["event"])) != 2:
+            hits = cards    # names no fighters: the only card there is; fighters no card has take none
     if len(hits) != 1:
         return ""
     card = bouts = hits[0]["card"]
-    times = sorted({b["start"] for b in card})
+    times = sorted({b["start"] for b in card if b["start"]})
     part = _PART.search(said)
     parts = CARD_PARTS.get(len(times), ())
     if part and part.lastgroup in parts:

@@ -1606,8 +1606,8 @@ class Hub:
                 # Passthrough: no automatic failover once video has reached the DVR. A backup can carry other
                 # codecs or another frame rate, and a player that set its decoders up for the first stream
                 # freezes on it. The engine gets only the stream playing now; Switch on the Status page still
-                # moves it by hand. Before the first video there is no player to freeze, so a stream that is
-                # dead at the tune fails over like any other.
+                # moves it by hand. Before the first stream data (had_video: any packet but keepalive) no player
+                # has set anything up, so a stream that is dead at the tune fails over like any other.
                 cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing]
             # Failover order is by score: the stream that has been least bad comes first. The playing stream
             # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
