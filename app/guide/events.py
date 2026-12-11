@@ -649,9 +649,77 @@ class Sportsdb:
             return (row or {}).get("event")
 
 
+WHOFIGHTS = "https://whofights-api-production.onrender.com/api/events"
+WHOFIGHTS_FRESH = 6 * 3600  # the list is read again after this long, on a full guide rebuild
+
+
+class Whofights:
+    """Upcoming fight cards (BKFC, PFL, RIZIN, the boxing promoters ...) from the WhoFights list, a volunteer's
+    public feed (MIT, github.com/T3mon/whofights-api): the card's full name, its promotion and venue for an event
+    only its name describes. The whole list is one request with no key and no event name in it, read only when
+    such an event asks and the kept copy (cache/whofights-events.json) is older than WHOFIGHTS_FRESH. When it does
+    not answer, the kept copy serves whatever its age and it is not asked again for WHOFIGHTS_FRESH. Matched as
+    Sportsdb matches: one listing within 36 hours whose words hold the name's."""
+
+    def __init__(self, offline=False, get_json=None):
+        self.offline, self.get_json, self._list = offline, get_json, None
+
+    def _events(self):
+        if self._list is None:
+            from app import guide
+            from app.providers import catalog
+            path = os.path.join(guide.cache_dir(), "whofights-events.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    kept = json.load(f)
+                kept = kept if (isinstance(kept, dict) and isinstance(kept.get("events"), list)
+                                and isinstance(kept.get("at"), (int, float))) else {}
+            except (OSError, ValueError):
+                kept = {}
+            if not self.offline and clock().timestamp() - kept.get("at", 0) > WHOFIGHTS_FRESH:
+                kept = {"at": clock().timestamp(), "events": kept.get("events") or []}   # a failure waits as long
+                try:
+                    # Its free host sleeps when idle and takes up to 50 s to wake (its README).
+                    data = (self.get_json or (lambda url: _espn_json(url, timeout=60)))(WHOFIGHTS)
+                    if not isinstance(data, list):
+                        raise ValueError("not a list")
+                    new = [e for e in data if isinstance(e, dict)]
+                    # The list is upcoming cards only: one that has started stays from the kept copy for 2 days.
+                    listed = {e.get("id") for e in new}
+                    since = (clock() - datetime.timedelta(days=2)).isoformat()
+                    kept["events"] = new + [e for e in kept["events"] if e.get("id") not in listed
+                                            and since <= str(e.get("startsAt") or "") <= clock().isoformat()]
+                except Exception as exc:  # noqa: BLE001 - a volunteer's server: the name alone still gives a guide
+                    log.warning("WhoFights fight cards not read (%s); using the kept copy", type(exc).__name__)
+                try:
+                    catalog.atomic_write_json(path, kept)
+                except OSError as exc:
+                    log.warning("could not keep the WhoFights fight cards (%s)", exc)
+            self._list = kept.get("events") or []
+        return self._list
+
+    def event(self, p, now):
+        """The one listing that fits a name parse read, shaped as Sportsdb.event's, or None."""
+        if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
+            return None
+        name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        if len(Sportsdb._words(name)) < 2:
+            return None
+        fits = {e.get("id") or (e.get("title"), e.get("startsAt")): e for e in self._events()
+                if Sportsdb._fits(Sportsdb, name, when, {"strEvent": e.get("title"), "strTimestamp": e.get("startsAt")})}
+        if len(fits) != 1:
+            return None
+        e = next(iter(fits.values()))
+        league = str((e.get("promotion") or {}).get("name") or "") if isinstance(e.get("promotion"), dict) else ""
+        return {"name": str(e.get("title") or ""), "image": "", "league": league,
+                "desc": "%s.%s" % (str(e.get("title")).rstrip("."), " %s." % league if league else ""),
+                "place": ", ".join(str(x) for x in (e.get("venue"), e.get("location")) if x)}
+
+
 def event_blurb(p, guide, now):
-    """(description, picture) from TheSportsDB for an event only its name describes, or ("", "")."""
-    e = guide.sportsdb.event(p, now)
+    """(description, picture) for an event only its name describes, from TheSportsDB, else the WhoFights list, or
+    ("", "")."""
+    e = guide.sportsdb.event(p, now) or guide.whofights.event(p, now)
     if not e:
         return "", ""
     text = e["desc"]
@@ -675,6 +743,7 @@ class Guide:
         from app import guide as filters
         self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline,
                                  clean=filters.Logins(config).text)
+        self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing
@@ -2122,7 +2191,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         picture = ""
         if not card and team is None and p is not None and (
                 airing is None or airing["desc"] == p["event"] + "".join(" (%s)" % n for n in p["notes"])):
-            card, picture = event_blurb(p, guide, now)    # only the name describes it: TheSportsDB's listing
+            card, picture = event_blurb(p, guide, now)    # only the name describes it: a source's listing
         if card and airing is not None:
             airing["desc"] = card     # who is fighting says more than the card's name again
             airing["image"] = airing["image"] or picture
@@ -2431,7 +2500,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
     card = fight_card(p, guide, now) if airing is not None else ""
     if not card and airing is not None and p is not None and (
             not airing["desc"] or airing["desc"] == p["event"] + "".join(" (%s)" % n for n in p["notes"])):
-        card, picture = event_blurb(p, guide, now)    # as entries: the kept TheSportsDB listing
+        card, picture = event_blurb(p, guide, now)    # as entries: the kept listing
         airing["image"] = airing["image"] or picture
     if card:
         airing["desc"] = card     # as entries
