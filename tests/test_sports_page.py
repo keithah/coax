@@ -118,6 +118,8 @@ Date.now = () => %d;
         self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
         self.assertIn('<span class="sp-note bad small">Over the 50 limit</span>', html)
         self.assertRegex(html, r'class="badge badge-bad" data-src[^>]*>No source<')
+        quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
+        self.assertRegex(quiet, r'class="badge" data-src[^>]*>No source<')   # red only for a game in the guide
         self.assertIn("Add to guide", html)
         self.assertNotIn("http", html)
         fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))

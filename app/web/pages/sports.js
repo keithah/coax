@@ -296,13 +296,14 @@ export function noteHtml(x) {
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
 }
 
-// The best source as a badge, or a highlighted "No source". Hover, focus or a tap shows every source, best first.
+// The best source as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
+// Hover, focus or a tap shows every source, best first.
 export function badgeHtml(g) {
   const label = BADGE[g.badge] || "No source";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
-  return `<span class="sp-src"><button type="button" class="badge ${!g.badge ? "badge-bad" : g.badge === "iptv" ? "badge-info" : "badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
+  return `<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
 }
 
 export function toggleSources(btn) {
