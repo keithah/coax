@@ -2028,7 +2028,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             soon = _program(cid, hour, start, "Up next: " + airing["name"], about, airing["image"] or logo)
             for cat in airing["categories"]:
                 _text(soon, "category", cat, lang="en")
-            programs.append(soon)
+            programs.append(_order(soon))   # categories before the icon, as XMLTV orders them
         elem = _program(cid, start, stop, airing["title"], logo=airing["image"] or logo)
         if airing["title"] != airing["name"]:
             _text(elem, "sub-title", airing["name"], lang="en")
