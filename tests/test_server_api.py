@@ -1,5 +1,6 @@
 """HTTP tests for app.server with stub providers, guide and hub modules (no network beyond localhost)."""
 
+import datetime
 import http.client
 import json
 import os as _os
@@ -261,7 +262,10 @@ class EventGroupRoutes(ApiTestCase):
              "Otters vs. Badgers @ 9 Dec 08:15 PM ET"), "group": "Raccoon Pass"} for i in range(1, 7)] + CATALOG["streams"][:2]}
         self.stubs["app.providers.catalog"].next_catalog = cat
         self.request("POST", "/api/providers/p1/refresh?wait=1")
-        by = {g["name"]: g for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
+        events = servermod.lazy("app.guide.events")
+        day = datetime.datetime(2026, 12, 9, 18, 0, tzinfo=datetime.timezone.utc)      # the names say "9 Dec"
+        with unittest.mock.patch.object(events, "clock", return_value=day):
+            by = {g["name"]: g for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
         self.assertEqual((by["Raccoon Pass"]["suggested"]["kind"], by["Raccoon Pass"]["suggested"]["zone"]),
                          ("slots", "America/New_York"))          # the names say ET
         self.assertNotIn("suggested", by["US| NEWS"])

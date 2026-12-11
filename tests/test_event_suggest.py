@@ -1,7 +1,11 @@
+import datetime
 import unittest
 from unittest import mock
 
 from app.guide import events
+
+
+NOW = datetime.datetime(2026, 12, 9, 18, 0, tzinfo=datetime.timezone.utc)   # the names say "9 Dec"
 
 
 def slots(label, n, said):
@@ -11,7 +15,7 @@ def slots(label, n, said):
 class SuggestGroupTest(unittest.TestCase):
     def suggest(self, group, names, labels=()):
         with mock.patch.object(events, "slot_labels", return_value=frozenset(labels)):
-            return events.suggest_group("p1", group, names)
+            return events.suggest_group("p1", group, names, now=NOW)
 
     def test_slot_names_with_a_stated_zone(self):
         got = self.suggest("USA | Raccoon+", slots("Raccoon+", 8, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET",

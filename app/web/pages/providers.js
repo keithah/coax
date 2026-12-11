@@ -367,7 +367,7 @@ function eventHtml(g, tag, p, ls) {
     + league + `</div>` + leagueHints
     + (kind === "slots" && !tag.zone ? `<div class="ghint small" style="color:var(--bad)">Choose the time zone this group's event times are written in.</div>` : "")
     // What the names look like, offered only: nothing is tagged until the user presses Use and saves.
-    + (kind === "off" && g.suggested ? `<div class="ghint small muted">${icon("wand", 'style="width:13px;height:13px;vertical-align:-2px"')} Looks like ${g.suggested.kind === "teams" ? "team channels" : "event slots"}: ${esc(g.suggested.why)}${g.suggested.zone ? `, times in ${esc((SLOT_ZONES.find(([z]) => z === g.suggested.zone) || [0, g.suggested.zone])[1])}` : ""}. <button type="button" class="btn btn-ghost btn-sm" data-suggest="${esc(g.name)}">Use</button></div>` : "")
+    + (kind === "off" && g.suggested ? `<div class="ghint small muted">${icon("wand", 'style="width:13px;height:13px;vertical-align:-2px"')} Looks like ${g.suggested.kind === "teams" ? "team channels" : "event slots"}: ${esc(g.suggested.why)}${g.suggested.zone ? `, times in ${esc((SLOT_ZONES.find(([z]) => z === g.suggested.zone) || [0, g.suggested.zone])[1])}` : ""}. <button type="button" class="btn btn-ghost btn-sm" data-suggest="${esc(g.name)}" aria-label="Use the suggestion for ${esc(g.name)}">Use</button></div>` : "")
     + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "");
 }
 

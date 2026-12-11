@@ -2667,8 +2667,9 @@ class Handler(BaseHTTPRequestHandler):
         for lineup in cfg["lineups"]:
             if not lineup.get("number_lineup") or lineup.get("enabled") is False:
                 continue
-            try:
-                rows = lazy("app.guide.output").numbered(cfg, lineup["id"])
+            try:   # numbered as its playlist is (lineup_m3u): provider numbers first when it sorts by them
+                ncfg = self.app.with_provider_numbers(cfg) if lineup.get("sort") == "provider" else cfg
+                rows = lazy("app.guide.output").numbered(ncfg, lineup["id"])
             except Exception:  # noqa: BLE001 - the list still loads with the channels' own numbers
                 log.exception("could not number lineup %s for the channel list", lineup["id"])
                 continue
