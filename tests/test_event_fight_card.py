@@ -1,6 +1,7 @@
 """Tests for events.fight_card: a UFC slot's guide description says who is on the card (no network: ESPN is a
 fake). The boards below are trimmed from ESPN's real mma/ufc scoreboard; the fighters are made up."""
 
+import urllib.parse
 import datetime
 import os
 import tempfile
@@ -107,7 +108,8 @@ def desc(name, source):
 class FightCardTests(unittest.TestCase):
     def setUp(self):
         STREAMS.clear()
-        for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json"):
+        for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
+                  "sportsdb-events.json"):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
@@ -187,7 +189,7 @@ class FightCardTests(unittest.TestCase):
         _chans, again = events.entries(cfg, "main", NOW, guide=offline)
         self.assertEqual([p.findtext("desc") for p in again], [p.findtext("desc") for p in progs])
         self.assertEqual(len(asked), 2)
-        # A name it does not know is asked once, then left alone until SPORTSDB_RETRY; a day off is not a match.
+        # A name it does not know is asked once, then left alone until SPORTSDB_RETRY.
         STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm Vole Night 12", "group": "Events"}
         for _ in range(2):
             guide = events.Guide(cfg, now=NOW, espn=espn())
@@ -195,6 +197,34 @@ class FightCardTests(unittest.TestCase):
             _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
         self.assertEqual(len(asked), 4)   # one search and one day list, once
         self.assertEqual({p.findtext("desc") for p in progs if p.findtext("title") == "Vole Night 12"}, {"Vole Night 12"})
+
+    def test_thesportsdb_limits(self):
+        ny = __import__("zoneinfo").ZoneInfo("America/New_York")
+        listing = {"strEvent": "UFC Fight Night Heron vs Stoat", "strTimestamp": "2026-12-12T20:00:00"}
+        asked = []
+
+        def get_json(url):
+            asked.append(urllib.parse.unquote(url.split("/json/")[1].split("/", 1)[1]))
+            return {"events": [listing]} if "eventsday" in url else {}
+        source = events.Sportsdb("k", get_json=get_json)
+        parsed = lambda name: events.parse("LIVE EVENT 03 - 6pm " + name, ny, NOW, group_zone=ny)
+        # A name with neither two sides nor a number is never taken for a longer listing; a day and a half off is none.
+        self.assertIsNone(source.event(parsed("Fight Night"), NOW))
+        self.assertIsNotNone(source.event(parsed("Heron v Stoat"), NOW))
+        self.assertFalse(source._fits("Heron v Stoat", NOW + datetime.timedelta(days=3), listing))
+        # The leading words up to a number are asked too.
+        source.event(parsed("Otter Fights 182 Wren v Finch"), NOW)
+        self.assertIn("searchevents.php?e=Otter Fights 182", asked)
+        # SPORTSDB_NAMES new names per rebuild, then nothing; a failure ends the asking and never logs the key.
+        for i in range(10):
+            source.event(parsed("Vole Bout %d Extra" % i), NOW)
+        self.assertEqual(source._asked, events.SPORTSDB_NAMES)
+        boom = events.Sportsdb("secretkey", get_json=mock.Mock(side_effect=OSError("http://x/secretkey/")))
+        with self.assertLogs("coax", "WARNING") as logs:
+            self.assertIsNone(boom.event(parsed("Newt v Frog"), NOW))
+            self.assertIsNone(boom.event(parsed("Lynx v Mole"), NOW))
+        self.assertEqual(boom.get_json.call_count, 1)
+        self.assertNotIn("secretkey", "".join(logs.output))
 
     def test_no_match_leaves_the_entry_as_it_was(self):
         for name in ("LIVE EVENT 27 - UFC 999: Multiview",                    # a number no card has

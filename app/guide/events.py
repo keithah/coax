@@ -534,8 +534,9 @@ def _hits(match):
     return match(0) or match(1) or match(2)
 
 
-SPORTSDB_RETRY = 6 * 3600   # a name TheSportsDB did not know is asked again after this long
-SPORTSDB_NAMES = 6          # names asked per guide rebuild: the free key allows about 30 requests a minute
+SPORTSDB_RETRY = 24 * 3600  # a name TheSportsDB did not know is asked again after this long
+SPORTSDB_NAMES = 6          # new names asked per guide rebuild: the free key allows about 30 requests a minute
+SPORTSDB_AGAIN = 2          # and names asked again after a miss, counted apart so they never crowd out new ones
 SPORTSDB_KEPT = 3 * 86400   # an answer is kept this long after it was last wanted
 _SPORTSDB_LOCK = threading.Lock()
 _NOT_A_NAME = {"v", "vs", "at", "the", "and", "hd", "live"}
@@ -546,12 +547,13 @@ class Sportsdb:
     picture and venue. Only with a key in Settings, only on the full guide rebuild, at most SPORTSDB_NAMES new names
     per rebuild, each asked by name, by its leading words up to a number ("ONE Friday Fights 182") and in that
     day's Fighting list. Answers and misses are kept in cache/sportsdb-events.json, which every other reader uses
-    as it is. A listing counts only when it is within a day of the name's time and one name's words are all in
-    the other's (Fury v Joshua, Tyson Fury vs Anthony Joshua). The key is never logged."""
+    as it is. A listing counts only when it is the one listing within 36 hours of the name's time whose words hold
+    the name's (Fury v Joshua, Tyson Fury vs Anthony Joshua; a name with neither two sides nor a number, such as
+    Fight Night, is never matched that way) or are all in it. The key is never logged."""
 
     def __init__(self, key="", offline=False, get_json=None):
         self.key, self.offline, self.get_json = str(key or "").strip(), offline or not str(key or "").strip(), get_json
-        self._asked, self._down, self._kept = 0, False, None
+        self._asked, self._again, self._down, self._kept = 0, 0, False, None
 
     @staticmethod
     def _path():
@@ -583,7 +585,9 @@ class Sportsdb:
         except ValueError:
             return False
         at = at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
-        return (len(mine) >= 2 and len(theirs) >= 2 and (mine <= theirs or theirs <= mine)
+        # A short name inside a longer listing must say which event it is: two sides or a number.
+        exact = len(_sides(re.sub(r"\bv\b\.?", "vs", name, flags=re.I))) == 2 or any(w.isdigit() for w in mine)
+        return (len(mine) >= 2 and len(theirs) >= 2 and ((mine <= theirs and exact) or theirs <= mine)
                 and abs(at - when) <= datetime.timedelta(days=1, hours=12))
 
     def _ask(self, name, when):
@@ -596,12 +600,15 @@ class Sportsdb:
         asks.append("eventsday.php?d=%s&s=Fighting" % when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
         for rest in asks:
             data = get_json(schedule._sportsdb_url(self.key, rest)) or {}
-            for e in (data.get("event") or data.get("events") or []) if isinstance(data, dict) else []:
-                if isinstance(e, dict) and self._fits(name, when, e):
-                    place = ", ".join(x for x in (e.get("strVenue"), e.get("strCity")) if x)
-                    return {"name": e.get("strEvent") or "", "desc": (e.get("strDescriptionEN") or "").strip(),
-                            "image": e.get("strThumb") or e.get("strPoster") or "", "place": place,
-                            "league": e.get("strLeague") or ""}
+            found = {e.get("strEvent"): e for e in ((data.get("event") or data.get("events") or [])
+                                                    if isinstance(data, dict) else [])
+                     if isinstance(e, dict) and self._fits(name, when, e)}
+            if len(found) == 1:     # two listings that fit say nothing about which one it is
+                e = next(iter(found.values()))
+                place = ", ".join(x for x in (e.get("strVenue"), e.get("strCity")) if x)
+                return {"name": e.get("strEvent") or "", "desc": (e.get("strDescriptionEN") or "").strip(),
+                        "image": e.get("strThumb") or e.get("strPoster") or "", "place": place,
+                        "league": e.get("strLeague") or ""}
         return None
 
     def event(self, p, now):
@@ -609,29 +616,30 @@ class Sportsdb:
         if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
             return None
         name, when = p["event"], p["start"] if p["kind"] == "event" else now
-        key = "%s|%s" % (_key(name), when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
+        # A name with no time is kept under the name alone: its listing must not go with the UTC day.
+        key = _key(name) + ("|" + when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d")
+                            if p["kind"] == "event" else "")
         with _SPORTSDB_LOCK:
             kept = self._load()
-            row, stamp = kept.get(key), clock().timestamp()
-            if (not self.offline and not self._down and self._asked < SPORTSDB_NAMES and len(self._words(name)) >= 2
-                    and (row is None or (row.get("event") is None and stamp - row.get("at", 0) > SPORTSDB_RETRY))):
-                self._asked += 1
+            row, stamp, changed = kept.get(key), clock().timestamp(), False
+            again = row is not None and row.get("event") is None and stamp - row.get("at", 0) > SPORTSDB_RETRY
+            if (not self.offline and not self._down and len(self._words(name)) >= 2
+                    and ((row is None and self._asked < SPORTSDB_NAMES) or (again and self._again < SPORTSDB_AGAIN))):
+                self._asked, self._again = self._asked + (row is None), self._again + again
                 try:
-                    row = {"at": stamp, "event": self._ask(name, when)}
+                    row, changed = {"at": stamp, "event": self._ask(name, when)}, True
                 except Exception as exc:  # noqa: BLE001 - the name alone still gives a guide; never the URL (the key)
                     log.warning("TheSportsDB events not read (%s); event names only for this rebuild",
                                 type(exc).__name__)
                     self._down = True
-            if row is not None and not self.offline:
-                row["seen"] = stamp
+            if row is not None and not self.offline and (changed or stamp - row.get("seen", 0) > 86400):
+                row["seen"] = stamp     # written when asked, else once a day: every event channel reads this
                 kept[key] = row
                 for k in [k for k, r in kept.items() if stamp - r.get("seen", r.get("at", 0)) > SPORTSDB_KEPT]:
                     del kept[k]
                 try:
-                    tmp = self._path() + ".tmp"
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        json.dump(kept, f)
-                    os.replace(tmp, self._path())
+                    from app.providers import catalog
+                    catalog.atomic_write_json(self._path(), kept)
                 except OSError as exc:
                     log.warning("could not keep the TheSportsDB events (%s)", exc)
             return (row or {}).get("event")
@@ -643,8 +651,9 @@ def event_blurb(p, guide, now):
     if not e:
         return "", ""
     text = e["desc"]
-    if len(text) > 400:     # a guide cell: whole sentences up to about 400 characters
-        text = text[:400].rsplit(". ", 1)[0].rstrip(".") + "."
+    if len(text) > 400:     # a guide cell: whole sentences up to about 400 characters, else whole words
+        cut = text[:400].rsplit(". ", 1)
+        text = cut[0].rstrip(".") + "." if len(cut) == 2 else text[:400].rsplit(" ", 1)[0] + "..."
     text = (text or e["name"]) + (" At %s." % e["place"] if e["place"] else "")
     return text + "".join(" (%s)" % n for n in p["notes"]), e["image"]
 
@@ -2217,10 +2226,12 @@ def fight_card(p, guide, now):
         if not hits:
             # A weigh-in or a press conference is on a day before its card: the numbered card is also looked for
             # in the scoreboard days already kept (no request), up to ESPN_AHEAD_DAYS past the name's own days.
-            last = datetime.datetime.strptime(_espn_days(p, now)[-1], "%Y%m%d") + datetime.timedelta(days=ESPN_AHEAD_DAYS)
-            hits = list({g["id"]: g for day, games in _kept_days().items()
-                         if _espn_days(p, now)[0] <= day <= last.strftime("%Y%m%d")
-                         for g in games if g.get("card") and number.group(1) in _UFC_NUMBER.findall(g["name"])}.values())
+            days = _espn_days(p, now)
+            last = (datetime.datetime.strptime(days[-1], "%Y%m%d")
+                    + datetime.timedelta(days=ESPN_AHEAD_DAYS)).strftime("%Y%m%d")
+            hits = list({g["id"]: g for day, games in _kept_days().items() if days[0] <= day <= last
+                         for g in games
+                         if g.get("card") and number.group(1) in _UFC_NUMBER.findall(g["name"])}.values())
     else:
         hits = [g for g in cards
                 if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
@@ -2408,6 +2419,9 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         if p is not None and p["kind"] == "event":
             airing = _airing(p, guide.match(p), guide, zone)
     card = fight_card(p, guide, now) if airing is not None else ""
+    if not card and airing is not None and p is not None and (not airing["desc"] or airing["desc"].startswith(p["event"])):
+        card, picture = event_blurb(p, guide, now)    # as entries: the kept TheSportsDB listing
+        airing["image"] = airing["image"] or picture
     if card:
         airing["desc"] = card     # as entries
     return _shown(airing, logo)
