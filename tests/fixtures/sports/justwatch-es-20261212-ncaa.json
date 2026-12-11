@@ -1,0 +1,193 @@
+{
+ "data": {
+  "sportEventBucketsV2": {
+   "pageInfo": {
+    "endCursor": "MQ==",
+    "hasNextPage": true
+   },
+   "edges": [
+    {
+     "key": {
+      "competition": {
+       "id": "scn-bkb-44650965",
+       "sport": "BASKETBALL",
+       "content": {
+        "name": "NCAA, Regular Season",
+        "iconUrl": "/icon/322053505/{profile}/ncaa-regular-season.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 347,
+      "edges": [
+       {
+        "node": {
+         "id": "se-bkb-55117240",
+         "sport": "BASKETBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 337,
+            "clearName": "Disney Plus"
+           }
+          }
+         ],
+         "content": {
+          "name": "Boston College Eagles vs George Washington Revolutionaries",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T17:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99192987",
+             "content": {
+              "name": "Boston College Eagles",
+              "iconUrl": "/icon/338114810/{profile}/boston-college-eagles.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99193017",
+             "content": {
+              "name": "George Washington Revolutionaries",
+              "iconUrl": "/icon/332907122/{profile}/george-washington-revolutionaries.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-bkb-55243629",
+         "sport": "BASKETBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 337,
+            "clearName": "Disney Plus"
+           }
+          }
+         ],
+         "content": {
+          "name": "Florida Gators vs Georgia Tech Yellow Jackets",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T17:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-90974003",
+             "content": {
+              "name": "Florida Gators",
+              "iconUrl": "/icon/312901063/{profile}/florida-gators.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99192792",
+             "content": {
+              "name": "Georgia Tech Yellow Jackets",
+              "iconUrl": "/icon/338117346/{profile}/georgia-tech-yellow-jackets.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-bkb-56960278",
+         "sport": "BASKETBALL",
+         "offers": [],
+         "content": {
+          "name": "Hawaii Pacific Sharks vs Hawaii Hilo Vulcans",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T05:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99193696",
+             "content": {
+              "name": "Hawaii Pacific Sharks",
+              "iconUrl": "/icon/338792481/{profile}/hawaii-pacific-sharks.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99191833",
+             "content": {
+              "name": "Hawaii Hilo Vulcans",
+              "iconUrl": ""
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-bkb-56960289",
+         "sport": "BASKETBALL",
+         "offers": [],
+         "content": {
+          "name": "Lake Superior State Lakers vs Algoma Thunderbirds",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T16:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99191839",
+             "content": {
+              "name": "Lake Superior State Lakers",
+              "iconUrl": ""
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99216954",
+             "content": {
+              "name": "Algoma Thunderbirds",
+              "iconUrl": ""
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
