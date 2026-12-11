@@ -48,6 +48,7 @@ Credits list them all):
   * Team logos from ESPN's public logo server.
 """
 
+import collections
 import datetime
 import difflib
 import hashlib
@@ -2233,3 +2234,85 @@ def _order(elem):
         elem.remove(kid)
     elem.extend(kids)
     return elem
+
+
+# Suggesting an event tag for a provider group (the Groups dialog): from the cached catalog and team lists only,
+# never saved for the user.
+SUGGEST_MIN = 4            # a group with fewer streams is never suggested
+SUGGEST_SHARE = 0.5        # this share of a slot group's names are slots: events, or slots with nothing on
+SUGGEST_LINEAR = 0.2       # fewer than this share may be 24/7 channels
+SUGGEST_TEAMS = 3          # this many names of a team group each name exactly one team of the league
+_SLOT_WORD = re.compile(r"\b(?:ppv|pay[\s-]?per[\s-]?view|events?|game\s?pass|peacock|dazn|%s)\b|espn\s?\+"
+                        % "|".join(LEAGUES), re.I)
+_NOTHING_ON = re.compile(r"\bno (?:scheduled )?(?:events?|games?|match(?:es)?)\b", re.I)
+_ALWAYS_ON = re.compile(r"\b24\s?/\s?7\b")
+_REPLAY = re.compile(r"\b(?:replays?|encore|classics?|highlights)\b", re.I)
+# a zone counts only straight after a time ("08:15 PM ET", "19:30 CET"), never in a label ("DAZN UK 01") or a title
+_SAID_ZONE = re.compile(r"(?:\d{1,2}:\d{2}(?:\s*[aApP]\.?[mM]\.?)?|\b\d{1,2}\s*[aApP]\.?[mM]\.?)\s*\(?(%s)\b"
+                        % "|".join(sorted(ZONES, key=len, reverse=True)))
+
+
+def suggest_group(provider_id, group, names, now=None, memo=None):
+    """What a provider group's stream names look like: {"kind": "slots", "zone": IANA name or "", "why"} or
+    {"kind": "teams", "league", "why"}, or None for an ordinary group. Evidence, never the group's name alone:
+
+    - slots: SUGGEST_SHARE of the names are slot names (a dated or timed event, a matchup, or a slot with nothing
+      on), fewer than SUGGEST_LINEAR are 24/7 channels, fewer than half replays, and at least two names say an
+      event or "no event" in words (one when the group's name has a slot word: PPV, Events, a league, ESPN+). A
+      group of numbered channels and nothing else ("Sports 1" to "Sports 9") is never suggested.
+    - teams: the group's name names a league with a team list on disk, and SUGGEST_TEAMS names each name exactly
+      one of its teams.
+
+    zone is set only when the names state one (ET, PT ...; the most stated wins): a bare time cannot say its clock,
+    so the user picks it otherwise.
+    """
+    names = [n for n in (_clean(n or "") for n in names) if n]
+    if len(names) < SUGGEST_MIN:
+        return None
+    now = now or clock()
+    memo = {} if memo is None else memo
+    # shortcut: names are not checked against real schedules (the research note's "fixtures"), add that if a
+    # linear group is ever suggested on its names.
+    labels = slot_labels(provider_id, group)
+    guess = zoneinfo.ZoneInfo(DEFAULT_SLOT_ZONE)     # only to read the names' shapes; never offered as the zone
+    slots = said = linear = replay = 0
+    zones = collections.Counter()
+    for name in names:
+        linear += bool(_ALWAYS_ON.search(name))
+        replay += bool(_REPLAY.search(name))
+        try:
+            p = parse(name, guess, now, group_zone=guess, slot_labels=labels)
+        except Exception:  # noqa: BLE001 - one odd name never stops the dialog
+            p = None
+        if not p:
+            continue
+        matchup = len(p.get("sides") or _sides(p.get("event") or "")) == 2
+        if p["kind"] == "untimed" and not matchup:
+            continue      # "Sports 03: Sky Sports Football": any text after a numbered label, a channel as likely
+        slots += 1
+        if _NOTHING_ON.search(name) or p["kind"] == "event" or matchup:
+            said += 1
+        z = _SAID_ZONE.search(name) if p["kind"] in ("event", "undated") else None
+        if z:
+            zones[ZONES[z.group(1)]] += 1
+    n = len(names)
+    if (slots / n >= SUGGEST_SHARE and linear / n < SUGGEST_LINEAR and replay / n < 0.5
+            and said >= (1 if _SLOT_WORD.search(group or "") else 2)):
+        zone = zones.most_common(1)[0][0] if zones else ""
+        return {"kind": "slots", "zone": zone,
+                "why": "%d of %d names are event slots" % (slots, n)}
+    for league, label in TEAM_LEAGUES.items():
+        if not re.search(r"\b%s\b" % re.escape(label), group or "", re.I):
+            continue
+        teams = _league_teams(league, memo)
+        if teams is None:
+            # No list on disk yet (they are kept for tagged leagues): ESPN's is read once, only for a group whose
+            # name names the league, and kept ESPN_DAYS like any other.
+            teams = memo[("teams", league)] = Espn()._load(league)
+        # the whole name, as _team reads it: a name it could not resolve once tagged does not count
+        one = sum(1 for name in names if len(_hits(
+            lambda level, name=name: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == _women(name)
+                                      and Espn._is(name, t, level)})) == 1)   # the same match as _team
+        if one >= SUGGEST_TEAMS:
+            return {"kind": "teams", "league": league, "why": "%d of %d names are %s teams" % (one, n, label)}
+    return None

@@ -363,8 +363,11 @@ function eventHtml(g, tag, p, ls) {
   // Hints sit after the controls as a full-width line of the row: inside .gevent their width pushed the controls
   // under the group name.
   return `<div class="gevent"><select class="input input-sm" data-ev="${esc(g.name)}" aria-label="Event type for ${esc(g.name)}">${kinds.map(([k, l]) => `<option value="${k}"${k === kind ? " selected" : ""}>${l}</option>`).join("")}</select>`
-    + (kind === "slots" ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
+    + (kind === "slots" ? `<select class="input input-sm" data-zone="${esc(g.name)}" aria-label="Time zone for ${esc(g.name)}">${tag.zone ? "" : `<option value="" selected>Choose a time zone</option>`}${SLOT_ZONES.map(([z, l]) => `<option value="${z}"${z === tag.zone ? " selected" : ""}>${l}</option>`).join("")}</select>` : "")
     + league + `</div>` + leagueHints
+    + (kind === "slots" && !tag.zone ? `<div class="ghint small" style="color:var(--bad)">Choose the time zone this group's event times are written in.</div>` : "")
+    // What the names look like, offered only: nothing is tagged until the user presses Use and saves.
+    + (kind === "off" && g.suggested ? `<div class="ghint small muted">${icon("wand", 'style="width:13px;height:13px;vertical-align:-2px"')} Looks like ${g.suggested.kind === "teams" ? "team channels" : "event slots"}: ${esc(g.suggested.why)}${g.suggested.zone ? `, times in ${esc((SLOT_ZONES.find(([z]) => z === g.suggested.zone) || [0, g.suggested.zone])[1])}` : ""}. <button type="button" class="btn btn-ghost btn-sm" data-suggest="${esc(g.name)}">Use</button></div>` : "")
     + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "");
 }
 
@@ -389,6 +392,8 @@ async function groupsModal(p) {
     const data = await api.getGroups(p.id);
     ({ groups, selected: sel } = normalizeGroups(data, p));
     for (const g of (data && data.groups) || []) if (g && g.event) tags.set(g.name, g.event);
+    const hints = new Map(((data && data.groups) || []).filter((g) => g && g.suggested).map((g) => [g.name, g.suggested]));
+    for (const g of groups) g.suggested = hints.get(g.name) || null;
     loaded = new Map(tags);
   } catch (err) {
     $("#gList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p><p class="small faint">Refresh the provider to download its categories.</p></div>`;
@@ -423,10 +428,25 @@ async function groupsModal(p) {
       return draw();
     }
     if (d.league != null) { tags.set(d.league, { kind: "teams", league: e.target.value }); return draw(); }
-    if (d.zone != null) { tags.set(d.zone, { kind: "slots", zone: e.target.value }); return; }
+    if (d.zone != null) {
+      const first = !(tags.get(d.zone) || {}).zone;
+      tags.set(d.zone, { kind: "slots", zone: e.target.value });
+      // Only the first pick redraws (its hint goes); the select keeps the focus either way.
+      if (first) { draw(); [...(el.querySelectorAll ? el.querySelectorAll("[data-zone]") : [])].find((s) => s.dataset.zone === d.zone)?.focus(); }
+      return;
+    }
     const g = d.g;
     if (g == null) return;
     e.target.checked ? sel.add(g) : sel.delete(g);
+    draw();
+  });
+  $("#gList", el).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-suggest]");
+    const s = b && (groups.find((g) => g.name === b.dataset.suggest) || {}).suggested;
+    if (!s) return;
+    // The zone is only what the names state; an empty one is picked by hand before Save.
+    tags.set(b.dataset.suggest, s.kind === "teams" ? { kind: "teams", league: s.league } : { kind: "slots", zone: s.zone || "" });
+    if (s.kind === "teams") needLeagues();
     draw();
   });
   $("[data-all]", el).onclick = () => { filtered().forEach((g) => sel.add(g.name)); draw(); };
@@ -436,10 +456,14 @@ async function groupsModal(p) {
       const ordered = groups.map((g) => g.name).filter((n) => sel.has(n));
       // Only the tags changed here (null removes one), so a tag saved meanwhile elsewhere is kept. A tag on a group
       // that is not selected is kept but has no effect.
+      // A suggestion used on a group then deselected, its zone never picked: the unfinished tag is dropped.
+      for (const [n, t] of [...tags]) if (!sel.has(n) && t.kind === "slots" && !t.zone) loaded.has(n) ? tags.set(n, loaded.get(n)) : tags.delete(n);
       const eventGroups = {};
       for (const [n, t] of tags) if (JSON.stringify(loaded.get(n)) !== JSON.stringify(t)) eventGroups[n] = t;
       for (const n of loaded.keys()) if (!tags.has(n)) eventGroups[n] = null;
       const noLeague = ordered.filter((n) => tags.has(n) && tags.get(n).kind === "teams" && !tags.get(n).league);
+      const noZone = [...tags.keys()].filter((n) => tags.get(n).kind === "slots" && !tags.get(n).zone);   // never the server's default
+      if (noZone.length) { toastError("Could not save groups", new Error(`Choose a time zone for ${noZone.length === 1 ? `"${noZone[0]}"` : `${noZone.length} event groups`}.`)); return; }
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
       // Always asked: the save switches every event channel in the config, other providers' included.
       const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });

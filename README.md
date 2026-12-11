@@ -2391,6 +2391,13 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 (below). Choose **Slots** for a group of slots and set the time zone the provider's names are written in
 (Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices).
 
+coax also reads each group's stream names and says so when a group looks like event slots or team channels:
+**Looks like event slots**, with what it counted and a **Use** button. Nothing is tagged until you press Use and
+save. It goes by the names, never by the group's name alone: at least half of them have to be slots (an event with
+a date or time, a matchup, or a slot with nothing on), and a group of 24/7 channels or replays is left alone. The
+time zone is filled in only when the names state one (`ET`, `PT`); when they do not, you choose it, and coax does
+not save the group without one.
+
 - **Every channel stays Gracenote or XMLTV.** Choosing Slots moves the group's channels to XMLTV, which
   drops their Gracenote station, so coax asks first when any channel would lose one. A channel added later from
   an event group starts as XMLTV. Tagging needs the provider's categories: refresh a new provider first.

@@ -2010,6 +2010,20 @@ class Handler(BaseHTTPRequestHandler):
         names += sorted(g for g in tags if g not in known)
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
                    "event": tags.get(g)} for g in names]
+        # What an untagged group's names look like (events.suggest_group): shown as a suggestion, never saved here.
+        by_group = {}
+        for s in entry["catalog"].get("streams") or []:
+            by_group.setdefault(s.get("group") or "", []).append(s.get("name") or "")
+        events, memo = lazy("app.guide.events"), {}
+        for g in groups:
+            if g["event"] is None and g["name"] in by_group:
+                try:
+                    found = events.suggest_group(provider_id, g["name"], by_group[g["name"]], memo=memo)
+                except Exception:  # noqa: BLE001 - a suggestion never keeps the dialog from opening
+                    log.exception("event group suggestion failed")
+                    found = None
+                if found:
+                    g["suggested"] = found
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
     def h_provider_groups_save(self, provider_id):
