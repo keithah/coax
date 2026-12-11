@@ -712,6 +712,17 @@ def channel_fields_from_stream(provider_id, stream, event=False):
     }
 
 
+def sports_game(g):
+    """A sports index game for the browser: only the listed fields, and each stream source cut to who carries it and
+    why. Stream ids, URLs and credentials never leave the server."""
+    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], "league": g["league"],
+            "teams": g["teams"], "badge": g["badge"],
+            "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
+                         "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
+                         "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
+                        for s in g["sources"]]}
+
+
 def parse_int(value, what, default=None, low=None, high=None):
     if value in (None, ""):
         if default is None:
@@ -845,6 +856,9 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide/add", "h_guide_add_options"),
         ("POST", r"/api/guide/add", "h_guide_add"),
         ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
+        ("GET", r"/api/sports", "h_sports"),
+        ("GET", r"/api/sports/league", "h_sports_league"),
+        ("GET", r"/api/sports/team", "h_sports_team"),
         ("GET", r"/api/watch", "h_watch"),
         ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
         ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
@@ -3177,6 +3191,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_guide_sources(self):
         return lazy("app.guide.sources").summary(self.app.store.get())
+
+    def h_sports(self):
+        """The Sports page's tree: sport, country, league or cup, with the index's refresh status."""
+        index = lazy("app.sports.index")
+        return {"status": index.status(), "sports": index.tree()}
+
+    def h_sports_league(self):
+        found = lazy("app.sports.index").league(self.query.get("key") or "")
+        if found is None:
+            raise not_found("unknown league")
+        return {**found, "games": [sports_game(g) for g in found["games"]]}
+
+    def h_sports_team(self):
+        found = lazy("app.sports.index").team(self.query.get("key") or "")
+        if found is None:
+            raise not_found("unknown team")
+        return {**found, "games": [sports_game(g) for g in found["games"]]}
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""
