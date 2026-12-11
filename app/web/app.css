@@ -1209,30 +1209,107 @@ body.watch-only .shell { padding-left: 0; }
 .nowrap { white-space: nowrap; }
 @media (max-width: 900px) { .who { justify-content: center; padding: 0 0 6px; } .who-name, .who-label { display: none; } }
 
-/* Sports page: sport > country > league > team tree of native details, games with a source badge */
+/* Sports page: search, then Schedule and Browse beside a sports list; a sports list of chips on a phone */
+.sp-search { display: block; margin-bottom: 14px; }
+.sp-search .input { width: 100%; }
+.sp-help { margin: 0 0 16px; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); display: grid; gap: 6px; }
+.sp-help b { color: var(--text); font-weight: 600; }
+.sp-help svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 5px; color: var(--text-3); }
+.sp-pad { padding: 14px; }
+.sp-bar { display: flex; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+.sp-bar .tabs { border-bottom: 0; margin-bottom: 0; flex: 1; }
+.sp-counter { color: var(--text-2); padding-bottom: 10px; text-align: right; }
+.sp-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 18px; align-items: start; }
+.sp-sports { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; padding-right: 14px; border-right: 1px solid var(--border); }
+.sp-label { padding: 10px 10px 4px; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .08em; }
+.sp-sport { display: flex; align-items: center; border-radius: 8px; }
+.sp-sport:hover { background: var(--surface-hover); }
+.sp-sport.on { background: var(--accent-soft); }
+.sp-sport-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 13.5px; text-align: left; padding: 7px 4px 7px 10px; cursor: pointer; }
+.sp-sport.on .sp-sport-name { color: var(--text); font-weight: 600; }
+.sp-sport-name .num { margin-left: auto; }
+.sp-pin { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 7px; background: none; color: var(--text-3); cursor: pointer; }
+.sp-pin svg { width: 15px; height: 15px; }
+.sp-pin:hover { color: var(--text); }
+.sp-pin[aria-pressed="true"] { color: var(--accent); }
+.sp-pin[aria-pressed="true"] svg { fill: currentColor; }
+.sp-view { min-width: 0; }
+.sp-days { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 10px; scrollbar-width: thin; }
+.sp-days button { flex: none; display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 64px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-1); color: var(--text-2); font: inherit; font-size: 12.5px; cursor: pointer; }
+.sp-days button b { color: var(--text); font-weight: 600; }
+.sp-days button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.sp-days button[aria-pressed="true"] b { color: var(--accent); }
+.sp-league { margin-bottom: 6px; }
+.sp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 9px 14px; border-bottom: 1px solid var(--border); min-width: 0; }
+.sp-lhead { padding: 12px 0 8px; font-size: 15px; }
+.sp-lhead .faint { font-size: 13.5px; margin-left: 4px; }
+.sp-name { min-width: 0; flex: 1 1 140px; overflow: hidden; text-overflow: ellipsis; }
+.sp-sport-name .sp-name { white-space: nowrap; }
+.sp-switch { margin-left: auto; flex: none; }
+.sp-switch span:last-child { font-size: 13px; color: var(--text-2); min-width: 84px; }
+.sp-switch input:checked + .track { background: var(--ok); }
+.sp-switch input:checked ~ span:last-child { color: var(--ok); }
+.sp-err { flex-basis: 100%; color: var(--bad); line-height: 1.45; }
+.sp-tree { border: 1px solid var(--border); border-radius: 12px; overflow: visible; }
 .sp-node > summary { display: flex; align-items: center; gap: 8px; padding: 9px 14px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--border); min-width: 0; }
 .sp-node > summary::-webkit-details-marker { display: none; }
 .sp-node > summary > svg { width: 14px; height: 14px; flex: none; color: var(--text-3); transform: rotate(-90deg); transition: transform .15s; }
 .sp-node[open] > summary > svg { transform: none; }
-.sp-node > summary .num { margin-left: auto; white-space: nowrap; }
-.sp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a search row's leagues wrap before its name is cut ("Chelsea Women" read "Chelsea ..." on a phone) */
-.sp-node > summary:has(> .sp-name + .faint:not(.num)) > .sp-name { flex-shrink: 0; max-width: 60%; }
+.sp-node > summary .sp-name { flex: 0 1 auto; white-space: nowrap; }
+.sp-node > summary .sp-count { margin-left: auto; }
+.sp-node > summary .sp-switch { margin-left: 4px; }
+.sp-node .sp-games { padding-left: 14px; }
+.sp-node .sp-game { padding-right: 14px; }
+.sp-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; }
+.sp-count { white-space: nowrap; }
 .sp-kids { padding-left: 16px; }
-.sp-label { padding: 10px 14px 4px; text-transform: uppercase; letter-spacing: .08em; }
+.sp-link { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
+.sp-link:hover { color: var(--accent); text-decoration: underline; }
+.sp-where { flex: 1 1 100%; order: 5; padding-left: 38px; }
+.sp-results { padding: 0; margin-bottom: 16px; overflow: visible; }
+.sp-thead { border: 0; padding: 0 0 12px; }
 .sp-games { list-style: none; margin: 0; padding: 0; }
-.sp-game { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
-.sp-when { flex: 0 0 150px; color: var(--text-2); }
-.sp-what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.sp-game { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.sp-when { flex: 0 0 72px; color: var(--text-2); }
+.sp-teams { font-size: 14.5px; }
+.sp-live { color: var(--bad); font-weight: 700; letter-spacing: .04em; }
+.sp-what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sp-teams { overflow-wrap: anywhere; }
+.sp-note { color: var(--text-2); }
+.sp-note.bad { color: var(--bad); }
+.sp-note.ok { color: var(--ok); display: inline-flex; align-items: center; gap: 5px; }
+.sp-note svg { width: 13px; height: 13px; flex: none; }
+.sp-comp { flex: 0 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .sp-src { position: relative; flex: none; }
 .sp-src > button { cursor: pointer; font-family: inherit; }
 .sp-pop { display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: max-content; max-width: min(340px, 80vw); margin: 0; padding: 10px 12px 10px 28px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); font-size: 12px; }
 div.sp-pop { padding-left: 12px; }
 .sp-src.open .sp-pop { display: block; }
 @media (hover: hover) { .sp-src:hover .sp-pop { display: block; } }  /* a tap leaves :hover stuck on touch screens */
+.sp-thead + .sp-games .sp-when { flex-basis: 96px; }
+@media (max-width: 900px) {   /* the sports list becomes a row of chips over the view */
+  .sp-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sp-sports { position: static; flex-direction: row; overflow-x: auto; gap: 6px; padding: 0 0 4px; border-right: 0; scrollbar-width: thin; }
+  .sp-label { display: none; }
+  .sp-sport { flex: none; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-3); }
+  .sp-sport.on { border-color: var(--accent); }
+  .sp-sport-name { padding: 4px 2px 4px 12px; font-size: 12.5px; white-space: nowrap; }
+  .sp-pin { width: 28px; height: 28px; }
+}
 @media (max-width: 600px) {
-  .sp-game { flex-wrap: wrap; gap: 4px 10px; }
-  .sp-when { flex-basis: 100%; }
+  .sp-bar { flex-wrap: wrap; }
+  .sp-counter { flex-basis: 100%; order: -1; text-align: left; padding-bottom: 0; }
+  .sp-game { flex-wrap: wrap; gap: 2px 10px; }
+  .sp-when { flex: 0 0 auto; }
+  .sp-what { order: 3; flex-basis: 100%; }
+  .sp-comp { flex: 1 1 0; text-align: left; }
+  .sp-row { padding: 9px 12px; }
+  .sp-lhead { padding: 12px 0 8px; }
   .sp-kids { padding-left: 8px; }
-  .sp-pop { left: 0; right: auto; max-width: 62vw; }  /* the badge wraps to the left edge of its row */
+  .sp-node > summary { flex-wrap: wrap; padding: 9px 10px; }
+  .sp-node > summary .sp-name { flex: 1 1 0; white-space: normal; }
+  .sp-node > summary .sp-switch { flex-basis: 100%; margin-left: 22px; }
+  .sp-node > summary:has(.logo) .sp-switch { margin-left: 58px; }
+  .sp-where { padding-left: 0; }
+  .sp-pop { left: auto; right: 0; max-width: 80vw; }
 }
