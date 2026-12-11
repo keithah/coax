@@ -670,7 +670,8 @@ class Guide:
 def board_games(path, data):
     """The games on one ESPN scoreboard response (`path` is the scoreboard path, e.g. "soccer/eng.1"), as dicts:
     id, league (the board's own name), name, start (UTC), teams (name, "") in ESPN's order, sides ([away, home]
-    names), logo (home team's), place, genre. Shared by Espn and schedule.espn_games."""
+    names), logo (home team's), place, genre. An MMA event also has card, its bouts (_card): its competitions
+    are the fights of one card, not one game. Shared by Espn and schedule.espn_games."""
     league = ((data.get("leagues") or [{}])[0].get("name")) or ""
     sport = path.split("/")[0]
     games = []
@@ -692,7 +693,31 @@ def board_games(path, data):
                       "sides": [away.get("displayName") or "", home.get("displayName") or ""],
                       "logo": home.get("logo") or "", "place": place, "path": path,
                       "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
+        if sport == "mma":
+            games[-1]["card"] = _card(event)
     return games
+
+
+def _card(event):
+    """The bouts of an MMA event on ESPN's scoreboard, in ESPN's order (the first fight first, the main event
+    last): [{"fighters": [name, name], "weight": the weight class ("Women's Strawweight"), "title": whether it is
+    for a title, "start": the bout's listed time as ESPN writes it}]. Plain values only, so the kept days file
+    holds it as it is. The scoreboard names no card segment: the bouts of one segment share a start time
+    (fight_card). It marks no title fight either, only the belt a fighter holds: a five-round bout at the weight
+    of a belt one of the two holds is read as a title fight (a fight for a vacant title is not marked)."""
+    card = []
+    for comp in event.get("competitions") or []:
+        athletes = [c.get("athlete") or {}
+                    for c in sorted(comp.get("competitors") or [], key=lambda c: c.get("order") or 0)]
+        fighters = [a.get("displayName") or "" for a in athletes]
+        if len(fighters) != 2 or not all(fighters):
+            continue    # a bout with a fighter still to be named is left out
+        weight = re.sub(r"^W ", "Women's ", (comp.get("type") or {}).get("abbreviation") or "")
+        belts = {b.get("name") for a in athletes for b in a.get("accolades") or [] if b.get("type") == "Belt"}
+        title = (((comp.get("format") or {}).get("regulation") or {}).get("periods") == 5
+                 and bool(belts & {"UFC %s Title" % weight, "UFC Interim %s Title" % weight}))
+        card.append({"fighters": fighters, "weight": weight, "title": title, "start": comp.get("date") or ""})
+    return card
 
 
 class Espn:
@@ -1740,17 +1765,21 @@ def _find(p, sides, guide, now):
             "live": True, "new": True, "game_id": "espn:" + g["id"]}
 
 
-def _espn_find(p, sides, guide, now):
-    """The one ESPN scoreboard game a slot name means, or None."""
+def _espn_days(p, now):
+    """The ESPN scoreboard days (Eastern) a name's game can be on: its start's day, or the lookup window's days
+    for a name with no time."""
     eastern = zoneinfo.ZoneInfo("America/New_York")
     if p["kind"] == "event":
-        days = {p["start"].astimezone(eastern).strftime("%Y%m%d")}
-    else:
-        days = {(now + step).astimezone(eastern).strftime("%Y%m%d")
-                for step in (-RESOLVE_BACK, datetime.timedelta(0), RESOLVE_AHEAD / 2, RESOLVE_AHEAD)}
+        return [p["start"].astimezone(eastern).strftime("%Y%m%d")]
+    return sorted({(now + step).astimezone(eastern).strftime("%Y%m%d")
+                   for step in (-RESOLVE_BACK, datetime.timedelta(0), RESOLVE_AHEAD / 2, RESOLVE_AHEAD)})
+
+
+def _espn_find(p, sides, guide, now):
+    """The one ESPN scoreboard game a slot name means, or None."""
     path = ESPN_PATHS.get(p["league"])
     games = {}
-    for day in sorted(days):
+    for day in _espn_days(p, now):
         for g in guide.espn._day(day):
             if _near(p, g["start"], now) and (path is None or g.get("path") in (None, path)):
                 games[g["id"]] = g
@@ -1958,6 +1987,9 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             airing = game_airing(p, state["resolved"], guide, zone)
         elif p is not None and p["kind"] not in ("idle", "untimed"):
             airing = _airing(p, guide.match(p), guide, zone)
+        card = fight_card(p, guide, now) if team is None else ""
+        if card and airing is not None:
+            airing["desc"] = card     # who is fighting says more than the card's name again
         if p is not None and p["kind"] == "undated" and airing is None:
             continue    # a time with no day that Gracenote does not place: no airing, as before
         cid, logo = ch["id"], ch.get("logo") or ""
@@ -1981,7 +2013,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             # Something is on and nobody says when: its name for a few hours, so the guide cell is never empty.
             on = hour + datetime.timedelta(hours=GENERIC_HOURS)
             title = p["event"] if p is not None else (state["name"].strip() or state["label"])
-            programs.append(_program(cid, hour, on, title, logo=logo))
+            programs.append(_program(cid, hour, on, title, card, logo))
             programs.append(_program(cid, on, until, nothing, logo=logo))
             continue
         if airing is None:
@@ -2021,6 +2053,61 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     except Exception:  # noqa: BLE001 - the listing falls back to the schedule's length
         log.exception("could not keep the team game airings")
     return channels, programs
+
+
+_UFC_NUMBER = re.compile(r"\bufc\s*(\d{2,3})\b", re.I)
+_PART = re.compile(r"\b(?:(?P<early>early\s+prelim)|(?P<prelims>prelim)|(?P<main>main\s*card))", re.I)
+# ESPN names no segments: the bouts of one segment share a start time, so two times are prelims and the main card,
+# three are early prelims, prelims and the main card. Any other count is read as one card.
+CARD_PARTS = {2: ("prelims", "main"), 3: ("early", "prelims", "main")}
+CARD_ALSO = 5    # bouts listed after the first one; a guide cell has little room, the rest are counted ("and 7 more")
+
+
+def fight_card(p, guide, now):
+    """The description of a UFC card for a name parse read, or "": the main event, then the other bouts from the
+    top of the card down, each with its weight class, then the venue and the name's notes. From the mma/ufc
+    scoreboard day Espn._day already reads (no request of its own; the events-only rebuild reads the kept copy,
+    so both give the same text). The card is the one with the name's number ("UFC 334"), else the one with a
+    fighter whose last name is in the name, else the only card of the day; a name with a number never takes
+    another card. "UFC" is all the name must say, so "Fight Nigh" still matches. A name for one part (early
+    prelims, prelims, main card) lists that part's bouts when the card has it."""
+    if p is None or p.get("kind") not in ("event", "untimed"):
+        return ""
+    said = " ".join([p["event"]] + p["notes"])
+    words = set(_key(said).split())
+    if "ufc" not in words | set(_key(p.get("label") or "").split()):
+        return ""
+    if p["kind"] == "event" and not (now - RESOLVE_BACK <= p["start"]
+                                     <= now + datetime.timedelta(days=ESPN_AHEAD_DAYS)):
+        return ""     # as Espn.game: a name left up from last week, or a card far ahead, asks nothing
+    cards = list({g["id"]: g for day in _espn_days(p, now) for g in guide.espn._day(day) if g.get("card")}.values())
+    number = _UFC_NUMBER.search(said)
+    if number:
+        hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
+    else:
+        hits = [g for g in cards
+                if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
+        hits = hits or cards
+    if len(hits) != 1:
+        return ""
+    card = bouts = hits[0]["card"]
+    times = sorted({b["start"] for b in card})
+    part = _PART.search(said)
+    parts = CARD_PARTS.get(len(times), ())
+    if part and part.lastgroup in parts:
+        bouts = [b for b in card if b["start"] == times[parts.index(part.lastgroup)]]
+    lines = ["%s vs. %s" % tuple(b["fighters"])
+             + (" (%s%s)" % (b["weight"], " title" if b["title"] else "") if b["weight"] else "")
+             for b in reversed(bouts)]
+    text, label = "", "Bouts"
+    if bouts[-1] is card[-1]:
+        text, label, lines = "Main event: %s. " % lines[0], "Also", lines[1:]
+    if lines:
+        more = len(lines) - CARD_ALSO
+        text += "%s: %s%s. " % (label, "; ".join(lines[:CARD_ALSO]), "; and %d more" % more if more > 0 else "")
+    if hits[0].get("place"):
+        text += hits[0]["place"] + "."
+    return text.strip() + "".join(" (%s)" % n for n in p["notes"])
 
 
 def game_key(game_id, notes=()):
@@ -2156,7 +2243,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
     group = stream.get("group")
     tags = provider.get("event_groups") or {}
     tag = tags.get(group) if group and group in (provider.get("groups") or []) else None
-    airing = None
+    airing = p = None
     if isinstance(tag, dict) and tag.get("kind") in ("slots", "teams"):
         tag = {**tag, "provider": provider.get("id"), "stream_id": stream.get("stream_id")}
         ch = {"streams": [{"provider": provider.get("id"), "stream_id": stream.get("stream_id")}]}
@@ -2180,6 +2267,9 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         p = parse(name, zone, now)
         if p is not None and p["kind"] == "event":
             airing = _airing(p, guide.match(p), guide, zone)
+    card = fight_card(p, guide, now) if airing is not None else ""
+    if card:
+        airing["desc"] = card     # as entries
     return _shown(airing, logo)
 
 

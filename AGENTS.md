@@ -531,6 +531,18 @@ listing on team and slot channels. A resolved slot's M3U and XMLTV name is `stat
 ("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
 includes card parts (early prelims, prelims, main card, multiview).
 
+UFC cards (`fight_card`, called by `entries` and `stream_airing` for an event or untimed name saying "UFC", in
+the name or the slot label): `board_games` keeps every bout of an `mma` event as `card` (`_card`: fighters by
+ESPN's `order`, weight class from `type.abbreviation`, the bout's `date`, and `title` for a five-round bout at
+the weight of a `Belt` accolade one fighter holds), plain values that pass through `espn-days.json`, so
+`Espn(offline=True)` gives the same text. No request of its own: it reads `Espn._day` for `_espn_days` (the
+days `_espn_find` uses), an event only from `RESOLVE_BACK` ago to `ESPN_AHEAD_DAYS` ahead. The card is the one
+with the name's number, else one with a fighter's last name in the name, else the only card; a numbered name
+never takes another card. The scoreboard has no segment field: bouts of a segment share a start time, two times
+are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
+(the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
+bout ESPN changes does not by itself push the guide to Channels DVR again.
+
 One listing per game (`config.events.prefer`: "team" default, "event", "both"; `events.prefer`): `output._entries`
 collects `events.slot_game(slot)` / `events.team_game(team)` (kind and `game_key`) for each listed channel and drops
 `events.collapse(games, mode)`: per game key, team keeps the first team channel (else the first slot), event the

@@ -2441,7 +2441,12 @@ not save the group without one.
   channel stays listed through Gracenote's airing of its game when your guide lists it, as its guide entry shows. An answer is kept, so a name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
-  separate programs, so a recording of one never stands in for another.
+  separate programs, so a recording of one never stands in for another. A UFC slot's description says who is
+  fighting, from ESPN's UFC scoreboard: the main event first, then the other bouts from the top of the card
+  down with their weight classes (a champion's five-round fight at their weight is marked as a title fight),
+  and the venue. A slot for one part of the card lists that part's bouts, and a long card is cut short with a
+  count of the rest. The card is found by its number in the name (`UFC 334`), else by a fighter's name, else as
+  the only UFC card that day; when none fits, the entry keeps its name alone.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only

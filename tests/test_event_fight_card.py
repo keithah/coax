@@ -1,0 +1,162 @@
+"""Tests for events.fight_card: a UFC slot's guide description says who is on the card (no network: ESPN is a
+fake). The boards below are trimmed from ESPN's real mma/ufc scoreboard; the fighters are made up."""
+
+import datetime
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import guide
+from app.guide import events
+from app.providers import catalog
+
+UTC = datetime.timezone.utc
+NOW = datetime.datetime(2026, 12, 12, 18, 0, tzinfo=UTC)          # Saturday 1 PM Eastern
+VENUE = {"id": "5060", "fullName": "T-Mobile Arena", "address": {"city": "Las Vegas", "state": "NV", "country": "USA"}}
+
+
+def bout(date, weight, first, second, rounds=3, belt=None):
+    """One competition as the scoreboard lists a bout; ESPN's own order is not always 1 then 2."""
+    champion = {"displayName": first, "shortName": first}
+    if belt:
+        champion["accolades"] = [{"id": "1", "name": belt, "type": "Belt"}]
+    return {"id": "c-" + first, "date": date, "startDate": date, "type": {"id": "9", "abbreviation": weight},
+            "venue": VENUE, "format": {"regulation": {"periods": rounds}},
+            "competitors": [{"type": "athlete", "order": 2, "athlete": {"displayName": second}},
+                            {"type": "athlete", "order": 1, "athlete": champion}]}
+
+
+NUMBERED = {"id": "600", "name": "UFC 334: Otter vs. Badger", "shortName": "UFC 334", "date": "2026-12-12T22:00Z",
+            "venues": [VENUE], "competitions": [
+                bout("2026-12-12T22:00Z", "Flyweight", "Ada Ant", "Bea Bee"),
+                bout("2026-12-12T22:00Z", "W Strawweight", "Mia Moth", "Wren Wasp"),
+                bout("2026-12-13T00:00Z", "Bantamweight", "Vic Vole", "Sam Shrew"),
+                bout("2026-12-13T00:00Z", "Catch Weight", "Ned Newt", "Finn Frog"),
+                bout("2026-12-13T00:00Z", "Featherweight", "Rex Rook", "Jay Crow"),
+                bout("2026-12-13T02:00Z", "W Flyweight", "Fay Fox", "Hana Hen"),
+                bout("2026-12-13T02:00Z", "Welterweight", "Cal Cat", "Dov Dog", rounds=5),
+                bout("2026-12-13T02:00Z", "Lightweight", "Oz Otter", "Bo Badger", rounds=5,
+                     belt="UFC Lightweight Title")]}
+FIGHT_NIGHT = {"id": "700", "name": "UFC Fight Night: Heron vs. Stoat", "shortName": "UFC Fight Night",
+               "date": "2026-12-12T15:00Z", "venues": [VENUE], "competitions": [
+                   bout("2026-12-12T15:00Z", "Middleweight", "Lou Lynx", "Mo Mole"),
+                   bout("2026-12-12T15:00Z", "W Bantamweight", "Gia Gull", "Tess Tern"),
+                   bout("2026-12-12T18:00Z", "Heavyweight", "Hal Heron", "Stu Stoat", rounds=5)]}
+NFL = {"leagues": [{"name": "National Football League"}], "events": [{
+    "id": "401", "name": "San Francisco 49ers at Seattle Seahawks", "date": "2026-12-13T01:00Z",
+    "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"displayName": "Seattle Seahawks", "logo": "http://logo/sea.png"}},
+        {"homeAway": "away", "team": {"displayName": "San Francisco 49ers"}}],
+        "venue": {"fullName": "Lumen Field", "address": {"city": "Seattle", "state": "WA"}}}]}]}
+
+MAIN_CARD = ("Main event: Oz Otter vs. Bo Badger (Lightweight title). Also: Cal Cat vs. Dov Dog (Welterweight); "
+             "Fay Fox vs. Hana Hen (Women's Flyweight). T-Mobile Arena, Las Vegas, NV.")
+STREAMS = {}
+
+
+def setUpModule():
+    global _TMP, _PATCHES
+    _TMP = tempfile.TemporaryDirectory()
+    _PATCHES = [mock.patch.object(guide, "CACHE_DIR", _TMP.name),
+                mock.patch.object(catalog, "load", lambda pid: {"streams": list(STREAMS.values())}),
+                mock.patch.object(catalog, "find_stream", lambda pid, sid: STREAMS.get(str(sid))),
+                mock.patch.object(events, "clock", lambda: NOW)]
+    for patcher in _PATCHES:
+        patcher.start()
+
+
+def tearDownModule():
+    for patcher in _PATCHES:
+        patcher.stop()
+    _TMP.cleanup()
+
+
+def espn(*cards):
+    """An online Espn whose mma/ufc board has these cards on Dec 12 and whose NFL board has one game."""
+    def get_json(url):
+        if "20261212" not in url:
+            return {}
+        if "/mma/ufc/" in url:
+            return {"leagues": [{"name": "Ultimate Fighting Championship"}], "events": list(cards)}
+        return NFL if "/football/nfl/" in url else {}
+    return events.Espn(get_json=get_json)
+
+
+def config():
+    return {"timezone": "America/New_York", "channels_dvr": {"url": ""},
+            "providers": [{"id": "p1", "name": "One", "groups": ["Events"],
+                           "event_groups": {"Events": {"kind": "slots", "zone": "America/New_York"}}}],
+            "channels": [{"id": 1, "uuid": "u1", "name": "Slot", "streams": [{"provider": "p1", "stream_id": "10"}],
+                          "guide": {"mode": "xmltv", "station_id": "", "xmltv_id": ""}}],
+            "lineups": [{"id": "main", "name": "Main", "channels": [1]}]}
+
+
+def desc(name, source):
+    """The description of the slot's program in the lineup XMLTV, with the stream named name."""
+    STREAMS["10"] = {"stream_id": "10", "name": name, "group": "Events"}
+    cfg = config()
+    _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, now=NOW, espn=source))
+    shown = [p for p in progs if not p.findtext("title").startswith(("Up next", "No event"))]
+    return shown[0].findtext("desc")
+
+
+class FightCardTests(unittest.TestCase):
+    def setUp(self):
+        STREAMS.clear()
+        for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json"):
+            path = os.path.join(guide.cache_dir(), f)
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_numbered_card_part_lists_its_bouts(self):
+        both = espn(NUMBERED, FIGHT_NIGHT)
+        self.assertEqual(desc("PPV 03: UFC 334 Main Card @ 12 Dec 10:00 PM ET", both), MAIN_CARD)
+        self.assertEqual(desc("PPV 04: UFC 334 (Early Prelims) @ 12 Dec 05:00 PM ET", both),
+                         "Bouts: Mia Moth vs. Wren Wasp (Women's Strawweight); Ada Ant vs. Bea Bee (Flyweight). "
+                         "T-Mobile Arena, Las Vegas, NV. (Early Prelims)")
+
+    def test_whole_card_is_capped_and_the_same_everywhere(self):
+        whole = ("Main event: Oz Otter vs. Bo Badger (Lightweight title). Also: Cal Cat vs. Dov Dog (Welterweight); "
+                 "Fay Fox vs. Hana Hen (Women's Flyweight); Rex Rook vs. Jay Crow (Featherweight); "
+                 "Ned Newt vs. Finn Frog (Catch Weight); Vic Vole vs. Sam Shrew (Bantamweight); and 2 more. "
+                 "T-Mobile Arena, Las Vegas, NV.")
+        name = "LIVE EVENT 27 - UFC 334: Multiview"
+        self.assertEqual(desc(name, espn(NUMBERED, FIGHT_NIGHT)), whole)
+
+        def never(url):
+            raise AssertionError("the events-only rebuild asked ESPN")
+        self.assertEqual(desc(name, events.Espn(get_json=never, offline=True)), whole)     # from the kept day
+        cfg = config()
+        self.assertEqual(events.stream_airing(cfg, cfg["providers"][0], STREAMS["10"], NOW)["desc"], whole)
+
+    def test_fight_night(self):
+        # A typo in the name, no fighter: the only card of the day.
+        self.assertEqual(desc("LIVE EVENT 26 - 10am UFC Fight Nigh - Special Feed", espn(FIGHT_NIGHT)),
+                         "Main event: Hal Heron vs. Stu Stoat (Heavyweight). Also: Gia Gull vs. Tess Tern "
+                         "(Women's Bantamweight); Lou Lynx vs. Mo Mole (Middleweight). "
+                         "T-Mobile Arena, Las Vegas, NV.")
+        # Two cards that day: the fighter in the name says which, and the part which bouts.
+        self.assertEqual(desc("ESPN+ 12: UFC Fight Night: Heron vs. Stoat (Prelims)", espn(NUMBERED, FIGHT_NIGHT)),
+                         "Bouts: Gia Gull vs. Tess Tern (Women's Bantamweight); Lou Lynx vs. Mo Mole (Middleweight). "
+                         "T-Mobile Arena, Las Vegas, NV. (Prelims)")
+
+    def test_no_match_leaves_the_entry_as_it_was(self):
+        for name in ("LIVE EVENT 27 - UFC 999: Multiview",                    # a number no card has
+                     "LIVE EVENT 26 - 10am UFC Fight Night",                  # two cards and nothing to choose by
+                     "LIVE EVENT 28 - 10am Boxing: Lynx vs. Mole",            # not UFC
+                     "NFL 01: 49ers at Seahawks @ 12 Dec 08:00 PM ET"):       # another sport's game
+            with self.subTest(name=name):
+                self.assertEqual(desc(name, espn(NUMBERED, FIGHT_NIGHT)), desc(name, espn()))
+
+    def test_other_sports_games_are_untouched(self):
+        game = events.board_games("football/nfl", NFL)[0]
+        self.assertNotIn("card", game)
+        self.assertEqual(game["sides"], ["San Francisco 49ers", "Seattle Seahawks"])
+        card = events.board_games("mma/ufc", {"events": [NUMBERED]})[0]["card"]
+        self.assertEqual(card[-1], {"fighters": ["Oz Otter", "Bo Badger"], "weight": "Lightweight", "title": True,
+                                    "start": "2026-12-13T02:00Z"})
+
+
+if __name__ == "__main__":
+    unittest.main()
