@@ -214,6 +214,10 @@ class FightCardTests(unittest.TestCase):
         self.assertIsNone(source.event(parsed("Fight Night"), NOW))
         self.assertIsNotNone(source.event(parsed("Heron v Stoat"), NOW))
         self.assertFalse(source._fits("Heron v Stoat", NOW + datetime.timedelta(days=3), listing))
+        # Two listings of one name are two events: neither is taken.
+        twice = events.Sportsdb("k", get_json=lambda url: {"events": [dict(listing, idEvent="1"),
+                                                                      dict(listing, idEvent="2")]})
+        self.assertIsNone(twice._ask("Heron v Stoat", NOW))   # asked directly: the name is kept above
         # A stream named by its address sends nothing.
         before = len(asked)
         self.assertIsNone(source.event(parsed("Boxing http://x.example/live/u/p/1.ts"), NOW))
