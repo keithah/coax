@@ -1,0 +1,38 @@
+{
+ "events": [
+  {
+   "dateEvent": "2026-12-12",
+   "idAwayTeam": "136922",
+   "idEvent": "2499436",
+   "idHomeTeam": "136175",
+   "idLeague": "4479",
+   "strAwayTeam": "Navy",
+   "strAwayTeamBadge": "https://r2.thesportsdb.com/images/media/team/badge/y9dlzu1564336318.png",
+   "strCountry": "United States",
+   "strEvent": "Army vs Navy",
+   "strHomeTeam": "Army",
+   "strHomeTeamBadge": "https://r2.thesportsdb.com/images/media/team/badge/3lz50f1780824514.png",
+   "strLeague": "NCAA Division 1 Football",
+   "strPostponed": "no",
+   "strSport": "American Football",
+   "strTimestamp": "2026-12-12T20:00:00"
+  },
+  {
+   "dateEvent": "2026-12-12",
+   "idAwayTeam": "137042",
+   "idEvent": "2646433",
+   "idHomeTeam": "137047",
+   "idLeague": "4479",
+   "strAwayTeam": "Mercer",
+   "strAwayTeamBadge": "https://r2.thesportsdb.com/images/media/team/badge/lz14oz1564357117.png",
+   "strCountry": "United States",
+   "strEvent": "Montana State vs Mercer",
+   "strHomeTeam": "Montana State",
+   "strHomeTeamBadge": "https://r2.thesportsdb.com/images/media/team/badge/9tsmzq1564357211.png",
+   "strLeague": "NCAA Division 1 Football",
+   "strPostponed": "no",
+   "strSport": "American Football",
+   "strTimestamp": "2026-12-12T02:00:00"
+  }
+ ]
+}

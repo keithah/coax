@@ -1,0 +1,187 @@
+{
+ "events": [
+  {
+   "competitions": [
+    {
+     "altGameNote": "EFL Championship",
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Paramount+"
+       ]
+      }
+     ],
+     "competitors": [
+      {
+       "homeAway": "home",
+       "id": "394",
+       "team": {
+        "abbreviation": "PNE",
+        "displayName": "Preston North End",
+        "id": "394",
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/394.png"
+       },
+       "type": "team"
+      },
+      {
+       "homeAway": "away",
+       "id": "369",
+       "team": {
+        "abbreviation": "MID",
+        "displayName": "Middlesbrough",
+        "id": "369",
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/369.png"
+       },
+       "type": "team"
+      }
+     ],
+     "date": "2026-12-12T12:30Z",
+     "geoBroadcasts": [
+      {
+       "lang": "en",
+       "market": {
+        "id": "1",
+        "type": "National"
+       },
+       "media": {
+        "shortName": "Paramount+"
+       },
+       "region": "us",
+       "type": {
+        "id": "4",
+        "shortName": "STREAMING"
+       }
+      }
+     ],
+     "id": "401880094",
+     "status": {
+      "clock": 0.0,
+      "displayClock": "0'",
+      "type": {
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Sat, December 12th at 7:30 AM EST",
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "shortDetail": "Scheduled",
+       "state": "pre"
+      }
+     }
+    }
+   ],
+   "date": "2026-12-12T12:30Z",
+   "id": "401880094",
+   "name": "Middlesbrough at Preston North End",
+   "shortName": "MID @ PNE",
+   "status": {
+    "clock": 0.0,
+    "displayClock": "0'",
+    "type": {
+     "completed": false,
+     "description": "Scheduled",
+     "detail": "Sat, December 12th at 7:30 AM EST",
+     "id": "1",
+     "name": "STATUS_SCHEDULED",
+     "shortDetail": "Scheduled",
+     "state": "pre"
+    }
+   },
+   "uid": "s:600~l:3914~e:401880094"
+  },
+  {
+   "competitions": [
+    {
+     "altGameNote": "English Premier League",
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Peacock"
+       ]
+      }
+     ],
+     "competitors": [
+      {
+       "homeAway": "home",
+       "id": "370",
+       "team": {
+        "abbreviation": "FUL",
+        "displayName": "Fulham",
+        "id": "370",
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/370.png"
+       },
+       "type": "team"
+      },
+      {
+       "homeAway": "away",
+       "id": "337",
+       "team": {
+        "abbreviation": "BRE",
+        "displayName": "Brentford",
+        "id": "337",
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/337.png"
+       },
+       "type": "team"
+      }
+     ],
+     "date": "2026-12-12T15:00Z",
+     "geoBroadcasts": [
+      {
+       "lang": "en",
+       "market": {
+        "id": "1",
+        "type": "National"
+       },
+       "media": {
+        "shortName": "Peacock"
+       },
+       "region": "us",
+       "type": {
+        "id": "4",
+        "shortName": "STREAMING"
+       }
+      }
+     ],
+     "id": "401879206",
+     "status": {
+      "clock": 0.0,
+      "displayClock": "0'",
+      "type": {
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Sat, December 12th at 10:00 AM EST",
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "shortDetail": "Scheduled",
+       "state": "pre"
+      }
+     }
+    }
+   ],
+   "date": "2026-12-12T15:00Z",
+   "id": "401879206",
+   "name": "Brentford at Fulham",
+   "shortName": "BRE @ FUL",
+   "status": {
+    "clock": 0.0,
+    "displayClock": "0'",
+    "type": {
+     "completed": false,
+     "description": "Scheduled",
+     "detail": "Sat, December 12th at 10:00 AM EST",
+     "id": "1",
+     "name": "STATUS_SCHEDULED",
+     "shortDetail": "Scheduled",
+     "state": "pre"
+    }
+   },
+   "uid": "s:600~l:700~e:401879206"
+  }
+ ],
+ "leagues": [
+  {
+   "calendar": []
+  }
+ ]
+}

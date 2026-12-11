@@ -1,0 +1,8 @@
+{
+ "count": 1,
+ "items": [
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/football/leagues/nfl?lang=en&region=us"
+  }
+ ]
+}

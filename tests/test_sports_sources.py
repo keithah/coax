@@ -1,0 +1,197 @@
+"""app.sports.taxonomy and app.sports.sources against recorded answers (tests/fixtures/sports, trimmed from live
+ESPN and TheSportsDB answers of Dec 11, 2026; the TV listing is TheSportsDB's published example). No network."""
+
+import datetime
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+from app import guide
+from app.guide import events, schedule
+from app.sports import sources, taxonomy
+
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "sports")
+NOW = datetime.datetime(2026, 12, 11, 18, 0, tzinfo=datetime.timezone.utc)
+
+
+def load(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+ROUTES = {
+    "https://sports.core.api.espn.com/v2/sports?limit=1000": "core-sports.json",
+    "https://sports.core.api.espn.com/v2/sports/soccer/leagues?limit=1000": "core-leagues-soccer.json",
+    "https://sports.core.api.espn.com/v2/sports/football/leagues?limit=1000": "core-leagues-football.json",
+    "https://sports.core.api.espn.com/v2/sports/cricket/leagues?limit=1000": "core-leagues-cricket.json",
+    "https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2": "core-league-soccer-eng.2.json",
+    "https://sports.core.api.espn.com/v2/sports/soccer/leagues/uefa.champions":
+        "core-league-soccer-uefa.champions.json",
+    "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl": "core-league-football-nfl.json",
+    sources.SCOREBOARD % ("soccer/all", "20261212"): "soccer-all-20261212.json",
+    sources.SCOREBOARD % ("mma/all", "20261212"): "empty-board.json",
+    sources.SCOREBOARD % ("football/nfl", "20261212"): "football-nfl-20261213.json",
+    sources.HEADER % ("cricket", "20261212"): "cricket-header-20261212.json",
+}
+
+
+class Fake:
+    def __init__(self, routes=ROUTES, fail=()):
+        self.routes, self.fail, self.asked = routes, fail, []
+
+    def __call__(self, url):
+        self.asked.append(url)
+        if url in self.fail or any(url.startswith(f[:-1]) for f in self.fail if f.endswith("*")):
+            raise urllib.error.URLError("down")
+        if url not in self.routes:
+            raise urllib.error.HTTPError(url, 404, "not found", None, None)
+        return load(self.routes[url])
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.object(guide, "CACHE_DIR", self.tmp.name),
+                      mock.patch.object(events, "clock", lambda: NOW),
+                      mock.patch.dict(schedule._failed, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+class TaxonomyTest(unittest.TestCase):
+    def test_labels(self):
+        self.assertEqual(taxonomy.sport_of("espn", "soccer"), "Unamerican Football")
+        self.assertEqual(taxonomy.sport_of("espn", "football"), "American Football")
+        self.assertEqual(taxonomy.sport_of("espn", "australian-football"), "Australian Rules")
+        self.assertEqual(taxonomy.sport_of("espn", "racing"), "Motorsport")
+        self.assertIsNone(taxonomy.sport_of("espn", "field-hockey"))
+        self.assertEqual(taxonomy.sport_of("thesportsdb", "Soccer"), "Unamerican Football")
+        self.assertEqual(taxonomy.sport_of("thesportsdb", "Fighting"), "Combat")
+        self.assertEqual(taxonomy.sport_of("thesportsdb", "Ice Hockey"), "Hockey")
+        self.assertNotIn("Soccer", taxonomy.SPORTS)
+        for label in list(taxonomy._ESPN.values()) + list(taxonomy._SPORTSDB.values()):
+            self.assertIn(label, taxonomy.SPORTS)
+
+    def test_league_kind(self):
+        self.assertEqual(taxonomy.league_kind("UEFA Champions League"), "international")
+        self.assertEqual(taxonomy.league_kind("FIFA World Cup"), "international")
+        self.assertEqual(taxonomy.league_kind("New Zealand tour of Australia 2026/27"), "international")
+        self.assertEqual(taxonomy.league_kind("English FA Cup"), "cup")
+        self.assertEqual(taxonomy.league_kind("Coupe de France"), "cup")
+        self.assertEqual(taxonomy.league_kind("English League Championship"), "league")
+        self.assertEqual(taxonomy.league_kind(""), "league")
+
+
+class EspnLeaguesTest(Base):
+    def test_enumerates_and_caches(self):
+        fake = Fake()
+        leagues = sources.espn_leagues(fake)
+        by_slug = {l["slug"]: l for l in leagues}
+        self.assertEqual(set(by_slug), {"eng.2", "uefa.champions", "nfl"})
+        self.assertEqual(by_slug["eng.2"], {"sport": "soccer", "slug": "eng.2", "id": "3914",
+                                            "name": "English League Championship", "abbreviation": "EFL Championship",
+                                            "country": "England", "kind": "league"})
+        self.assertEqual((by_slug["uefa.champions"]["kind"], by_slug["uefa.champions"]["country"]), ("international", ""))
+        self.assertEqual(by_slug["nfl"]["country"], "USA")
+        self.assertFalse(any("field-hockey" in u for u in fake.asked))
+        again = Fake(fail=("https://*",))
+        self.assertEqual(sources.espn_leagues(again), leagues)
+        self.assertEqual(again.asked, [])
+
+    def test_failure_is_none_then_old_copy(self):
+        self.assertIsNone(sources.espn_leagues(Fake(fail=("https://*",))))
+        schedule._failed.clear()
+        leagues = sources.espn_leagues(Fake())
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual(sources.espn_leagues(Fake(fail=("https://*",))), leagues)
+
+    def test_partial_list_is_asked_again(self):
+        fake = Fake(fail=("https://sports.core.api.espn.com/v2/sports/football/leagues/nfl",))
+        self.assertEqual({l["slug"] for l in sources.espn_leagues(fake)}, {"eng.2", "uefa.champions"})
+        schedule._failed.clear()
+        self.assertIn("nfl", {l["slug"] for l in sources.espn_leagues(Fake())})
+
+
+class EspnDayTest(Base):
+    def test_day(self):
+        games = {g["title"]: g for g in sources.espn_day("20261212", Fake())}
+        efl = games["Middlesbrough at Preston North End"]
+        self.assertEqual(efl["sport"], "Unamerican Football")
+        self.assertEqual((efl["league"], efl["league_id"], efl["country"], efl["kind"]),
+                         ("English League Championship", "soccer/eng.2", "England", "league"))
+        self.assertEqual(efl["start"], int(datetime.datetime(2026, 12, 12, 12, 30, tzinfo=datetime.timezone.utc).timestamp()))
+        self.assertIsNone(efl["stop"])
+        self.assertEqual([t["name"] for t in efl["teams"]], ["Middlesbrough", "Preston North End"])
+        self.assertEqual(efl["broadcasts"], [{"country": "US", "name": "Paramount+", "kind": "streaming"}])
+        # A league missing from the league list falls back to the game's own note.
+        epl = games["Brentford at Fulham"]
+        self.assertEqual((epl["league"], epl["league_id"]), ("English Premier League", ""))
+        self.assertEqual([t["name"] for t in epl["teams"]], ["Brentford", "Fulham"])
+        nfl = games["Kansas City Chiefs at Cincinnati Bengals"]
+        self.assertEqual((nfl["sport"], nfl["country"], nfl["league_id"]), ("American Football", "USA", "football/nfl"))
+        self.assertEqual(nfl["broadcasts"], [{"country": "US", "name": "Fox", "kind": "tv"}])
+        cricket = games["Australia v New Zealand"]
+        self.assertEqual((cricket["sport"], cricket["kind"], cricket["country"]), ("Cricket", "international", ""))
+        self.assertIsNotNone(cricket["stop"])
+        self.assertEqual(len(cricket["teams"]), 2)
+        for g in games.values():
+            self.assertEqual(set(g), {"source", "id", "sport", "country", "league", "league_id", "kind", "start",
+                                      "stop", "title", "teams", "broadcasts"})
+
+    def test_empty_day_and_failures(self):
+        empty = {u: r for u, r in ROUTES.items() if "dates=" not in u}
+        for u in (sources.SCOREBOARD % ("soccer/all", "20261220"), sources.SCOREBOARD % ("mma/all", "20261220"),
+                  sources.SCOREBOARD % ("football/nfl", "20261220")):
+            empty[u] = "empty-board.json"
+        empty[sources.HEADER % ("cricket", "20261220")] = "cricket-header-20261212.json"   # matches end before
+        self.assertEqual(sources.espn_day("20261220", Fake(empty)), [])
+        sources.espn_leagues(Fake())
+        self.assertIsNone(sources.espn_day("20261212", Fake(fail=("https://site*",))))
+        some = sources.espn_day("20261212", Fake(fail=(sources.SCOREBOARD % ("soccer/all", "20261212"),)))
+        self.assertIn("Kansas City Chiefs at Cincinnati Bengals", [g["title"] for g in some])
+
+
+class SportsDbTest(unittest.TestCase):
+    def test_day(self):
+        asked = []
+
+        def fetch(url):
+            asked.append(url)
+            return load("sportsdb-eventsday-2026-12-12.json")
+        games = sources.sportsdb_day("123", "20261212", fetch)
+        self.assertEqual(asked, ["https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=2026-12-12"])
+        army = next(g for g in games if g["title"] == "Army vs Navy")
+        self.assertEqual((army["source"], army["sport"], army["league"]), ("thesportsdb", "American Football",
+                                                                           "NCAA Division 1 Football"))
+        self.assertEqual([t["name"] for t in army["teams"]], ["Navy", "Army"])
+        self.assertEqual(army["start"], int(datetime.datetime(2026, 12, 12, 20, tzinfo=datetime.timezone.utc).timestamp()))
+        self.assertEqual(sources.sportsdb_day("123", "20261212", lambda url: {"events": None}), [])
+        self.assertIsNone(sources.sportsdb_day("123", "20261212", Fake(fail=("https://*",))))
+        self.assertIsNone(sources.sportsdb_day("", "20261212", fetch))
+
+    def test_tv(self):
+        seen = []
+
+        def fetch(url, headers):
+            seen.append((url, headers))
+            return load("sportsdb-tv-day-2024-06-22.json")
+        tv = sources.sportsdb_tv("paid", "20240622", fetch)
+        self.assertEqual(seen, [("https://www.thesportsdb.com/api/v2/json/filter/tv/day/2024-06-22",
+                                 {"X-API-KEY": "paid"})])
+        self.assertIn({"country": "United Kingdom", "name": "Sky Sports F1 HD", "kind": "tv"}, tv["1963785"])
+        self.assertEqual(sources.sportsdb_tv("123", "20240622", fetch), {})
+        self.assertEqual(sources.sportsdb_tv("3", "20240622", fetch), {})
+        self.assertEqual(sources.sportsdb_tv("", "20240622", fetch), {})
+        self.assertEqual(len(seen), 1)
+
+        def down(url, headers):
+            raise urllib.error.URLError("down")
+        self.assertIsNone(sources.sportsdb_tv("paid", "20240622", down))
+
+
+if __name__ == "__main__":
+    unittest.main()
