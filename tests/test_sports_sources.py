@@ -142,6 +142,14 @@ class EspnDayTest(Base):
             self.assertEqual(set(g), {"source", "id", "sport", "country", "league", "league_id", "kind", "start",
                                       "stop", "title", "teams", "broadcasts"})
 
+    def test_header_status_as_text(self):
+        # ESPN's header gives a cricket event "status": "post" (text) beside a fullStatus object
+        event = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]
+        g = sources._espn_game(dict(event, status="pre"), "cricket", None)
+        self.assertEqual(g["title"], "South Africa Women v India Women")
+        cancelled = dict(event, status="post", fullStatus={"type": {"name": "STATUS_CANCELED"}})
+        self.assertIsNone(sources._espn_game(cancelled, "cricket", None))
+
     def test_empty_day_and_failures(self):
         empty = {u: r for u, r in ROUTES.items() if "dates=" not in u}
         for u in (sources.SCOREBOARD % ("soccer/all", "20261220"), sources.SCOREBOARD % ("mma/all", "20261220"),

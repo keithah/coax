@@ -189,7 +189,9 @@ def _teams(competitors):
 def _espn_game(e, sport, lg):
     """A normalized game of a scoreboard or header event; lg is its league (from _league), or None."""
     comp = (e.get("competitions") or [e])[0]
-    status = ((comp.get("status") or e.get("status") or e.get("fullStatus") or {}).get("type") or {})
+    # a header event's "status" is text ("post"); its object is fullStatus
+    status = next((s for s in (comp.get("status"), e.get("status"), e.get("fullStatus")) if isinstance(s, dict)),
+                  {}).get("type") or {}
     label = taxonomy.sport_of("espn", sport)
     start = _unix(e.get("date") or comp.get("date"))
     if not label or start is None or not e.get("id") or status.get("name") in ("STATUS_POSTPONED", "STATUS_CANCELED"):
