@@ -129,7 +129,7 @@ ESPN_BOARDS = (
     "hockey/womens-college-hockey", "field-hockey/womens-college-field-hockey", "baseball/college-baseball",
     "baseball/college-softball", "lacrosse/mens-college-lacrosse", "lacrosse/womens-college-lacrosse",
     "football/nfl", "basketball/nba", "basketball/wnba", "hockey/nhl", "baseball/mlb", "soccer/usa.1",
-    "soccer/usa.nwsl", "soccer/usa.usl.1", "soccer/eng.1", "soccer/eng.2", "soccer/esp.1", "soccer/ger.1",
+    "soccer/usa.nwsl", "soccer/usa.usl.1", "soccer/eng.1", "soccer/eng.2", "soccer/eng.w.1", "soccer/esp.1", "soccer/ger.1",
     "soccer/ger.2", "soccer/ita.1", "soccer/fra.1", "soccer/mex.1", "soccer/aus.1", "soccer/uefa.champions",
     "soccer/uefa.europa", "soccer/uefa.europa.conf", "mma/ufc",
 )
