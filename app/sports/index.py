@@ -211,6 +211,10 @@ def _merged_raw(raw):
             tv.update(data)
             continue
         for g in data:
+            old = games.get((g["source"], str(g["id"])))
+            if old:     # one event in several answers (JustWatch countries): keep every country's broadcasts
+                g = dict(g, broadcasts=(g.get("broadcasts") or []) + [
+                    b for b in old.get("broadcasts") or [] if b not in (g.get("broadcasts") or [])])
             games[(g["source"], str(g["id"]))] = g
     return list(games.values()), tv
 
@@ -218,7 +222,11 @@ def _merged_raw(raw):
 def _build(raw, now):
     source_games, tv = _merged_raw(raw)
     source_games = [g for g in source_games
-                    if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now - KEEP_BEFORE]
+                    if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now]
+    # JustWatch names no country: a national league takes the one another source gives the same league name
+    countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
+    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))), ""))
+                    if not g.get("country") and g.get("kind") != "international" else g for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
@@ -239,14 +247,16 @@ def _build(raw, now):
 
     def team_of(g, t):
         sport, country = g["sport"], g.get("country") or ""
-        found = aliases.get((g["source"], str(t.get("id") or ""), "team")) if t.get("id") else None
+        # source team ids are per sport and, for US sports, per league: the id must also name the team
+        sid = "%s|%s" % (sport, t["id"]) if t.get("id") else ""
+        found = aliases.get((g["source"], sid, "team")) if sid else None
+        if found and not events._same_team(t["name"], teams[found]["name"], 1):
+            found = None
         if not found:
             cands = [x for x in by_sport.get(sport, []) if not country or x["country"] == country]
-            hits = [x for x in cands if events._same_team(t["name"], x["name"], 0)]
-            if not hits:
-                hits = [x for x in cands if events._same_team(t["name"], x["name"], 1)]
-                hits = hits if len(hits) == 1 else []   # "Kansas" is never Kansas State or Arkansas
-            if hits:
+            hits = [x for x in cands if events._same_team(t["name"], x["name"], 0)] or [
+                x for x in cands if events._same_team(t["name"], x["name"], 1)]
+            if len(hits) == 1:      # "Kansas" is never Kansas State, Barcelona SC never one of two Barcelonas
                 found = hits[0]["key"]
         if not found:
             base = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(t["name"]) or "team")
@@ -259,9 +269,10 @@ def _build(raw, now):
         team = teams[found]
         team["logo"] = team["logo"] or t.get("logo") or ""
         ref = {"source": g["source"], "id": str(t.get("id") or "")}
-        if ref["id"] and ref not in team["sources"]:
+        if sid and ref not in team["sources"]:
             team["sources"].append(ref)
-            aliases[(g["source"], ref["id"], "team")] = found
+        if sid:
+            aliases[(g["source"], sid, "team")] = found
         return found
 
     for g in source_games:

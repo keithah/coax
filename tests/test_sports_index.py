@@ -110,6 +110,30 @@ class SportsIndexTest(unittest.TestCase):
         self.assertIsNone(by_key["espn:1"]["badge"])
         self.assertEqual(by_key["espn:1"]["sources"], [])
 
+    def test_same_team_id_in_another_sport_is_another_team(self):
+        nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + 4 * H, ("Bears", "11"), ("Packers", "12"),
+                        country="USA"), sport="American Football")
+        self.fakes.espn["20261211"] = [ONE, PREM, nfl]
+        self.refresh(NOW + H)
+        teams = [t["key"] for t in index.games(NOW + 4 * H, NOW + 4 * H + 1)[0]["teams"]]
+        self.assertEqual(teams, ["american-football/usa/bears", "american-football/usa/packers"])
+        self.assertEqual(index.team("unamerican-football/england/wrexham")["team"]["name"], "Wrexham")
+
+    def test_justwatch_countries_merge(self):
+        jw = dict(game("justwatch", "se-1", "English Premier League", "", NOW + 3 * H, ("Arsenal", ""),
+                       ("Bournemouth", "")), country="")
+        offers = {"GB": [{"country": "GB", "name": "Sky Go", "kind": "streaming"}],
+                  "ES": [{"country": "ES", "name": "DAZN", "kind": "streaming"}]}
+        fakes = self.fakes.sources()
+        fakes["justwatch_countries"] = lambda: ["GB", "ES"]
+        fakes["justwatch"] = lambda c, day: [dict(jw, broadcasts=offers[c])] if day == "20261211" else []
+        index.refresh({}, now=NOW + H, sources=fakes, sleep=lambda s: None)
+        prem = [g for g in index.games(NOW, NOW + D) if "Arsenal" in g["title"]]
+        self.assertEqual([g["key"] for g in prem], ["espn:2"])
+        self.assertEqual({(b["country"], b["name"]) for b in prem[0]["broadcasts"] if b["source"] == "justwatch"},
+                         {("GB", "Sky Go"), ("ES", "DAZN")})
+        self.assertEqual(index.status()["sources"]["thesportsdb"], "off")
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])
