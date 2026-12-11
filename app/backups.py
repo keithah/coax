@@ -314,6 +314,7 @@ def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=Non
         best = (sure or ranked)[0]
         taken.update((f[0]["provider"], f[0]["stream_id"]) for f in sure)
         out.append({"number": st["number"], "name": st["name"], "station_id": best[1], "call_sign": best[2],
+                    "ids": st["ids"], "pacific": st.get("pacific") or (), "east": st.get("east") or "",
                     "sure": [f[0] for f in sure], "doubt": [f[0] for f in ranked if not f[0].get("sure")]})
     # A stream a later station is sure of is no doubtful match of an earlier one.
     for f in out:

@@ -3777,6 +3777,12 @@ class Handler(BaseHTTPRequestHandler):
                 catalogs[provider["id"]] = catalog
         return catalogs
 
+    def _catalog_or_none(self, provider_id):
+        try:
+            return self.app.catalogs.get(provider_id)
+        except ApiError:
+            return None
+
     # Match the TV lineup: Auto-match the other way round, from the TV lineup's stations to streams.
     def h_lineup_match(self, lineup_id):
         job = self.app.lineup_match
@@ -3837,8 +3843,8 @@ class Handler(BaseHTTPRequestHandler):
         job["total"] = len(stations)
         catalogs = self._picked_catalogs(cfg)
         by_id = {p["id"]: p for p in cfg["providers"]}
-        for pid, cat in catalogs.items():    # event slots are never a network's channel
-            cat["streams"] = [s for s in cat["streams"] if not in_event_group(by_id[pid], s)]
+        for pid, cat in catalogs.items():    # never an event slot, never a stream FastChannels says cannot play
+            cat["streams"] = [s for s in cat["streams"] if not in_event_group(by_id[pid], s) and not s.get("fc_state")]
         first = [p["id"] for p in cfg["providers"] if p.get("type") == "fastchannels"]
         used = {(r["provider"], r["stream_id"]) for c in cfg["channels"] for r in c["streams"]}
         # Streams of the TV lineup's own country only ("USA-CA04487-X"); a stream with no country mark counts.
@@ -3846,15 +3852,33 @@ class Handler(BaseHTTPRequestHandler):
                                    allowed={lineup["number_lineup"][:3].upper()},
                                    progress=lambda n: job.__setitem__("done", n))
         streams = {(pid, str(s.get("stream_id"))): s for pid, cat in catalogs.items() for s in cat["streams"]}
+        # Streams a refresh took away or renamed while the match ran are not saved.
+        gone = {key for key in streams if key[1] not in ((self._catalog_or_none(key[0]) or {}).get("by_id") or {})}
+
+        def station_for(f, top):
+            """The guide station of the new channel: the stream's own (FastChannels), else the TV lineup's station of
+            the stream's feed. An East stream never gets a Pacific station (its guide would be hours off): it gets the
+            network's own station, or none, and Auto-match finds it. The number comes from the name either way."""
+            own = str(streams[(top["provider"], top["stream_id"])].get("station_id") or "").strip()
+            if own:
+                return own, ""
+            west = backups.describe(top["name"])["region"] == "WEST"
+            fits = [(sid, call) for sid, call in f["ids"] if (sid in f["pacific"]) == west]
+            if (f["station_id"] in f["pacific"]) == west:
+                return f["station_id"], f["call_sign"]
+            return fits[0] if fits else ((f["east"], "") if not west else ("", ""))
 
         def mutate(c):
-            if find_lineup(c, lineup_id).get("enabled", True) is False:   # switched off while the match ran
+            target = find_lineup(c, lineup_id)
+            if target.get("enabled", True) is False:   # switched off while the match ran
                 raise bad_request("the lineup was switched off: switch it on and match again")
+            if target.get("number_lineup") != lineup["number_lineup"]:
+                raise bad_request("the lineup's TV provider changed: match again")
             taken = {(r["provider"], r["stream_id"]) for ch in c["channels"] for r in ch["streams"]}
             known = {p["id"] for p in c["providers"]}
             for f in found:
                 picks = [s for s in (f["sure"] or f["doubt"])
-                         if (s["provider"], s["stream_id"]) not in taken and s["provider"] in known]
+                         if (s["provider"], s["stream_id"]) not in taken | gone and s["provider"] in known]
                 picks = picks if f["sure"] else picks[:1]     # one doubtful stream, the best still free
                 if not picks:
                     continue
@@ -3862,7 +3886,8 @@ class Handler(BaseHTTPRequestHandler):
                 fields = channel_fields_from_stream(top["provider"], streams[(top["provider"], top["stream_id"])])
                 fields["streams"] = [{"provider": s["provider"], "stream_id": s["stream_id"]} for s in picks]
                 fields["enabled"] = bool(f["sure"])
-                fields["guide"] = {"mode": "gracenote", "station_id": f["station_id"], "call_sign": f["call_sign"],
+                station, call = station_for(f, top)
+                fields["guide"] = {"mode": "gracenote", "station_id": station, "call_sign": call,
                                    "station_name": f["name"], "xmltv_id": "", "xmltv_provider": "",
                                    "confidence": round(min(top["score"], 1.0), 2)}
                 channel = configmod.new_channel(c, fields)

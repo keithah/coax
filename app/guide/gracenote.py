@@ -1197,24 +1197,32 @@ def deep_search(cdvr_url, text, limit=40, search_fn=None, workers=6):
 
 def lineup_stations(numbers, matcher, have=()):
     """The networks of a real TV lineup, for backups.for_lineup: [{"number", "name", "ids": [(station id, call
-    sign)]}] in number order. The stations of one network (SD, HD, a Pacific feed: the same name once feed and
+    sign)], "pacific": the ids that are Pacific feeds, "east": the network's own station in the index or ""}] in
+    number order. The stations of one network (SD, HD, a Pacific feed: the same name once feed and
     quality words are gone) are one entry under its lowest number. `have`: the numbers channels already take
     there; a network with any of them is left out. A station with no name in the index is too."""
     by_id = matcher.by_id if matcher is not None else {}
     calls = numbers.get("station_calls", {})
+    plain = {}      # a network's own (East) station anywhere in the index, for a stream that is not the Pacific feed
+    for sid in sorted(by_id, key=lambda s: (s not in numbers.get("stations", {}), s)):
+        plain.setdefault(frozenset(tokens(by_id[sid].get("name") or "")), sid)
     groups = {}
     for sid, num in numbers.get("stations", {}).items():
         full = (by_id.get(sid) or {}).get("name") or ""
         key = tokens(full) - {"pacific"}
         if not key:
             continue
-        g = groups.setdefault(key, {"number": num, "name": "", "ids": [], "numbers": set()})
+        g = groups.setdefault(frozenset(key), {"number": num, "name": "", "ids": [], "numbers": set(), "pacific": set(),
+                                               "east": plain.get(frozenset(key), "")})
         g["ids"].append((sid, calls.get(sid, "")))
+        if "pacific" in tokens(full):
+            g["pacific"].add(sid)
         g["numbers"].add(num)
         name = search_phrase(full)
         if name and (not g["name"] or len(name) < len(g["name"])):
             g["name"] = name                      # "CNN" over "CNN HD"
         g["number"] = min(g["number"], num, key=float)
     taken = set(have)
-    return sorted(({"number": g["number"], "name": g["name"], "ids": g["ids"]} for g in groups.values()
+    return sorted(({"number": g["number"], "name": g["name"], "ids": g["ids"], "pacific": g["pacific"],
+                    "east": g["east"]} for g in groups.values()
                    if g["name"] and not g["numbers"] & taken), key=lambda g: float(g["number"]))

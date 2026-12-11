@@ -281,6 +281,7 @@ def sync(store, state_path, call=None):
         result["changed"] += import_all(store, call)
     except Exception as exc:  # noqa: BLE001 - the groups already on are still kept current below
         log.warning("Channel collections: could not switch new groups on: %s", exc)
+        result.update(ok=False, error="could not switch new groups on: %s" % exc)   # shown; the next pass retries
     cfg = store.get()
     wanted = desired(cfg)
     if not cfg.get("dvr_collections") and not wanted:

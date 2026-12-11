@@ -363,6 +363,9 @@ class MatchTheLineupTest(unittest.TestCase):
         h = types.SimpleNamespace(app=types.SimpleNamespace(
             store=store, catalogs=types.SimpleNamespace(get=lambda pid: {"catalog": cats[pid]})))
         h._picked_catalogs = lambda c: servermod.Handler._picked_catalogs(h, c)
+        for pid, cat in cats.items():
+            cat["by_id"] = {s["stream_id"]: s for s in cat["streams"]}
+        h._catalog_or_none = lambda pid: cats[pid]
         h._apply_lineups = lambda c, cid, ls: servermod.Handler._apply_lineups(h, c, cid, ls)
         job = {"created": 0, "off": 0, "missing": 0, "done": 0, "total": 0}
         servermod.Handler._lineup_match(h, "cable", job)
@@ -371,7 +374,7 @@ class MatchTheLineupTest(unittest.TestCase):
         cnn = new["CNN"]
         self.assertTrue(cnn["enabled"])
         self.assertEqual([(r["provider"], r["stream_id"]) for r in cnn["streams"]], [("p4", "f1"), ("p1", "10")])
-        self.assertIn(cnn["guide"]["station_id"], ("10142", "58646"))
+        self.assertEqual(cnn["guide"]["station_id"], "58646")    # the FastChannels stream's own station
         self.assertFalse(new["SundanceTV"]["enabled"])           # doubtful: there to check, never playing
         self.assertTrue(new["SundanceTV"].get("lineup_match"))   # the Channels page lists it under To review
         self.assertNotIn("lineup_match", cnn)
@@ -392,3 +395,30 @@ class MatchTheLineupTest(unittest.TestCase):
         with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c, limit=0: [hit(ch["name"] == "FS1")]):
             got = backups.for_lineup(stations, {"p1": {"streams": []}})
         self.assertEqual([(f["name"], len(f["sure"]), len(f["doubt"])) for f in got], [("FS1", 1, 0)])
+
+    def test_an_east_stream_never_gets_the_lineups_pacific_station(self):
+        import types
+        from app import server as servermod
+        names = {"18510": "TNT (Pacific)", "11164": "TNT"}          # the TV lineup has only the Pacific feed
+        index = {sid: dict(gracenote._station({"stationId": sid, "name": n})) for sid, n in names.items()}
+        gracenote._numbers_memo.clear()
+        with mock.patch.object(gracenote, "_get_json", return_value=[{"stationId": "18510", "callSign": "TNTP",
+                                                                      "channel": "37"}]):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        cfg = configmod.default_config()
+        cfg["providers"] = [dict(configmod.default_provider(), id="p1", type="xtream", groups=["US"])]
+        cfg["lineups"] = [{"id": "cable", "name": "Cable", "guide": "gracenote", "channels": [],
+                           "number_lineup": "USA-CA04487-X"}]
+        cat = {"groups": ["US"], "streams": [{"stream_id": "5", "name": "US: TNT East", "group": "US"}]}
+        cat["by_id"] = {"5": cat["streams"][0]}
+        store = types.SimpleNamespace(get=lambda: cfg, update=lambda mutate: mutate(cfg))
+        h = types.SimpleNamespace(app=types.SimpleNamespace(
+            store=store, catalogs=types.SimpleNamespace(get=lambda pid: {"catalog": cat})))
+        h._picked_catalogs = lambda c: servermod.Handler._picked_catalogs(h, c)
+        h._apply_lineups = lambda c, cid, ls: servermod.Handler._apply_lineups(h, c, cid, ls)
+        h._catalog_or_none = lambda pid: cat
+        with mock.patch.object(gracenote, "cached_matcher", return_value=gracenote.Matcher(index)):
+            servermod.Handler._lineup_match(h, "cable", {"created": 0, "off": 0, "missing": 0, "done": 0, "total": 0})
+            (tnt,) = cfg["channels"]
+            self.assertEqual(tnt["guide"]["station_id"], "11164")     # the East station: the guide is not 3 hours off
+            self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")], ["37"])   # the lineup's number still
