@@ -302,7 +302,7 @@ def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=Non
         found = {}
         for sid, call in st["ids"]:
             virtual = {"name": st["name"], "streams": [], "guide": {"station_id": sid, "call_sign": call}}
-            for cand in suggest(virtual, catalogs):
+            for cand in suggest(virtual, catalogs, limit=1000):   # all of them: the first-provider order comes after
                 key = (cand["provider"], cand["stream_id"])
                 if key not in taken and (key not in found or cand["score"] > found[key][0]["score"]):
                     found[key] = (cand, sid, call)

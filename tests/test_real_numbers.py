@@ -389,6 +389,6 @@ class MatchTheLineupTest(unittest.TestCase):
                             "reason": ""}
         stations = [{"number": "2", "name": "FOX", "ids": [("1", "KTVU")]},
                     {"number": "400", "name": "FS1", "ids": [("2", "FS1")]}]
-        with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c: [hit(ch["name"] == "FS1")]):
+        with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c, limit=0: [hit(ch["name"] == "FS1")]):
             got = backups.for_lineup(stations, {"p1": {"streams": []}})
         self.assertEqual([(f["name"], len(f["sure"]), len(f["doubt"])) for f in got], [("FS1", 1, 0)])

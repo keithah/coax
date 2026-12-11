@@ -562,6 +562,7 @@ async function onChange(e) {
       const v = await api.updateChannel(id, { enabled: t.checked });
       Object.assign(c, v && typeof v === "object" ? v : { enabled: t.checked });
       tr.classList.toggle("disabled", !t.checked);
+      if (c.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
     } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
   } else if (t.matches("[data-num]")) {
     const c = chById(id);

@@ -3843,6 +3843,8 @@ class Handler(BaseHTTPRequestHandler):
         streams = {(pid, str(s.get("stream_id"))): s for pid, cat in catalogs.items() for s in cat["streams"]}
 
         def mutate(c):
+            if find_lineup(c, lineup_id).get("enabled", True) is False:   # switched off while the match ran
+                raise bad_request("the lineup was switched off: switch it on and match again")
             taken = {(r["provider"], r["stream_id"]) for ch in c["channels"] for r in ch["streams"]}
             known = {p["id"] for p in c["providers"]}
             for f in found:
