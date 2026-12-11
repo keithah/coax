@@ -2,7 +2,7 @@
 // Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
 // sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
 import { api } from "../api.js";
-import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, switchHtml, toastError } from "../ui.js";
+import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
 export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", iptv: "IPTV" };
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
@@ -29,6 +29,9 @@ export async function mount(el) {
   box.addEventListener("input", () => search(box.value.trim()));
   box.addEventListener("keydown", (e) => { if (e.key === "Escape") { box.value = ""; search(""); } });
   root.addEventListener("click", onClick);
+  root.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.dataset?.game) { e.preventDefault(); openGame(e.target.dataset.game); }
+  });
   // toggle does not bubble: listen in the capture phase. Kept in st.open so a redraw keeps the tree as it was.
   root.addEventListener("toggle", (e) => {
     const n = e.target, id = n.dataset?.id;
@@ -42,11 +45,16 @@ export async function mount(el) {
   await loadDay();
 }
 
-export function unmount() { hideRefused(); root = null; }
+export function unmount() { hideRefused(); panel?.close(); root = null; }
 
 function onClick(e) {
+  if (e.target.closest("a")) return;      // the play icon opens the watch page itself
   const t = e.target.closest("button");
-  if (!t) return;
+  if (!t) {   // anywhere else on a game row opens its panel
+    const row = e.target.closest("[data-game]");
+    if (row) openGame(row.dataset.game);
+    return;
+  }
   const d = t.dataset;
   if (d.src !== undefined) toggleSources(t);
   else if (d.tab) showView(d.tab);
@@ -155,15 +163,17 @@ export async function pin(sport, on) {
   draw();
 }
 
-// A refused switch flips back, and the server's message pops up beside the switch that was clicked (input).
+// A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
 export async function setGuide(kind, key, on, input) {
   try {
     const r = await api.sportsGuide(kind, key, on);
     if (r?.counter) st.counter = r.counter;
     await reload();
+    return true;
   } catch (e) {
     if (input) input.checked = !on;
     showRefused(input?.closest(".switch"), e.message);
+    return false;
   }
 }
 
@@ -281,6 +291,11 @@ export function scheduleHtml(d) {
 }
 
 const isLive = (g, now = Date.now() / 1000) => g.start <= now && now < (g.stop || g.start + LIVE_FOR);
+const isOver = (g, now = Date.now() / 1000) => now >= (g.stop || g.start + LIVE_FOR);
+
+// The watch page in its own tab, on the game's best stream (the server picks HD before 4K).
+export const watchHref = (w) => `#/watch/${encodeURIComponent(w.row)}?provider=${encodeURIComponent(w.provider)}&stream_id=${encodeURIComponent(w.stream_id)}`;
+const watchLink = (w, cls, inner, label = "") => `<a class="${cls}" href="${esc(watchHref(w))}" target="_blank" rel="noopener"${label ? ` aria-label="${label}" title="${label}"` : ""}>${inner}</a>`;
 
 // LIVE games first, then the rest, each by start time
 export function gamesHtml(games, withDay = false) {
@@ -289,14 +304,67 @@ export function gamesHtml(games, withDay = false) {
 }
 
 export function gameHtml(g, withDay = false) {
-  const time = isLive(g) ? '<span class="sp-live">LIVE</span>' : esc(withDay ? when(g.start) : clock(g.start));
+  const time = isLive(g) ? `<span class="sp-live">LIVE</span>${g.watch ? watchLink(g.watch, "sp-play", icon("play"), "Watch") : ""}`
+    : esc(withDay ? when(g.start) : clock(g.start));
   // teams come as [away, home]; shown home first
   const teams = (g.teams || []).length
     ? [...g.teams].reverse().map((t) => `<button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button>`).join(" v ")
     : esc(g.title);
   // a day's games sit under their league; a team's games name their competition
   const comp = withDay ? `<span class="sp-comp faint small">${esc(g.league?.name || "")}</span>` : "";
-  return `<li class="sp-game"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
+  return `<li class="sp-game" data-game="${esc(g.key)}" tabindex="0" aria-label="${esc(gameName(g))}"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
+}
+
+const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) => t.name).join(" v ") : g.title || "Game";
+
+// ---------- the game panel ----------
+
+let panel = null;
+
+// A game on screen by its key: the day's, the team's, or a team's opened in Browse.
+export function findGame(key) {
+  const lists = [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
+  for (const games of lists) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
+  return null;
+}
+
+export function openGame(key) {
+  const g = findGame(key);
+  if (!g) return;
+  panel?.close();
+  const m = panel = openModal({ title: gameName(g), body: panelHtml(g), onClose: () => { if (panel === m) panel = null; } });
+  m.el.classList.add("sp-modal");
+  // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
+  m.el.addEventListener("change", async (e) => {
+    const i = e.target.closest("input[data-guide]");
+    if (!i) return;
+    if (!await setGuide(i.dataset.guide, i.dataset.key, i.checked, i)) return;   // refused: the switch flipped back
+    const fresh = findGame(key);
+    if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh);
+  });
+}
+
+const longWhen = (ts) => `${new Date(ts * 1000).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })}, ${clock(ts)}`;
+
+// Teams with crests, the competition, the local start, what can be done now, the sources best first, and the switches.
+export function panelHtml(g) {
+  const teams = [...(g.teams || [])].reverse();   // home first
+  const head = teams.length
+    ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
+    : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
+  const meta = `<p class="sp-meta small"><span>${esc(g.league?.name || "")}</span><span class="num">${esc(longWhen(g.start))}</span></p>`;
+  let now;
+  if (isLive(g)) now = g.watch ? `<span class="sp-live">LIVE</span>${watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`)}`
+    : '<span class="sp-live">LIVE</span><span class="faint">None of your sources carries this game.</span>';
+  else if (isOver(g)) now = '<span class="faint">Ended</span>';
+  else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}`;
+  const srcs = (g.sources || []).length
+    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
+    : '<p class="faint small">None of your sources carries this game yet.</p>';
+  const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>`,
+    ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
+  return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
+    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${follow}</div></div>`;
 }
 
 // Under the teams: the game's channel and when it appears, or why it has none.

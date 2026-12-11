@@ -19,8 +19,12 @@ GAME_FC = {"key": "g1", "start": NOW + 90000, "stop": NOW + 97200, "title": "Ars
            "badge": "fastchannels",
            "sources": [{"provider": "FastChannels", "provider_kind": "fastchannels", "name": "Peacock 1", "why": "broadcaster Peacock"},
                        {"provider": "My IPTV", "provider_kind": "iptv", "name": "EPL 03", "why": "event slot"}],
-           "guide": {"state": "in_guide", "channel": 6003, "from": NOW + 3600, "by": "team"}}
+           "guide": {"state": "in_guide", "channel": 6003, "from": NOW + 3600, "by": "team"},
+           "watch": {"row": "s:fc/pea 1", "provider": "fc", "stream_id": "pea 1"}}
 GAME_LIVE = {**GAME_FC, "key": "g3", "start": NOW - 1800, "stop": NOW + 3600, "guide": {"state": "over_limit", "channel": None, "from": NOW - 88200, "by": "league"}}
+GAME_LIVE_TEAMS = {**GAME_LIVE, "key": "g4", "league": {"key": "l:efl", "name": "EFL Championship", "in_guide": True},
+                   "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "in_guide": False}, {"key": "t:sun", "name": "Sunderland", "logo": "", "in_guide": True}]}
+WATCH = "#/watch/s%3Afc%2Fpea%201?provider=fc&amp;stream_id=pea%201"
 DAYS = [{"date": "2026-12-%02d" % (6 + i), "games": i} for i in range(14)]
 SPORTS = [{"sport": "American Football", "pinned": False, "games": 2}, {"sport": "Unamerican Football", "pinned": True, "games": 12},
           {"sport": "Cricket", "pinned": False, "games": 0}]
@@ -128,6 +132,43 @@ Date.now = () => %d;
         self.assertIn("Premier League", fc)                         # and their competition
         self.assertRegex(fc, r'class="badge badge-ok" data-src[^>]*>FastChannels<')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
+
+    def test_rows_open_the_panel_and_a_live_row_plays(self):
+        html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_LIVE, GAME_FC, GAME_NONE]))
+        self.assertIn('<li class="sp-game" data-game="g3" tabindex="0"', html)
+        self.assertIn('data-game="g2" tabindex="0" aria-label="Sunderland v Leeds"', html)
+        self.assertEqual(html.count('class="sp-play"'), 1)            # LIVE only, straight to Watch in a new tab
+        self.assertIn('<span class="sp-live">LIVE</span><a class="sp-play" href="%s" target="_blank" rel="noopener" aria-label="Watch"' % WATCH, html)
+        found = self.run_js("await pickDay(undefined); return [findGame('g3')?.key, findGame('nope')];")
+        self.assertEqual(found, ["g3", None])
+
+    def test_panel_of_a_live_game(self):
+        html = self.run_js("return panelHtml(%s);" % json.dumps(GAME_LIVE_TEAMS))
+        self.assertLess(html.index("<b>Sunderland</b>"), html.index("<b>Leeds</b>"))   # home first, with crests
+        self.assertEqual(html.count('class="logo logo-lg"'), 2)
+        self.assertIn("EFL Championship", html)
+        self.assertIn("Sunday, Dec 6, 14:30", html)                    # the local start
+        self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
+        self.assertNotIn("Record", html)
+        self.assertRegex(html, r"FastChannels</span><span><b>FastChannels</b> Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*<b>My IPTV</b> EPL 03")
+        self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
+        self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
+        self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        nosrc = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "sources": [], "badge": None, "watch": None}))
+        self.assertNotIn("Watch", nosrc)
+        self.assertIn("None of your sources carries this game.", nosrc)
+
+    def test_panel_of_a_game_not_started_and_of_one_ended(self):
+        soon = self.run_js("return panelHtml(%s);" % json.dumps(GAME_FC))
+        self.assertIn("Starts Monday, Dec 7, 16:00", soon)
+        self.assertIn("Channel 6003 from Sun 16:00", soon)              # its guide note
+        self.assertNotIn("Watch", soon)
+        self.assertNotIn("Record", soon)
+        self.assertIn("<b>Arsenal v. Bournemouth</b>", soon)            # no teams: the title
+        ended = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE, "start": NOW - 20000, "stop": NOW - 10000}))
+        self.assertIn("Ended", ended)
+        self.assertNotIn("Watch", ended)
+        self.assertNotIn("Record", ended)
 
     def test_games_live_first_then_by_start(self):
         ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
