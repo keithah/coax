@@ -1899,7 +1899,8 @@ last resort.
 to a backup is seamless. With transcoding off, the provider's stream reaches Channels untouched, and a backup
 often uses a different audio format (AAC on one, Dolby on the other) or frame rate. Players set their decoders
 up when a stream starts, so that change freezes the picture until you retune. With transcoding off, coax
-therefore never switches to a backup on its own: wherever the table below says coax switches to the next
+therefore switches to a backup on its own only while a channel has not shown any picture yet (a stream that
+is dead when you tune): no player has set anything up at that point. After the first picture it never does: wherever the table below says coax switches to the next
 stream, with transcoding off it keeps retrying the stream you tuned instead. A new tune still starts on the
 best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works,
 after a warning that the picture may freeze and need a retune.
@@ -2032,7 +2033,7 @@ block ends, does not move back on its own, so channels do not flip back and fort
 never changed, and neither is a channel with only one stream left enabled. A disabled stream never becomes the
 main stream.
 
-**With transcoding off,** coax does not fail over on its own, so Smart Standby mostly works at the next tune:
+**With transcoding off,** coax does not fail over on its own once a channel is playing, so Smart Standby mostly works at the next tune:
 the channel starts on the best stream, and offline slates still block a stream at once. Blocks for streams
 that stop working while another takes over, and moving a stable stream up, follow failovers, so they need
 transcoding on (or a **Switch** by hand).

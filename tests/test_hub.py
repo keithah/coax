@@ -498,7 +498,16 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
         h, _ = make(cfg)
         s = h.open("uuid-1", "ip", "ua")
+        s.had_video = True
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        s.close()
+
+    def test_passthrough_engine_gets_every_stream_until_video_has_reached_the_dvr(self):
+        # A stream dead at the tune: no player has set its decoders up yet, so a backup cannot freeze one.
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
         s.close()
 
     def test_transcoding_engine_gets_every_stream(self):
@@ -633,11 +642,21 @@ class CrossEngineFailoverTest(unittest.TestCase):
         r = Reader(s)
         r.start()
         self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        s.had_video = True
         s._watch(self.NO_BACKUP)
         time.sleep(0.5)
         self.assertEqual((eng.count(), s.cur_key), (1, ("p1", "a")))
         r.stop()
         self.assertTrue(r.finished.wait(10))
+
+    def test_passthrough_switches_engines_for_a_stream_dead_at_the_tune(self):
+        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])],
+                     transcode="off")
+        h, eng = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        s._watch(self.NO_BACKUP)   # before any video reached the DVR
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p2", "b")))
+        s.close()
 
     def test_a_borrowed_stream_of_the_same_format_is_the_engines_own_backup(self):
         from unittest import mock
