@@ -3650,8 +3650,14 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         with app.suggestions_lock:
             d = app.suggestions
-            return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": d.get("pending") or {},
-                    "saved_at": d.get("saved_at")}
+            pending = d.get("pending") or {}
+        # An event channel (a slot or a team) takes no station and no backups from Auto-match: its streams come from
+        # the game it resolves to. Suggestions held from before its group was tagged are not shown again.
+        cfg = app.store.get()
+        by_id = {str(c["id"]): c for c in cfg["channels"]}
+        events = self._event_ids(cfg, [by_id[k] for k in pending if k in by_id])
+        pending = {k: v for k, v in pending.items() if not (k in by_id and by_id[k]["id"] in events)}
+        return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": pending, "saved_at": d.get("saved_at")}
 
     def h_suggestions_put(self):
         """Keep the unsaved suggestions as they are. Never applies anything: Save on the Channels page does that.

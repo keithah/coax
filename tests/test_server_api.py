@@ -255,6 +255,14 @@ class EventGroupRoutes(ApiTestCase):
         self.assertEqual(self.store.get()["providers"][0]["event_groups"],
                          {"US| NEWS": {"kind": "teams", "league": "nfl"}})
 
+    def test_suggestions_held_for_a_channel_that_became_an_event_channel_are_not_shown(self):
+        ids = [str(c["id"]) for c in self.store.get()["channels"]]
+        draft = {i: {"backups": [{"provider": "p1", "stream_id": "3", "checked": False}]} for i in ids}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": draft})
+        self.assertEqual(set(self.request("GET", "/api/suggestions")[1]["pending"]), set(ids))
+        self.put_groups(tags=self.TAG)            # their group is event slots now: no backups from Auto-match
+        self.assertEqual(self.request("GET", "/api/suggestions")[1]["pending"], {})
+
     def test_dry_run_counts_and_saves_nothing(self):
         before = self.store.get()
         status, out, _ = self.put_groups(tags=self.TAG, query="?dry_run=1")
