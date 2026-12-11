@@ -71,6 +71,10 @@ export const routes = {
   guideAiring: (p) => `/api/guide/airing${qs(p)}`,
   guideAdd: (p) => `/api/guide/add${qs(p)}`,
   guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
+  // Sports page (read-only): the sport, country and league tree; a league's teams and games; a team's games, next 7 days.
+  sports: () => "/api/sports",
+  sportsLeague: (key) => `/api/sports/league${qs({ key })}`,
+  sportsTeam: (key) => `/api/sports/team${qs({ key })}`,
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
@@ -259,6 +263,9 @@ export const api = {
   // {enabled, connected, region, stations, matched: [{id, name, station}], suggested: [...], different, none, waiting}
   guidePlex: () => get(routes.guidePlex()),
   guideGrid: (p) => get(routes.guideGrid(p)),
+  sports: () => get(routes.sports()),
+  sportsLeague: (key) => get(routes.sportsLeague(key)),
+  sportsTeam: (key) => get(routes.sportsTeam(key)),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),
