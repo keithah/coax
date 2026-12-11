@@ -428,7 +428,13 @@ async function groupsModal(p) {
       return draw();
     }
     if (d.league != null) { tags.set(d.league, { kind: "teams", league: e.target.value }); return draw(); }
-    if (d.zone != null) { tags.set(d.zone, { kind: "slots", zone: e.target.value }); return draw(); }
+    if (d.zone != null) {
+      const first = !(tags.get(d.zone) || {}).zone;
+      tags.set(d.zone, { kind: "slots", zone: e.target.value });
+      // Only the first pick redraws (its hint goes); the select keeps the focus either way.
+      if (first) { draw(); [...(el.querySelectorAll ? el.querySelectorAll("[data-zone]") : [])].find((s) => s.dataset.zone === d.zone)?.focus(); }
+      return;
+    }
     const g = d.g;
     if (g == null) return;
     e.target.checked ? sel.add(g) : sel.delete(g);

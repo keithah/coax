@@ -480,6 +480,12 @@ group is tagged and selected; no catalog, or a renamed group, means an ordinary 
 saved tags; `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
 the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
 channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
+`GET .../groups` adds `suggested` (`{kind: slots, zone, why}` or `{kind: teams, league, why}`) to an untagged group
+whose stream names look like one (`events.suggest_group`: `SUGGEST_MIN` streams, `SUGGEST_SHARE` of the names slots,
+under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need the league in the group's name and
+`SUGGEST_TEAMS` names that are one team each). It is never saved: the dialog's Use button fills the tag in, `zone` is
+set only when the names state one after a time, and the dialog refuses a slots tag without a zone. Suggestions held
+by Auto-match for a channel that is an event channel now are dropped by the Channels page (`settleHeld`).
 `slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in

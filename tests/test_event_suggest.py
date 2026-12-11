@@ -28,6 +28,15 @@ class SuggestGroupTest(unittest.TestCase):
                                                                         "Cats vs. Dogs @ 9 Dec 05:00 PM"]))
         self.assertEqual((got["kind"], got["zone"]), ("slots", ""))
 
+    def test_a_zone_word_after_a_word_ending_in_am_is_not_a_zone(self):
+        for label in ("Birmingham UK",):
+            got = self.suggest("UK | Raccoon Events", slots(label, 8, ["Otters vs. Badgers @ 9 Dec 03:00 PM",
+                                                                       "Cats vs. Dogs @ 9 Dec 05:00 PM"]))
+            self.assertEqual((got["kind"], got["zone"]), ("slots", ""), label)
+        got = self.suggest("Raccoon Events", slots("Raccoon", 8, ["Otters vs. Badgers @ 9 Dec 19:30 CET",
+                                                                  "Cats vs. Dogs @ 9 Dec 21:00 CET"]))
+        self.assertEqual(got["zone"], "Europe/Berlin")
+
     def test_ordinary_and_numbered_channels_are_not_suggested(self):
         self.assertIsNone(self.suggest("US| NEWS", ["CNN HD", "FOX News", "MSNBC", "Raccoon Network HD", "Newsmax"]))
         # numbered channels and nothing else: no name says an event or that nothing is on
@@ -45,6 +54,11 @@ class SuggestGroupTest(unittest.TestCase):
             got = self.suggest("USA | NFL Teams", names)
             self.assertEqual((got["kind"], got["league"]), ("teams", "football/nfl"))
             self.assertIsNone(self.suggest("USA | Locals", names))
+        # no team list on disk yet (nothing tagged): ESPN's is read, once
+        with mock.patch.object(events, "_league_teams", return_value=None), \
+                mock.patch.object(events.Espn, "_load", return_value=teams) as load:
+            self.assertEqual(self.suggest("USA | NFL Teams", names)["kind"], "teams")
+            load.assert_called_once_with("football/nfl")
 
 
 if __name__ == "__main__":

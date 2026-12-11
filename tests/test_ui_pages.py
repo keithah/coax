@@ -356,6 +356,41 @@ const out = { calls, html };"""
             self.assertIn(">%s<" % label, got["html"])
         self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint
 
+    def test_groups_dialog_use_fills_the_tag_and_never_a_zone_the_names_do_not_state(self):
+        groups = [{"name": "PPV", "count": 5, "selected": True, "event": None,
+                   "suggested": {"kind": "slots", "zone": "", "why": "5 of 5 names are event slots"}},
+                  {"name": "Pass", "count": 5, "selected": True, "event": None,
+                   "suggested": {"kind": "slots", "zone": "America/New_York", "why": "5 of 5 names are event slots"}},
+                  {"name": "News", "count": 9, "selected": True, "event": None}]
+        steps = """
+const list = els["#gList"], use = (g) => list.listeners.click({ target: { closest: () => ({ dataset: { suggest: g } }) } });
+const before = list.innerHTML;
+use("PPV"); use("Pass");
+await els["[data-save]"].onclick({ currentTarget: {} });           // PPV has no zone: refused
+const refused = calls.length, hint = list.innerHTML.includes("Choose the time zone");
+list.listeners.change({ target: { dataset: { g: "PPV" }, checked: false } });   // deselected: its unfinished tag is dropped
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, before, refused, hint, toasts };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
+        self.assertEqual(got["before"].count("data-suggest="), 2)
+        self.assertIn("times in Eastern", got["before"])
+        self.assertEqual((got["refused"], got["hint"]), (0, True))
+        self.assertIn("Choose a time zone", got["toasts"][0][1])
+        self.assertEqual(got["calls"][1]["g"], ["Pass", "News"])
+        self.assertEqual(got["calls"][1]["ev"], {"Pass": {"kind": "slots", "zone": "America/New_York"}})
+
+    def test_held_suggestions_of_an_event_channel_are_dropped(self):
+        fn = re.search(r"^function settleHeld\(.*?^}\n", source("channels.js"), re.S | re.M).group(0)
+        got = run("""
+const chans = { 1: { id: 1, event: true, streams: [] }, 2: { id: 2, streams: [] } };
+const held = () => ({ guide: { cands: [{ station_id: "1" }] }, backups: [{ provider: "p1", stream_id: "9" }] });
+const S = { pending: new Map([[1, held()], [2, held()]]), providers: [] };
+const chById = (id) => chans[id], hasGuide = () => false, leftAsIs = () => false, refKey = (r) => r.provider + ":" + r.stream_id;
+%s
+settleHeld();
+console.log(JSON.stringify([...S.pending.keys()]));""" % fn)
+        self.assertEqual(got, [2])      # the ordinary channel keeps its station and backup suggestions
+
     def test_groups_dialog_hints_when_provider_refreshes_slowly(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}}]
         steps = "const out = { html: els['#gList'].innerHTML };"

@@ -67,7 +67,9 @@ async function loadDraft() {
 function settleHeld(afterReload = false) {
   for (const [id, p] of [...S.pending]) {
     const c = chById(id);
-    if (!c) { S.pending.delete(id); continue; }
+    // An event channel takes no station and no backups from Auto-match (its streams come from the game it resolves
+    // to): what was held before its group was tagged is dropped.
+    if (!c || c.event) { S.pending.delete(id); continue; }
     // Only touch what changes, so a page opening never rewrites (and re-versions) an unchanged copy.
     if (p.guide?.cands?.length && (hasGuide(c) || leftAsIs(c))) p.guide = null;
     const own = new Set((c.streams || []).map(refKey));

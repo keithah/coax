@@ -2247,8 +2247,9 @@ _SLOT_WORD = re.compile(r"\b(?:ppv|pay[\s-]?per[\s-]?view|events?|game\s?pass|pe
 _NOTHING_ON = re.compile(r"\bno (?:scheduled )?(?:events?|games?|match(?:es)?)\b", re.I)
 _ALWAYS_ON = re.compile(r"\b24\s?/\s?7\b")
 _REPLAY = re.compile(r"\b(?:replays?|encore|classics?|highlights)\b", re.I)
-# a zone counts only straight after a time ("08:15 PM ET"), never in a label ("DAZN UK 01") or a title
-_SAID_ZONE = re.compile(r"(?:\d|[apAP]\.?[mM]\.?)\s*\(?(%s)\b" % "|".join(sorted(ZONES, key=len, reverse=True)))
+# a zone counts only straight after a time ("08:15 PM ET", "19:30 CET"), never in a label ("DAZN UK 01") or a title
+_SAID_ZONE = re.compile(r"(?:\d{1,2}:\d{2}(?:\s*[aApP]\.?[mM]\.?)?|\b\d{1,2}\s*[aApP]\.?[mM]\.?)\s*\(?(%s)\b"
+                        % "|".join(sorted(ZONES, key=len, reverse=True)))
 
 
 def suggest_group(provider_id, group, names, now=None, memo=None):
@@ -2300,11 +2301,16 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
     for league, label in TEAM_LEAGUES.items():
         if not re.search(r"\b%s\b" % re.escape(label), group or "", re.I):
             continue
-        teams = _league_teams(league, memo) or []
+        teams = _league_teams(league, memo)
+        if teams is None:
+            # No list on disk yet (they are kept for tagged leagues): ESPN's is read once, only for a group whose
+            # name names the league, and kept ESPN_DAYS like any other.
+            teams = memo[("teams", league)] = Espn()._load(league)
         # "NFL Teams: 49ers": the team is what follows the provider's own label
         bare = [re.split(r"[:|]", name)[-1].strip() or name for name in names]
         one = sum(1 for name in bare if len(_hits(
-            lambda level, name=name: {t["name"] for t in teams if t.get("name") and Espn._is(name, t, level)})) == 1)
+            lambda level, name=name: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == _women(name)
+                                      and Espn._is(name, t, level)})) == 1)   # the same match as _team
         if one >= SUGGEST_TEAMS:
             return {"kind": "teams", "league": league, "why": "%d of %d names are %s teams" % (one, n, label)}
     return None
