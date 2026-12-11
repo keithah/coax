@@ -2,10 +2,13 @@
 
 import os
 import shutil
+import random
 import tempfile
+import time
 import unittest
 
 from app import guide
+from app.guide import events
 from app.sports import index
 
 NOW = 1797012000    # Dec 11, 2026 18:00 UTC
@@ -154,6 +157,37 @@ class SportsIndexTest(unittest.TestCase):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])
         self.assertEqual(index.status()["state"], "building")
+
+
+class TeamBucketTest(unittest.TestCase):
+    NAMES = ["Kansas", "Kansas State", "KC", "Kansas City", "NY Jets", "New York Jets", "PSG", "Paris Saint-Germain",
+             "FC Wrexham", "Wrexham", "Devils", "New Jersey Devils", "Real Sociedad", "Manchester United",
+             "Man United", "Inter Miami CF", "Inter Miami", "Club America", "America"]
+
+    def test_names_that_match_share_a_key(self):
+        for a in self.NAMES:
+            for b in self.NAMES:
+                if events._same_team(a, b, 0) or events._same_team(a, b, 1):
+                    self.assertTrue(index._bucket_keys(a) & index._bucket_keys(b), (a, b))
+
+    def test_thousands_of_teams_build_fast(self):
+        rnd = random.Random(7)
+        syll = ["ka", "lo", "mi", "ra", "te", "su", "no", "be", "do", "fi", "gu", "ha", "ze", "vo", "pa", "ri"]
+        words = {frozenset(("".join(rnd.choice(syll) for _ in range(3)), "".join(rnd.choice(syll) for _ in range(3))))
+                 for _ in range(4100)}
+        names = sorted(" ".join(sorted(w)).title() for w in words if len(w) == 2)[:4000]
+        games = [game("espn", str(i), "League %d" % (i % 40), "l%d" % (i % 40), NOW + H + i,
+                      (names[2 * i], "a%d" % i), (names[2 * i + 1], "b%d" % i)) for i in range(len(names) // 2)]
+        raw = {("espn", "", "20261211"): (NOW, games)}
+        began = time.monotonic()
+        built = index._build(raw, NOW)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(len(built["teams"]), len(names))
+        # the same games from a second source find the teams already there: no new team
+        again = [dict(g, source="thesportsdb", id="s" + g["id"],
+                      teams=[dict(t, id="x" + t["id"]) for t in g["teams"]]) for g in games]
+        raw[("thesportsdb", "", "20261211")] = (NOW, again)
+        self.assertEqual(len(index._build(raw, NOW)["teams"]), len(names))
 
 
 if __name__ == "__main__":

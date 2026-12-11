@@ -77,6 +77,15 @@ def _slug(text):
     return events._key(text).replace(" ", "-")
 
 
+def _bucket_keys(name):
+    """Every key under which a team that events._same_team (levels 0 and 1) could match this name is filed: its
+    words, and each run of 2 or 3 initials of words next to each other ("KC" in Kansas City). Two names that match
+    share a key, so a merge compares a team only with the teams of its keys, never with every team of the sport."""
+    words = [w for w in events._key(name).split() if w not in events._STOP]
+    initials = "".join(w[0] for w in words)
+    return set(words) | {initials[i:i + n] for n in (2, 3) for i in range(len(initials) - n + 1)}
+
+
 def _days(now, zone):
     first = datetime.datetime.fromtimestamp(now, zone).date()
     return [(first + datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(DAYS)]
@@ -237,7 +246,7 @@ def _build(raw, now):
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
-    leagues, teams, aliases, by_sport, groups, buckets = {}, {}, {}, {}, [], {}
+    leagues, teams, aliases, buckets_of, groups, buckets = {}, {}, {}, {}, [], {}
 
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
@@ -265,7 +274,8 @@ def _build(raw, now):
                       or squad(name) != squad(teams[found]["name"])):
             found = None
         if not found:
-            cands = [x for x in by_sport.get(sport, []) if (not country or x["country"] == country)
+            near = {id(x): x for k in _bucket_keys(name) for x in buckets_of.get((sport, k), ())}
+            cands = [x for x in near.values() if (not country or x["country"] == country)
                      and squad(x["name"]) == squad(name)]
             hits = [x for x in cands if events._same_team(name, x["name"], 0)] or [
                 x for x in cands if events._same_team(name, x["name"], 1)]
@@ -278,7 +288,8 @@ def _build(raw, now):
                 found, n = "%s-%d" % (base, n), n + 1
             teams[found] = {"key": found, "sport": sport, "country": country, "name": name, "logo": "",
                             "sources": []}
-            by_sport.setdefault(sport, []).append(teams[found])
+            for k in _bucket_keys(name):
+                buckets_of.setdefault((sport, k), []).append(teams[found])
         team = teams[found]
         team["logo"] = team["logo"] or t.get("logo") or ""
         ref = {"source": g["source"], "id": str(t.get("id") or "")}
