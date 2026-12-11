@@ -38,7 +38,8 @@ ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "esp
 PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "amazon prime video", "apple tv",
             "apple tv+", "fubo", "max", "stan sport", "optus sport", "sling", "nfl+", "mlb tv", "nba league pass",
             "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar"}
-QUALITY = re.compile(r"\b(?:4k|uhd|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
+UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # ranked after an HD stream of the same game: never 4K first
+QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?|reruns?|re-?air|condensed|recap)\b", re.I)
 WOMEN = re.compile(r"\(\s*w\s*\)", re.I)   # "(W)" only in brackets: a bare W is too often something else
@@ -214,7 +215,8 @@ def find(config, games, guide=None, catalogs=None, now=None):
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
-    Within one provider, proof comes before guesses."""
+    Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
+    carries the game)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     streams = _Streams(config, catalogs, events._zone(config), now)
     packages = {}
@@ -251,7 +253,8 @@ def find(config, games, guide=None, catalogs=None, now=None):
             k = (str(rec["provider"]), str(rec["stream_id"]))
             if k not in best or (not hit[1], hit[2]) < (not best[k][1], best[k][2]):
                 best[k] = hit
-        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], h[2], h[0]["order"]))
+        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], bool(UHD.search(h[0]["name"])),
+                                                         h[2], h[0]["order"]))
         out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out

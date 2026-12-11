@@ -47,6 +47,12 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=[cast("Fox")])], cats)["g1"]
         self.assertEqual([s["name"] for s in got], ["US: FOX 4K"])
 
+    def test_hd_before_4k(self):
+        cats = {3: {"streams": [stream(1, "US: FOX 4K"), stream(2, "US: FOX"), stream(3, "ESPN UHD"),
+                                stream(4, "ESPN 2160p"), stream(5, "ESPN HD")]}}
+        got = find([game(casts=[cast("Fox"), cast("ESPN")])], cats)["g1"]
+        self.assertEqual([s["name"] for s in got], ["US: FOX", "ESPN HD", "US: FOX 4K", "ESPN UHD", "ESPN 2160p"])
+
     def test_aliases(self):
         cats = {3: {"streams": [stream(1, "USA Network HD"), stream(2, "Golf Channel"),
                                 stream(3, "NBC Sports Philadelphia")]}}
