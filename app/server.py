@@ -715,14 +715,24 @@ def channel_fields_from_stream(provider_id, stream, event=False):
 
 
 def sports_game(g):
-    """A sports index game for the browser: only the listed fields, and each stream source cut to who carries it and
-    why. Stream ids, URLs and credentials never leave the server."""
+    """A sports index game for the browser: only the listed fields, each stream source cut to who carries it and why,
+    and "watch": the Guide page row and feed of its best source that is not 4K (else the best), None without one. The
+    stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
+    leave the server."""
+    sources = g["sources"]
+    uhd = lazy("app.sports.match").UHD
+    best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
+    watch = None
+    if best and best.get("provider") and best.get("stream_id") not in (None, ""):
+        pid, sid = str(best["provider"]), str(best["stream_id"])
+        watch = {"row": "s:%s/%s" % (pid, sid), "provider": pid, "stream_id": sid}
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], "league": g["league"],
             "teams": g["teams"], "badge": g["badge"],
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
-                        for s in g["sources"]]}
+                        for s in sources],
+            "watch": watch}
 
 
 def parse_int(value, what, default=None, low=None, high=None):

@@ -110,13 +110,15 @@ class SportsApiCase(SportsBase):
         key = self.get("/api/sports")["sports"][0]["countries"][0]["leagues"][1]["key"]
         status, body = self.request("/api/sports/league", key=key)
         self.assertEqual(status, 200, body)
-        for leak in ("somepass", "someuser", "777", "http://", "stream_id", "evidence"):
+        for leak in ("somepass", "someuser", "http://", "evidence"):
             self.assertNotIn(leak, body)
         data = json.loads(body)
         self.assertEqual(data["league"]["name"], "English Premier League")
         self.assertEqual(sorted(t["name"] for t in data["teams"]), ["Arsenal", "Bournemouth"])
         g = data["games"][0]
-        self.assertEqual(set(g), {"key", "start", "stop", "title", "league", "teams", "badge", "sources", "guide"})
+        self.assertEqual(set(g), {"key", "start", "stop", "title", "league", "teams", "badge", "sources", "guide", "watch"})
+        # the Guide page's row of the stream and its feed, for the watch page
+        self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")
         self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_kind": "fastchannels",
                                          "name": "Arsenal v. Bournemouth", "why": "broadcaster Peacock"}])
@@ -130,6 +132,16 @@ class SportsApiCase(SportsBase):
         self.assertEqual([g["league"]["name"] for g in data["games"]], ["English Premier League", "English FA Cup"])
         self.assertIsNone(data["games"][1]["badge"])
         self.assertEqual(data["games"][1]["sources"], [])
+        self.assertIsNone(data["games"][1]["watch"])
+
+    def test_watch_is_the_best_source_that_is_not_4k(self):
+        def src(sid, name):
+            return {"provider": "p1", "provider_name": "One", "provider_kind": "iptv", "stream_id": sid, "name": name}
+        base = {"key": "g", "start": 0, "stop": None, "title": "", "league": {}, "teams": [], "badge": "iptv"}
+        pick = lambda *s: servermod.sports_game({**base, "sources": list(s)})["watch"]["stream_id"]
+        self.assertEqual(pick(src("1", "US: FOX 4K"), src("2", "US: FOX HD")), "2")
+        self.assertEqual(pick(src("1", "US: FOX UHD")), "1")                    # 4K only when nothing else
+        self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")
 
     def test_search_ignores_case_and_accents(self):
         self.seed()
