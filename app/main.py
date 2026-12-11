@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from app import config as configmod
 from app import server as servermod
@@ -83,6 +84,23 @@ def start_guide(store, prepare=lambda: None):
         return timer.start()
     except Exception:  # noqa: BLE001 - coax works without the Guide page
         log.exception("the guide index timer failed to start")
+        return None
+
+
+def start_sports(store, first=60, every=3600):
+    """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request)."""
+    def run():
+        index = importlib.import_module("app.sports.index")
+        time.sleep(first)
+        while True:
+            index.refresh(store.get())
+            time.sleep(every)
+    try:
+        thread = threading.Thread(target=run, name="sports-index", daemon=True)
+        thread.start()
+        return thread
+    except Exception:  # noqa: BLE001 - coax works without the sports index
+        log.exception("the sports index timer failed to start")
         return None
 
 
@@ -195,6 +213,7 @@ def main(argv=None):
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
     app.guide = start_guide(store, lambda: app.browser.prepare())     # the browser is made in the timer's thread
+    app.sports = start_sports(store)
     try:
         vod = importlib.import_module("app.vod")
         app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
