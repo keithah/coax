@@ -239,6 +239,15 @@ class FightCardTests(unittest.TestCase):
             retry = events.Whofights(get_json=mock.Mock(side_effect=OSError("down")))
             retry._events()
         self.assertEqual(retry.get_json.call_count, 0)
+        # The list drops a card once it starts: it stays from the kept copy while it airs.
+        started = {"id": 9, "title": "OKFC 97: Heron vs. Stoat", "startsAt": (NOW - datetime.timedelta(hours=1)).isoformat()}
+        answers = iter([[started], []])
+        os.remove(os.path.join(guide.cache_dir(), "whofights-events.json"))
+        first = events.Whofights(get_json=lambda url: next(answers))
+        with mock.patch.object(events, "clock", lambda: NOW - datetime.timedelta(hours=2)):
+            first._events()
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=5)):
+            self.assertEqual(events.Whofights(get_json=lambda url: next(answers))._events(), [started])
         # Two cards that fit are neither; the same card listed twice is one.
         card = {"id": 1, "title": "OKFC 97: Heron vs. Stoat Jr.", "startsAt": "2026-12-13T00:00:00+00:00"}
         slot = events.parse("LIVE EVENT 03 - 6pm OKFC 97", cfg_zone(), NOW, group_zone=cfg_zone())

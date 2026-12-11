@@ -679,10 +679,16 @@ class Whofights:
             if not self.offline and clock().timestamp() - kept.get("at", 0) > WHOFIGHTS_FRESH:
                 kept = {"at": clock().timestamp(), "events": kept.get("events") or []}   # a failure waits as long
                 try:
-                    data = (self.get_json or (lambda url: _espn_json(url, timeout=8)))(WHOFIGHTS)
+                    # Its free host sleeps when idle and takes up to 50 s to wake (its README).
+                    data = (self.get_json or (lambda url: _espn_json(url, timeout=60)))(WHOFIGHTS)
                     if not isinstance(data, list):
                         raise ValueError("not a list")
-                    kept["events"] = [e for e in data if isinstance(e, dict)]
+                    new = [e for e in data if isinstance(e, dict)]
+                    # The list is upcoming cards only: one that has started stays from the kept copy for 2 days.
+                    listed = {e.get("id") for e in new}
+                    since = (clock() - datetime.timedelta(days=2)).isoformat()
+                    kept["events"] = new + [e for e in kept["events"] if e.get("id") not in listed
+                                            and since <= str(e.get("startsAt") or "") <= clock().isoformat()]
                 except Exception as exc:  # noqa: BLE001 - a volunteer's server: the name alone still gives a guide
                     log.warning("WhoFights fight cards not read (%s); using the kept copy", type(exc).__name__)
                 try:
