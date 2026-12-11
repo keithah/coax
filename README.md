@@ -2455,7 +2455,11 @@ not save the group without one.
   knows (bare knuckle, PFL, RIZIN, the boxing promoters) is looked up in the [WhoFights](https://whofights.com)
   list, a volunteer's public feed of upcoming cards: it gives the card's full name, promotion and venue, needs no
   key, is read as one list a few times a day (no event name is sent), and is simply skipped when it does not
-  answer.
+  answer. An MMA card (Ares, PFL, regional shows worldwide) lists who is fighting from
+  [Sherdog](https://www.sherdog.com)'s public pages: its list of upcoming cards a few times a day, then the page
+  of each card a slot names (a few per guide rebuild), with no key and no event name sent. Sherdog is a website,
+  not a data service, so when its pages change coax keeps the cards it already read and new ones stay as their
+  names until coax is updated. Sherdog is asked before WhoFights.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only

@@ -4,6 +4,7 @@ fake). The boards below are trimmed from ESPN's real mma/ufc scoreboard; the fig
 import urllib.parse
 import datetime
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -114,7 +115,8 @@ class FightCardTests(unittest.TestCase):
     def setUp(self):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
-                  "sportsdb-events.json", "whofights-events.json"):
+                  "sportsdb-events.json", "whofights-events.json",
+                  "sherdog-events.json"):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
@@ -255,6 +257,75 @@ class FightCardTests(unittest.TestCase):
             source = events.Whofights(offline=True)
             source._list = listed
             self.assertEqual((source.event(slot, NOW) or {}).get("desc"), said)
+
+    def test_an_mma_card_lists_its_bouts_from_sherdog(self):
+        row = ("<tr onclick=\"document.location='/events/%s';\"><meta itemprop=\"startDate\" content=\"%s\">"
+               "<meta itemprop=\"name\" content=\"%s\"><span itemprop=\"location\">%s</span></tr>")
+        listing = ('<a data-id="upcoming_tab"></a><a data-id="recentfights_tab"></a><div id="upcoming_tab">'
+                   + row % ("OTTER-46-1", "2026-12-12T00:00:00+00:00", "OTTER 46 - Heron vs. Stoat", "Otter Arena, Riverton")
+                   + row % ("OTTER-47-2", "2026-12-19T00:00:00+00:00", "OTTER 47", "Otter Arena, Riverton")
+                   + '</div><div id="recentfights_tab">'
+                   + row % ("OTTER-46-9", "2026-12-12T00:00:00+00:00", "OTTER 46 - Old", "Nowhere") + "</div>")
+        bout = '<div itemprop="subEvent"><meta itemprop="name" content="%s"><span class="weight_class">%s</span></div>'
+        card = "".join(bout % b for b in [("Hal Heron vs Sam Stoat", "Welterweight"), ("Wren A vs Finch B", "Flyweight"),
+                                          ("Newt C vs Frog D", "")])
+        asked = []
+
+        def get_text(url):
+            asked.append(url.replace(events.SHERDOG, ""))
+            return listing if url.endswith("/events") else card
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm Otter 46", "group": "Events"}
+        cfg = config()
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.sherdog = events.Sherdog(get_text=get_text)
+        _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        want = ("OTTER 46 - Heron vs. Stoat. Main event: Hal Heron vs. Sam Stoat (Welterweight). "
+                "Also: Wren A vs. Finch B (Flyweight); Newt C vs. Frog D. At Otter Arena, Riverton.")
+        self.assertIn(want, [p.findtext("desc") for p in progs])
+        self.assertEqual(asked, ["/events", "/events/OTTER-46-1"])
+        # Kept: an offline rebuild and another online one within SHERDOG_FRESH say the same and ask nothing.
+        for source in (events.Sherdog(offline=True), events.Sherdog(get_text=get_text)):
+            guide = events.Guide(cfg, now=NOW, espn=events.Espn(offline=True))
+            guide.sherdog = source
+            self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=guide)[1]])
+        self.assertEqual(len(asked), 2)
+        # A long card is cut to a guide cell, the rest counted; and SHERDOG_PAGES pages a rebuild, no more.
+        long_card = "".join(bout % ("Fighter %d Longname vs Opponent %d Longername" % (i, i), "Heavyweight")
+                            for i in range(12))
+        pages = mock.Mock(side_effect=lambda url: listing if url.endswith("/events") else long_card)
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=7)):
+            source = events.Sherdog(get_text=pages)
+            slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
+            desc = source.event(slot, NOW)["desc"]
+            self.assertLess(len(desc), 420)
+            self.assertRegex(desc, r"Also: Fighter 1 .*; and \d+ more\.$")
+            self.assertEqual(11, 1 + desc.count("; Fighter") + int(re.search(r"and (\d+) more", desc).group(1)))
+            for n in range(8):
+                source._card("/events/x-%d" % n)
+            self.assertEqual(pages.call_count, 2 + events.SHERDOG_PAGES)    # the list, a card again, new cards
+        os.remove(os.path.join(_TMP.name, "sherdog-events.json"))
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.sherdog = events.Sherdog(get_text=get_text)
+        events.entries(cfg, "main", NOW, guide=guide)
+        # A promotion's name alone takes the one card of that day with its word; a sport's name takes none.
+        source = events.Sherdog(offline=True)
+        named = lambda name: source.event(events.parse("LIVE EVENT 03 - 8pm " + name, cfg_zone(), NOW, group_zone=cfg_zone()), NOW)
+        source._kept = {"at": 0, "cards": {}, "events": [
+            {"url": "/events/a", "start": "2026-12-12T00:00:00+00:00", "name": "BFC 13 - Badgerbred BareKnuckle MMA 13", "place": "Riverton"},
+            {"url": "/events/b", "start": "2026-12-12T00:00:00+00:00", "name": "Boxing - Wren vs. Finch", "place": ""},
+            {"url": "/events/c", "start": "2026-12-19T00:00:00+00:00", "name": "BFC 14 - Badgerbred BareKnuckle MMA 14", "place": ""}]}
+        self.assertEqual(named("Badgerbred FC")["name"], "BFC 13 - Badgerbred BareKnuckle MMA 13")
+        self.assertIsNone(named("Boxing Night"))
+        self.assertIsNone(named("Molebred FC"))
+        # A page whose markup changed, 7 hours on, leaves the kept card and waits before the next try.
+        later = NOW + datetime.timedelta(hours=7)
+        with mock.patch.object(events, "clock", lambda: later):
+            broken = mock.Mock(return_value="<html>new design</html>")
+            for _ in range(2):
+                source = events.Sherdog(get_text=broken)
+                slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
+                self.assertIn("Main event: Hal Heron", source.event(slot, NOW)["desc"])
+        self.assertEqual(broken.call_count, 2)     # the list once (which ends that rebuild), the card once
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")
