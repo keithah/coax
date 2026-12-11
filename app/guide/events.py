@@ -730,11 +730,11 @@ _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
 def _web_text(url, timeout=10):
-    """A web page's text (at most 2 MB), asked for under coax's own name."""
+    """A web page's text (at most 4 MB), asked for under coax's own name."""
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read(2 << 20).decode("utf-8", "replace")
+        return response.read(4 << 20).decode("utf-8", "replace")
 
 
 class Sherdog:
@@ -1040,11 +1040,31 @@ class Trillertv(_Site):
         return text or super()._text(page)
 
 
+class Floracing(_Site):
+    """FloRacing's events (USAC, dirt and drag racing series): the venue, a picture and the event's full name. Its
+    schedule page is filled in by a script, so the list is its sitemap: every event's address, named by its words
+    and with no date, read once a day. The date comes from the event's own page, so a name that fits more than a
+    few events (a series raced all season) is not looked up."""
+
+    HOST, FILE, LABEL, FRESH = "https://www.floracing.com", "floracing-events.json", "FloRacing", 24 * 3600
+    _EVENT = re.compile(r"<loc>https://www\.floracing\.com(/events/\d+-((?:20\d\d)-[a-z0-9-]+?))(?:/[a-z-]+)?</loc>")
+
+    def _list(self):
+        years = {str(clock().year), str(clock().year + 1)}
+        maps = re.findall(r"<loc>https://www\.floracing\.com(/sitemap-\d+\.xml)</loc>", self._get("/sitemap.xml"))
+        found = {}
+        for path in maps[:4]:
+            for url, slug in self._EVENT.findall(self._get(path)):
+                if slug[:4] in years:
+                    found[url] = {"url": url + "/information", "name": slug.replace("-", " "), "start": ""}
+        return list(found.values())
+
+
 def event_blurb(p, guide, now):
     """(description, picture) for an event only its name describes, from TheSportsDB, else Sherdog's card, else
-    TrillerTV's page, else the WhoFights list, or ("", "")."""
+    TrillerTV's page, else the WhoFights list, else FloRacing's page, or ("", "")."""
     e = (guide.sportsdb.event(p, now) or guide.sherdog.event(p, now) or guide.trillertv.event(p, now)
-         or guide.whofights.event(p, now))
+         or guide.whofights.event(p, now) or guide.floracing.event(p, now))
     if not e:
         return "", ""
     text = e["desc"]
@@ -1071,6 +1091,7 @@ class Guide:
         self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
         self.sherdog = Sherdog(offline=self.espn.offline)
         self.trillertv = Trillertv(offline=self.espn.offline)
+        self.floracing = Floracing(offline=self.espn.offline)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing

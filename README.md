@@ -2461,7 +2461,10 @@ not save the group without one.
   not a data service, so when its pages change coax keeps the cards it already read and new ones stay as their
   names until coax is updated. Sherdog is asked before WhoFights. A show on [TrillerTV](https://www.trillertv.com)
   (wrestling, bare knuckle and other pay-per-views) takes the promotion's own description, poster and venue from
-  TrillerTV's schedule and the show's page, read the same way; it is asked after Sherdog and before WhoFights.
+  TrillerTV's schedule and the show's page, read the same way; it is asked after Sherdog and before WhoFights. A
+  race night on [FloRacing](https://www.floracing.com) (USAC, dirt and drag racing) takes its full name, venue and
+  picture from FloRacing's event page, found through the site's list of events once a day; a name that fits
+  many events (a series raced all season, with no place in the name) is left alone.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only
