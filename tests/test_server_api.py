@@ -629,6 +629,21 @@ class ProviderRoutes(ApiTestCase):
 
 
 class ChannelRoutes(ApiTestCase):
+    def test_list_gives_the_number_a_tv_lineup_shows_a_channel_under(self):
+        self.refreshed_provider()
+        refs = [{"provider": "p1", "stream_id": "1"}, {"provider": "p1", "stream_id": "2"}]
+        self.request("POST", "/api/channels/bulk-add", {"streams": refs, "start_number": 101})
+
+        def mutate(c):
+            c["lineups"][0].update(number_lineup="USA-CA04487-X", number_lineup_name="Raccoon Cable")
+        self.store.update(mutate)
+        ch = self.store.get()["channels"][0]
+        output = servermod.lazy("app.guide.output")
+        with unittest.mock.patch.object(output, "numbered", return_value=[(ch, "38", ch["name"])], create=True):
+            views = {v["id"]: v for v in self.request("GET", "/api/channels")[1]["channels"]}
+        self.assertEqual((views[ch["id"]]["tv_number"], views[ch["id"]]["tv_lineup"]), ("38", "Raccoon Cable"))
+        self.assertTrue(all("tv_number" not in v for i, v in views.items() if i != ch["id"]))
+
     def test_bulk_add_crud_and_flags(self):
         self.refreshed_provider()
         refs = [{"provider": "p1", "stream_id": "1"}, {"provider": "p1", "stream_id": "2"}]
