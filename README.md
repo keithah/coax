@@ -2459,7 +2459,9 @@ not save the group without one.
   [Sherdog](https://www.sherdog.com)'s public pages: its list of upcoming cards a few times a day, then the page
   of each card a slot names (a few per guide rebuild), with no key and no event name sent. Sherdog is a website,
   not a data service, so when its pages change coax keeps the cards it already read and new ones stay as their
-  names until coax is updated. Sherdog is asked before WhoFights.
+  names until coax is updated. Sherdog is asked before WhoFights. A show on [TrillerTV](https://www.trillertv.com)
+  (wrestling, bare knuckle and other pay-per-views) takes the promotion's own description, poster and venue from
+  TrillerTV's schedule and the show's page, read the same way; it is asked after Sherdog and before WhoFights.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only

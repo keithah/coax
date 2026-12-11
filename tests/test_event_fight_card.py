@@ -116,7 +116,7 @@ class FightCardTests(unittest.TestCase):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
                   "sportsdb-events.json", "whofights-events.json",
-                  "sherdog-events.json"):
+                  "sherdog-events.json", "trillertv-events.json", "floracing-events.json"):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
@@ -326,6 +326,41 @@ class FightCardTests(unittest.TestCase):
                 slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
                 self.assertIn("Main event: Hal Heron", source.event(slot, NOW)["desc"])
         self.assertEqual(broken.call_count, 2)     # the list once (which ends that rebuild), the card once
+
+    def test_a_show_takes_its_promotions_words_from_trillertv(self):
+        row = ('<li class="sch-item"><time datetime="%s">x</time><a href="https://www.trillertv.com/watch/%s/" '
+               'data-vid="1"><span class="absolute inset-0"></span>%s</a></li>')
+        listing = ("<ul>" + row % ("2026-12-12T23:00:00Z", "ocw-holly/1a", "OCW: Home for the Otters 2026")
+                   + row % ("2026-12-13T23:00:00Z", "ocw-holly/2b", "OCW: Home for the Otters 2026")
+                   + row % ("2026-12-12T23:30:00Z", "cricket/3c", "Otter tour of Badgerland, 1st Test") + "</ul>")
+        page = ('<script type="application/ld+json">{"@type": "SportsEvent", "name": "OCW: Home for the Otters 2026",'
+                ' "startDate": "2026-12-12T23:00:00Z", "image": "http://img/ocw.jpg", "description": "Official Live'
+                ' Stream: \\u2713 Otter Wrestling \\u2713 The otters come home! A night of chaos. And then it trails\\u2026",'
+                ' "location": [{"@type": "VirtualLocation"}, {"@type": "Place", "name": "Otter Hall",'
+                ' "address": "1 River St, Riverton"}]}</script>')
+        asked = []
+
+        def get_text(url):
+            asked.append(url.replace(events.Trillertv.HOST, ""))
+            return listing if url.endswith("/schedule/") else page
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm OCW Home for the Otters", "group": "Events"}
+        cfg = config()
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.trillertv = events.Trillertv(get_text=get_text)
+        _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        want = "The otters come home! A night of chaos. At Otter Hall, 1 River St, Riverton."
+        shown = [p for p in progs if p.findtext("desc") == want]
+        self.assertTrue(shown, [p.findtext("desc") for p in progs])
+        self.assertEqual(shown[0].find("icon").get("src"), "http://img/ocw.jpg")
+        self.assertEqual(asked, ["/schedule/", "/watch/ocw-holly/1a/"])     # the next night's show is not near
+        # Kept for an offline rebuild; a show at another hour, or a name too plain, is none.
+        offline = events.Guide(cfg, now=NOW, espn=events.Espn(offline=True))
+        self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=offline)[1]])
+        source = events.Trillertv(offline=True)
+        slot = lambda name: events.parse(name, cfg_zone(), NOW, group_zone=cfg_zone())
+        self.assertIsNone(source.event(slot("LIVE EVENT 03 - 11am OCW Home for the Otters"), NOW))
+        self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Wrestling"), NOW))
+        self.assertEqual(len(asked), 2)
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")

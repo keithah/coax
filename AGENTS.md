@@ -549,7 +549,9 @@ request when the kept copy (`cache/whofights-events.json`) is older than `WHOFIG
 it gives the full name, promotion and venue, no picture. Before it, `Sherdog` (`guide.sherdog`): the upcoming section of
 `sherdog.com/events` (regexes `_SHERDOG_ROW`, `_SHERDOG_BOUT`, `_SHERDOG_WEIGHT` over its schema.org markup), then
 the matched card's page for its bouts, `SHERDOG_PAGES` pages per rebuild, kept in `cache/sherdog-events.json`.
-`tests/__init__.py` replaces `events._web_text`, so no test reads a web page. The scoreboard has no segment field: bouts of a segment share a start time, two times
+`tests/__init__.py` replaces `events._web_text`, so no test reads a web page. `_Site` is the shared reader for a
+streaming service's pages (a kept list, then the schema.org `SportsEvent` of each event page a name fits, `_ld_event`);
+`Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
 bout ESPN changes does not by itself push the guide to Channels DVR again.
