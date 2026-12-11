@@ -52,6 +52,7 @@ import collections
 import datetime
 import difflib
 import hashlib
+import html
 import json
 import logging
 import os
@@ -716,14 +717,138 @@ class Whofights:
                 "place": ", ".join(str(x) for x in (e.get("venue"), e.get("location")) if x)}
 
 
+SHERDOG = "https://www.sherdog.com"
+SHERDOG_FRESH = 6 * 3600    # its list of upcoming cards, and a card's own page, are read again after this long
+SHERDOG_PAGES = 4           # card pages read per guide rebuild
+_SHERDOG_ROW = re.compile(
+    r"document\.location='(/events/[^']+)'.*?itemprop=\"startDate\" content=\"([^\"]+)\".*?"
+    r"itemprop=\"name\" content=\"([^\"]+)\".*?itemprop=\"location\">([^<]*)<", re.S)
+_SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
+_SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
+
+
+def _web_text(url, timeout=20):
+    """A web page's text (at most 2 MB), asked for under coax's own name."""
+    import urllib.request
+    request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read(2 << 20).decode("utf-8", "replace")
+
+
+class Sherdog:
+    """MMA cards worldwide from Sherdog's public pages (Ares, PFL, regional shows): who is fighting, as fight_card
+    says it for UFC. Its list of upcoming cards is one page, read when an event with no league asks and the kept
+    copy (cache/sherdog-events.json) is older than SHERDOG_FRESH; a card that fits has its own page read for the
+    bouts, at most SHERDOG_PAGES pages per rebuild. No event name is sent. A page that does not answer, or whose
+    markup has changed, leaves the kept copy, and is not asked again for SHERDOG_FRESH. Matched as Sportsdb
+    matches."""
+
+    def __init__(self, offline=False, get_text=None):
+        self.offline, self.get_text, self._kept, self._pages = offline, get_text, None, 0
+
+    @staticmethod
+    def _path():
+        from app import guide
+        return os.path.join(guide.cache_dir(), "sherdog-events.json")
+
+    def _save(self):
+        try:
+            from app.providers import catalog
+            catalog.atomic_write_json(self._path(), self._kept)
+        except OSError as exc:
+            log.warning("could not keep the Sherdog fight cards (%s)", exc)
+
+    def _get(self, path):
+        return (self.get_text or _web_text)(SHERDOG + path)
+
+    def _load(self):
+        if self._kept is not None:
+            return self._kept
+        try:
+            with open(self._path(), encoding="utf-8") as f:
+                kept = json.load(f)
+            ok = (isinstance(kept, dict) and isinstance(kept.get("at"), (int, float))
+                  and isinstance(kept.get("events"), list) and isinstance(kept.get("cards"), dict))
+            kept = kept if ok else {}
+        except (OSError, ValueError):
+            kept = {}
+        self._kept = kept = {"at": kept.get("at", 0), "events": kept.get("events") or [], "cards": kept.get("cards") or {}}
+        stamp = clock().timestamp()
+        if not self.offline and stamp - kept["at"] > SHERDOG_FRESH:
+            kept["at"] = stamp      # a failure waits as long
+            try:
+                page = self._get("/events")
+                page = page[page.index(' id="upcoming_tab"'):page.index(' id="recentfights_tab"')]    # not the menu's data-id
+                new = [{"url": u, "start": d, "name": html.unescape(n), "place": html.unescape(w).strip()}
+                       for u, d, n, w in _SHERDOG_ROW.findall(page)]
+                if not new:
+                    raise ValueError("no cards in the page")
+                # Upcoming cards only: one that has started stays from the kept copy for 2 days.
+                listed = {e["url"] for e in new}
+                since = (clock() - datetime.timedelta(days=2)).isoformat()
+                kept["events"] = new + [e for e in kept["events"] if isinstance(e, dict) and e.get("url") not in listed
+                                        and since <= str(e.get("start") or "") <= clock().isoformat()]
+                kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
+            except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)
+            self._save()
+        return kept
+
+    def _card(self, url):
+        """[[bout, weight]] of a card's page, main event first; the kept ones when it is not read."""
+        kept, stamp = self._load(), clock().timestamp()
+        card = kept["cards"].get(url) or {}
+        if (not self.offline and self._pages < SHERDOG_PAGES and re.fullmatch(r"/events/[\w.%-]+", url)
+                and stamp - card.get("at", 0) > SHERDOG_FRESH):
+            self._pages += 1
+            card = {"at": stamp, "bouts": card.get("bouts") or []}
+            try:
+                bouts = []
+                for part in self._get(url).split('itemprop="subEvent"')[1:]:
+                    bout, weight = _SHERDOG_BOUT.search(part), _SHERDOG_WEIGHT.search(part)
+                    if bout:
+                        bouts.append([html.unescape(bout.group(1)).replace(" vs ", " vs. "),
+                                      html.unescape(weight.group(1)).strip() if weight else ""])
+                card["bouts"] = bouts or card["bouts"]
+            except Exception as exc:  # noqa: BLE001
+                log.warning("a Sherdog fight card not read (%s); using the kept copy", type(exc).__name__)
+            kept["cards"][url] = card
+            self._save()
+        return card.get("bouts") or []
+
+    def event(self, p, now):
+        """The one card that fits a name parse read, shaped as Sportsdb.event's, or None."""
+        if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
+            return None
+        name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        if len(Sportsdb._words(name)) < 2:
+            return None
+        fits = {e.get("url"): e for e in self._load()["events"] if isinstance(e, dict) and Sportsdb._fits(
+            Sportsdb, name, when, {"strEvent": e.get("name"), "strTimestamp": e.get("start")})}
+        if len(fits) != 1:
+            return None
+        e = next(iter(fits.values()))
+        bouts = ["%s%s" % (b, " (%s)" % w if w else "") for b, w in self._card(str(e["url"]))]
+        text = str(e["name"]).rstrip(".") + "."
+        if bouts:
+            also = bouts[1:1 + CARD_ALSO]
+            while also and len("; ".join(also)) > 260:      # a guide cell
+                also.pop()
+            more = len(bouts) - 1 - len(also)
+            text += " Main event: %s." % bouts[0] + (
+                " Also: %s%s." % ("; ".join(also), "; and %d more" % more if more else "") if also else "")
+        return {"name": str(e["name"]), "desc": text, "image": "", "place": str(e.get("place") or ""), "league": "",
+                "whole": True}
+
+
 def event_blurb(p, guide, now):
-    """(description, picture) for an event only its name describes, from TheSportsDB, else the WhoFights list, or
-    ("", "")."""
-    e = guide.sportsdb.event(p, now) or guide.whofights.event(p, now)
+    """(description, picture) for an event only its name describes, from TheSportsDB, else Sherdog's card, else
+    the WhoFights list, or ("", "")."""
+    e = guide.sportsdb.event(p, now) or guide.sherdog.event(p, now) or guide.whofights.event(p, now)
     if not e:
         return "", ""
     text = e["desc"]
-    if len(text) > 400:     # a guide cell: whole sentences up to about 400 characters, else whole words
+    if len(text) > 400 and not e.get("whole"):     # a guide cell: whole sentences up to about 400 characters, else whole words
         cut = text[:400].rsplit(". ", 1)
         text = cut[0].rstrip(".") + "." if len(cut) == 2 else text[:400].rsplit(" ", 1)[0] + "..."
     text = (text or e["name"]) + (" At %s." % e["place"] if e["place"] else "")
@@ -744,6 +869,7 @@ class Guide:
         self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline,
                                  clean=filters.Logins(config).text)
         self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
+        self.sherdog = Sherdog(offline=self.espn.offline)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing

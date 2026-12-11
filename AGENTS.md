@@ -546,7 +546,10 @@ words up to a number, then `eventsday.php?s=Fighting`; a listing fits within 36 
 all in the other's; `SPORTSDB_NAMES` new names per rebuild, misses retried after `SPORTSDB_RETRY`, kept in
 `cache/sportsdb-events.json`. Then `Whofights` (`guide.whofights`): the whole WhoFights list (`WHOFIGHTS`, no key) in one
 request when the kept copy (`cache/whofights-events.json`) is older than `WHOFIGHTS_FRESH`, matched the same way;
-it gives the full name, promotion and venue, no picture. The scoreboard has no segment field: bouts of a segment share a start time, two times
+it gives the full name, promotion and venue, no picture. Before it, `Sherdog` (`guide.sherdog`): the upcoming section of
+`sherdog.com/events` (regexes `_SHERDOG_ROW`, `_SHERDOG_BOUT`, `_SHERDOG_WEIGHT` over its schema.org markup), then
+the matched card's page for its bouts, `SHERDOG_PAGES` pages per rebuild, kept in `cache/sherdog-events.json`.
+`tests/__init__.py` replaces `events._web_text`, so no test reads a web page. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
 bout ESPN changes does not by itself push the guide to Channels DVR again.
