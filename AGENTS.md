@@ -551,7 +551,8 @@ it gives the full name, promotion and venue, no picture. Before it, `Sherdog` (`
 the matched card's page for its bouts, `SHERDOG_PAGES` pages per rebuild, kept in `cache/sherdog-events.json`.
 `tests/__init__.py` replaces `events._web_text`, so no test reads a web page. `_Site` is the shared reader for a
 streaming service's pages (a kept list, then the schema.org `SportsEvent` of each event page a name fits, `_ld_event`);
-`Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. The scoreboard has no segment field: bouts of a segment share a start time, two times
+`Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. `Floracing` (`guide.floracing`, asked last) lists events from the
+site's sitemap (names from the address, no dates, daily) and takes the date, venue and picture from the event page. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
 bout ESPN changes does not by itself push the guide to Channels DVR again.

@@ -361,6 +361,55 @@ class FightCardTests(unittest.TestCase):
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 11am OCW Home for the Otters"), NOW))
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Wrestling"), NOW))
         self.assertEqual(len(asked), 2)
+        # A show whose page was never read is no match: another source may know it.
+        unread = events.Trillertv(offline=True)
+        unread._load()["pages"].clear()
+        self.assertIsNone(unread.event(slot("LIVE EVENT 03 - 6pm OCW Home for the Otters"), NOW))
+        # 7 hours on the site is down: asked once, the kept show still serves, and "vs." ends no sentence.
+        down = mock.Mock(side_effect=OSError("down"))
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=7)):
+            for _ in range(2):
+                source = events.Trillertv(get_text=down)
+                self.assertTrue(source.event(slot("LIVE EVENT 03 - 6pm OCW Home for the Otters"), NOW)["desc"].startswith("The otters"))
+        self.assertEqual(down.call_count, 2)     # the list once, then the show's page once
+        self.assertEqual(source._text({"name": "N", "desc": "\u2713 A big night. Otter vs. Badger headline a stacked\u2026"}),
+                         "A big night.")
+
+    def test_a_race_night_takes_its_venue_from_floracing(self):
+        loc = "<url><loc>https://www.floracing.com/events/%s</loc></url>"
+        pages = {"/sitemap.xml": "<loc>https://www.floracing.com/sitemap-1.xml</loc>",
+                 "/sitemap-1.xml": (loc % "11-2026-otter-night-of-champions" + loc % "11-2026-otter-night-of-champions/videos"
+                                    + loc % "12-2026-otter-sprints-at-river-raceway" + loc % "13-2026-otter-sprints-at-badger-raceway"
+                                    + loc % "14-2026-otter-sprints-at-vole-raceway" + loc % "15-2026-otter-sprints-at-newt-raceway"
+                                    + loc % "9-2019-otter-night-of-champions"),
+                 "/events/11-2026-otter-night-of-champions/information":
+                     '<script type="application/ld+json">{"@type": "SportsEvent", "name": "2026 Otter Night of Champions",'
+                     ' "startDate": "2026-12-12T23:30:00.000Z", "image": ["http://img/night.png"], "location": {"@type": "Place",'
+                     ' "name": "The Otter Ballroom", "address": {"addressLocality": "Riverton", "addressRegion": "IN"}}}</script>'}
+        asked = []
+
+        def get_text(url):
+            asked.append(url.replace(events.Floracing.HOST, ""))
+            return pages[asked[-1]]
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm Otter Night of Champions", "group": "Events"}
+        cfg = config()
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.floracing = events.Floracing(get_text=get_text)
+        _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        want = "2026 Otter Night of Champions. At The Otter Ballroom, Riverton, IN."
+        self.assertIn(want, [p.findtext("desc") for p in progs])
+        self.assertEqual(asked, ["/sitemap.xml", "/sitemap-1.xml", "/events/11-2026-otter-night-of-champions/information"])
+        # A series raced all season fits too many events to look up; the same night a day late is not that night.
+        source = events.Floracing(offline=True)
+        slot = lambda name: events.parse(name, cfg_zone(), NOW, group_zone=cfg_zone())
+        self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Otter Sprints"), NOW))
+        late = NOW + datetime.timedelta(days=1)
+        again = events.parse("LIVE EVENT 03 - 6pm Otter Night of Champions", cfg_zone(), late, group_zone=cfg_zone())
+        self.assertIsNone(source.event(again, late))
+        # ... unless the event runs that long (a race weekend is one event page).
+        source._load()["pages"]["/events/11-2026-otter-night-of-champions/information"]["end"] = "2026-12-14T04:59:59Z"
+        self.assertIsNotNone(source.event(again, late))
+        self.assertEqual(len(asked), 3)
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")
