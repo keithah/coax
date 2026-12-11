@@ -153,6 +153,19 @@ class SportsIndexTest(unittest.TestCase):
                          {("GB", "Sky Go"), ("ES", "DAZN")})
         self.assertEqual(index.status()["sources"]["thesportsdb"], "off")
 
+    def test_fourteen_days_near_hourly_far_every_6_hours(self):
+        asked = []
+        fakes = {"espn": lambda day: asked.append(day) or []}
+        index.refresh({}, now=NOW + 7 * D, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(len(asked), 14)
+        self.assertEqual((asked[0], asked[-1]), ("20261218", "20261231"))
+        del asked[:]
+        index.refresh({}, now=NOW + 7 * D + H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(asked, ["20261218", "20261219"])
+        del asked[:]
+        index.refresh({}, now=NOW + 7 * D + 6 * H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(len(asked), 14)
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])

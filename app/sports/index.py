@@ -1,4 +1,4 @@
-"""The sports index: every game of today and the next 7 days, from ESPN, JustWatch Sports and TheSportsDB, in
+"""The sports index: every game of today and the next 13 days, from ESPN, JustWatch Sports and TheSportsDB, in
 one SQLite file (cache/sports.db), merged into canonical leagues, teams and games.
 
 A refresh keeps each source's answers (table raw, per source, scope and day) and builds the whole file again from
@@ -34,7 +34,7 @@ from .match import SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
 
-DAYS = 8                    # today and the next 7 days
+DAYS = 14                   # today and the next 13 days
 KEEP_BEFORE = 3 * 3600      # a game without a stop stays this long after its start
 NEAR_DAYS = 2               # today and tomorrow are read again every hour, later days less often
 NEAR_AGE = 50 * 60
