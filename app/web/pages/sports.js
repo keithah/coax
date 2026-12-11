@@ -49,11 +49,12 @@ function draw() {
 export async function search(text) {
   const n = ++asks;
   q = text;
-  found = null;
+  let ans = null;
   if (q) {
-    try { found = await api.sportsSearch(q); } catch (e) { found = { error: e.message }; }
+    try { ans = await api.sportsSearch(q); } catch (e) { ans = { error: e.message }; }
     if (n !== asks) return;
   }
+  found = ans;
   draw();
 }
 

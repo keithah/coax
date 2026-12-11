@@ -123,13 +123,15 @@ return { asked, league: l.kids.innerHTML, team: t.kids.innerHTML, bad: bad.kids.
         self.assertIn("No such league", got["bad"])
 
     def test_search_asks_the_server_and_draws_only_the_newest_answer(self):
-        got = self.run_js("""const found = await api.sportsSearch("sunder");
-const slow = search("zzz"); const fast = search("sunder"); await Promise.all([slow, fast]);
-return { html: searchHtml(found), none: searchHtml({ leagues: [], teams: [] }), q, kept: found !== null, asked };""")
+        got = self.run_js("""const ans = await api.sportsSearch("sunder");
+const real = globalThis.fetch;   // the older search answers last
+globalThis.fetch = async (u) => { if (u.includes("zzz")) await new Promise((r) => setTimeout(r, 50)); return real(u); };
+await Promise.all([search("zzz"), search("sunder")]);
+return { html: searchHtml(ans), none: searchHtml({ leagues: [], teams: [] }), teams: found.teams.map((t) => t.key), asked };""")
         self.assertIn('data-team="t:sun"', got["html"])        # a team of a league never opened
         self.assertIn("EFL Championship, FA Cup", got["html"])
         self.assertIn("No team or league matches", got["none"])
-        self.assertEqual(got["q"], "sunder")
+        self.assertEqual(got["teams"], ["t:sun"])
         self.assertIn("/api/sports/search?q=zzz", got["asked"])
 
     def test_empty_index(self):
