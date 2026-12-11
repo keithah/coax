@@ -20,7 +20,8 @@ _TIME_TAIL = re.compile(
     rf"|\s+\d{{1,2}}:\d{{2}}\s*(?:{_AMPM})?"
     rf"|\s+\d{{1,2}}\s*{_AMPM})\s*$", re.IGNORECASE)
 _PLACEHOLDERS = ("no event scheduled", "no game today")
-_UP_NEXT = "up next: "
+# coax's own rows before an event: "3:00 PM PST / 6:00 PM EST: ..." (and "Up next: ..." in guides from before).
+_BEFORE_EVENT = re.compile(r"^(?:up next: |(?:[a-z]{3} )?\d{1,2}:\d\d [ap]m [a-z]{2,5} / )", re.I)
 
 
 @functools.lru_cache(maxsize=8192)
@@ -59,7 +60,7 @@ def is_filler_keys(title, keys, subtitle=""):
     low = text.lower()
     if not low:
         return False
-    if low in _PLACEHOLDERS or low.startswith(_UP_NEXT):
+    if low in _PLACEHOLDERS or _BEFORE_EVENT.match(low):
         return True
     if not keys:
         return False

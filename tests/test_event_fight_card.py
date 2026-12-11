@@ -104,9 +104,10 @@ def desc(name, source):
     STREAMS["10"] = {"stream_id": "10", "name": name, "group": "Events"}
     cfg = config()
     _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, now=NOW, espn=source))
-    shown = [p for p in progs if not p.findtext("title").startswith("Up next")]
-    for soon in (p for p in progs if p.findtext("title").startswith("Up next")):
-        if "Main event" in (shown[0].findtext("desc") or ""):   # Up next says when, then the card, once
+    before = [p for p in progs if events._NOT_A_PROGRAM.match(p.findtext("title"))]
+    shown = [p for p in progs if p not in before]
+    for soon in before:
+        if "Main event" in (shown[0].findtext("desc") or ""):   # the hours before say when, then the card, once
             assert soon.findtext("desc").startswith("Starts ") and soon.findtext("desc").count("Main event") == 1
     return shown[0].findtext("desc")
 
@@ -167,6 +168,9 @@ class FightCardTests(unittest.TestCase):
         self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(weigh_in, guide, now))
         as_slot = events.parse("UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(as_slot, guide, now))
+        self.assertEqual(weigh_in["event"], "UFC 334: Weigh-In Show")    # the provider's "UFC:" tag adds nothing
+        studio = events.parse("Paramount+ 04: cbssportshq: Just Football @ 11 Dec 01:00 PM ET", ny, now)
+        self.assertEqual(studio["event"], "CBS Sports HQ: Just Football")
         other = events.parse("Paramount+ 03: UFC: UFC 999: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertEqual(events.fight_card(other, guide, now), "")
 

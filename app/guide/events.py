@@ -129,7 +129,7 @@ ESPN_BOARDS = (
     "hockey/womens-college-hockey", "field-hockey/womens-college-field-hockey", "baseball/college-baseball",
     "baseball/college-softball", "lacrosse/mens-college-lacrosse", "lacrosse/womens-college-lacrosse",
     "football/nfl", "basketball/nba", "basketball/wnba", "hockey/nhl", "baseball/mlb", "soccer/usa.1",
-    "soccer/usa.nwsl", "soccer/usa.usl.1", "soccer/eng.1", "soccer/eng.2", "soccer/esp.1", "soccer/ger.1",
+    "soccer/usa.nwsl", "soccer/usa.usl.1", "soccer/eng.1", "soccer/eng.2", "soccer/eng.w.1", "soccer/esp.1", "soccer/ger.1",
     "soccer/ger.2", "soccer/ita.1", "soccer/fra.1", "soccer/mex.1", "soccer/aus.1", "soccer/uefa.champions",
     "soccer/uefa.europa", "soccer/uefa.europa.conf", "mma/ufc",
 )
@@ -303,11 +303,29 @@ def _league(label):
     return words[0] if len(words) == 1 and words[0] in LEAGUES else ""
 
 
+# A provider's run-together channel tag at the front of an event name, written out.
+_TAGS = {"cbssportshq": "CBS Sports HQ"}
+_LEAD_TAG = re.compile(r"^(?P<tag>[^:|]{2,20}?):\s+(?P<rest>.+)$")
+
+
+def _tidy(body):
+    """"cbssportshq: Just Football" reads "CBS Sports HQ: Just Football"; "UFC: UFC 335" reads "UFC 335" (a
+    leading tag the rest of the name already says)."""
+    m = _LEAD_TAG.match(body)
+    if not m:
+        return body
+    tag, rest = m.group("tag").strip(), m.group("rest")
+    if _key(tag) and re.search(r"\b%s\b" % re.escape(_key(tag)), _key(rest)):
+        return rest
+    full = _TAGS.get(tag.lower())
+    return full + ": " + rest if full else body
+
+
 def _peel_notes(body, notes):
     while True:
         p = _TRAIL_PAREN.search(body)
         if not p or p.start() == 0:
-            return body
+            return _tidy(body)
         notes.insert(0, p.group(1).strip())
         body = body[:p.start()].strip()
 
@@ -2582,15 +2600,28 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             continue
         start, stop = airing["start"], airing["stop"]
         if start > hour:
-            # The event's own description, artwork and genres, so the cell says what is coming, not only when.
-            starts = "Starts " + airing["kickoff"].astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
+            # The hours before it, one program an hour: when it starts on both coasts and how long that is, then
+            # the event's own description and artwork. Never the airing's title or genres: a Sports genre makes
+            # Channels DVR list each row as a sports program, left with "No airings" once the event starts.
+            kick = airing["kickoff"]
+            west, east = (kick.astimezone(zoneinfo.ZoneInfo(z)) for z in ("America/Los_Angeles", "America/New_York"))
+            today = now.astimezone(west.tzinfo).date() == west.date()
+            times = "%s / %s%s" % (west.strftime("%-I:%M %p %Z"), "" if east.date() == west.date() else east.strftime("%a "),
+                                   east.strftime("%-I:%M %p %Z"))
             about = airing["desc"] if airing["desc"] and airing["desc"] != airing["name"] else ""
-            if starts[7:] not in about:    # a resolved game's description already ends with its start
-                about = starts + (". " + about if about else "")
-            soon = _program(cid, hour, start, "Up next: " + airing["name"], about, airing["image"] or logo)
-            for cat in airing["categories"]:
-                _text(soon, "category", cat, lang="en")
-            programs.append(_order(soon))   # categories before the icon, as XMLTV orders them
+            at = hour
+            while at < start:
+                end = min(at + datetime.timedelta(hours=1), start)
+                left = max(int((kick - at).total_seconds() // 60), 0)
+                wait = " ".join(x for x in ("%d h" % (left // 60) if left >= 60 else "", "%d min" % (left % 60) if left % 60 else "") if x)
+                text = "Starts %s, %s%s.%s" % (west.strftime("%a %b %-d"), times, ", in " + wait if wait else "",
+                                               " " + about if about else "")
+                soon = _program(cid, at, end, "%s%s: %s" % ("" if today else west.strftime("%a "), times, airing["name"]),
+                                text, airing["image"] or logo)
+                if wait:
+                    _text(soon, "sub-title", "Starts in " + wait, lang="en")     # the line under the title in a grid
+                programs.append(_order(soon))
+                at = end
         elem = _program(cid, start, stop, airing["title"], logo=airing["image"] or logo)
         if airing["title"] != airing["name"]:
             _text(elem, "sub-title", airing["name"], lang="en")
@@ -2805,7 +2836,8 @@ def _airing(p, game, guide, zone):
             "teams": guide.team_ids(p), "key": p["key"]}
 
 
-_NOT_A_PROGRAM = re.compile(r"^(?:up next:|no (?:event|game) (?:scheduled|today))", re.I)
+# The hours before an event ("6:00 PM PST / 9:00 PM EST: ...", "Sat 6:00 ...") and a team channel's filler.
+_NOT_A_PROGRAM = re.compile(r"^(?:(?:[a-z]{3} )?\d{1,2}:\d\d [ap]m [a-z]{2,5} / |no (?:event|game) (?:scheduled|today))", re.I)
 
 
 def stream_airing(config, provider, stream, now=None, memo=None):
