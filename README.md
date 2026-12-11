@@ -2446,7 +2446,11 @@ not save the group without one.
   down with their weight classes (a champion's five-round fight at their weight is marked as a title fight),
   and the venue. A slot for one part of the card lists that part's bouts, and a long card is cut short with a
   count of the rest. The card is found by its number in the name (`UFC 334`), else by a fighter's name, else as
-  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone.
+  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone. A
+  weigh-in or press conference a day or more before its numbered card lists that card's fighters too. With a
+  TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
+  TheSportsDB's description, picture and venue when it lists the event that day; a few new names are asked per
+  guide rebuild and the answers are kept, so its free key's limit is never reached.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only

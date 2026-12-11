@@ -538,7 +538,13 @@ the weight of a `Belt` accolade one fighter holds), plain values that pass throu
 `Espn(offline=True)` gives the same text. It reads `Espn._day` for `_espn_days` (the days `_espn_find` uses; a day
 whose kept copy is `RESOLVE_RETRY` old is read from ESPN again on the full rebuild), an event only from `RESOLVE_BACK` ago to `ESPN_AHEAD_DAYS` ahead. The card is the one
 with the name's number, else one with a fighter's last name in the name, else (a name with no fighters) the only card; a numbered name
-never takes another card. The scoreboard has no segment field: bouts of a segment share a start time, two times
+never takes another card. A numbered name whose days have no such card also looks in the kept days up to
+`ESPN_AHEAD_DAYS` on (a weigh-in the day before; no request). `Sportsdb` / `event_blurb`: for an event or untimed
+name with no league and no card, whose airing says only its name, TheSportsDB's description, picture and venue
+(`guide.sportsdb`, key from config, offline with the ESPN reader): `searchevents.php` by name and by the leading
+words up to a number, then `eventsday.php?s=Fighting`; a listing fits within 36 h and when one name's words are
+all in the other's; `SPORTSDB_NAMES` new names per rebuild, misses retried after `SPORTSDB_RETRY`, kept in
+`cache/sportsdb-events.json`. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
 bout ESPN changes does not by itself push the guide to Channels DVR again.

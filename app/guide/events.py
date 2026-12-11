@@ -534,6 +534,121 @@ def _hits(match):
     return match(0) or match(1) or match(2)
 
 
+SPORTSDB_RETRY = 6 * 3600   # a name TheSportsDB did not know is asked again after this long
+SPORTSDB_NAMES = 6          # names asked per guide rebuild: the free key allows about 30 requests a minute
+SPORTSDB_KEPT = 3 * 86400   # an answer is kept this long after it was last wanted
+_SPORTSDB_LOCK = threading.Lock()
+_NOT_A_NAME = {"v", "vs", "at", "the", "and", "hd", "live"}
+
+
+class Sportsdb:
+    """TheSportsDB's listing of an event no league source knows (a boxing card, a fight night): its description,
+    picture and venue. Only with a key in Settings, only on the full guide rebuild, at most SPORTSDB_NAMES new names
+    per rebuild, each asked by name, by its leading words up to a number ("ONE Friday Fights 182") and in that
+    day's Fighting list. Answers and misses are kept in cache/sportsdb-events.json, which every other reader uses
+    as it is. A listing counts only when it is within a day of the name's time and one name's words are all in
+    the other's (Fury v Joshua, Tyson Fury vs Anthony Joshua). The key is never logged."""
+
+    def __init__(self, key="", offline=False, get_json=None):
+        self.key, self.offline, self.get_json = str(key or "").strip(), offline or not str(key or "").strip(), get_json
+        self._asked, self._down, self._kept = 0, False, None
+
+    @staticmethod
+    def _path():
+        from app import guide
+        return os.path.join(guide.cache_dir(), "sportsdb-events.json")
+
+    def _load(self):
+        if self._kept is None:
+            try:
+                with open(self._path(), encoding="utf-8") as f:
+                    self._kept = json.load(f)
+                if not isinstance(self._kept, dict):
+                    raise ValueError("not an object")
+            except FileNotFoundError:
+                self._kept = {}
+            except (OSError, ValueError) as exc:
+                log.warning("could not read the kept TheSportsDB events (%s); starting fresh", exc)
+                self._kept = {}
+        return self._kept
+
+    @staticmethod
+    def _words(name):
+        return frozenset(_key(name).split()) - _NOT_A_NAME
+
+    def _fits(self, name, when, e):
+        mine, theirs = self._words(name), self._words(e.get("strEvent") or "")
+        try:
+            at = datetime.datetime.fromisoformat(str(e.get("strTimestamp") or e.get("dateEvent") or ""))
+        except ValueError:
+            return False
+        at = at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
+        return (len(mine) >= 2 and len(theirs) >= 2 and (mine <= theirs or theirs <= mine)
+                and abs(at - when) <= datetime.timedelta(days=1, hours=12))
+
+    def _ask(self, name, when):
+        from app.guide import schedule
+        get_json = schedule._sportsdb_fetch(self.get_json)
+        plain = re.sub(r"\s+", " ", re.sub(r"\bv\b\.?", "vs", re.sub(r"\([^)]*\)", " ", name), flags=re.I)).strip()
+        lead = re.match(r"^(.*?\b\d{1,4})\b", plain)
+        asks = ["searchevents.php?e=" + urllib.parse.quote(q) for q in dict.fromkeys(
+            [plain] + ([lead.group(1)] if lead and lead.group(1) != plain else []))]
+        asks.append("eventsday.php?d=%s&s=Fighting" % when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
+        for rest in asks:
+            data = get_json(schedule._sportsdb_url(self.key, rest)) or {}
+            for e in (data.get("event") or data.get("events") or []) if isinstance(data, dict) else []:
+                if isinstance(e, dict) and self._fits(name, when, e):
+                    place = ", ".join(x for x in (e.get("strVenue"), e.get("strCity")) if x)
+                    return {"name": e.get("strEvent") or "", "desc": (e.get("strDescriptionEN") or "").strip(),
+                            "image": e.get("strThumb") or e.get("strPoster") or "", "place": place,
+                            "league": e.get("strLeague") or ""}
+        return None
+
+    def event(self, p, now):
+        """The kept or newly asked listing for a name parse read, or None."""
+        if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
+            return None
+        name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        key = "%s|%s" % (_key(name), when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
+        with _SPORTSDB_LOCK:
+            kept = self._load()
+            row, stamp = kept.get(key), clock().timestamp()
+            if (not self.offline and not self._down and self._asked < SPORTSDB_NAMES and len(self._words(name)) >= 2
+                    and (row is None or (row.get("event") is None and stamp - row.get("at", 0) > SPORTSDB_RETRY))):
+                self._asked += 1
+                try:
+                    row = {"at": stamp, "event": self._ask(name, when)}
+                except Exception as exc:  # noqa: BLE001 - the name alone still gives a guide; never the URL (the key)
+                    log.warning("TheSportsDB events not read (%s); event names only for this rebuild",
+                                type(exc).__name__)
+                    self._down = True
+            if row is not None and not self.offline:
+                row["seen"] = stamp
+                kept[key] = row
+                for k in [k for k, r in kept.items() if stamp - r.get("seen", r.get("at", 0)) > SPORTSDB_KEPT]:
+                    del kept[k]
+                try:
+                    tmp = self._path() + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(kept, f)
+                    os.replace(tmp, self._path())
+                except OSError as exc:
+                    log.warning("could not keep the TheSportsDB events (%s)", exc)
+            return (row or {}).get("event")
+
+
+def event_blurb(p, guide, now):
+    """(description, picture) from TheSportsDB for an event only its name describes, or ("", "")."""
+    e = guide.sportsdb.event(p, now)
+    if not e:
+        return "", ""
+    text = e["desc"]
+    if len(text) > 400:     # a guide cell: whole sentences up to about 400 characters
+        text = text[:400].rsplit(". ", 1)[0].rstrip(".") + "."
+    text = (text or e["name"]) + (" At %s." % e["place"] if e["place"] else "")
+    return text + "".join(" (%s)" % n for n in p["notes"]), e["image"]
+
+
 class Guide:
     """Upcoming league games in Channels DVR's own Gracenote guide, read once per guide rebuild, and only when a
     lineup has an event channel to match (most users never cause a request). Team logos for the games it does not
@@ -544,6 +659,7 @@ class Guide:
         self.get_json = get_json
         self.now = now or clock()
         self.espn = espn or Espn()
+        self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing
@@ -1988,8 +2104,12 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         elif p is not None and p["kind"] not in ("idle", "untimed"):
             airing = _airing(p, guide.match(p), guide, zone)
         card = fight_card(p, guide, now) if team is None else ""
+        picture = ""
+        if not card and team is None and p is not None and (airing is None or airing["desc"].startswith(p["event"])):
+            card, picture = event_blurb(p, guide, now)    # only the name describes it: TheSportsDB's listing
         if card and airing is not None:
             airing["desc"] = card     # who is fighting says more than the card's name again
+            airing["image"] = airing["image"] or picture
         if p is not None and p["kind"] == "undated" and airing is None:
             continue    # a time with no day that Gracenote does not place: no airing, as before
         cid, logo = ch["id"], ch.get("logo") or ""
@@ -2012,7 +2132,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         elif p is None or (p["kind"] == "untimed" and airing is None):
             # Something is on and nobody says when: its name for as long as the provider keeps it there.
             title = p["event"] if p is not None else (state["name"].strip() or state["label"])
-            programs.append(_program(cid, hour, until, title, card, logo))
+            programs.append(_program(cid, hour, until, title, card, picture or logo))
             continue
         if airing is None:
             if team is not None:
@@ -2094,6 +2214,13 @@ def fight_card(p, guide, now):
                               if len(str(p.get("slot") or "")) == 3 else "")
     if number:
         hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
+        if not hits:
+            # A weigh-in or a press conference is on a day before its card: the numbered card is also looked for
+            # in the scoreboard days already kept (no request), up to ESPN_AHEAD_DAYS past the name's own days.
+            last = datetime.datetime.strptime(_espn_days(p, now)[-1], "%Y%m%d") + datetime.timedelta(days=ESPN_AHEAD_DAYS)
+            hits = list({g["id"]: g for day, games in _kept_days().items()
+                         if _espn_days(p, now)[0] <= day <= last.strftime("%Y%m%d")
+                         for g in games if g.get("card") and number.group(1) in _UFC_NUMBER.findall(g["name"])}.values())
     else:
         hits = [g for g in cards
                 if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
