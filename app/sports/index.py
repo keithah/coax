@@ -69,8 +69,16 @@ def path():
     return os.path.join(guide.cache_dir(), "sports.db")
 
 
+RESERVE = {"b", "ii", "reserves", "res"}    # Real Sociedad B and Real Sociedad II are one side, never the first team
+
+
 def squad(name):
-    return SQUAD.intersection(_words(name))
+    return {"reserve" if w in RESERVE else w for w in SQUAD.intersection(_words(name))}
+
+
+def _base(name):
+    """The name without its squad words, compared once the squads agree."""
+    return " ".join(w for w in _words(name) if w not in SQUAD)
 
 
 def _slug(text):
@@ -270,15 +278,15 @@ def _build(raw, now):
         # source team ids are per sport and, for US sports, per league: the id must also name the team
         sid = "%s|%s" % (sport, t["id"]) if t.get("id") else ""
         found = aliases.get((g["source"], sid, "team")) if sid else None
-        if found and (not events._same_team(name, teams[found]["name"], 1)
+        if found and (not events._same_team(_base(name), _base(teams[found]["name"]), 1)
                       or squad(name) != squad(teams[found]["name"])):
             found = None
         if not found:
-            near = {id(x): x for k in _bucket_keys(name) for x in buckets_of.get((sport, k), ())}
+            near = {id(x): x for k in _bucket_keys(_base(name)) for x in buckets_of.get((sport, k), ())}
             cands = [x for x in near.values() if (not country or x["country"] == country)
                      and squad(x["name"]) == squad(name)]
-            hits = [x for x in cands if events._same_team(name, x["name"], 0)] or [
-                x for x in cands if events._same_team(name, x["name"], 1)]
+            hits = [x for x in cands if events._same_team(_base(name), _base(x["name"]), 0)] or [
+                x for x in cands if events._same_team(_base(name), _base(x["name"]), 1)]
             if len(hits) == 1:      # "Kansas" is never Kansas State, Barcelona SC never one of two Barcelonas
                 found = hits[0]["key"]
         if not found:
@@ -288,7 +296,7 @@ def _build(raw, now):
                 found, n = "%s-%d" % (base, n), n + 1
             teams[found] = {"key": found, "sport": sport, "country": country, "name": name, "logo": "",
                             "sources": []}
-            for k in _bucket_keys(name):
+            for k in _bucket_keys(_base(name)):
                 buckets_of.setdefault((sport, k), []).append(teams[found])
         team = teams[found]
         team["logo"] = team["logo"] or t.get("logo") or ""

@@ -166,6 +166,20 @@ class SportsIndexTest(unittest.TestCase):
         index.refresh({}, now=NOW + 7 * D + 6 * H, sources=fakes, sleep=lambda s: None)
         self.assertEqual(len(asked), 14)
 
+    def merged(self, *pairs, country="Spain", sport=SOCCER):
+        """The team names of a refresh where ESPN and TheSportsDB each name one side of each pair, by game."""
+        espn = [dict(game("espn", "r%d" % i, "Liga", "l1", NOW + (5 + i) * H, (a, "e%d" % i), ("Opp %d" % i, "o%d" % i),
+                          country=country), sport=sport) for i, (a, b) in enumerate(pairs)]
+        sdb = [dict(game("thesportsdb", "s%d" % i, "Liga", "x1", NOW + (5 + i) * H, (b, "t%d" % i),
+                         ("Opp %d" % i, "p%d" % i), country=country), sport=sport) for i, (a, b) in enumerate(pairs)]
+        self.fakes.espn, self.fakes.sdb, self.fakes.tv = {"20261211": espn}, {"20261211": sdb}, {}
+        self.refresh(NOW + H)
+        return [len(index.games(NOW + (5 + i) * H, NOW + (5 + i) * H + 1)) == 1 for i in range(len(pairs))]
+
+    def test_reserve_marks_are_one_side(self):
+        self.assertEqual(self.merged(("Real Sociedad II", "Real Sociedad B"), ("Real Sociedad", "Real Sociedad B"),
+                                     ("Real Sociedad II", "Real Sociedad")), [True, False, False])
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])
