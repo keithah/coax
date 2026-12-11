@@ -2661,6 +2661,23 @@ class Handler(BaseHTTPRequestHandler):
         for view in views:
             if view["id"] in event:
                 view["event"] = True
+        # The number Channels DVR sees when a lineup takes a TV provider's numbers: the page shows it beside the
+        # channel's own number, which that lineup's playlist never uses.
+        by_id = {view["id"]: view for view in views}
+        for lineup in cfg["lineups"]:
+            if not lineup.get("number_lineup") or lineup.get("enabled") is False:
+                continue
+            try:   # numbered as its playlist is (lineup_m3u): provider numbers first when it sorts by them
+                ncfg = self.app.with_provider_numbers(cfg) if lineup.get("sort") == "provider" else cfg
+                rows = lazy("app.guide.output").numbered(ncfg, lineup["id"])
+            except Exception:  # noqa: BLE001 - the list still loads with the channels' own numbers
+                log.exception("could not number lineup %s for the channel list", lineup["id"])
+                continue
+            for ch, number, _name in rows:
+                view = by_id.get(ch["id"])
+                if view is not None and number and "tv_number" not in view and str(number) != str(ch.get("number") or ""):
+                    view["tv_number"] = str(number)
+                    view["tv_lineup"] = lineup.get("number_lineup_name") or lineup.get("name") or ""
         try:   # flag a saved station that is outside your lineups while one of the same name is in them
             gracenote = lazy("app.guide.gracenote")
             matcher = gracenote.cached_matcher(self._countries(None))
