@@ -158,6 +158,8 @@ class FightCardTests(unittest.TestCase):
         guide = events.Guide(config(), now=now, espn=source)
         weigh_in = events.parse("Paramount+ 03: UFC: UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(weigh_in, guide, now))
+        as_slot = events.parse("UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
+        self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(as_slot, guide, now))
         other = events.parse("Paramount+ 03: UFC: UFC 999: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
         self.assertEqual(events.fight_card(other, guide, now), "")
 
@@ -212,6 +214,10 @@ class FightCardTests(unittest.TestCase):
         self.assertIsNone(source.event(parsed("Fight Night"), NOW))
         self.assertIsNotNone(source.event(parsed("Heron v Stoat"), NOW))
         self.assertFalse(source._fits("Heron v Stoat", NOW + datetime.timedelta(days=3), listing))
+        # A stream named by its address sends nothing.
+        before = len(asked)
+        self.assertIsNone(source.event(parsed("Boxing http://x.example/live/u/p/1.ts"), NOW))
+        self.assertEqual(len(asked), before)
         # The leading words up to a number are asked too.
         source.event(parsed("Otter Fights 182 Wren v Finch"), NOW)
         self.assertIn("searchevents.php?e=Otter Fights 182", asked)

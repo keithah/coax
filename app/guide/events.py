@@ -551,7 +551,8 @@ class Sportsdb:
     the name's (Fury v Joshua, Tyson Fury vs Anthony Joshua; a name with neither two sides nor a number, such as
     Fight Night, is never matched that way) or are all in it. The key is never logged."""
 
-    def __init__(self, key="", offline=False, get_json=None):
+    def __init__(self, key="", offline=False, get_json=None, clean=None):
+        self.clean = clean or (lambda text: "" if "://" in text else text)    # Logins.text: no address, no login
         self.key, self.offline, self.get_json = str(key or "").strip(), offline or not str(key or "").strip(), get_json
         self._asked, self._again, self._down, self._kept = 0, 0, False, None
 
@@ -616,6 +617,8 @@ class Sportsdb:
         if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
             return None
         name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        if self.clean(name) != name:
+            return None     # a stream named by its address: nothing of it goes to TheSportsDB
         # A name with no time is kept under the name alone: its listing must not go with the UTC day.
         key = _key(name) + ("|" + when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d")
                             if p["kind"] == "event" else "")
@@ -668,7 +671,9 @@ class Guide:
         self.get_json = get_json
         self.now = now or clock()
         self.espn = espn or Espn()
-        self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline)
+        from app import guide as filters
+        self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline,
+                                 clean=filters.Logins(config).text)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing
@@ -2114,7 +2119,8 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             airing = _airing(p, guide.match(p), guide, zone)
         card = fight_card(p, guide, now) if team is None else ""
         picture = ""
-        if not card and team is None and p is not None and (airing is None or airing["desc"].startswith(p["event"])):
+        if not card and team is None and p is not None and (
+                airing is None or airing["desc"] == p["event"] + "".join(" (%s)" % n for n in p["notes"])):
             card, picture = event_blurb(p, guide, now)    # only the name describes it: TheSportsDB's listing
         if card and airing is not None:
             airing["desc"] = card     # who is fighting says more than the card's name again
@@ -2221,8 +2227,9 @@ def fight_card(p, guide, now):
     # ("UFC 01:" is a slot of a UFC group). Tried after the fighters, since a group's slots can also run past 100.
     slot = _UFC_NUMBER.search("%s %s" % (p.get("label") or "", p.get("slot") or "")
                               if len(str(p.get("slot") or "")) == 3 else "")
-    if number:
-        hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
+
+    def numbered(n):
+        hits = [g for g in cards if n in _UFC_NUMBER.findall(g["name"])]
         if not hits:
             # A weigh-in or a press conference is on a day before its card: the numbered card is also looked for
             # in the scoreboard days already kept (no request), up to ESPN_AHEAD_DAYS past the name's own days.
@@ -2230,13 +2237,15 @@ def fight_card(p, guide, now):
             last = (datetime.datetime.strptime(days[-1], "%Y%m%d")
                     + datetime.timedelta(days=ESPN_AHEAD_DAYS)).strftime("%Y%m%d")
             hits = list({g["id"]: g for day, games in _kept_days().items() if days[0] <= day <= last
-                         for g in games
-                         if g.get("card") and number.group(1) in _UFC_NUMBER.findall(g["name"])}.values())
+                         for g in games if g.get("card") and n in _UFC_NUMBER.findall(g["name"])}.values())
+        return hits
+    if number:
+        hits = numbered(number.group(1))
     else:
         hits = [g for g in cards
                 if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
         if not hits and slot:
-            hits = [g for g in cards if slot.group(1) in _UFC_NUMBER.findall(g["name"])]
+            hits = numbered(slot.group(1))
         elif not hits and len(p.get("sides") or _sides(p["event"])) != 2:
             hits = cards    # names no fighters: the only card there is; fighters no card has take none
     if len(hits) != 1:
@@ -2419,7 +2428,8 @@ def stream_airing(config, provider, stream, now=None, memo=None):
         if p is not None and p["kind"] == "event":
             airing = _airing(p, guide.match(p), guide, zone)
     card = fight_card(p, guide, now) if airing is not None else ""
-    if not card and airing is not None and p is not None and (not airing["desc"] or airing["desc"].startswith(p["event"])):
+    if not card and airing is not None and p is not None and (
+            not airing["desc"] or airing["desc"] == p["event"] + "".join(" (%s)" % n for n in p["notes"])):
         card, picture = event_blurb(p, guide, now)    # as entries: the kept TheSportsDB listing
         airing["image"] = airing["image"] or picture
     if card:
