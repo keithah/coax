@@ -4,6 +4,7 @@ fake). The boards below are trimmed from ESPN's real mma/ufc scoreboard; the fig
 import urllib.parse
 import datetime
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -288,6 +289,24 @@ class FightCardTests(unittest.TestCase):
             guide.sherdog = source
             self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=guide)[1]])
         self.assertEqual(len(asked), 2)
+        # A long card is cut to a guide cell, the rest counted; and SHERDOG_PAGES pages a rebuild, no more.
+        long_card = "".join(bout % ("Fighter %d Longname vs Opponent %d Longername" % (i, i), "Heavyweight")
+                            for i in range(12))
+        pages = mock.Mock(side_effect=lambda url: listing if url.endswith("/events") else long_card)
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=7)):
+            source = events.Sherdog(get_text=pages)
+            slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
+            desc = source.event(slot, NOW)["desc"]
+            self.assertLess(len(desc), 420)
+            self.assertRegex(desc, r"Also: Fighter 1 .*; and \d+ more\.$")
+            self.assertEqual(11, 1 + desc.count("; Fighter") + int(re.search(r"and (\d+) more", desc).group(1)))
+            for n in range(8):
+                source._card("/events/x-%d" % n)
+            self.assertEqual(pages.call_count, 1 + events.SHERDOG_PAGES)
+        os.remove(os.path.join(_TMP.name, "sherdog-events.json"))
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.sherdog = events.Sherdog(get_text=get_text)
+        events.entries(cfg, "main", NOW, guide=guide)
         # A promotion's name alone takes the one card of that day with its word; a sport's name takes none.
         source = events.Sherdog(offline=True)
         named = lambda name: source.event(events.parse("LIVE EVENT 03 - 8pm " + name, cfg_zone(), NOW, group_zone=cfg_zone()), NOW)
@@ -306,7 +325,7 @@ class FightCardTests(unittest.TestCase):
                 source = events.Sherdog(get_text=broken)
                 slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
                 self.assertIn("Main event: Hal Heron", source.event(slot, NOW)["desc"])
-        self.assertEqual(broken.call_count, 2)     # the list and the card, once each
+        self.assertEqual(broken.call_count, 2)     # the list once (which ends that rebuild), the card once
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")

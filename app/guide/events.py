@@ -729,7 +729,7 @@ _SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
 _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
-def _web_text(url, timeout=20):
+def _web_text(url, timeout=10):
     """A web page's text (at most 2 MB), asked for under coax's own name."""
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
@@ -746,7 +746,7 @@ class Sherdog:
     matches."""
 
     def __init__(self, offline=False, get_text=None):
-        self.offline, self.get_text, self._kept, self._pages = offline, get_text, None, 0
+        self.offline, self.get_text, self._kept, self._pages, self._down = offline, get_text, None, 0, False
 
     @staticmethod
     def _path():
@@ -781,8 +781,10 @@ class Sherdog:
             try:
                 page = self._get("/events")
                 page = page[page.index(' id="upcoming_tab"'):page.index(' id="recentfights_tab"')]    # not the menu's data-id
+                # One row at a time: a row that lacks a field must not take the next row's.
+                rows = [_SHERDOG_ROW.search(row) for row in page.split("<tr ")[1:]]
                 new = [{"url": u, "start": d, "name": html.unescape(n), "place": html.unescape(w).strip()}
-                       for u, d, n, w in _SHERDOG_ROW.findall(page)]
+                       for u, d, n, w in (m.groups() for m in rows if m)]
                 if not new:
                     raise ValueError("no cards in the page")
                 # Upcoming cards only: one that has started stays from the kept copy for 2 days.
@@ -793,6 +795,7 @@ class Sherdog:
                 kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
                 log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)
+                self._down = True
             self._save()
         return kept
 
@@ -800,7 +803,7 @@ class Sherdog:
         """[[bout, weight]] of a card's page, main event first; the kept ones when it is not read."""
         kept, stamp = self._load(), clock().timestamp()
         card = kept["cards"].get(url) or {}
-        if (not self.offline and self._pages < SHERDOG_PAGES and re.fullmatch(r"/events/[\w.%-]+", url)
+        if (not self.offline and not self._down and self._pages < SHERDOG_PAGES and re.fullmatch(r"/events/[\w.%-]+", url)
                 and stamp - card.get("at", 0) > SHERDOG_FRESH):
             self._pages += 1
             card = {"at": stamp, "bouts": card.get("bouts") or []}
@@ -814,6 +817,7 @@ class Sherdog:
                 card["bouts"] = bouts or card["bouts"]
             except Exception as exc:  # noqa: BLE001
                 log.warning("a Sherdog fight card not read (%s); using the kept copy", type(exc).__name__)
+                self._down = True       # one page that does not answer ends the asking for this rebuild
             kept["cards"][url] = card
             self._save()
         return card.get("bouts") or []
