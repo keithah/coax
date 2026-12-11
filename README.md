@@ -2451,7 +2451,11 @@ not save the group without one.
   coax has read the card's day. With a
   TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
   TheSportsDB's description, picture and venue when it lists the event that day; a few new names are asked per
-  guide rebuild and the answers are kept, so its free key's limit is never reached.
+  guide rebuild and the answers are kept, so its free key's limit is never reached. A fight card neither
+  knows (bare knuckle, PFL, RIZIN, the boxing promoters) is looked up in the [WhoFights](https://whofights.com)
+  list, a volunteer's public feed of upcoming cards: it gives the card's full name, promotion and venue, needs no
+  key, is read as one list a few times a day (no event name is sent), and is simply skipped when it does not
+  answer.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only

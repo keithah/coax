@@ -544,7 +544,9 @@ name with no league and no card, whose airing says only its name, TheSportsDB's 
 (`guide.sportsdb`, key from config, offline with the ESPN reader): `searchevents.php` by name and by the leading
 words up to a number, then `eventsday.php?s=Fighting`; a listing fits within 36 h and when one name's words are
 all in the other's; `SPORTSDB_NAMES` new names per rebuild, misses retried after `SPORTSDB_RETRY`, kept in
-`cache/sportsdb-events.json`. The scoreboard has no segment field: bouts of a segment share a start time, two times
+`cache/sportsdb-events.json`. Then `Whofights` (`guide.whofights`): the whole WhoFights list (`WHOFIGHTS`, no key) in one
+request when the kept copy (`cache/whofights-events.json`) is older than `WHOFIGHTS_FRESH`, matched the same way;
+it gives the full name, promotion and venue, no picture. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
 bout ESPN changes does not by itself push the guide to Channels DVR again.

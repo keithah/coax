@@ -649,9 +649,66 @@ class Sportsdb:
             return (row or {}).get("event")
 
 
+WHOFIGHTS = "https://whofights-api-production.onrender.com/api/events"
+WHOFIGHTS_FRESH = 6 * 3600  # the list is read again after this long, on a full guide rebuild
+
+
+class Whofights:
+    """Upcoming fight cards (BKFC, PFL, RIZIN, the boxing promoters ...) from the WhoFights list, a volunteer's
+    public feed (MIT, github.com/T3mon/whofights-api): the card's full name, its promotion and venue for an event
+    only its name describes. The whole list is one request with no key and no event name in it, read only when
+    such an event asks and the kept copy (cache/whofights-events.json) is older than WHOFIGHTS_FRESH. When it does
+    not answer, the kept copy serves whatever its age and it is not asked again in this rebuild. Matched as
+    Sportsdb matches: one listing within 36 hours whose words hold the name's."""
+
+    def __init__(self, offline=False, get_json=None):
+        self.offline, self.get_json, self._list = offline, get_json, None
+
+    def _events(self):
+        if self._list is None:
+            from app import guide
+            from app.providers import catalog
+            path = os.path.join(guide.cache_dir(), "whofights-events.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    kept = json.load(f)
+                kept = kept if isinstance(kept, dict) and isinstance(kept.get("events"), list) else {}
+            except (OSError, ValueError):
+                kept = {}
+            if not self.offline and clock().timestamp() - kept.get("at", 0) > WHOFIGHTS_FRESH:
+                try:
+                    data = (self.get_json or _espn_json)(WHOFIGHTS)
+                    if not isinstance(data, list):
+                        raise ValueError("not a list")
+                    kept = {"at": clock().timestamp(), "events": [e for e in data if isinstance(e, dict)]}
+                    catalog.atomic_write_json(path, kept)
+                except Exception as exc:  # noqa: BLE001 - a volunteer's server: the name alone still gives a guide
+                    log.info("WhoFights fight cards not read (%s); using the kept copy", type(exc).__name__)
+            self._list = kept.get("events") or []
+        return self._list
+
+    def event(self, p, now):
+        """The one listing that fits a name parse read, shaped as Sportsdb.event's, or None."""
+        if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
+            return None
+        name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        if len(Sportsdb._words(name)) < 2:
+            return None
+        fits = [e for e in self._events()
+                if Sportsdb._fits(Sportsdb, name, when, {"strEvent": e.get("title"), "strTimestamp": e.get("startsAt")})]
+        if len(fits) != 1:
+            return None
+        e = fits[0]
+        league = str((e.get("promotion") or {}).get("name") or "") if isinstance(e.get("promotion"), dict) else ""
+        return {"name": str(e.get("title") or ""), "image": "", "league": league,
+                "desc": "%s.%s" % (e.get("title"), " %s." % league if league else ""),
+                "place": ", ".join(str(x) for x in (e.get("venue"), e.get("location")) if x)}
+
+
 def event_blurb(p, guide, now):
-    """(description, picture) from TheSportsDB for an event only its name describes, or ("", "")."""
-    e = guide.sportsdb.event(p, now)
+    """(description, picture) for an event only its name describes, from TheSportsDB, else the WhoFights list, or
+    ("", "")."""
+    e = guide.sportsdb.event(p, now) or guide.whofights.event(p, now)
     if not e:
         return "", ""
     text = e["desc"]
@@ -675,6 +732,7 @@ class Guide:
         from app import guide as filters
         self.sportsdb = Sportsdb(config.get("thesportsdb_key"), offline=self.espn.offline,
                                  clean=filters.Logins(config).text)
+        self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
         self._games = None
         self._known = None
         self.incomplete = False     # Channels DVR's guide was not fully read: a miss here proves nothing

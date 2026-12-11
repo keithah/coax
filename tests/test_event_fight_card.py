@@ -84,6 +84,11 @@ def espn(*cards):
     return events.Espn(get_json=get_json)
 
 
+def cfg_zone():
+    import zoneinfo
+    return zoneinfo.ZoneInfo("America/New_York")
+
+
 def config():
     return {"timezone": "America/New_York", "channels_dvr": {"url": ""},
             "providers": [{"id": "p1", "name": "One", "groups": ["Events"],
@@ -109,7 +114,7 @@ class FightCardTests(unittest.TestCase):
     def setUp(self):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
-                  "sportsdb-events.json"):
+                  "sportsdb-events.json", "whofights-events.json"):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
@@ -199,6 +204,33 @@ class FightCardTests(unittest.TestCase):
             _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
         self.assertEqual(len(asked), 4)   # one search and one day list, once
         self.assertEqual({p.findtext("desc") for p in progs if p.findtext("title") == "Vole Night 12"}, {"Vole Night 12"})
+
+    def test_a_fight_card_no_other_source_knows_is_named_from_the_whofights_list(self):
+        asked = []
+
+        def get_json(url):
+            asked.append(url)
+            if url != events.WHOFIGHTS:
+                return {}
+            return [{"title": "OKFC 97: Heron vs. Stoat", "startsAt": "2026-12-13T00:00:00+00:00",
+                     "promotion": {"name": "Otter Knuckle Fighting"}, "venue": "Otter Hall", "location": "Riverton"},
+                    {"title": "OKFC 98: Wren vs. Finch", "startsAt": "2026-12-20T00:00:00+00:00"}, "junk"]
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm OKFC 97", "group": "Events"}
+        cfg = config()
+        guide = events.Guide(cfg, now=NOW, espn=events.Espn(get_json=get_json))
+        _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        want = "OKFC 97: Heron vs. Stoat. Otter Knuckle Fighting. At Otter Hall, Riverton."
+        self.assertIn(want, [p.findtext("desc") for p in progs])
+        self.assertEqual(asked.count(events.WHOFIGHTS), 1)
+        # Kept: an offline rebuild says the same and asks nothing; a server that fails leaves the kept copy.
+        offline = events.Guide(cfg, now=NOW, espn=events.Espn(offline=True))
+        self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=offline)[1]])
+        later = NOW + datetime.timedelta(hours=7)
+        down = events.Whofights(get_json=mock.Mock(side_effect=OSError("down")))
+        with mock.patch.object(events, "clock", lambda: later):
+            self.assertEqual(down.event(events.parse("LIVE EVENT 03 - 6pm OKFC 97", cfg_zone(), NOW, group_zone=cfg_zone()),
+                                        NOW)["place"], "Otter Hall, Riverton")
+        self.assertEqual(down.get_json.call_count, 1)
 
     def test_thesportsdb_limits(self):
         ny = __import__("zoneinfo").ZoneInfo("America/New_York")
