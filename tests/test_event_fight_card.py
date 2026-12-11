@@ -288,6 +288,16 @@ class FightCardTests(unittest.TestCase):
             guide.sherdog = source
             self.assertIn(want, [p.findtext("desc") for p in events.entries(cfg, "main", NOW, guide=guide)[1]])
         self.assertEqual(len(asked), 2)
+        # A promotion's name alone takes the one card of that day with its word; a sport's name takes none.
+        source = events.Sherdog(offline=True)
+        named = lambda name: source.event(events.parse("LIVE EVENT 03 - 8pm " + name, cfg_zone(), NOW, group_zone=cfg_zone()), NOW)
+        source._kept = {"at": 0, "cards": {}, "events": [
+            {"url": "/events/a", "start": "2026-12-12T00:00:00+00:00", "name": "BFC 13 - Badgerbred BareKnuckle MMA 13", "place": "Riverton"},
+            {"url": "/events/b", "start": "2026-12-12T00:00:00+00:00", "name": "Boxing - Wren vs. Finch", "place": ""},
+            {"url": "/events/c", "start": "2026-12-19T00:00:00+00:00", "name": "BFC 14 - Badgerbred BareKnuckle MMA 14", "place": ""}]}
+        self.assertEqual(named("Badgerbred FC")["name"], "BFC 13 - Badgerbred BareKnuckle MMA 13")
+        self.assertIsNone(named("Boxing Night"))
+        self.assertIsNone(named("Molebred FC"))
         # A page whose markup changed, 7 hours on, leaves the kept card and waits before the next try.
         later = NOW + datetime.timedelta(hours=7)
         with mock.patch.object(events, "clock", lambda: later):

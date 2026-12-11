@@ -719,6 +719,8 @@ class Whofights:
 
 SHERDOG = "https://www.sherdog.com"
 SHERDOG_FRESH = 6 * 3600    # its list of upcoming cards, and a card's own page, are read again after this long
+_FIGHT_WORDS = frozenset("fc mma fight fights fighting night championship championships boxing wrestling bare "
+                         "knuckle bareknuckle combat series league pro professional card main prelims event".split())
 SHERDOG_PAGES = 4           # card pages read per guide rebuild
 _SHERDOG_ROW = re.compile(
     r"document\.location='(/events/[^']+)'.*?itemprop=\"startDate\" content=\"([^\"]+)\".*?"
@@ -825,6 +827,16 @@ class Sherdog:
             return None
         fits = {e.get("url"): e for e in self._load()["events"] if isinstance(e, dict) and Sportsdb._fits(
             Sportsdb, name, when, {"strEvent": e.get("name"), "strTimestamp": e.get("start")})}
+        if not fits:
+            # A promotion's name alone (Gamebred FC, for "GFC 13 - Gamebred BareKnuckle MMA 13"): its own words,
+            # one of them long, in the one card of that day that has them all.
+            own = Sportsdb._words(name) - _FIGHT_WORDS
+            day = lambda e: datetime.datetime.fromisoformat(str(e.get("start"))[:10]).replace(tzinfo=datetime.timezone.utc)
+            if any(len(w) >= 6 for w in own):
+                fits = {e.get("url"): e for e in self._load()["events"]
+                        if isinstance(e, dict) and own <= Sportsdb._words(e.get("name") or "")
+                        and re.fullmatch(r"\d{4}-\d\d-\d\d", str(e.get("start"))[:10])
+                        and datetime.timedelta(0) <= when - day(e) < datetime.timedelta(hours=36)}
         if len(fits) != 1:
             return None
         e = next(iter(fits.values()))
