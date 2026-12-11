@@ -1012,7 +1012,10 @@ class _Site:
         def airs(e, page):      # the name's time is near the start, or inside a race weekend's days
             start, end = _iso_time(page.get("start") or e.get("start")), _iso_time(page.get("end"))
             return start is not None and start - self.PAGE_NEAR <= when <= max(end or start, start + self.PAGE_NEAR)
-        pages = [(e, page) for e, page in ((e, self._page(str(e["url"]))) for e in fits) if airs(e, page)]
+        pages = [(e, self._page(str(e["url"]))) for e in fits]
+        if not all(page.get("start") for e, page in pages):
+            return None     # a page not read yet says nothing: no match on the list alone, none while one is unread
+        pages = [(e, page) for e, page in pages if airs(e, page)]
         if len(pages) != 1:
             return None
         e, page = pages[0]

@@ -361,6 +361,10 @@ class FightCardTests(unittest.TestCase):
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 11am OCW Home for the Otters"), NOW))
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Wrestling"), NOW))
         self.assertEqual(len(asked), 2)
+        # A show whose page was never read is no match: another source may know it.
+        unread = events.Trillertv(offline=True)
+        unread._load()["pages"].clear()
+        self.assertIsNone(unread.event(slot("LIVE EVENT 03 - 6pm OCW Home for the Otters"), NOW))
         # 7 hours on the site is down: asked once, the kept show still serves, and "vs." ends no sentence.
         down = mock.Mock(side_effect=OSError("down"))
         with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=7)):
