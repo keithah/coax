@@ -1,0 +1,120 @@
+"""app.sports.index with fake source functions: no network."""
+
+import os
+import shutil
+import tempfile
+import unittest
+
+from app import guide
+from app.sports import index
+
+NOW = 1797012000    # Dec 11, 2026 18:00 UTC
+H, D = 3600, 86400
+SOCCER = "Unamerican Football"
+
+
+def game(source, gid, league, league_id, start, away, home, kind="league", country="England", casts=()):
+    return {"source": source, "id": gid, "sport": SOCCER, "country": country, "league": league,
+            "league_id": league_id, "kind": kind, "start": start, "stop": None, "title": "%s at %s" % (away, home),
+            "teams": [{"name": away[0], "id": away[1], "logo": ""}, {"name": home[0], "id": home[1], "logo": "w.png"}],
+            "broadcasts": list(casts)}
+
+
+ONE = game("espn", "1", "English League One", "soccer/eng.3", NOW + 2 * H, ("Leyton Orient", "11"),
+           ("Wrexham", "12"), casts=[{"country": "US", "name": "ESPN+", "kind": "streaming"}])
+PREM = game("espn", "2", "English Premier League", "soccer/eng.1", NOW + 3 * H, ("Arsenal", "21"),
+            ("Bournemouth", "22"))
+CUP = game("espn", "3", "English FA Cup", "soccer/eng.fa", NOW + 2 * D, ("Chelsea", "31"), ("Wrexham", "12"),
+           kind="cup")
+SDB = game("thesportsdb", "900", "English League One", "4396", NOW + 2 * H + 600, ("Leyton Orient", "a1"),
+           ("FC Wrexham", "a2"))
+
+
+class Fakes:
+    def __init__(self):
+        self.espn = {"20261211": [ONE, PREM], "20261213": [CUP]}
+        self.sdb = {"20261211": [SDB]}
+        self.tv = {"20261211": {"900": [{"country": "United Kingdom", "name": "Sky Sports", "kind": "tv"}]}}
+        self.matched = None
+
+    def sources(self):
+        return {"espn": lambda day: self.espn.get(day, []) if self.espn is not None else None,
+                "sportsdb": lambda key, day: self.sdb.get(day, []) if self.sdb is not None else None,
+                "sportsdb_tv": lambda key, day: self.tv.get(day, {}),
+                "match": self.match, "badge": lambda found: "iptv" if found else None}
+
+    def match(self, config, games):
+        self.matched = games
+        return {g["key"]: [{"provider": "P", "provider_kind": "iptv", "name": g["title"], "why": "test"}]
+                for g in games if "Arsenal" in g["title"]}
+
+
+class SportsIndexTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
+        self.fakes = Fakes()
+        self.refresh(NOW)
+
+    def tearDown(self):
+        guide.CACHE_DIR = self.old
+        shutil.rmtree(self.dir)
+
+    def refresh(self, now):
+        index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(), sleep=lambda s: None)
+
+    def test_merges_fc_wrexham_and_wrexham(self):
+        found = index.games(NOW, NOW + D)
+        self.assertEqual([g["key"] for g in found], ["espn:1", "espn:2"])
+        one = found[0]
+        self.assertEqual([t["key"] for t in one["teams"]],
+                         ["unamerican-football/england/leyton-orient", "unamerican-football/england/wrexham"])
+        self.assertEqual({(b["name"], b["source"]) for b in one["broadcasts"]},
+                         {("ESPN+", "espn"), ("Sky Sports", "thesportsdb")})
+        self.assertEqual(one["league"], {"key": "unamerican-football/england/english-league-one",
+                                         "name": "English League One"})
+
+    def test_cup_game_follows_the_team(self):
+        wrex = index.team("unamerican-football/england/wrexham")
+        self.assertEqual(wrex["team"]["logo"], "w.png")
+        self.assertEqual([(g["key"], g["league"]["name"]) for g in wrex["games"]],
+                         [("espn:1", "English League One"), ("espn:3", "English FA Cup")])
+        self.assertIsNone(index.team("nope"))
+
+    def test_failed_or_partial_source_keeps_rows(self):
+        self.fakes.espn = {"20261211": [PREM]}      # League One's scoreboard did not answer
+        self.fakes.sdb = None
+        self.refresh(NOW + H)
+        self.assertEqual([g["key"] for g in index.games(NOW, NOW + 3 * D)], ["espn:1", "espn:2", "espn:3"])
+        self.fakes.espn = None
+        self.refresh(NOW + 2 * H)
+        self.assertEqual(len(index.games(NOW, NOW + 3 * D)), 3)
+        self.assertEqual(index.status()["sources"]["espn"], "not answered")
+        self.assertEqual(index.status()["refreshed_at"], NOW + 2 * H)
+
+    def test_tree_counts(self):
+        tree = index.tree()
+        self.assertEqual([(s["sport"], s["games"]) for s in tree], [(SOCCER, 3)])
+        self.assertEqual([(c["country"], c["games"]) for c in tree[0]["countries"]], [("England", 3)])
+        self.assertEqual([(l["name"], l["kind"], l["games"]) for l in tree[0]["countries"][0]["leagues"]],
+                         [("English FA Cup", "cup", 1), ("English League One", "league", 1),
+                          ("English Premier League", "league", 1)])
+        lg = index.league("unamerican-football/england/english-league-one")
+        self.assertEqual([(t["name"], t["games"]) for t in lg["teams"]], [("Leyton Orient", 1), ("Wrexham", 1)])
+        self.assertIsNone(index.league("nope"))
+
+    def test_sources_and_badge(self):
+        by_key = {g["key"]: g for g in index.games(NOW, NOW + 3 * D)}
+        self.assertEqual(by_key["espn:2"]["badge"], "iptv")
+        self.assertEqual(by_key["espn:2"]["sources"][0]["provider"], "P")
+        self.assertIsNone(by_key["espn:1"]["badge"])
+        self.assertEqual(by_key["espn:1"]["sources"], [])
+
+    def test_no_index_yet(self):
+        os.remove(index.path())
+        self.assertEqual(index.tree(), [])
+        self.assertEqual(index.status()["state"], "building")
+
+
+if __name__ == "__main__":
+    unittest.main()

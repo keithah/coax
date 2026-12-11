@@ -1,0 +1,447 @@
+"""The sports index: every game of today and the next 7 days, from ESPN, JustWatch Sports and TheSportsDB, in
+one SQLite file (cache/sports.db), merged into canonical leagues, teams and games.
+
+A refresh keeps each source's answers (table raw, per source, scope and day) and builds the whole file again from
+them in a temporary file that is renamed over the old one, so a reader never sees half an index. A source that
+does not answer, or answers with nothing, keeps its previous rows. ESPN answers are replaced per league and day:
+a day where some scoreboards failed never deletes the games of the leagues that did not answer.
+
+Canonical keys: league '<sport>/<country or intl>/<slug>', team '<sport>/<country or intl>/<slug>', game
+'<source>:<id>' of its first source in SOURCES order. Teams of different sources are one team when their names
+are (events._same_team) in the same sport and country; a game in an international competition finds its clubs in
+any country. Games are one game when they have the same teams (or, without teams, the same title) and start
+within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a club follows itself into a cup.
+
+Stream URLs and credentials never enter the index.
+"""
+
+import datetime
+import json
+import logging
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.parse
+
+from app import guide
+from app.guide import events
+
+from . import taxonomy
+
+log = logging.getLogger("coax.sports.index")
+
+DAYS = 8                    # today and the next 7 days
+KEEP_BEFORE = 3 * 3600      # a game without a stop stays this long after its start
+NEAR_DAYS = 2               # today and tomorrow are read again every hour, later days less often
+NEAR_AGE = 50 * 60
+FAR_AGE = 6 * 3600 - 10 * 60
+PAUSE = 2                   # seconds between two source reads, so a low-power host is not hammered
+SOURCES = ("espn", "justwatch", "thesportsdb")
+NEAR = int(events.CLOCK_NEAR.total_seconds())
+
+_SCHEMA = """
+CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE raw (source TEXT, scope TEXT, day TEXT, at INTEGER, data TEXT, PRIMARY KEY (source, scope, day));
+CREATE TABLE fetched (source TEXT, scope TEXT, day TEXT, at INTEGER, PRIMARY KEY (source, scope, day));
+CREATE TABLE league (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, kind TEXT, logo TEXT, sources TEXT);
+CREATE TABLE team (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, logo TEXT, sources TEXT);
+CREATE TABLE alias (source TEXT, source_id TEXT, kind TEXT, key TEXT, PRIMARY KEY (source, source_id, kind));
+CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT);
+CREATE INDEX game_start ON game (start);
+CREATE INDEX game_league ON game (league_key);
+CREATE TABLE game_team (game_key TEXT, team_key TEXT, side INTEGER);
+CREATE INDEX game_team_team ON game_team (team_key);
+CREATE INDEX game_team_game ON game_team (game_key);
+CREATE TABLE broadcast (game_key TEXT, country TEXT, name TEXT, kind TEXT, source TEXT);
+CREATE INDEX broadcast_game ON broadcast (game_key);
+CREATE TABLE sources (game_key TEXT PRIMARY KEY, data TEXT, badge TEXT);
+"""
+
+_lock = threading.Lock()
+
+
+def path():
+    return os.path.join(guide.cache_dir(), "sports.db")
+
+
+def _slug(text):
+    return events._key(text).replace(" ", "-")
+
+
+def _days(now, zone):
+    first = datetime.datetime.fromtimestamp(now, zone).date()
+    return [(first + datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(DAYS)]
+
+
+def _default_sources():
+    """The real source functions; a module not built yet is left out (its source is skipped)."""
+    from . import sources
+    found = {"espn": sources.espn_day, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
+    try:
+        from . import justwatch
+        found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries
+    except ImportError:
+        log.info("JustWatch Sports source not available")
+    try:
+        from . import match
+        found["match"], found["badge"] = match.find, match.badge
+    except ImportError:
+        log.info("sports stream matching not available")
+    return found
+
+
+def _error(exc):
+    from app.guide.index import error_text
+    return error_text(exc)
+
+
+# ---------------------------------------------------------------- refresh
+
+def _load(con):
+    raw = {(s, sc, d): (at, json.loads(data)) for s, sc, d, at, data in con.execute("SELECT * FROM raw")}
+    fetched = {(s, sc, d): at for s, sc, d, at in con.execute("SELECT * FROM fetched")}
+    meta = dict(con.execute("SELECT k, v FROM meta"))
+    matched = {k: (json.loads(data), badge) for k, data, badge in con.execute("SELECT * FROM sources")}
+    return raw, fetched, meta, matched
+
+
+def refresh(config, now=None, sources=None, sleep=time.sleep):
+    """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
+    "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
+    "sportsdb_tv": (key, day) -> {event id: [broadcast]}, "match": (config, games) -> {game key: [source]},
+    "badge": [source] -> str or None}; a missing function skips its part. Never raises."""
+    with _lock:
+        try:
+            _refresh(config, time.time() if now is None else now, _default_sources() if sources is None else sources,
+                     sleep)
+        except Exception:  # noqa: BLE001 - the next hour tries again; the old index stays
+            log.exception("sports index refresh failed")
+
+
+def _refresh(config, now, fns, sleep):
+    raw, fetched, meta, matched = {}, {}, {}, {}
+    if os.path.exists(path()):
+        try:
+            with sqlite3.connect(path()) as con:
+                raw, fetched, meta, matched = _load(con)
+        except sqlite3.Error as exc:
+            log.warning("sports index not readable, built again (%s)", exc)
+    from .sources import ZONE
+    eastern, utc = _days(now, ZONE), _days(now, datetime.timezone.utc)
+    key = str(config.get("thesportsdb_key") or "").strip()
+    status = {}
+
+    def read(source, scope, day, i, call):
+        """Calls call() when (source, scope, day) is due. The answer, or None when not due or not answered."""
+        at = fetched.get((source, scope, day))
+        if at is not None and now - at < (NEAR_AGE if i < NEAR_DAYS else FAR_AGE):
+            return None
+        try:
+            answer = call()
+        except Exception as exc:  # noqa: BLE001 - one source never stops the others
+            answer, error = None, _error(exc)
+        else:
+            error = "not answered" if answer is None else None
+        sleep(PAUSE)
+        name = "thesportsdb" if source.startswith("thesportsdb") else source
+        if error:
+            status[name] = error
+        else:
+            status.setdefault(name, "ok")
+            fetched[(source, scope, day)] = now
+        return answer
+
+    def keep(source, scope, day, answer):
+        if answer:      # an empty answer never replaces good data
+            raw[(source, scope, day)] = (now, answer)
+
+    countries = []
+    if "justwatch" in fns and "justwatch_countries" in fns:
+        try:
+            countries = fns["justwatch_countries"]() or []
+        except Exception as exc:  # noqa: BLE001
+            status["justwatch"] = _error(exc)
+    for i, day in enumerate(eastern):
+        if "espn" in fns:
+            games = read("espn", "", day, i, lambda: fns["espn"](day))
+            by_league = {}
+            for g in games or []:
+                by_league.setdefault(g.get("league_id") or g.get("league") or "", []).append(g)
+            for scope, part in by_league.items():
+                keep("espn", scope, day, part)
+        if "justwatch" in fns:
+            for c in countries:
+                keep("justwatch", c, day, read("justwatch", c, day, i, lambda: fns["justwatch"](c, day)))
+    for i, day in enumerate(utc):
+        if key and "sportsdb" in fns:
+            keep("thesportsdb", "", day, read("thesportsdb", "", day, i, lambda: fns["sportsdb"](key, day)))
+        if key and "sportsdb_tv" in fns:
+            keep("thesportsdb-tv", "", day, read("thesportsdb-tv", "", day, i, lambda: fns["sportsdb_tv"](key, day)))
+
+    first = min(eastern[0], utc[0])
+    raw = {k: v for k, v in raw.items() if k[2] >= first}
+    fetched = {k: v for k, v in fetched.items() if k[2] >= first}
+    built = _build(raw, now)
+
+    if "match" in fns:
+        try:
+            found = fns["match"](config, built["games"]) or {}
+            badge = fns.get("badge") or (lambda s: None)
+            matched = {k: (v, badge(v)) for k, v in found.items()}
+        except Exception:  # noqa: BLE001 - the games stay listed with their previous sources
+            log.exception("sports stream matching failed")
+    keys = {g["key"] for g in built["games"]}
+    matched = {k: v for k, v in matched.items() if k in keys}
+
+    for name in SOURCES:
+        meta["source:" + name] = status.get(name, meta.get("source:" + name, "ok"))
+    if not key:
+        meta["source:thesportsdb"] = "off"
+    meta["refreshed_at"] = str(int(now))
+    _write(raw, fetched, meta, matched, built)
+
+
+def _merged_raw(raw):
+    """Every source game once (the newest answer wins), and TheSportsDB's TV listings by event id."""
+    games, tv = {}, {}
+    for (source, _, _), (at, data) in sorted(raw.items(), key=lambda kv: kv[1][0]):
+        if source == "thesportsdb-tv":
+            tv.update(data)
+            continue
+        for g in data:
+            games[(g["source"], str(g["id"]))] = g
+    return list(games.values()), tv
+
+
+def _build(raw, now):
+    source_games, tv = _merged_raw(raw)
+    source_games = [g for g in source_games
+                    if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now - KEEP_BEFORE]
+    rank = {s: i for i, s in enumerate(SOURCES)}
+    # national games first, so a club has its country before it plays abroad
+    source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
+    leagues, teams, aliases, by_sport, groups, buckets = {}, {}, {}, {}, [], {}
+
+    def league_of(g):
+        sport, country = g["sport"], g.get("country") or ""
+        name = g.get("league") or sport
+        key = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
+        lg = leagues.setdefault(key, {"key": key, "sport": sport, "country": country, "name": name,
+                                      "kind": g.get("kind") or "league", "logo": "", "sources": []})
+        ref = {"source": g["source"], "id": str(g.get("league_id") or "")}
+        if ref not in lg["sources"]:
+            lg["sources"].append(ref)
+        if ref["id"]:
+            aliases[(g["source"], ref["id"], "league")] = key
+        return key
+
+    def team_of(g, t):
+        sport, country = g["sport"], g.get("country") or ""
+        found = aliases.get((g["source"], str(t.get("id") or ""), "team")) if t.get("id") else None
+        if not found:
+            cands = [x for x in by_sport.get(sport, []) if not country or x["country"] == country]
+            hits = [x for x in cands if events._same_team(t["name"], x["name"], 0)]
+            if not hits:
+                hits = [x for x in cands if events._same_team(t["name"], x["name"], 1)]
+                hits = hits if len(hits) == 1 else []   # "Kansas" is never Kansas State or Arkansas
+            if hits:
+                found = hits[0]["key"]
+        if not found:
+            base = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(t["name"]) or "team")
+            found, n = base, 2
+            while found in teams:
+                found, n = "%s-%d" % (base, n), n + 1
+            teams[found] = {"key": found, "sport": sport, "country": country, "name": t["name"], "logo": "",
+                            "sources": []}
+            by_sport.setdefault(sport, []).append(teams[found])
+        team = teams[found]
+        team["logo"] = team["logo"] or t.get("logo") or ""
+        ref = {"source": g["source"], "id": str(t.get("id") or "")}
+        if ref["id"] and ref not in team["sources"]:
+            team["sources"].append(ref)
+            aliases[(g["source"], ref["id"], "team")] = found
+        return found
+
+    for g in source_games:
+        lkey = league_of(g)
+        tkeys = [team_of(g, t) for t in g.get("teams") or [] if t.get("name")]
+        bucket = (g["sport"], frozenset(tkeys)) if len(set(tkeys)) == 2 else (g["sport"], events._key(g["title"]))
+        group = next((x for x in buckets.get(bucket, []) if abs(x["start"] - g["start"]) <= NEAR), None)
+        if group is None:
+            group = {"start": g["start"], "members": []}
+            buckets.setdefault(bucket, []).append(group)
+            groups.append(group)
+        group["members"].append((g, lkey, tkeys))
+
+    games = []
+    for group in groups:
+        members = sorted(group["members"], key=lambda m: rank.get(m[0]["source"], 9))
+        g, lkey, tkeys = members[0]
+        key = "%s:%s" % (g["source"], g["id"])
+        casts = []
+        for m, _, _ in members:
+            extra = tv.get(str(m["id"]), []) if m["source"] == "thesportsdb" else []
+            for b in (m.get("broadcasts") or []) + extra:
+                row = {"country": b.get("country") or "", "name": b.get("name") or "", "kind": b.get("kind") or "tv",
+                       "source": m["source"]}
+                if row["name"] and not any((r["country"], r["name"], r["kind"]) == (row["country"], row["name"],
+                                                                                   row["kind"]) for r in casts):
+                    casts.append(row)
+            aliases[(m["source"], str(m["id"]), "game")] = key
+        stop = next((m["stop"] for m, _, _ in members if m.get("stop")), None)
+        games.append({"key": key, "sport": g["sport"], "league_key": lkey,
+                      "league": {"key": lkey, "name": leagues[lkey]["name"]},
+                      "start": g["start"], "stop": stop, "title": g.get("title") or "",
+                      "teams": [{"key": k, "name": teams[k]["name"], "logo": teams[k]["logo"]} for k in tkeys],
+                      "broadcasts": casts,
+                      "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
+    games.sort(key=lambda x: (x["start"], x["key"]))
+    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games}
+
+
+def _write(raw, fetched, meta, matched, built):
+    folder = guide.cache_dir()
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-sports-", suffix=".db")
+    os.close(fd)
+    try:
+        con = sqlite3.connect(tmp)
+        con.executescript(_SCHEMA)
+        con.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
+        con.executemany("INSERT INTO raw VALUES (?, ?, ?, ?, ?)",
+                        [(s, sc, d, at, json.dumps(data)) for (s, sc, d), (at, data) in raw.items()])
+        con.executemany("INSERT INTO fetched VALUES (?, ?, ?, ?)", [k + (at,) for k, at in fetched.items()])
+        con.executemany("INSERT INTO league VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            (x["key"], x["sport"], x["country"], x["name"], x["kind"], x["logo"], json.dumps(x["sources"]))
+            for x in built["leagues"].values()])
+        con.executemany("INSERT INTO team VALUES (?, ?, ?, ?, ?, ?)", [
+            (x["key"], x["sport"], x["country"], x["name"], x["logo"], json.dumps(x["sources"]))
+            for x in built["teams"].values()])
+        con.executemany("INSERT INTO alias VALUES (?, ?, ?, ?)", [k + (v,) for k, v in built["aliases"].items()])
+        for g in built["games"]:
+            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?)",
+                        (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"])))
+            con.executemany("INSERT INTO game_team VALUES (?, ?, ?)",
+                            [(g["key"], t["key"], i) for i, t in enumerate(g["teams"])])
+            con.executemany("INSERT INTO broadcast VALUES (?, ?, ?, ?, ?)",
+                            [(g["key"], b["country"], b["name"], b["kind"], b["source"]) for b in g["broadcasts"]])
+        con.executemany("INSERT INTO sources VALUES (?, ?, ?)",
+                        [(k, json.dumps(v), badge) for k, (v, badge) in matched.items()])
+        con.commit()
+        con.close()
+        os.replace(tmp, path())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------- queries
+
+def _open():
+    if not os.path.exists(path()):
+        return None
+    return sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path()), uri=True)
+
+
+def _games(con, where="1", args=()):
+    rows = con.execute("SELECT g.key, g.league_key, l.name, g.start, g.stop, g.title FROM game g "
+                       "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
+    sub = "SELECT g.key FROM game g WHERE %s" % where
+    teams, casts, found = {}, {}, {}
+    for gk, tk, name, logo in con.execute(
+            "SELECT gt.game_key, t.key, t.name, t.logo FROM game_team gt JOIN team t ON t.key = gt.team_key "
+            "WHERE gt.game_key IN (%s) ORDER BY gt.game_key, gt.side" % sub, args):
+        teams.setdefault(gk, []).append({"key": tk, "name": name, "logo": logo})
+    for gk, country, name, kind, source in con.execute(
+            "SELECT game_key, country, name, kind, source FROM broadcast WHERE game_key IN (%s) ORDER BY rowid" % sub,
+            args):
+        casts.setdefault(gk, []).append({"country": country, "name": name, "kind": kind, "source": source})
+    for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
+        found[gk] = (json.loads(data), badge)
+    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "start": start, "stop": stop,
+             "title": title, "teams": teams.get(k, []), "broadcasts": casts.get(k, []),
+             "sources": found.get(k, ([], None))[0], "badge": found.get(k, ([], None))[1]}
+            for k, lk, ln, start, stop, title in rows]
+
+
+def _read(fn, default=None):
+    con = _open()
+    if con is None:
+        return default
+    try:
+        return fn(con)
+    except sqlite3.Error as exc:
+        log.warning("sports index not readable (%s)", exc)
+        return default
+    finally:
+        con.close()
+
+
+def status():
+    """{"state": "ready" or "building", "refreshed_at": int or None, "sources": {source: "ok", "off" or error}}."""
+    meta = _read(lambda con: dict(con.execute("SELECT k, v FROM meta")), {})
+    return {"state": "ready" if meta else "building",
+            "refreshed_at": int(meta["refreshed_at"]) if meta.get("refreshed_at") else None,
+            "sources": {s: meta.get("source:" + s, "ok") for s in SOURCES}}
+
+
+def tree():
+    """[{"sport", "games", "countries": [{"country", "games", "leagues": [{"key", "name", "kind", "logo", "games"}]}]}]:
+    sports in taxonomy.SPORTS order, "International" first, then countries and leagues by name. Leagues without
+    games are left out."""
+    rows = _read(lambda con: con.execute(
+        "SELECT l.sport, l.country, l.key, l.name, l.kind, l.logo, COUNT(*) FROM league l "
+        "JOIN game g ON g.league_key = l.key GROUP BY l.key").fetchall(), [])
+    sports = {}
+    for sport, country, key, name, kind, logo, n in rows:
+        c = sports.setdefault(sport, {}).setdefault(country or "International", [])
+        c.append({"key": key, "name": name, "kind": kind, "logo": logo, "games": n})
+    order = {s: i for i, s in enumerate(taxonomy.SPORTS)}
+    out = []
+    for sport in sorted(sports, key=lambda s: (order.get(s, len(order)), s)):
+        countries = [{"country": c, "games": sum(x["games"] for x in ls),
+                      "leagues": sorted(ls, key=lambda x: x["name"].lower())}
+                     for c, ls in sorted(sports[sport].items(), key=lambda kv: (kv[0] != "International", kv[0]))]
+        out.append({"sport": sport, "games": sum(c["games"] for c in countries), "countries": countries})
+    return out
+
+
+def league(key):
+    """{"league": {key, name, sport, country, kind, logo}, "teams": [{key, name, logo, games}], "games": [game]},
+    or None for an unknown key."""
+    def q(con):
+        row = con.execute("SELECT key, name, sport, country, kind, logo FROM league WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return None
+        teams = [{"key": k, "name": n, "logo": lg, "games": c} for k, n, lg, c in con.execute(
+            "SELECT t.key, t.name, t.logo, COUNT(*) FROM game_team gt JOIN team t ON t.key = gt.team_key "
+            "JOIN game g ON g.key = gt.game_key WHERE g.league_key = ? GROUP BY t.key ORDER BY t.name", (key,))]
+        return {"league": dict(zip(("key", "name", "sport", "country", "kind", "logo"), row)), "teams": teams,
+                "games": _games(con, "g.league_key = ?", (key,))}
+    return _read(q)
+
+
+def team(key):
+    """{"team": {key, name, sport, country, logo}, "games": [game]} with the games of every competition, or None."""
+    def q(con):
+        row = con.execute("SELECT key, name, sport, country, logo FROM team WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return None
+        return {"team": dict(zip(("key", "name", "sport", "country", "logo"), row)),
+                "games": _games(con, "g.key IN (SELECT game_key FROM game_team WHERE team_key = ?)", (key,))}
+    return _read(q)
+
+
+def games(start, stop, league=None, team=None):
+    """The games running between start and stop (unix seconds), of one league or team when given, by start."""
+    where, args = "g.start < ? AND COALESCE(g.stop, g.start) >= ?", [stop, start]
+    if league:
+        where, args = where + " AND g.league_key = ?", args + [league]
+    if team:
+        where, args = where + " AND g.key IN (SELECT game_key FROM game_team WHERE team_key = ?)", args + [team]
+    return _read(lambda con: _games(con, where, tuple(args)), [])
