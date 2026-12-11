@@ -344,7 +344,7 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual([(p.get("start")[8:12], p.get("stop")[8:12], p.findtext("sub-title")) for p in before],
                          [("1600", "1700", "Starts in 6 h"), ("1700", "1800", "Starts in 5 h"), ("1800", "1900", "Starts in 4 h"),
                           ("1900", "2000", "Starts in 3 h"), ("2000", "2100", "Starts in 2 h"), ("2100", "2145", "Starts in 1 h")])
-        self.assertTrue(one[0].findall("category"))
+        self.assertEqual(one[0].findall("category"), [])     # a genre would list each row in Channels DVR's Sports
         self.assertEqual(one[0].find("icon").get("src"), one[1].find("icon").get("src"))
         airing = one[1]
         self.assertEqual((airing.get("start"), airing.get("stop")), ("20261030214500 +0000", "20261031010000 +0000"))

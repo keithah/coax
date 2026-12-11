@@ -2601,7 +2601,8 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         start, stop = airing["start"], airing["stop"]
         if start > hour:
             # The hours before it, one program an hour: when it starts on both coasts and how long that is, then
-            # the event's own description, artwork and genres. Never the airing's title: nothing records these.
+            # the event's own description and artwork. Never the airing's title or genres: a Sports genre makes
+            # Channels DVR list each row as a sports program, left with "No airings" once the event starts.
             kick = airing["kickoff"]
             west, east = (kick.astimezone(zoneinfo.ZoneInfo(z)) for z in ("America/Los_Angeles", "America/New_York"))
             today = now.astimezone(west.tzinfo).date() == west.date()
@@ -2619,9 +2620,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
                                 text, airing["image"] or logo)
                 if wait:
                     _text(soon, "sub-title", "Starts in " + wait, lang="en")     # the line under the title in a grid
-                for cat in airing["categories"]:
-                    _text(soon, "category", cat, lang="en")
-                programs.append(_order(soon))   # categories before the icon, as XMLTV orders them
+                programs.append(_order(soon))
                 at = end
         elem = _program(cid, start, stop, airing["title"], logo=airing["image"] or logo)
         if airing["title"] != airing["name"]:

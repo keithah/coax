@@ -2365,7 +2365,8 @@ For both:
   broadcast, a women's game or game 2 of a doubleheader counts as a separate event.
 - **Before and after.** The hours before the event are one program an hour, titled with the start on both coasts
   and the event (*6:00 PM PST / 9:00 PM EST: ...*, with the day when it is not today), a countdown under it
-  (*Starts in 3 h*), and the event's description and artwork. After the event the guide lists nothing, and a channel with nothing on (`NO EVENT`, `TBD`, a slot
+  (*Starts in 3 h*), and the event's description and artwork. These rows carry no genre, so Channels DVR does not
+  list them as sports programs. After the event the guide lists nothing, and a channel with nothing on (`NO EVENT`, `TBD`, a slot
   number with no event after it) is hidden, so the guide never shows an empty slot as a program.
 - **Kept up to date.** The guide is rebuilt after each refresh of the provider's channel list, and when an
   event changed, coax has Channels DVR download the guide again. How quickly a new event appears depends on
