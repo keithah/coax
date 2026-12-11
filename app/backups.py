@@ -275,3 +275,44 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
                for st, why, sure, best in found]
     results.sort(key=lambda r: -r["score"])   # stable: keeps find_backups order on ties
     return results[:max(0, int(limit))]
+
+
+def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=None):
+    """Streams for the stations of a real TV lineup that no channel has yet (Auto-match the other way round: from
+    the lineup to the catalogs).
+
+    stations: [{"number", "name", "ids": [(station_id, call_sign)]}], one per network (its SD and HD stations).
+    catalogs: as suggest() takes them. used: (provider, stream_id) pairs already on a channel, never offered.
+    first: provider ids whose streams go ahead of the others (FastChannels). allowed: country codes; a stream
+    marked with another country is left out (None: every stream).
+
+    Returns [{"number", "name", "station_id", "call_sign", "sure": [...], "doubt": [...]}] for the stations with a
+    candidate, suggest()'s dicts in each list, a stream in one station only (the first that is sure of it).
+    """
+    from app.guide import match
+    if allowed is not None:
+        catalogs = {pid: dict(cat, streams=[s for s in (cat or {}).get("streams") or []
+                                            if match.country(s.get("name"), s.get("group")) in (None, *allowed)])
+                    for pid, cat in (catalogs or {}).items()}
+    order = {pid: i for i, pid in enumerate(catalogs or {})}
+    taken, out = {(str(p), str(s)) for p, s in used}, []
+    for n, st in enumerate(stations, 1):
+        if progress:
+            progress(n)
+        found = {}
+        for sid, call in st["ids"]:
+            virtual = {"name": st["name"], "streams": [], "guide": {"station_id": sid, "call_sign": call}}
+            for cand in suggest(virtual, catalogs):
+                key = (cand["provider"], cand["stream_id"])
+                if key not in taken and (key not in found or cand["score"] > found[key][0]["score"]):
+                    found[key] = (cand, sid, call)
+        if not found:
+            continue
+        ranked = sorted(found.values(), key=lambda f: (f[0]["provider"] not in first, order.get(f[0]["provider"], 99),
+                                                       -f[0]["score"]))
+        sure = [f for f in ranked if f[0].get("sure")]
+        best = (sure or ranked)[0]
+        taken.update((f[0]["provider"], f[0]["stream_id"]) for f in sure)
+        out.append({"number": st["number"], "name": st["name"], "station_id": best[1], "call_sign": best[2],
+                    "sure": [f[0] for f in sure], "doubt": [f[0] for f in ranked if not f[0].get("sure")]})
+    return out

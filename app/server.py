@@ -278,6 +278,7 @@ class App:
         self.health = None          # app.feedhealth.FeedHealth, set by main
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
+        self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
         self.suggestions_path = os.path.join(store.data_dir, "suggestions.json")
@@ -871,6 +872,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set"),
         ("POST", r"/api/collections/mode", "h_collection_mode"),
         ("GET", r"/api/status", "h_status"),
@@ -3738,22 +3741,7 @@ class Handler(BaseHTTPRequestHandler):
         except ImportError:
             suggest = None
         if callable(suggest):
-            catalogs = {}
-            for provider in cfg["providers"]:
-                if provider.get("enabled", True) is False:
-                    continue   # switched off: none of its streams become backups
-                try:
-                    entry = self.app.catalogs.get(provider["id"])
-                except ApiError:
-                    entry = None
-                if entry:
-                    # Only streams from the groups picked for this provider can become backups; a provider with
-                    # no groups picked offers none (its whole catalog once matched a Polish Comedy Central).
-                    selected = set(provider.get("groups") or [])
-                    catalog = entry["catalog"]
-                    catalog = dict(catalog, streams=[s for s in catalog.get("streams") or []
-                                                     if (s.get("group") or "") in selected])
-                    catalogs[provider["id"]] = catalog
+            catalogs = self._picked_catalogs(cfg)
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
             for n, channel in enumerate(channels_all, 1):
@@ -3768,6 +3756,114 @@ class Handler(BaseHTTPRequestHandler):
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)
                     out[str(channel["id"])]["backups_error"] = str(exc)
         return out
+
+    def _picked_catalogs(self, cfg):
+        """{provider id: catalog} of the providers switched on, each cut down to its picked groups."""
+        catalogs = {}
+        for provider in cfg["providers"]:
+            if provider.get("enabled", True) is False:
+                continue   # switched off: none of its streams become backups
+            try:
+                entry = self.app.catalogs.get(provider["id"])
+            except ApiError:
+                entry = None
+            if entry:
+                # Only streams from the groups picked for this provider can become backups; a provider with
+                # no groups picked offers none (its whole catalog once matched a Polish Comedy Central).
+                selected = set(provider.get("groups") or [])
+                catalog = entry["catalog"]
+                catalog = dict(catalog, streams=[s for s in catalog.get("streams") or []
+                                                 if (s.get("group") or "") in selected])
+                catalogs[provider["id"]] = catalog
+        return catalogs
+
+    # Match the TV lineup: Auto-match the other way round, from the TV lineup's stations to streams.
+    def h_lineup_match(self, lineup_id):
+        job = self.app.lineup_match
+        return dict(job) if job and job["lineup"] == lineup_id else {"state": "none"}
+
+    def h_lineup_match_start(self, lineup_id):
+        app = self.app
+        if not find_lineup(app.store.get(), lineup_id).get("number_lineup"):
+            raise bad_request("pick a TV provider's channel numbers for this lineup first")
+        with app.automatch_lock:
+            job = app.lineup_match
+            if job and job["state"] == "running":
+                return dict(job)
+            job = app.lineup_match = {"lineup": lineup_id, "state": "running", "done": 0, "total": 0, "error": None,
+                                      "created": 0, "off": 0, "missing": 0}
+
+        def run():
+            try:
+                self._lineup_match(lineup_id, job)
+                job["state"] = "done"
+                log.info("lineup match for %s: %d channels added, %d more switched off for review, %d not found",
+                         lineup_id, job["created"], job["off"], job["missing"])
+            except Exception as exc:  # noqa: BLE001
+                job["state"], job["error"] = "error", (exc.message if isinstance(exc, ApiError) else str(exc))
+                log.warning("lineup match failed: %s", job["error"])
+        threading.Thread(target=run, name="coax-lineup-match", daemon=True).start()
+        return dict(job)
+
+    def _lineup_match(self, lineup_id, job):
+        """A channel for each network of the lineup's TV lineup that no channel has yet and a stream is found for:
+        switched on with every sure stream (FastChannels first, then the Providers page order), switched off with
+        the best doubtful one when none is sure, so a doubtful match never plays before the user turns it on."""
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        gracenote, backups = lazy("app.guide.gracenote"), importlib.import_module("app.backups")
+        cdvr = (cfg["channels_dvr"].get("url") or "").strip().rstrip("/")
+        numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+        if not numbers.get("stations"):
+            raise ApiError(502, "the TV provider's channels could not be read")
+        regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
+                   for r in (cfg.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+        matcher = gracenote.cached_matcher(regions)
+        have = set()
+        for ch in cfg["channels"]:
+            n = (gracenote.number_for(numbers, ch["guide"])
+                 or gracenote.number_by_name(numbers, matcher, ch["guide"], ch.get("name") or ""))
+            if n:
+                have.add(n)
+        stations = gracenote.lineup_stations(numbers, matcher, have)
+        job["total"] = len(stations)
+        catalogs = self._picked_catalogs(cfg)
+        by_id = {p["id"]: p for p in cfg["providers"]}
+        for pid, cat in catalogs.items():    # event slots are never a network's channel
+            cat["streams"] = [s for s in cat["streams"] if not in_event_group(by_id[pid], s)]
+        first = [p["id"] for p in cfg["providers"] if p.get("type") == "fastchannels"]
+        used = {(r["provider"], r["stream_id"]) for c in cfg["channels"] for r in c["streams"]}
+        # Streams of the TV lineup's own country only ("USA-CA04487-X"); a stream with no country mark counts.
+        found = backups.for_lineup(stations, catalogs, used=used, first=first,
+                                   allowed={lineup["number_lineup"][:3].upper()},
+                                   progress=lambda n: job.__setitem__("done", n))
+        streams = {(pid, str(s.get("stream_id"))): s for pid, cat in catalogs.items() for s in cat["streams"]}
+
+        def mutate(c):
+            taken = {(r["provider"], r["stream_id"]) for ch in c["channels"] for r in ch["streams"]}
+            known = {p["id"] for p in c["providers"]}
+            for f in found:
+                picks = [s for s in (f["sure"] or f["doubt"][:1])
+                         if (s["provider"], s["stream_id"]) not in taken and s["provider"] in known]
+                if not picks:
+                    continue
+                top = picks[0]
+                fields = channel_fields_from_stream(top["provider"], streams[(top["provider"], top["stream_id"])])
+                fields["streams"] = [{"provider": s["provider"], "stream_id": s["stream_id"]} for s in picks]
+                fields["enabled"] = bool(f["sure"])
+                fields["guide"] = {"mode": "gracenote", "station_id": f["station_id"], "call_sign": f["call_sign"],
+                                   "station_name": f["name"], "xmltv_id": "", "xmltv_provider": "",
+                                   "confidence": round(min(top["score"], 1.0), 2)}
+                channel = configmod.new_channel(c, fields)
+                channel["number"] = next_free_number(c)
+                if not f["sure"]:
+                    channel["lineup_match"] = True   # Channels page: To review, until switched on or left as is
+                c["channels"].append(channel)
+                self._apply_lineups(c, channel["id"], [lineup_id])
+                taken.update((s["provider"], s["stream_id"]) for s in picks)
+                job["created" if f["sure"] else "off"] += 1
+        self.app.store.update(mutate)
+        job["missing"] = len(stations) - job["created"] - job["off"]
 
     def h_channels_apply(self):
         body = self._body_object()
@@ -3862,10 +3958,21 @@ class Handler(BaseHTTPRequestHandler):
                       "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
                       "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
                       "number_lineup": number_lineup,
+                      "number_lineup_name": self._tv_name(body) if number_lineup else "",
+                      "block_start": int(body["block_start"]) if str(body.get("block_start") or "").strip().isdigit() else None,
+                      "tuner_numbers": body.get("tuner_numbers") is not False,
                       "channels": members}
             cfg["lineups"].append(lineup)
             return lineup
         return self.app.store.update(mutate)
+
+    @staticmethod
+    def _tv_name(body):
+        """The TV lineup's name as the page read it from Gracenote ("Xfinity San Francisco"): a label only."""
+        name = body.get("number_lineup_name") or ""
+        if not isinstance(name, str) or len(name) > 80:
+            raise bad_request("number_lineup_name must be a short name")
+        return name.strip()
 
     def _number_lineup(self, body, current=""):
         """The real TV lineup a coax lineup takes its numbers from, fetched now so a wrong one fails the save and
@@ -3921,6 +4028,19 @@ class Handler(BaseHTTPRequestHandler):
                         raise bad_request("start number must be a whole number")
             if "number_lineup" in body:
                 lineup["number_lineup"] = number_lineup
+                if not number_lineup:
+                    lineup["number_lineup_name"] = ""
+            if "number_lineup_name" in body and lineup.get("number_lineup"):
+                lineup["number_lineup_name"] = self._tv_name(body)
+            if "block_start" in body:
+                bs = body["block_start"]
+                if bs not in (None, "") and not str(bs).strip().isdigit():
+                    raise bad_request("block start must be a whole number")
+                lineup["block_start"] = None if bs in (None, "") else int(str(bs).strip())
+            if "tuner_numbers" in body:
+                if not isinstance(body["tuner_numbers"], bool):
+                    raise bad_request("tuner_numbers must be true or false")
+                lineup["tuner_numbers"] = body["tuner_numbers"]
             return lineup
         return self.app.store.update(mutate)
 
@@ -3970,11 +4090,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ Channel collections (app/dvr_collections.py)
     def _lineup_groups(self, cfg, lineup_id):
-        """Group name -> channel count in the lineup's playlist (groups with no name left out)."""
+        """Group name -> channel count in the lineup's playlist (groups with no name left out), the TV lineup's
+        group among them (output.tv_group: the channels numbered from it)."""
         output = lazy("app.guide.output")
-        counts = collections.Counter(ch.get("group") or "" for ch in output.listed_channels(cfg, lineup_id))
-        counts.pop("", None)
-        return counts
+        return collections.Counter(g for _ch, names in output.grouped(cfg, lineup_id) for g in names)
 
     def h_lineup_collections(self, lineup_id):
         """The lineup's groups (from its playlist, plus any switched on that has no channels now) with counts, whether
@@ -3995,11 +4114,14 @@ class Handler(BaseHTTPRequestHandler):
                            "separate": bool(rec and rec.get("separate")),
                            "target": (rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
                            if rec else None})
-        return {"groups": groups, "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
+        return {"groups": groups, "all": bool(lineup.get("collections_all")),
+                "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
                 "syncing": syncer.busy()}
 
     def h_lineup_collection_set(self, lineup_id):
         body = self._body_object()
+        if "all" in body:   # every group, new ones too; the groups switched off by hand stay off
+            return self._lineup_collections_all(lineup_id, body["all"])
         name, on, clash = body.get("group"), body.get("on"), body.get("clash")
         if not isinstance(name, str) or not name.strip():
             raise bad_request("group must be a group name")
@@ -4010,6 +4132,21 @@ class Handler(BaseHTTPRequestHandler):
         module, syncer = self._dvr()
         with syncer.collections_lock:   # never between a collections pass's read of the config and its writes
             return self._lineup_collection_set(module, lineup_id, name, on, clash)
+
+    def _lineup_collections_all(self, lineup_id, on):
+        if not isinstance(on, bool):
+            raise bad_request("all must be true or false")
+        module, syncer = self._dvr()
+        with syncer.collections_lock:
+            if on and not find_lineup(self.app.store.get(), lineup_id).get("dvr"):
+                raise bad_request("add the lineup to Channels DVR first")
+
+            def mutate(c):
+                find_lineup(c, lineup_id)["collections_all"] = on
+            self.app.store.update(mutate)
+            if on:
+                self._dvr_call(lazy("app.dvr_collections").import_all, self.app.store)
+            return self.h_lineup_collections(lineup_id)
 
     def _lineup_collection_set(self, module, lineup_id, name, on, clash):
         cfg = self.app.store.get()
@@ -4035,6 +4172,10 @@ class Handler(BaseHTTPRequestHandler):
             if on:
                 groups.append(name)
             target["collections"] = groups
+            off = [g for g in target.get("collections_off") or [] if g != name]
+            if not on and target.get("collections_all"):
+                off.append(name)   # importing every group: this one stays off until it is switched on again
+            target["collections_off"] = off
             if rec is not None:
                 c.setdefault("dvr_collections", {})[name] = rec
         try:

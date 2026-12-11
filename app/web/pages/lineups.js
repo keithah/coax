@@ -30,7 +30,7 @@ export async function mount(el) {
     <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}New lineup</button></div></div>
     <div class="grid grid-auto" id="lList">${skeletonCards(2, 220)}</div>`;
   root.onclick = onClick;
-  root.onchange = (e) => (e.target.closest("[data-col]") ? onColSwitch(e) : onPower(e));
+  root.onchange = (e) => (e.target.closest("[data-col], [data-col-all]") ? onColSwitch(e) : onPower(e));
   root.addEventListener("toggle", (e) => {
     const id = e.target.matches?.("[data-cols-list]") && e.target.closest("[data-id]")?.dataset.id;
     if (id) (e.target.open ? openCols.add(id) : openCols.delete(id));
@@ -73,6 +73,7 @@ function paintCols(l) {
   const f = slot.contains(document.activeElement) ? document.activeElement : null;
   const sel = f?.dataset.col !== undefined ? `[data-col="${CSS.escape(f.dataset.col)}"]`
     : f?.dataset.colMode ? `[data-col-mode="${CSS.escape(f.dataset.colMode)}"][data-group="${CSS.escape(f.dataset.group)}"]`
+    : f?.dataset.colAll !== undefined ? "[data-col-all]"
     : f?.matches("summary") ? "summary" : null;
   slot.innerHTML = collectionsBlock(l);
   if (sel) $(sel, slot)?.focus();
@@ -105,6 +106,9 @@ function collectionsBlock(l) {
     <summary class="small" style="cursor:pointer"><b>Channel collections</b> · ${fmtInt(on)} group${on === 1 ? "" : "s"} in Channels DVR</summary>
     <div class="stack" style="gap:10px;margin-top:10px">
       <p class="faint small">Switch a group on and coax keeps a Channel collection with its channels in Channels DVR. In a collection of yours, coax only ever removes channels it added.</p>
+      <div class="row" style="justify-content:space-between;gap:12px;align-items:center;margin:6px 0 10px"><div style="min-width:0"><div><b>Import every group</b></div>
+        <div class="faint small">New groups too. A collection you already have with a group's name gets the channels added and keeps yours. Switch a group off below to leave it out.</div></div>
+      ${switchHtml("", c.all, "", 'data-col-all aria-label="Import every group as a Channel collection"')}</div>
       ${err}${rows || `<p class="faint small">This lineup has no groups.</p>`}</div></details>`;
 }
 
@@ -141,11 +145,16 @@ function askClash(group, clash) {
 }
 
 async function onColSwitch(e) {
-  const t = e.target.closest("[data-col]");
+  const t = e.target.closest("[data-col], [data-col-all]");
   const l = lineups.find((x) => x.id === t.closest("[data-id]")?.dataset.id);
   if (!l) return;
   t.disabled = true;
   try {
+    if (t.matches("[data-col-all]")) {
+      cols[l.id] = Object.assign({}, cols[l.id], await api.setLineupCollection(l.id, { all: t.checked }));
+      toast(t.checked ? "Importing every group" : "Importing every group is off",
+        t.checked ? "Every group goes to Channels DVR in a few seconds, new ones as they appear." : "The groups that are on stay on.", "ok");
+    } else
     if (await setCollection(l, t.dataset.col, t.checked)) {
       toast(t.checked ? "Channel collection on" : "Channel collection off",
         t.checked ? `${t.dataset.col} goes to Channels DVR in a few seconds.` : `coax takes the ${t.dataset.col} channels out of Channels DVR in a few seconds.`, "ok");
@@ -158,6 +167,30 @@ async function onColSwitch(e) {
 // Read the status again every 2 s while a sync is due or running (it starts a few seconds after a change), for
 // at most 2 minutes, so the outcome of the change shows when it is known. One watcher per lineup: another change
 // while it runs only gives it its 2 minutes again.
+// Match the TV lineup: a channel for each of its networks a stream is found for. Runs on the server; this only waits.
+async function matchLineup(l) {
+  const tv = l.number_lineup_name || "the TV provider's lineup";
+  if (!(await confirmDialog({ title: `Match ${tv}?`, message: "coax looks in FastChannels first, then in your other providers' picked groups, for every channel there that you do not have yet. A sure match becomes a channel in this lineup, switched on. A doubtful one is added switched off, and listed under To review on the Channels page. Nothing you already have is changed.", confirm: "Match" }))) return;
+  const note = () => root?.querySelector(`[data-id="${CSS.escape(l.id)}"] [data-match]`);
+  try {
+    let job = await api.startLineupMatch(l.id);
+    while (job.state === "running") {
+      const el = note();
+      if (el) el.textContent = job.total ? `Looking: ${fmtInt(job.done)} of ${fmtInt(job.total)}` : "Reading the lineup";
+      await new Promise((r) => setTimeout(r, 2000));
+      job = await api.lineupMatch(l.id);
+    }
+    if (job.state !== "done") throw new Error(job.error || "The match stopped. Start it again.");
+    toast("Lineup matched", `${fmtInt(job.created)} channels added, ${fmtInt(job.off)} more switched off under To review, ${fmtInt(job.missing)} not found.`, "ok");
+    invalidate("channels");
+    await load();
+  } catch (err) {
+    toastError("Match failed", err);
+    const el = note();
+    if (el) el.textContent = "";
+  }
+}
+
 const watching = new Map(); // lineup id -> tries left
 async function watchCols(l) {
   const running = watching.has(l.id);
@@ -224,6 +257,7 @@ function render() {
         <div class="copy-field"><span class="tag">M3U</span><code title="${esc(m3u)}">${esc(m3u)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(m3u)}" aria-label="Copy M3U URL">${icon("copy")}</button></div>
         <div class="copy-field"><span class="tag">XMLTV</span><code title="${esc(xml)}">${esc(xml)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(xml)}" aria-label="Copy XMLTV URL">${icon("copy")}</button></div>
         <p class="faint small">${icon("info", 'style="width:13px;height:13px;vertical-align:-2px"')} ${hint}</p>
+        ${l.number_lineup ? `<div class="row" style="flex-wrap:wrap;gap:8px"><button class="btn btn-ghost btn-sm" data-act="match">${icon("wand")}Match ${esc(l.number_lineup_name || "the TV provider's lineup")}</button><span class="faint small" data-match></span></div>` : ""}
         <div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:12px" data-dvr>${dvrBlock(l)}</div>
         <div data-cols>${collectionsBlock(l)}</div>
       </div></article>`;
@@ -255,6 +289,7 @@ async function onClick(e) {
   const l = lineups.find((x) => x.id === a.closest("[data-id]")?.dataset.id);
   if (a.dataset.act === "add") editModal(null);
   else if (a.dataset.act === "dvr") dvrModal(l);
+  else if (a.dataset.act === "match") await busy(a, () => matchLineup(l));
   else if (a.dataset.act === "dvr-sync") {
     await busy(a, async () => {
       try {
@@ -303,16 +338,23 @@ function editModal(l) {
         <span class="hint">Numbers this lineup's channels from here, in the order above (e.g. A to Z from 1000). Only affects this lineup.</span></div>
       <div class="field"><label for="lReal">Use a TV provider's channel numbers <span class="faint">(optional)</span></label><select class="input" id="lReal">
         <option value="">No, use coax numbers</option>${l?.number_lineup ? `<option value="${esc(l.number_lineup)}" selected>${esc(l.number_lineup)}</option>` : ""}</select>
-        <span class="hint" id="lRealErr" style="color:var(--warn);display:none"></span><span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station. Channels it does not carry keep their own number. Replaces the start number.</span></div>
+        <span class="hint" id="lRealErr" style="color:var(--warn);display:none"></span><span class="hint">Channels take their numbers on this cable, satellite or streaming lineup (from the Auto-match region in Settings), matched by Gracenote station, call sign or name. Replaces the start number.</span></div>
+      <div id="lRealMore" style="display:${l?.number_lineup ? "" : "none"}">
+      <div class="field"><label for="lBlock">Number other channels from <span class="faint">(optional)</span></label><input class="input mono" id="lBlock" inputmode="numeric" value="${esc(l?.block_start ?? "")}" placeholder="The next thousand after the TV lineup">
+        <span class="hint">Channels the TV lineup does not carry (XMLTV only, team and event channels, other Gracenote channels) are numbered from here, in coax order. Empty: the next thousand after the lineup's highest number, with room for it to grow.</span>
+        <span class="hint">The channels numbered from the TV lineup are also a group of their own under Channel collections, named after it.</span></div>
+      <label class="switch" style="margin-top:12px"><input type="checkbox" id="lTuner" ${l?.tuner_numbers === false ? "" : "checked"}><span class="track"></span><span>HDHomeRun channels keep the tuner's numbers</span></label>
+      </div>
       ${l ? "" : `<label class="switch"><input type="checkbox" id="lAll"><span class="track"></span><span>Start with every channel</span></label>`}
       <p class="faint small">Add channels to lineups from the Channels page (the Lineups column or a bulk selection).</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${l ? "Save" : "Create lineup"}</button>`,
   });
   $$('input[name="lg"]', m.el).forEach((r) => (r.onchange = () => (guide = r.value)));
+  $("#lReal", m.el).onchange = (e) => ($("#lRealMore", m.el).style.display = e.target.value ? "" : "none");
   api.tvLineups().then((found) => {
     const sel = $("#lReal", m.el);
     const cur = sel.value;
-    sel.innerHTML = `<option value="">No, use coax numbers</option>` + found.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.id)})</option>`).join("");
+    sel.innerHTML = `<option value="">No, use coax numbers</option>` + found.map((t) => `<option value="${esc(t.id)}" data-name="${esc(t.name)}">${esc(t.name)} (${esc(t.id)})</option>`).join("");
     if (cur && !found.some((t) => t.id === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
     sel.value = cur;
   }).catch((err) => {   // the choice stays at coax numbers (or the saved one); say why the list is empty
@@ -329,8 +371,13 @@ function editModal(l) {
       if (startRaw && !/^\d+$/.test(startRaw)) { toast("Start number must be a whole number", "", "warn"); return; }
       const start_number = startRaw ? Number(startRaw) : null;
       const number_lineup = $("#lReal", m.el).value;
-      if (l) await api.updateLineup(l.id, { name, guide, sort, start_number, number_lineup });
-      else await api.createLineup({ name, guide, sort, start_number, number_lineup, all_channels: $("#lAll", m.el).checked });
+      const blockRaw = $("#lBlock", m.el).value.trim();
+      if (blockRaw && !/^\d+$/.test(blockRaw)) { toast("The number to start other channels from must be a whole number", "", "warn"); return; }
+      const more = { block_start: blockRaw ? Number(blockRaw) : null, tuner_numbers: $("#lTuner", m.el).checked };
+      const tvName = $("#lReal", m.el).selectedOptions[0]?.dataset.name;   // unknown while the list could not load: keep the saved one
+      if (tvName) more.number_lineup_name = tvName;
+      if (l) await api.updateLineup(l.id, { name, guide, sort, start_number, number_lineup, ...more });
+      else await api.createLineup({ name, guide, sort, start_number, number_lineup, ...more, all_channels: $("#lAll", m.el).checked });
       invalidate("lineups");
       m.close();
       toast(l ? "Lineup saved" : "Lineup created", name, "ok");

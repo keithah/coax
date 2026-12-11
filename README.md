@@ -1670,19 +1670,49 @@ with the same commands; everything coax keeps is in `data`.
    so Channels DVR drops its channels, and they come back with the same numbers when you switch it on.
    To number a lineup like your cable or satellite box, edit it and pick a lineup under *Use a TV provider's
    channel numbers* (the cable, satellite and streaming lineups Gracenote lists for your Auto-match region, such as
-   Xfinity or DIRECTV). Each channel takes that lineup's number for its Gracenote station. When the lineup has
-   the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the channel takes
-   the lower one, whichever feed it is. A channel the lineup does not carry keeps its own
-   number, unless a carried channel already has it; then it moves above the highest number in the coax lineup.
-   This replaces *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
-   *Ignore playlist numbers*, step 8). coax rereads the lineup's numbers weekly, so a provider renumbering
-   reaches Channels DVR on its own.
+   Xfinity or DIRECTV). Numbers are then handed out in this order:
+   - **HDHomeRun channels keep the tuner's own numbers** (2.1, 4.1 ...). The switch *HDHomeRun channels keep the
+     tuner's numbers* turns that off, and they are numbered like every other channel.
+   - **A channel the TV lineup carries takes its number there**, found by Gracenote station, then call sign, then
+     name. The name covers a network the lineup lists under another station (a West coast lineup has TNT's
+     Pacific feed, your channel the East one) and a channel with no station yet (FOX Sports 1 is FS1). When the
+     lineup has the network's SD and HD feeds on two numbers (Xfinity puts CNN on 56 and CNN HD on 1111), the
+     channel takes the lower one, whichever feed it is.
+   - **A second channel on one number** (two feeds of FS1) takes the first free number after it, never a number
+     the TV lineup uses for something else.
+   - **A channel the lineup does not carry** stands beside the channel most like it there, on the first
+     free number after it: the local station of its network (FOX's own station beside your FOX affiliate), else a
+     station sharing a word of its name (AccuWeather beside The Weather Channel, ESPN8 The Ocho beside ESPN). In
+     a crowded part of the lineup the first free number can be some way after it.
+   - **Every other channel** (team and event channels, and a channel like nothing in the lineup) goes into its own block, numbered in coax order from *Number other channels from*. Left empty, the
+     block starts at the next thousand after the TV lineup's highest number, and one thousand further when that
+     number is in the last 200 of its thousand (a lineup ending at 1500 gives 2000, one ending at 1800 gives
+     3000), so the lineup can grow without reaching the block. Set a number to keep the block where it is.
+
+   The channels numbered from the TV lineup are also a group of their own, named after it ("Xfinity San
+   Francisco lineup"): switch it on under *Channel collections* (step 8) like any other group, and Channels DVR
+   gets a collection of exactly those channels beside the ones for your groups.
+
+   Event channels hidden right now keep their numbers, so a game starting or ending moves nobody. This replaces
+   *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
+   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number: a channel can be
+   in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
+   its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
    - **Guide data**: Gracenote, XMLTV, or Gracenote with XMLTV as the fallback.
    - **Channel numbers**: use coax's numbers, or let Channels DVR number them from a start you choose.
    - **Channel logos**: coax's logos or the guide's.
    - **Source name**: how it appears in the DVR's Sources list.
+
+   To fill a lineup with what the TV provider carries, press **Match** (with the TV lineup's name) on the lineup's
+   card. coax goes through the TV lineup's channels you do not have yet and looks for a stream of each: in
+   FastChannels first, then in the picked groups of your other providers, and only among streams of the TV lineup's
+   own country. A sure match (the same Gracenote station, call sign or name) becomes a channel in the lineup,
+   switched on, with every sure stream as a backup. A doubtful match is added switched off and listed under **To review** on the Channels page with its
+   confidence, and plays nowhere until you switch it on (or tick *Reviewed* in its Guide dialog to leave it off). Channels you already have are not
+   changed, and pressing Match again adds only what is new. Switch off the channels you do not care for
+   afterwards.
 
    Every coax source tells Channels DVR it has 6 tuners. coax holds each provider to its own line limits itself:
    a channel tuned while every line its streams could use is taken, backups included, plays a 10-second screen
@@ -1704,10 +1734,16 @@ with the same commands; everything coax keeps is in `data`.
 
    **Channel collections.** Channels DVR's Channel collections are the channel tabs its apps show (Settings >
    Channel Collections, applied to clients in Client Settings). Once a lineup is in Channels DVR, open *Channel
-   collections* on its card: it lists the lineup's groups (the provider's grouping, or your own group names) with
+   collections* on its card: it lists the lineup's groups (the provider's grouping, or your own group names, and the
+   TV lineup's own group when the lineup takes a TV provider's channel numbers) with
    how many channels each has. Switch a group on and coax makes a collection with the group's name and keeps it
    current with every sync: channels that join the group are added, channels that leave it or are switched off
    are taken out. Two lineups that switch on the same group share one collection.
+
+   **Import every group** at the top of that list switches every group on, and each new group as it appears (a
+   group you add later, the TV lineup's own group). A collection you already have with a group's name gets the
+   channels added and keeps yours, without asking; otherwise coax makes one. Switch a single group off and it
+   stays off. Switching *Import every group* off changes nothing that is already on.
 
    If Channels DVR already has a collection with that name (letter case and spaces aside), coax asks once:
    **Add to your collection** (the default) or **Make a separate one**, named "<group> (coax)". It remembers the

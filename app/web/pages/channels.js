@@ -130,7 +130,8 @@ const backupsOf = (c) => (c.streams || []).slice(1);
 // Backups that can actually play: enabled streams still in the catalog, after the first one.
 const liveBackups = (c) => (c.streams || []).filter((s) => !s.disabled && !s.missing).slice(1);
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
-const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)); };
+// So is a doubtful match of a lineup's Match button: added switched off, to review until switched on or left as is.
+const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed); };
 const leftAsIs = (c) => !!(c.guide || {}).reviewed;
 // Which guide a channel needs, from its lineups: a Gracenote-only lineup needs a station ID,
 // an XMLTV-only lineup needs an XMLTV ID, anything else is happy with either.

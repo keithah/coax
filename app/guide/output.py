@@ -193,30 +193,130 @@ def numbered(config, lineup_id):
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
-        return _real_numbers(config, lineup["number_lineup"], entries)
+        return _real_numbers(config, lineup, entries)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
             for ch, position, name in entries]
 
 
-def _real_numbers(config, tv_lineup, entries):
-    """Numbers from a real TV lineup (number_lineup, e.g. Xfinity): a channel it carries takes its number there;
-    the rest, and a second channel on one station, keep their own number unless taken, else go above the highest
-    number in the lineup. A channel with no number and none in the TV lineup stays "" (Channels DVR numbers it)."""
+def _tuner_number(providers, ch):
+    """The tuner's own channel number when the channel's main stream is an HDHomeRun, else ""."""
+    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
+    if main is None or providers[main["provider"]].get("type") != "hdhomerun":
+        return ""
+    number = str(main.get("stream_id") or "")
+    return number if re.match(r"^\d+(\.\d+)?$", number) else ""
+
+
+def _num(n):
+    whole, _dot, frac = n.partition(".")
+    return (int(whole), frac)   # "01" and "1" are one number
+
+
+def block_start(numbers):
+    """Where a lineup's block starts when none is set: the next thousand after the TV lineup's highest number, and
+    one more when that number is in the last 200 of its thousand (1500 -> 2000, 1800 -> 3000), so the TV lineup
+    can grow without reaching the block."""
+    top = max((_num(n)[0] for n in numbers.values()), default=0)
+    return (top // 1000 + (2 if top % 1000 >= 800 else 1)) * 1000
+
+
+def tv_group(lineup):
+    """The group name of a lineup's TV lineup ("Xfinity San Francisco lineup"), "" without one: the channels that
+    took their numbers from it, for a Channels DVR collection beside the lineup's own groups."""
+    name = str(lineup.get("number_lineup_name") or "").strip()
+    return "%s lineup" % name if lineup.get("number_lineup") and name else ""
+
+
+def grouped(config, lineup_id):
+    """(channel, group names) for each channel m3u() lists for a lineup: its own group, and the TV lineup's group
+    (tv_group) when its number comes from there. Raises KeyError if the lineup does not exist."""
+    entries = _entries(config, lineup_id)
+    lineup = find_lineup(config, lineup_id)
+    carried, tv = set(), tv_group(lineup)
+    if tv:
+        _real_numbers(config, lineup, entries, carried)
+    return [(ch, [g for g in (ch.get("group") or "", tv if str(ch.get("id")) in carried else "") if g])
+            for ch, _p, _n in entries]
+
+
+def _is_event(config, ch):
+    try:
+        return bool(events.event_group(config, ch))
+    except Exception:  # noqa: BLE001 - a bug in the event code must not empty the playlist: an ordinary channel
+        log.exception("event group lookup failed")
+        return False
+
+
+def _real_numbers(config, lineup, entries, carried=None):
+    """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
+
+    1. a channel on an HDHomeRun tuner keeps the tuner's number (unless the lineup's tuner_numbers is off);
+    2. a channel the TV lineup carries, by station, call sign or name, takes its number there;
+    3. a channel whose number in 1 or 2 a channel above already has takes the first free number after it, and a
+       channel the TV lineup does not carry the first free number after the channel most like it there
+       (gracenote.number_near), team and event channels excepted; never one the TV lineup uses for something else;
+    4. every other channel (team and event channels, a channel like nothing in the TV lineup) is
+       counted up from the lineup's block_start, or from block_start() of the TV lineup when none is set.
+
+    Every channel of the lineup is numbered, the event channels hidden right now too, so a game starting or ending
+    moves nobody. When the TV lineup's numbers cannot be read, every channel keeps its own. `carried`, a set, is
+    given the ids of the channels numbered in 2 and 3."""
     if not entries:
         return []   # switched off or empty: no reason to ask the DVR
     from app.guide import gracenote
     cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
-    numbers = gracenote.lineup_numbers(cdvr, tv_lineup)
-    real = [gracenote.number_for(numbers, ch.get("guide")) for ch, _p, _n in entries]
-    wanted = [real[i] or entries[i][0].get("number") or "" for i in range(len(entries))]
-    # carried channels claim their numbers first; a channel with no number at all stays out of the sharing
-    order = sorted((i for i in range(len(entries)) if wanted[i]), key=lambda i: not real[i])
-    own = [str(ch.get("number") or "").split(".")[0] for ch, _p, _n in entries]
-    floor = max((int(n) for n in own if n.isdigit()), default=0)    # displaced channels go above every coax number
-    fixed = dict(zip(order, unique_numbers([wanted[i] for i in order], floor=floor)))
-    return [(ch, fixed.get(i, ""), name) for i, (ch, _p, name) in enumerate(entries)]
+    numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    if not numbers.get("stations"):
+        own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
+        return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
+    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
+               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+    matcher = gracenote.cached_matcher(regions)
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    tuners = lineup.get("tuner_numbers", True) is not False
+    block = lineup.get("block_start")
+    block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
+    channels = list(listing(config, lineup))
+    reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
+    taken, got, wanted, near = set(), {}, {}, {}
+
+    def claim(i, n):
+        if _num(n) not in taken:
+            taken.add(_num(n))
+            got[i] = n
+
+    for i, ch in enumerate(channels):   # 1: tuners
+        wanted[i] = _tuner_number(providers, ch) if tuners else ""
+        if wanted[i]:
+            claim(i, wanted[i])
+    for i, ch in enumerate(channels):   # 2: carried by the TV lineup
+        if not wanted[i]:
+            g = ch.get("guide") or {}
+            wanted[i] = (gracenote.number_for(numbers, g)
+                         or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or ""))
+            if wanted[i]:
+                claim(i, wanted[i])
+            elif not _is_event(config, ch):   # the TV lineup does not carry it: beside the channel most like it
+                near[i] = gracenote.number_near(numbers, matcher, g, ch.get("name") or "")
+    for i in range(len(channels)):
+        if i in got:
+            continue
+        if wanted[i] or near.get(i):    # 3: right after its own number (a channel above has it), or one like it
+            n = _num(wanted[i] or near[i])[0] + 1
+            while (n, "") in taken or (n, "") in reserved:
+                n += 1
+        else:                           # 4: the block
+            while (block, "") in taken:
+                block += 1
+            n = block
+        claim(i, str(n))
+    by_id = {str(ch.get("id")): got[i] for i, ch in enumerate(channels)}
+    if carried is not None:
+        carried.update(str(ch.get("id")) for i, ch in enumerate(channels)
+                       if wanted[i] and not (tuners and _tuner_number(providers, ch)))
+    return [(ch, by_id.get(str(ch.get("id")), ""), name) for ch, _p, name in entries]
 
 
 def sends_station(lineup, ch):

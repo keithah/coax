@@ -274,8 +274,13 @@ def fill_defaults(cfg):
                 lineup["sort"] = "manual"
             lineup.setdefault("start_number", None)
             lineup.setdefault("number_lineup", "")   # a real TV lineup's id (Xfinity...) to take numbers from
+            lineup.setdefault("number_lineup_name", "")   # its name, for the collection of the channels numbered from it
+            lineup.setdefault("block_start", None)   # with number_lineup: where channels it does not carry count from (None: output.block_start)
+            lineup.setdefault("tuner_numbers", True)  # with number_lineup: HDHomeRun channels keep the tuner's numbers
             lineup.setdefault("enabled", True)
             lineup.setdefault("collections", [])
+            lineup.setdefault("collections_all", False)   # every group is a Channel collection, new ones too...
+            lineup.setdefault("collections_off", [])      # ...but these, switched off by hand
     guides = {}   # channel id -> the guides of the lineups it is in
     for lineup in cfg.get("lineups") or []:
         if isinstance(lineup, dict):
@@ -674,6 +679,18 @@ def validate(cfg):
         sn = lineup.get("start_number")
         _require(sn in (None, "") or (isinstance(sn, int) and not isinstance(sn, bool) and 0 <= sn <= 10 ** 7),
                  "lineup %s: start number must be a whole number" % lid)
+        _require(isinstance(lineup.get("number_lineup_name", ""), str) and len(lineup.get("number_lineup_name", "")) <= 80,
+                 "lineup %s: number_lineup_name must be a short name" % lid)
+        _require(isinstance(lineup.get("collections_all", False), bool),
+                 "lineup %s: collections_all must be true or false" % lid)
+        _require(isinstance(lineup.get("collections_off", []), list)
+                 and all(isinstance(g, str) for g in lineup.get("collections_off", [])),
+                 "lineup %s: collections_off must be a list of group names" % lid)
+        bs = lineup.get("block_start")
+        _require(bs in (None, "") or (isinstance(bs, int) and not isinstance(bs, bool) and 0 <= bs <= 10 ** 7),
+                 "lineup %s: block start must be a whole number" % lid)
+        _require(isinstance(lineup.get("tuner_numbers", True), bool),
+                 "lineup %s: tuner_numbers must be true or false" % lid)
         nl = lineup.get("number_lineup") or ""
         _require(isinstance(nl, str) and re.match(r"^[A-Za-z0-9-]{0,64}$", nl) is not None,
                  "lineup %s: number_lineup must be a Gracenote lineup id" % lid)
