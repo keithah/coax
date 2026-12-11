@@ -255,6 +255,20 @@ class EventGroupRoutes(ApiTestCase):
         self.assertEqual(self.store.get()["providers"][0]["event_groups"],
                          {"US| NEWS": {"kind": "teams", "league": "nfl"}})
 
+    def test_groups_carry_a_suggestion_only_while_untagged(self):
+        cat = {"fetched_at": "2026-01-01T00:00:00Z", "groups": ["Raccoon Pass", "US| NEWS"], "streams": [
+            {"stream_id": str(10 + i), "name": "Raccoon Pass %02d: %s" % (i, "NO EVENT" if i > 2 else
+             "Otters vs. Badgers @ 9 Dec 08:15 PM ET"), "group": "Raccoon Pass"} for i in range(1, 7)] + CATALOG["streams"][:2]}
+        self.stubs["app.providers.catalog"].next_catalog = cat
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        by = {g["name"]: g for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
+        self.assertEqual((by["Raccoon Pass"]["suggested"]["kind"], by["Raccoon Pass"]["suggested"]["zone"]),
+                         ("slots", "America/New_York"))          # the names say ET
+        self.assertNotIn("suggested", by["US| NEWS"])
+        self.put_groups(groups=("Raccoon Pass",), tags={"Raccoon Pass": {"kind": "slots", "zone": "America/Chicago"}})
+        by = {g["name"]: g for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
+        self.assertNotIn("suggested", by["Raccoon Pass"])        # tagged: the user's choice stands
+
     def test_suggestions_held_for_a_channel_that_became_an_event_channel_are_not_shown(self):
         ids = [str(c["id"]) for c in self.store.get()["channels"]]
         draft = {i: {"backups": [{"provider": "p1", "stream_id": "3", "checked": False}]} for i in ids}

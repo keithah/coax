@@ -1,0 +1,46 @@
+import unittest
+from unittest import mock
+
+from app.guide import events
+
+
+def slots(label, n, said):
+    return ["%s %02d: %s" % (label, i, said[i - 1] if i <= len(said) else "NO EVENT") for i in range(1, n + 1)]
+
+
+class SuggestGroupTest(unittest.TestCase):
+    def suggest(self, group, names, labels=()):
+        with mock.patch.object(events, "slot_labels", return_value=frozenset(labels)):
+            return events.suggest_group("p1", group, names)
+
+    def test_slot_names_with_a_stated_zone(self):
+        got = self.suggest("USA | Raccoon+", slots("Raccoon+", 8, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET",
+                                                                 "Cat Courtroom Live @ 9 Dec 10:00 PM ET"]))
+        self.assertEqual((got["kind"], got["zone"]), ("slots", "America/New_York"))
+
+    def test_a_bare_time_never_gets_a_zone(self):
+        got = self.suggest("Live Pay-Per View", ["LIVE EVENT %02d - %s" % (i, "1:30pm Huni v TKV" if i < 3 else "")
+                                                 for i in range(1, 9)], labels={"live event"})
+        self.assertEqual((got["kind"], got["zone"]), ("slots", ""))
+
+    def test_ordinary_and_numbered_channels_are_not_suggested(self):
+        self.assertIsNone(self.suggest("US| NEWS", ["CNN HD", "FOX News", "MSNBC", "Raccoon Network HD", "Newsmax"]))
+        # numbered channels and nothing else: no name says an event or that nothing is on
+        self.assertIsNone(self.suggest("UK | Sports", ["Sky Sports %d" % i for i in range(1, 10)], labels={"sky sports"}))
+        self.assertIsNone(self.suggest("PPV", ["Movie Channel 24/7 %d" % i for i in range(1, 8)]))
+
+    def test_too_few_streams(self):
+        self.assertIsNone(self.suggest("PPV Events", slots("PPV", 3, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET"])))
+
+    def test_team_group_needs_the_league_in_its_name_and_teams_in_the_names(self):
+        teams = [{"name": n, "abbreviation": a} for n, a in (("San Francisco 49ers", "SF"), ("Dallas Cowboys", "DAL"),
+                                                             ("Seattle Seahawks", "SEA"), ("New York Jets", "NYJ"))]
+        names = ["NFL Teams: 49ers", "NFL Teams: Cowboys", "NFL Teams: Seahawks", "NFL Teams: Jets"]
+        with mock.patch.object(events, "_league_teams", return_value=teams):
+            got = self.suggest("USA | NFL Teams", names)
+            self.assertEqual((got["kind"], got["league"]), ("teams", "football/nfl"))
+            self.assertIsNone(self.suggest("USA | Locals", names))
+
+
+if __name__ == "__main__":
+    unittest.main()
