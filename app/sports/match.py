@@ -42,7 +42,8 @@ UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # ranked after an HD stream 
 QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?|reruns?|re-?air|condensed|recap)\b", re.I)
-WOMEN = re.compile(r"\(\s*w\s*\)", re.I)   # "(W)" only in brackets: a bare W is too often something else
+# "(W)" only in brackets (a bare W is too often something else), and the names of women's sides
+WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen)\b", re.I)
 SQUAD = {"women", "womens", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "reserves", "res"}
 VAGUE = {"united", "city"}
 PREFIX = re.compile(r"^\s*\[?([A-Za-z]{2,3})\]?\s*[:|│｜\]]")

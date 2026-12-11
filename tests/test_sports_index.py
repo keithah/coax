@@ -135,7 +135,7 @@ class SportsIndexTest(unittest.TestCase):
                                "justwatch_countries": lambda: ["US"]})
         found = index.games(NOW + 5 * H, NOW + 5 * H + 1)
         self.assertEqual(len(found), 1)
-        self.assertEqual([t["name"] for t in found[0]["teams"]], ["London City Lionesses Women", "Chelsea Women"])
+        self.assertEqual([t["name"] for t in found[0]["teams"]], ["London City Lionesses", "Chelsea Women"])
         self.assertEqual([g["key"] for g in index.team("unamerican-football/england/chelsea")["games"]], ["espn:3"])
 
     def test_justwatch_countries_merge(self):
@@ -188,6 +188,20 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(self.merged(("Al Ittihad", "Al Ittifaq"), ("Al Nassr", "Al Nasr"),
                                      ("Hertha Berlin", "Union Berlin"), ("Manchester City", "Manchester United"),
                                      ("AC Milan", "Milan Futuro"), country="Saudi Arabia"), [False] * 5)
+
+    def test_womens_names_get_no_second_women(self):
+        names = ["Chelsea Ladies", "Real Madrid Femenino", "Eintracht Frankfurt Frauen", "London City Lionesses",
+                 "Arsenal Women", "Everton"]
+        wsl = [game("espn", "w%d" % i, "Women's Super League", "w1", NOW + (5 + i) * H, (n, "a%d" % i),
+                    ("Opp %d" % i, "b%d" % i)) for i, n in enumerate(names)]
+        self.fakes.espn, self.fakes.sdb = {"20261211": wsl}, None
+        self.refresh(NOW + H)
+        got = [g["teams"][0]["name"] for g in index.games(NOW + 5 * H, NOW + 11 * H)]
+        self.assertEqual(got, names[:5] + ["Everton Women"])
+
+    def test_ladies_and_women_are_one_squad(self):
+        self.assertEqual(self.merged(("Chelsea Ladies", "Chelsea Women"), ("Chelsea Femenino", "Chelsea")),
+                         [True, False])
 
     def test_no_index_yet(self):
         os.remove(index.path())

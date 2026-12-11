@@ -73,7 +73,7 @@ RESERVE = {"b", "ii", "reserves", "res"}    # Real Sociedad B and Real Sociedad 
 
 
 def squad(name):
-    return {"reserve" if w in RESERVE else w for w in SQUAD.intersection(_words(name))}
+    return {"reserve" if w in RESERVE else "women" if w in WOMEN else w for w in SQUAD.intersection(_words(name))}
 
 
 def _base(name):
