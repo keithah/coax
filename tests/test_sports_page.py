@@ -138,13 +138,41 @@ await setGuide("league", "l:efl", false); return { on, off: bodyHtml(), asked };
         self.assertRegex(got["off"], r'<input type="checkbox"\s+data-guide="league" data-key="l:efl"><span class="track"></span><span>Add to guide<')
         self.assertNotIn("sp-err", got["off"])
 
-    def test_refused_switch_shows_the_servers_message_beside_it(self):
-        got = self.run_js("""await pickDay(undefined);
-globalThis.full = true; await setGuide("league", "l:efl", true); const refused = bodyHtml();
-globalThis.full = false; await setGuide("league", "l:efl", true);
-return { refused, after: bodyHtml() };""")
-        self.assertRegex(got["refused"], r'data-key="l:efl"><span class="track"></span><span>Add to guide</span></label><span class="sp-err small" role="alert">Saturday 12:00 to Sunday 12:00 would have 63 game channels')
-        self.assertNotIn("sp-err", got["after"])
+    def test_refused_switch_pops_the_servers_message_by_the_clicked_switch_until_the_next_click(self):
+        # a small DOM: elements added to the page, the document's listeners, and the clicked switch
+        got = self.run_js("""const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+const sw = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 100, right: 160, bottom: 124, width: 120, height: 24 }) };
+const input = { checked: true, closest: () => sw };
+await pickDay(undefined); const onLoad = added.length;
+globalThis.full = true; await setGuide("league", "l:efl", true, input);
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, cls: x.className, top: x.style.top }));
+const html = bodyHtml(), checked = input.checked;
+on.click(); const afterClick = added.length;
+await setGuide("league", "l:efl", true, input); on.keydown({ key: "Escape" }); const afterEsc = added.length;
+await setGuide("league", "l:efl", true, input); await pickDay("2026-12-09"); const afterDraw = added.length;
+await setGuide("league", "l:efl", true); const noAnchor = added.length;
+return { onLoad, shown, html, checked, afterClick, afterEsc, afterDraw, noAnchor, listeners: Object.keys(on) };""")
+        self.assertEqual(got["onLoad"], 0)                          # never on load
+        self.assertEqual(len(got["shown"]), 1)
+        shown = got["shown"][0]
+        self.assertIn("Saturday 12:00 to Sunday 12:00 would have 63 game channels", shown["html"])
+        self.assertEqual(shown["role"], "alert")
+        self.assertIn("popover", shown["cls"])
+        self.assertEqual(shown["top"], "134px")                     # under the switch
+        self.assertFalse(got["checked"])                            # the switch flips back
+        self.assertNotIn("63 game channels", got["html"])           # never beside the switch's copies
+        self.assertNotIn("sp-err", got["html"])
+        self.assertEqual(got["afterClick"], 0)                      # the next click closes it
+        self.assertEqual(got["afterEsc"], 0)
+        self.assertEqual(got["afterDraw"], 0)                       # so does a redraw
+        self.assertEqual(got["noAnchor"], 0)
+        self.assertEqual(got["listeners"], [])
 
     def test_pin_moves_a_sport(self):
         got = self.run_js("""await pickDay(undefined);

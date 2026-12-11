@@ -8,13 +8,13 @@ export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", ipt
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
 const LIVE_FOR = 3 * 3600;
 
-// view: schedule, browse or team; back: the view a team was opened from; errs: "kind:key" -> a refused switch's message
+// view: schedule, browse or team; back: the view a team was opened from
 export const st = {};
 let root, asks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
-    q: "", found: null, counter: null, errs: {}, open: new Set(), teams: {}, error: null });
+    q: "", found: null, counter: null, open: new Set(), teams: {}, error: null });
 }
 reset();
 
@@ -36,12 +36,12 @@ export async function mount(el) {
   }, true);
   root.addEventListener("change", (e) => {
     const i = e.target.closest("input[data-guide]");
-    if (i) setGuide(i.dataset.guide, i.dataset.key, i.checked);
+    if (i) setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
   });
   await loadDay();
 }
 
-export function unmount() { root = null; }
+export function unmount() { hideRefused(); root = null; }
 
 function onClick(e) {
   const t = e.target.closest("button");
@@ -58,6 +58,7 @@ function onClick(e) {
 }
 
 function draw() {
+  hideRefused();
   if (!root) return;
   // the day strip and the phone's sport chips scroll sideways: keep where they were across a redraw
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
@@ -152,18 +153,52 @@ export async function pin(sport, on) {
   draw();
 }
 
-// A refused switch keeps its message beside every copy of that switch until it is tried again.
-export async function setGuide(kind, key, on) {
-  const id = `${kind}:${key}`;
-  delete st.errs[id];
+// A refused switch flips back, and the server's message pops up beside the switch that was clicked (input).
+export async function setGuide(kind, key, on, input) {
   try {
     const r = await api.sportsGuide(kind, key, on);
     if (r?.counter) st.counter = r.counter;
     await reload();
   } catch (e) {
-    st.errs[id] = e.message;
-    draw();
+    if (input) input.checked = !on;
+    showRefused(input?.closest(".switch"), e.message);
   }
+}
+
+// The refused message: one at a time, in coax's popover look, gone on the next click, Esc, a redraw or after 8 s.
+let refused = null, refusedTimer;
+export function hideRefused() {
+  if (!refused) return;
+  clearTimeout(refusedTimer);
+  refused.remove();
+  refused = null;
+  document.removeEventListener("click", hideRefused, true);
+  document.removeEventListener("keydown", onRefusedKey, true);
+}
+const onRefusedKey = (e) => { if (e.key === "Escape") hideRefused(); };
+
+function showRefused(anchor, text) {
+  hideRefused();
+  if (!anchor?.isConnected) return;
+  refused = document.createElement("div");
+  refused.className = "popover sp-refused measuring";
+  refused.setAttribute("role", "alert");
+  refused.innerHTML = `<div class="pop-title">${esc(text)}</div>`;
+  document.body.appendChild(refused);
+  // below the switch, above when there is no room; the window scrolls, so the card is placed in page coordinates
+  const r = anchor.getBoundingClientRect(), p = refused.getBoundingClientRect(), gap = 10;
+  const left = Math.max(8, Math.min(r.left + r.width / 2 - p.width / 2, innerWidth - p.width - 8));
+  const above = r.bottom + gap + p.height > innerHeight - 8 && r.top - gap - p.height >= 8;
+  refused.style.left = `${Math.round(left + scrollX)}px`;
+  refused.style.top = `${Math.round((above ? r.top - gap - p.height : r.bottom + gap) + scrollY)}px`;
+  refused.style.setProperty("--arrow-x", `${Math.round(Math.max(14, Math.min(r.left + r.width / 2 - left, p.width - 14)))}px`);
+  refused.classList.toggle("below", !above);
+  refused.classList.remove("measuring");
+  refused.classList.add("open");
+  refusedTimer = setTimeout(hideRefused, 8000);
+  // added after the click that was refused has finished, so only the next one closes it
+  document.addEventListener("click", hideRefused, true);
+  document.addEventListener("keydown", onRefusedKey, true);
 }
 
 // After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
@@ -214,11 +249,9 @@ export function sportsListHtml(sports, current) {
     + `${rest.length ? `<div class="sp-label" data-group="all">All sports</div>${rest.map(row).join("")}` : ""}`;
 }
 
-// The Add to guide switch of a league or a team, and the server's message when it refused the last try.
+// The Add to guide switch of a league or a team.
 export function guideSwitch(kind, key, on) {
-  const err = st.errs[`${kind}:${key}`];
-  return `${switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"`).replace('class="switch"', 'class="switch sp-switch"')}`
-    + (err ? `<span class="sp-err small" role="alert">${esc(err)}</span>` : "");
+  return switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"`).replace('class="switch"', 'class="switch sp-switch"');
 }
 
 const dayDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };

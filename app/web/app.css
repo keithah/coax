@@ -1250,6 +1250,9 @@ body.watch-only .shell { padding-left: 0; }
 .sp-switch input:checked + .track { background: var(--ok); }
 .sp-switch input:checked ~ span:last-child { color: var(--ok); }
 .sp-err { flex-basis: 100%; color: var(--bad); line-height: 1.45; }
+.popover.sp-refused { position: absolute; max-width: min(360px, calc(100vw - 16px)); }
+.popover.sp-refused.measuring { transform: none; }  /* measured at its open size */
+.sp-refused .pop-title { font-weight: 500; font-size: 13px; line-height: 1.45; }
 .sp-tree { border: 1px solid var(--border); border-radius: 12px; overflow: visible; }
 .sp-node > summary { display: flex; align-items: center; gap: 8px; padding: 9px 14px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--border); min-width: 0; }
 .sp-node > summary::-webkit-details-marker { display: none; }
