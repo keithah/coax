@@ -2363,9 +2363,9 @@ For both:
   episode id that is the same on every channel showing that event. When three channels carry the same game
   (the home feed, the away feed, a backup), Channels DVR lists it once and records it once. A Spanish
   broadcast, a women's game or game 2 of a doubleheader counts as a separate event.
-- **Before and after.** The hours before the event read *Up next: ...*, the hours after it and a channel with
-  nothing on (`NO EVENT`, `TBD`, a slot number with no event after it) read *No event scheduled*, so the guide
-  never looks broken.
+- **Before and after.** The hours before the event read *Up next: ...* with its start time, description and
+  artwork. After the event the guide lists nothing, and a channel with nothing on (`NO EVENT`, `TBD`, a slot
+  number with no event after it) is hidden, so the guide never shows an empty slot as a program.
 - **Kept up to date.** The guide is rebuilt after each refresh of the provider's channel list, and when an
   event changed, coax has Channels DVR download the guide again. How quickly a new event appears depends on
   the provider's *Refresh every (hours)* setting (24 by default); a few hours suits a provider whose event
@@ -3376,7 +3376,6 @@ Actions by commit SHA.
     zone, then trailing notes, each piece classified on its own;
   - what "nothing on" looks like: `NO EVENT`, `TBD`, an empty slot, and a far-future sentinel date
     (`2098 12 31`);
-  - a "No event scheduled" block for an empty slot, so the guide never looks broken;
   - `EST` meaning New York all year (providers never write `EDT`), a day-first date when the month is over 12,
     and the year that puts the date nearest today;
   - a time with no day is not today (providers keep a finished game's name on the slot);

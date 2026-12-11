@@ -1973,7 +1973,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     channels, programs = [], []
     warned, aired = set(), {}
     for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
-        nothing = "No game today" if team is not None else "No event scheduled"
+        nothing = "No game today"   # team channels only: a slot with nothing on says nothing (it is hidden)
         if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
             warned.add(team["name"])
             log.warning("team channel %r matches %s team in %s; listed with no game", team["name"],
@@ -2010,19 +2010,24 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
         elif p is None and not (state is not None and state["visible"]):
             continue    # a slot with no name: hidden from the M3U, nothing to say in the guide
         elif p is None or (p["kind"] == "untimed" and airing is None):
-            # Something is on and nobody says when: its name for a few hours, so the guide cell is never empty.
-            on = hour + datetime.timedelta(hours=GENERIC_HOURS)
+            # Something is on and nobody says when: its name for as long as the provider keeps it there.
             title = p["event"] if p is not None else (state["name"].strip() or state["label"])
-            programs.append(_program(cid, hour, on, title, card, logo))
-            programs.append(_program(cid, on, until, nothing, logo=logo))
+            programs.append(_program(cid, hour, until, title, card, logo))
             continue
         if airing is None:
-            programs.append(_program(cid, hour, until, nothing, logo=logo))
+            if team is not None:
+                programs.append(_program(cid, hour, until, nothing, logo=logo))
             continue
         start, stop = airing["start"], airing["stop"]
         if start > hour:
-            programs.append(_program(cid, hour, start, "Up next: " + airing["name"],
-                                     "Starts " + airing["kickoff"].astimezone(zone).strftime("%a %b %-d, %-I:%M %p"), logo))
+            # The event's own description, artwork and genres, so the cell says what is coming, not only when.
+            starts = "Starts " + airing["kickoff"].astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
+            about = airing["desc"] if airing["desc"] and airing["desc"] != airing["name"] else ""
+            soon = _program(cid, hour, start, "Up next: " + airing["name"],
+                            starts + (". " + about if about else ""), airing["image"] or logo)
+            for cat in airing["categories"]:
+                _text(soon, "category", cat, lang="en")
+            programs.append(soon)
         elem = _program(cid, start, stop, airing["title"], logo=airing["image"] or logo)
         if airing["title"] != airing["name"]:
             _text(elem, "sub-title", airing["name"], lang="en")
@@ -2046,7 +2051,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
             if tail > hour:
                 programs.append(_program(cid, max(stop, hour), tail, airing["title"], airing["name"],
                                          airing["image"] or logo))
-            if tail < until:
+            if tail < until and team is not None:
                 programs.append(_program(cid, max(tail, hour), until, nothing, logo=logo))
     try:
         _keep_team_aired(aired, now)
@@ -2229,7 +2234,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
     the page and the M3U read a name the same way: a stream in a tagged and selected slot or team group, or any
     stream whose name parse reads as a dated event. start is the listed start (the kickoff), never START_PAD
     earlier. No network: cached schedules only, no Channels DVR lookup, no team ids. A slot with no time on its name
-    is on from the current hour for GENERIC_HOURS, as in entries. Idle slots, team streams with no game, and
+    is on from the current hour for FILLER_HOURS, as in entries. Idle slots, team streams with no game, and
     titles that are only placeholder text give None. memo (one rebuild's) shares the zone, the Guide and the
     team schedules between streams."""
     now = now or clock()
@@ -2264,7 +2269,7 @@ def stream_airing(config, provider, stream, now=None, memo=None):
                 if title and (p is not None or state["visible"]):
                     hour = now.astimezone(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
                     airing = {"title": title, "name": title, "desc": "", "image": "", "kickoff": hour,
-                              "start": hour, "stop": hour + datetime.timedelta(hours=GENERIC_HOURS)}
+                              "start": hour, "stop": hour + datetime.timedelta(hours=FILLER_HOURS)}
     elif any(c.isdigit() for c in name):    # a dated event needs a date and a time: most names have no digit
         p = parse(name, zone, now)
         if p is not None and p["kind"] == "event":

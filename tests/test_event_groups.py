@@ -444,11 +444,10 @@ class SlotGuideTests(unittest.TestCase):
         chans, progs = self.entries(["NFL Game Pass 03: MNF Field Pass with The Pat McAfee Show"])
         one = self.of(progs, 1)
         self.assertEqual([p.findtext("title") for p in one],
-                         ["MNF Field Pass with The Pat McAfee Show", "No event scheduled"])
-        # 12:00 New York is 17:00 UTC: the event text for 3 h, then the filler to FILLER_HOURS.
+                         ["MNF Field Pass with The Pat McAfee Show"])
+        # 12:00 New York is 17:00 UTC: the event text to FILLER_HOURS, never a "No event scheduled" block.
         self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
-                         [("20261203170000 +0000", "20261203200000 +0000"),
-                          ("20261203200000 +0000", "20261204170000 +0000")])
+                         [("20261203170000 +0000", "20261204170000 +0000")])
         for p in one:
             self.assertIsNone(p.find("new"))
             self.assertIsNone(p.find("live"))
@@ -460,13 +459,12 @@ class SlotGuideTests(unittest.TestCase):
         self.assertEqual(names.get("coax-2"), "Slot 2")   # unreadable name: listed, under the channel name
 
     def test_unreadable_shown_slot_has_a_guide(self):
-        # Listed in the M3U, so its guide cell is never empty: the stream's own name for 3 h, then the filler.
+        # Listed in the M3U, so its guide cell is never empty: the stream's own name.
         _chans, progs = self.entries(["Some random stream"])
         one = self.of(progs, 1)
-        self.assertEqual([p.findtext("title") for p in one], ["Some random stream", "No event scheduled"])
+        self.assertEqual([p.findtext("title") for p in one], ["Some random stream"])
         self.assertEqual([(p.get("start"), p.get("stop")) for p in one],
-                         [("20261203170000 +0000", "20261203200000 +0000"),
-                          ("20261203200000 +0000", "20261204170000 +0000")])
+                         [("20261203170000 +0000", "20261204170000 +0000")])
 
     def test_nameless_slot_channel_only(self):
         chans, progs = self.entries(["PPV 01: 8pm Fight A", ""])
@@ -482,7 +480,7 @@ class SlotGuideTests(unittest.TestCase):
         chans, progs = self.entries(names)
         self.assertEqual({c.get("id") for c in chans}, {"coax-1", "coax-2"})
         self.assertIn("Boxing Night", [p.findtext("title") for p in self.of(progs, 1)])
-        self.assertEqual([p.findtext("title") for p in self.of(progs, 2)], ["No event scheduled"])
+        self.assertEqual(self.of(progs, 2), [])   # nothing on: hidden, and no "No event scheduled" block
 
     def test_slot_ignores_covered_and_guide_source(self):
         # The provider's XMLTV had programs for the slot's tvg-id, and the slot even has a station: coax's airing

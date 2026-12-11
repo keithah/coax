@@ -336,8 +336,10 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual([c.get("id") for c in chans], ["coax-1", "coax-2", "coax-3"])
         one = [p for c, p in progs if c == "coax-1"]
         self.assertEqual([p.findtext("title") for p in one],
-                         ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey",
-                          "No event scheduled"])
+                         ["Up next: New Jersey Devils vs. Vegas Golden Knights", "NHL Hockey", "NHL Hockey"])
+        # Up next says what is coming, not only when: the event's genres with the start time.
+        self.assertTrue(one[0].findtext("desc").startswith("Starts "))
+        self.assertEqual([c.text for c in one[0].findall("category")], [c.text for c in one[1].findall("category")])
         airing = one[1]
         self.assertEqual((airing.get("start"), airing.get("stop")), ("20261030214500 +0000", "20261031010000 +0000"))
         # An hour of overtime after it, under its title with no episode id (nothing records it on its own).
@@ -359,9 +361,7 @@ class EntriesTests(unittest.TestCase):
         self.assertEqual(two.findtext("episode-num"), airing.findtext("episode-num"))
         self.assertEqual(two.findtext("desc"), "New Jersey Devils vs. Vegas Golden Knights (Devils Broadcast)")
         idle = [p for c, p in progs if c == "coax-3"]
-        self.assertEqual([p.findtext("title") for p in idle], ["No event scheduled"])
-        self.assertIsNone(idle[0].find("episode-num"))
-        self.assertEqual((idle[0].get("start"), idle[0].get("stop")), ("20261030160000 +0000", "20261031160000 +0000"))
+        self.assertEqual(idle, [])   # an idle slot is hidden: no program, never "No event scheduled"
 
     def test_disabled_stream_and_provider_off(self):
         cfg = make_config()
