@@ -1683,6 +1683,7 @@ class Handler(BaseHTTPRequestHandler):
             body["events"] = {"prefer": events_body["prefer"]}
         body.pop("timezone_effective", None)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
+        body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("plex_available", None)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are

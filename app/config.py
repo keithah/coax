@@ -106,6 +106,9 @@ def default_config():
         # A game on a team channel and on an event (slot) channel is listed once: "team" (the first team channel in
         # lineup order), "event" (the first slot) or "both" (one of each). The others become its backups.
         "events": {"prefer": "team"},
+        # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
+        # {"kind": "league" or "team", "key": the sports index key}. A whole sport is never followed.
+        "sports": {"pinned": [], "guide": []},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -146,6 +149,26 @@ def default_provider():
                                                     "emby_all": {"movies": [], "series": []},
                                                     "emby_picks": {"movies": [], "series": []}},
     }
+
+
+SPORTS_GUIDE_KINDS = ("league", "team")
+
+
+def normalize_sports(value):
+    """The sports block with only what can be used: pins that are sport labels, guide entries of a league or a team
+    with a key, each once. Anything else is dropped, never refused, so one stale entry cannot block a save."""
+    from app.sports import taxonomy
+    value = value if isinstance(value, dict) else {}
+    pinned = [p for p in value.get("pinned") or [] if isinstance(p, str) and p in taxonomy.SPORTS] \
+        if isinstance(value.get("pinned"), list) else []
+    guide = []
+    for e in value.get("guide") if isinstance(value.get("guide"), list) else []:
+        if (isinstance(e, dict) and e.get("kind") in SPORTS_GUIDE_KINDS and isinstance(e.get("key"), str)
+                and e["key"].strip()):
+            entry = {"kind": e["kind"], "key": e["key"].strip()}
+            if entry not in guide:
+                guide.append(entry)
+    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide}
 
 
 def normalize_event_groups(value):
@@ -305,6 +328,7 @@ def fill_defaults(cfg):
         cfg["events"] = {}
     if cfg["events"].get("prefer") not in EVENT_PREFER:
         cfg["events"]["prefer"] = EVENT_PREFER[0]
+    cfg["sports"] = normalize_sports(cfg.get("sports"))
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
     if not isinstance(cfg.get("tunnel"), dict):
