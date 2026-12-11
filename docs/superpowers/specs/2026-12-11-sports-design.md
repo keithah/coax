@@ -223,9 +223,10 @@ canonical teams with source ids (`alias`), structured broadcast rows with a coun
 replay words and other squads. What is left, by phase:
 
 **Phase 2 (follows and the cap)**
-- **League follows and the cap.** An F1 league with every practice session is about 6 game channels a weekend;
-  a UFC card with every part is 3 to 4. Open question for the maintainer: hard-code the set (qualifying and race;
-  one channel per card) or allow a filter. Sportarr has filters (session types, event types, finals and playoffs).
+- **Session filter on motorsport follows (D6).** An F1 league with every practice session is about 6 game
+  channels a weekend. A motorsport league follow has a session filter (practice, sprint, qualifying, race; all on
+  by default), and the 50 cap counts only the sessions picked. Still open: whether a fight card is one game
+  channel or one per part (early prelims, prelims, main card).
 - **Team follows need no discovery step.** Sportarr finds a team's leagues once and misses new cups. coax matches
   games by the team's source ids under its canonical key, so a new cup tie follows with no extra step. Teamless
   sports (motorsport, golf, tennis, combat, cycling, darts) have only league follows.
@@ -262,6 +263,8 @@ replay words and other squads. What is left, by phase:
 - **D4.** TheSportsDB with a paid key, TV listings included (the maintainer is getting a key). ESPN and
   JustWatch beside it; listing sites later if gaps remain.
 - **D5.** Game channel numbers 6000 to 6299 are reserved. Only numbers holding a game are listed.
+- **D6.** A motorsport league follow has a session filter (practice, sprint, qualifying, race). A deliberate
+  exception to the no-knobs rule, asked for by the maintainer. The rest of "From Sportarr" is approved.
 
 ## Measured on Dec 11, 2026 (production, read-only, over the API)
 

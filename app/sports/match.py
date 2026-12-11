@@ -33,7 +33,8 @@ WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channe
 # Whole names to one spelling, after WORDS.
 ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu",
            "cbs sports network": "cbssn", "cbs sports": "cbssn", "nfl net": "nfl network",
-           "paramount": "paramount+"}
+           "paramount": "paramount+", "big ten network": "btn", "nbc sports ba": "nbc sports bay area",
+           "nbc sports bo": "nbc sports boston"}
 PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "amazon prime video", "apple tv",
             "apple tv+", "fubo", "max", "stan sport", "optus sport", "sling", "nfl+", "mlb tv", "nba league pass",
             "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar"}

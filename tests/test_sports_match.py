@@ -53,6 +53,13 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=[cast("USA Net"), cast("Golf Chnl"), cast("NBC Sports Phil")])], cats)["g1"]
         self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2, 3])
 
+    def test_espn_short_names(self):
+        # ESPN's short broadcaster names, seen live on Dec 11, 2026
+        cats = {3: {"streams": [stream(1, "Big Ten Network 4K"), stream(2, "NBC Sports Bay Area"),
+                                stream(3, "NBC Sports Boston")]}}
+        got = find([game(casts=[cast("BTN"), cast("NBC Sports BA"), cast("NBC Sports BO")])], cats)["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2, 3])
+
     def test_country_prefix_must_agree(self):
         cats = {3: {"streams": [stream(1, "AU: Fox Footy"), stream(2, "AU: FOX"), stream(3, "FOX", "UK Sports")]}}
         self.assertEqual(find([game(casts=[cast("Fox")])], cats)["g1"], [])
