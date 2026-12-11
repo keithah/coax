@@ -32,7 +32,10 @@ LEAGUE = {"league": {"key": "l:efl", "name": "EFL Championship", "sport": "Uname
           "games": [GAME_NONE]}
 TEAM = {"team": {"key": "t:lee", "name": "Leeds", "sport": "Unamerican Football", "country": "England", "logo": ""},
         "games": [GAME_NONE, GAME_FC]}
-ROUTES = {"/api/sports": SPORTS, "/api/sports/league?key=l%3Aefl": LEAGUE, "/api/sports/team?key=t%3Alee": TEAM}
+FOUND = {"leagues": [], "teams": [{"key": "t:sun", "name": "Sunderland", "sport": "Unamerican Football", "country": "England",
+                                  "league_names": ["EFL Championship", "FA Cup"]}]}
+ROUTES = {"/api/sports": SPORTS, "/api/sports/league?key=l%3Aefl": LEAGUE, "/api/sports/team?key=t%3Alee": TEAM,
+          "/api/sports/search?q=sunder": FOUND, "/api/sports/search?q=zzz": {"leagues": [], "teams": []}}
 
 
 def read(*path):
@@ -66,8 +69,8 @@ Date.now = () => %d;
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
 
-    def tree(self, needle=""):
-        return self.run_js("const d = await api.sports(); return treeHtml(d.sports, %s);" % json.dumps(needle))
+    def tree(self):
+        return self.run_js("const d = await api.sports(); return treeHtml(d.sports);")
 
     def test_tree_keeps_server_order_and_fixed_labels(self):
         html = self.tree()
@@ -119,20 +122,15 @@ return { asked, league: l.kids.innerHTML, team: t.kids.innerHTML, bad: bad.kids.
         self.assertIn("Leeds at Sunderland", got["team"])
         self.assertIn("No such league", got["bad"])
 
-    def test_search_filters_leagues_and_opened_teams(self):
-        html = self.tree("champions league")
-        self.assertIn("Champions League", html)
-        self.assertNotIn("EFL Championship", html)
-        self.assertNotIn("American Football", html)
-        self.assertIn("No team or league matches", self.tree("zzz"))
-        # A team name finds its league once the league has been opened, and shows only that team.
-        got = self.run_js("""const d = await api.sports(); const k = { innerHTML: "" };
-await fill({ dataset: { league: "l:efl" }, querySelector: () => k });
-q = "sunder"; return [treeHtml(d.sports, q), leagueHtml(leagues["l:efl"], q)];""")
-        self.assertIn("EFL Championship", got[0])
-        self.assertNotIn("Champions League", got[0])
-        self.assertIn('data-team="t:sun"', got[1])
-        self.assertNotIn('data-team="t:lee"', got[1])
+    def test_search_asks_the_server_and_draws_only_the_newest_answer(self):
+        got = self.run_js("""const found = await api.sportsSearch("sunder");
+const slow = search("zzz"); const fast = search("sunder"); await Promise.all([slow, fast]);
+return { html: searchHtml(found), none: searchHtml({ leagues: [], teams: [] }), q, kept: found !== null, asked };""")
+        self.assertIn('data-team="t:sun"', got["html"])        # a team of a league never opened
+        self.assertIn("EFL Championship, FA Cup", got["html"])
+        self.assertIn("No team or league matches", got["none"])
+        self.assertEqual(got["q"], "sunder")
+        self.assertIn("/api/sports/search?q=zzz", got["asked"])
 
     def test_empty_index(self):
         self.assertIn("No games yet", self.run_js("return treeHtml([]);"))

@@ -75,6 +75,7 @@ export const routes = {
   sports: () => "/api/sports",
   sportsLeague: (key) => `/api/sports/league${qs({ key })}`,
   sportsTeam: (key) => `/api/sports/team${qs({ key })}`,
+  sportsSearch: (q) => `/api/sports/search${qs({ q })}`,
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
@@ -266,6 +267,8 @@ export const api = {
   sports: () => get(routes.sports()),
   sportsLeague: (key) => get(routes.sportsLeague(key)),
   sportsTeam: (key) => get(routes.sportsTeam(key)),
+  // {leagues: [{key, name, sport, country, games}], teams: [{key, name, sport, country, league_names}]}, 50 of each at most
+  sportsSearch: (q) => get(routes.sportsSearch(q)),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),

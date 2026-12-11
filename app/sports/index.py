@@ -456,3 +456,24 @@ def games(start, stop, league=None, team=None):
     if team:
         where, args = where + " AND g.key IN (SELECT game_key FROM game_team WHERE team_key = ?)", args + [team]
     return _read(lambda con: _games(con, where, tuple(args)), [])
+
+
+def search(text, limit=50):
+    """{"leagues": [{key, name, sport, country, games}], "teams": [{key, name, sport, country, league_names}]} whose
+    names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    needle = events._key(text)
+    if not needle:
+        return {"leagues": [], "teams": []}
+
+    def q(con):
+        leagues = [{"key": k, "name": n, "sport": s, "country": c, "games": g} for k, n, s, c, g in con.execute(
+            "SELECT l.key, l.name, l.sport, l.country, COUNT(*) FROM league l JOIN game g ON g.league_key = l.key "
+            "GROUP BY l.key ORDER BY l.name") if needle in events._key(n)][:limit]
+        teams = [{"key": k, "name": n, "sport": s, "country": c, "league_names": sorted(json.loads(ls))}
+                 for k, n, s, c, ls in con.execute(
+                     "SELECT t.key, t.name, t.sport, t.country, json_group_array(DISTINCT l.name) FROM team t "
+                     "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
+                     "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
+                 if needle in events._key(n)][:limit]
+        return {"leagues": leagues, "teams": teams}
+    return _read(q, {"leagues": [], "teams": []})

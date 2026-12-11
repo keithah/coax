@@ -859,6 +859,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/sports", "h_sports"),
         ("GET", r"/api/sports/league", "h_sports_league"),
         ("GET", r"/api/sports/team", "h_sports_team"),
+        ("GET", r"/api/sports/search", "h_sports_search"),
         ("GET", r"/api/watch", "h_watch"),
         ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
         ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
@@ -3208,6 +3209,9 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown team")
         return {**found, "games": [sports_game(g) for g in found["games"]]}
+
+    def h_sports_search(self):
+        return lazy("app.sports.index").search(self.query.get("q") or "")
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""

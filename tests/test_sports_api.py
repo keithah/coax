@@ -119,6 +119,17 @@ class SportsApiCase(unittest.TestCase):
         self.assertIsNone(data["games"][1]["badge"])
         self.assertEqual(data["games"][1]["sources"], [])
 
+    def test_search_ignores_case_and_accents(self):
+        self.seed()
+        data = self.get("/api/sports/search", q="ARSÉNAL")
+        self.assertEqual(data["leagues"], [])
+        self.assertEqual([(t["name"], t["sport"], t["league_names"]) for t in data["teams"]],
+                         [("Arsenal", SOCCER, ["English FA Cup", "English Premier League"])])
+        found = self.get("/api/sports/search", q="english")["leagues"]
+        self.assertEqual([(x["name"], x["games"]) for x in found], [("English FA Cup", 1), ("English Premier League", 1)])
+        self.assertEqual(self.get("/api/sports/search", q=" "), {"leagues": [], "teams": []})
+        self.assertEqual(len(index.search("e", limit=1)["teams"]), 1)
+
     def test_unknown_key_is_404(self):
         self.seed()
         for path in ("/api/sports/league", "/api/sports/team"):
