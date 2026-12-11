@@ -2078,7 +2078,7 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 **Transcoding decides the route.**
 
 - **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
-- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
+- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
 
 **Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
 
@@ -2418,9 +2418,8 @@ not save the group without one.
   channel number, so the others never shift, whatever the lineup's sort. Slots are named by their label
   (`NFL Game Pass 01`) until coax matches the name to a real game. Until the provider's channel list has been fetched once, the
   slots look like ordinary channels and stay listed.
-- **The guide is coax's airing, never the provider's programs.** A hidden slot stays in the XMLTV with *No event
-  scheduled*. A listed slot with no time or an unreadable name gets the name for 3 hours, then *No event
-  scheduled*. Matching to your Gracenote guide and ESPN works as above.
+- **The guide is coax's airing, never the provider's programs.** A hidden slot has no program in the XMLTV. A
+  listed slot with no time or an unreadable name shows that name for as long as the provider keeps it there. Matching to your Gracenote guide and ESPN works as above.
 - **Slot names are looked up as they appear.** After each provider refresh (the only time slot names change), each
   settings or channel change, and each full guide refresh, coax takes each slot whose name says a game is on in the next 48 hours (or started up
   to 6 hours ago) and looks it up: your Gracenote guide first, then ESPN's
@@ -3329,7 +3328,8 @@ Common lines:
 - **A provider outage longer than the reserve** on a channel with no working backup. The picture freezes;
   when the provider comes back coax recovers on its own, but video from the outage is lost.
 - **Feeds with a different resolution, frame rate or audio format** freeze or upset the player at a switch
-  when transcoding is off, which is why coax then only switches when you press **Switch**. Transcoding hides
+  when transcoding is off, which is why coax then switches on its own only before the first picture, and
+  after that only when you press **Switch**. Transcoding hides
   this.
 - **A drained reserve** only comes back on a retune unless transcoding is on (MPEG-TS can also top it up with
   a fresh connection).
