@@ -1,4 +1,4 @@
-"""No test reads a web page: Sherdog's reader gets its pages from the test that wants them."""
+"""No test reads a web page: the readers of Sherdog, TrillerTV and FloRacing get their pages from the test that wants them."""
 from app.guide import events as _events
 
 

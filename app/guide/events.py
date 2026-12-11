@@ -886,7 +886,7 @@ def _iso_time(text):
 
 
 class _Site:
-    """A streaming service's public pages as a source for the events it carries: a list of them (one or two
+    """A streaming service's public pages as a source for the events it carries: a list of them (a few
     pages, read when an event with no league asks and the kept copy in cache/<FILE> is older than FRESH), then the
     page of each event a name fits (PAGES new pages per rebuild, SPORTSDB_AGAIN read again). No key, no event name
     sent, asked as "coax". A page that does not answer ends the asking for that rebuild and the kept copy serves.
@@ -901,7 +901,7 @@ class _Site:
     def __init__(self, offline=False, get_text=None):
         self.offline, self.get_text, self._kept = offline, get_text, None
         self._new = self._again = 0
-        self._down = False
+        self._down, self._words = False, None
 
     def _get(self, path):
         return (self.get_text or _web_text)(self.HOST + path)
@@ -958,6 +958,7 @@ class _Site:
         page = kept["pages"].get(url) or {}
         again = bool(page)
         if (not self.offline and not self._down and stamp - page.get("at", 0) > self.FRESH
+                and re.fullmatch(r"/[\w./%-]+", url)      # as the lists give them: never an address from a damaged file
                 and (self._again < SPORTSDB_AGAIN if again else self._new < self.PAGES)):
             self._new, self._again = self._new + (not again), self._again + again
             page = dict(page, at=stamp)
@@ -982,6 +983,7 @@ class _Site:
             address = ", ".join(str(address[k]) for k in ("addressLocality", "addressRegion") if address.get(k))
         image = ld.get("image")
         return {"name": str(ld.get("name") or ""), "start": str(ld.get("startDate") or ""),
+                "end": str(ld.get("endDate") or ""),
                 "desc": str(ld.get("description") or ""), "image": str((image[0] if isinstance(image, list) and image else image) or ""),
                 "place": ", ".join(str(x) for x in (place.get("name"), address) if x)}
 
@@ -998,21 +1000,24 @@ class _Site:
         if len(mine) < 2:
             return None
         fits = []
-        for e in self._load()["events"]:
-            theirs = frozenset(w for w in Sportsdb._words(e.get("name") or "") if not re.fullmatch(r"20\d\d", w))
-            at = _iso_time(e.get("start"))
+        if self._words is None:     # once per rebuild: a list can be a thousand events long
+            self._words = [(e, frozenset(w for w in Sportsdb._words(e.get("name") or "") if not re.fullmatch(r"20\d\d", w)),
+                            _iso_time(e.get("start"))) for e in self._load()["events"]]
+        for e, theirs, at in self._words:
             if len(theirs) >= 2 and (mine <= theirs or theirs <= mine) and (at is None or abs(at - when) <= self.NEAR):
                 fits.append(e)
         if not 1 <= len(fits) <= 3:     # more than a few is a name too plain to look up
             return None
-        pages = [(e, self._page(str(e["url"]))) for e in fits]
-        pages = [(e, page) for e, page in pages
-                 if _iso_time(page.get("start") or e.get("start")) and abs(_iso_time(page.get("start") or e.get("start")) - when) <= self.PAGE_NEAR]
+
+        def airs(e, page):      # the name's time is near the start, or inside a race weekend's days
+            start, end = _iso_time(page.get("start") or e.get("start")), _iso_time(page.get("end"))
+            return start is not None and start - self.PAGE_NEAR <= when <= max(end or start, start + self.PAGE_NEAR)
+        pages = [(e, page) for e, page in ((e, self._page(str(e["url"]))) for e in fits) if airs(e, page)]
         if len(pages) != 1:
             return None
         e, page = pages[0]
         page = dict(page, name=page.get("name") or e.get("name") or "")
-        return {"name": page["name"], "desc": self._text(page), "image": page.get("image") or e.get("image") or "",
+        return {"name": page["name"], "desc": self._text(page), "image": page.get("image") or "",
                 "place": page.get("place") or "", "league": ""}
 
 
@@ -1035,7 +1040,8 @@ class Trillertv(_Site):
         # "Official Live Stream: ✓ Promotion ✓ ... ✓ the description, cut short…": the last part, whole sentences.
         text = page.get("desc", "").rsplit("✓", 1)[-1].strip()
         if text.endswith(("…", "...")):
-            whole = re.match(r"(.*[.!?])\s", text, re.S)
+            # The last whole sentence; "vs." and the like end none.
+            whole = re.match(r"(.*(?<!\bvs)(?<!\bSt)(?<!\bJr)(?<!\bSr)(?<!\bDr)(?<!\bMr)(?<!\bMs)[.!?])\s", text, re.S)
             text = whole.group(1) if whole else ""
         return text or super()._text(page)
 
@@ -1053,7 +1059,7 @@ class Floracing(_Site):
         years = {str(clock().year), str(clock().year + 1)}
         maps = re.findall(r"<loc>https://www\.floracing\.com(/sitemap-\d+\.xml)</loc>", self._get("/sitemap.xml"))
         found = {}
-        for path in maps[:4]:
+        for path in maps[-4:]:     # it has two; a bound on what one refresh reads, newest last
             for url, slug in self._EVENT.findall(self._get(path)):
                 if slug[:4] in years:
                     found[url] = {"url": url + "/information", "name": slug.replace("-", " "), "start": ""}

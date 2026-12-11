@@ -361,6 +361,15 @@ class FightCardTests(unittest.TestCase):
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 11am OCW Home for the Otters"), NOW))
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Wrestling"), NOW))
         self.assertEqual(len(asked), 2)
+        # 7 hours on the site is down: asked once, the kept show still serves, and "vs." ends no sentence.
+        down = mock.Mock(side_effect=OSError("down"))
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(hours=7)):
+            for _ in range(2):
+                source = events.Trillertv(get_text=down)
+                self.assertTrue(source.event(slot("LIVE EVENT 03 - 6pm OCW Home for the Otters"), NOW)["desc"].startswith("The otters"))
+        self.assertEqual(down.call_count, 2)     # the list once, then the show's page once
+        self.assertEqual(source._text({"name": "N", "desc": "\u2713 A big night. Otter vs. Badger headline a stacked\u2026"}),
+                         "A big night.")
 
     def test_a_race_night_takes_its_venue_from_floracing(self):
         loc = "<url><loc>https://www.floracing.com/events/%s</loc></url>"
@@ -391,8 +400,11 @@ class FightCardTests(unittest.TestCase):
         slot = lambda name: events.parse(name, cfg_zone(), NOW, group_zone=cfg_zone())
         self.assertIsNone(source.event(slot("LIVE EVENT 03 - 6pm Otter Sprints"), NOW))
         late = NOW + datetime.timedelta(days=1)
-        self.assertIsNone(source.event(events.parse("LIVE EVENT 03 - 6pm Otter Night of Champions", cfg_zone(), late,
-                                                    group_zone=cfg_zone()), late))
+        again = events.parse("LIVE EVENT 03 - 6pm Otter Night of Champions", cfg_zone(), late, group_zone=cfg_zone())
+        self.assertIsNone(source.event(again, late))
+        # ... unless the event runs that long (a race weekend is one event page).
+        source._load()["pages"]["/events/11-2026-otter-night-of-champions/information"]["end"] = "2026-12-14T04:59:59Z"
+        self.assertIsNotNone(source.event(again, late))
         self.assertEqual(len(asked), 3)
 
     def test_thesportsdb_limits(self):
