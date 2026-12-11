@@ -1808,7 +1808,7 @@ section. Everything is saved in `data/config.json`.
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
-| General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down. *Games on team and event channels* (Team channel, the default; Event channel; Both): when the same game is on a team channel and an event slot, it is listed once on this kind, the first in lineup order, and its other channels become its backups. See [Event channels](#event-channels). |
+| General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. *Games on team and event channels* (Team channel, the default; Event channel; Both): when the same game is on a team channel and an event slot, it is listed once on this kind, the first in lineup order, and its other channels become its backups. See [Event channels](#event-channels). |
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
@@ -2446,7 +2446,12 @@ not save the group without one.
   down with their weight classes (a champion's five-round fight at their weight is marked as a title fight),
   and the venue. A slot for one part of the card lists that part's bouts, and a long card is cut short with a
   count of the rest. The card is found by its number in the name (`UFC 334`), else by a fighter's name, else as
-  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone.
+  the only UFC card of those days when the name names no fighters; when none fits, the entry keeps its name alone. A
+  weigh-in or press conference a day or more before its numbered card lists that card's fighters too, once
+  coax has read the card's day. With a
+  TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
+  TheSportsDB's description, picture and venue when it lists the event that day; a few new names are asked per
+  guide rebuild and the answers are kept, so its free key's limit is never reached.
 - **Kept current.** Every 5 minutes coax rechecks each lineup against Channels DVR and pushes only a real
   change. When only events changed (a slot came on or went off, or got a new game), coax rebuilds just the event
   part of the guide from what it already has, without downloading the provider's guide again. Event slots only
@@ -2479,7 +2484,9 @@ list also has TheSportsDB's leagues.
   cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. TheSportsDB
   spells some teams its own way (`Brighton and Hove Albion`), so on such a day the team is matched loosely, and a
   team that still matches nothing is listed rather than hidden. The key is saved in the config, is never shown
-  again (the field only says one is saved) and is never written to the logs.
+  again (the field only says one is saved) and is never written to the logs. With a key, coax also asks
+  TheSportsDB about event slots that only their name describes (the name is sent to it) for a description, a
+  picture and the venue.
 - The Slots notes above about the Gracenote station and the confirmation apply to teams too.
 
 A lineup that has event slots in it needs XMLTV. The setup that works:

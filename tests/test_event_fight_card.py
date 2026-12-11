@@ -1,6 +1,7 @@
 """Tests for events.fight_card: a UFC slot's guide description says who is on the card (no network: ESPN is a
 fake). The boards below are trimmed from ESPN's real mma/ufc scoreboard; the fighters are made up."""
 
+import urllib.parse
 import datetime
 import os
 import tempfile
@@ -107,7 +108,8 @@ def desc(name, source):
 class FightCardTests(unittest.TestCase):
     def setUp(self):
         STREAMS.clear()
-        for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json"):
+        for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
+                  "sportsdb-events.json"):
             path = os.path.join(guide.cache_dir(), f)
             if os.path.exists(path):
                 os.remove(path)
@@ -146,6 +148,89 @@ class FightCardTests(unittest.TestCase):
         self.assertEqual(desc("ESPN+ 12: UFC Fight Night: Heron vs. Stoat (Prelims)", espn(NUMBERED, FIGHT_NIGHT)),
                          "Bouts: Gia Gull vs. Tess Tern (Women's Bantamweight); Lou Lynx vs. Mo Mole (Middleweight). "
                          "T-Mobile Arena, Las Vegas, NV. (Prelims)")
+
+    def test_a_weigh_in_the_day_before_finds_its_numbered_card_in_the_kept_days(self):
+        import zoneinfo
+        source = espn(NUMBERED)
+        source._day("20261212")     # the card's day was read by another lookup and kept
+        now = NOW - datetime.timedelta(days=1)
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        guide = events.Guide(config(), now=now, espn=source)
+        weigh_in = events.parse("Paramount+ 03: UFC: UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
+        self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(weigh_in, guide, now))
+        as_slot = events.parse("UFC 334: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
+        self.assertIn("Main event: Oz Otter vs. Bo Badger", events.fight_card(as_slot, guide, now))
+        other = events.parse("Paramount+ 03: UFC: UFC 999: Weigh-In Show @ 11 Dec 12:50 PM ET", ny, now)
+        self.assertEqual(events.fight_card(other, guide, now), "")
+
+    def test_an_event_only_its_name_describes_takes_thesportsdbs_listing(self):
+        asked = []
+
+        def get_json(url):
+            asked.append(url.split("/json/")[1].split("/", 1)[1])
+            if "eventsday" not in url:
+                return {"event": None}
+            return {"events": [
+                {"strEvent": "Otto Otter vs Bill Badger", "strTimestamp": "2026-12-12T20:00:00", "strLeague": "Boxing",
+                 "strDescriptionEN": "Two heavyweights meet at last. " + "More words. " * 60, "strVenue": "Otter Arena",
+                 "strCity": "Riverton", "strThumb": "http://img/otter.jpg"},
+                {"strEvent": "Otter Night 12", "strTimestamp": "2026-12-12T20:00:00"}]}
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm Otter v Badger", "group": "Events"}
+        cfg = config()
+        guide = events.Guide(cfg, now=NOW, espn=espn())
+        guide.sportsdb = events.Sportsdb("k", get_json=get_json)
+        _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        airing = [p for p in progs if p.findtext("title") == "Otter v Badger"][0]
+        self.assertTrue(airing.findtext("desc").startswith("Two heavyweights meet at last."))
+        self.assertTrue(airing.findtext("desc").endswith("At Otter Arena, Riverton."))
+        self.assertLess(len(airing.findtext("desc")), 460)
+        self.assertEqual(airing.find("icon").get("src"), "http://img/otter.jpg")
+        self.assertEqual(asked, ["searchevents.php?e=Otter%20vs%20Badger", "eventsday.php?d=2026-12-12&s=Fighting"])
+        # Kept: a rebuild without the network (or the key) gives the same text and asks nothing.
+        offline = events.Guide(cfg, now=NOW, espn=events.Espn(offline=True))
+        _chans, again = events.entries(cfg, "main", NOW, guide=offline)
+        self.assertEqual([p.findtext("desc") for p in again], [p.findtext("desc") for p in progs])
+        self.assertEqual(len(asked), 2)
+        # A name it does not know is asked once, then left alone until SPORTSDB_RETRY.
+        STREAMS["10"] = {"stream_id": "10", "name": "LIVE EVENT 03 - 6pm Vole Night 12", "group": "Events"}
+        for _ in range(2):
+            guide = events.Guide(cfg, now=NOW, espn=espn())
+            guide.sportsdb = events.Sportsdb("k", get_json=get_json)
+            _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
+        self.assertEqual(len(asked), 4)   # one search and one day list, once
+        self.assertEqual({p.findtext("desc") for p in progs if p.findtext("title") == "Vole Night 12"}, {"Vole Night 12"})
+
+    def test_thesportsdb_limits(self):
+        ny = __import__("zoneinfo").ZoneInfo("America/New_York")
+        listing = {"strEvent": "UFC Fight Night Heron vs Stoat", "strTimestamp": "2026-12-12T20:00:00"}
+        asked = []
+
+        def get_json(url):
+            asked.append(urllib.parse.unquote(url.split("/json/")[1].split("/", 1)[1]))
+            return {"events": [listing]} if "eventsday" in url else {}
+        source = events.Sportsdb("k", get_json=get_json)
+        parsed = lambda name: events.parse("LIVE EVENT 03 - 6pm " + name, ny, NOW, group_zone=ny)
+        # A name with neither two sides nor a number is never taken for a longer listing; a day and a half off is none.
+        self.assertIsNone(source.event(parsed("Fight Night"), NOW))
+        self.assertIsNotNone(source.event(parsed("Heron v Stoat"), NOW))
+        self.assertFalse(source._fits("Heron v Stoat", NOW + datetime.timedelta(days=3), listing))
+        # A stream named by its address sends nothing.
+        before = len(asked)
+        self.assertIsNone(source.event(parsed("Boxing http://x.example/live/u/p/1.ts"), NOW))
+        self.assertEqual(len(asked), before)
+        # The leading words up to a number are asked too.
+        source.event(parsed("Otter Fights 182 Wren v Finch"), NOW)
+        self.assertIn("searchevents.php?e=Otter Fights 182", asked)
+        # SPORTSDB_NAMES new names per rebuild, then nothing; a failure ends the asking and never logs the key.
+        for i in range(10):
+            source.event(parsed("Vole Bout %d Extra" % i), NOW)
+        self.assertEqual(source._asked, events.SPORTSDB_NAMES)
+        boom = events.Sportsdb("secretkey", get_json=mock.Mock(side_effect=OSError("http://x/secretkey/")))
+        with self.assertLogs("coax", "WARNING") as logs:
+            self.assertIsNone(boom.event(parsed("Newt v Frog"), NOW))
+            self.assertIsNone(boom.event(parsed("Lynx v Mole"), NOW))
+        self.assertEqual(boom.get_json.call_count, 1)
+        self.assertNotIn("secretkey", "".join(logs.output))
 
     def test_no_match_leaves_the_entry_as_it_was(self):
         for name in ("LIVE EVENT 27 - UFC 999: Multiview",                    # a number no card has
