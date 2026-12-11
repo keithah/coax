@@ -498,8 +498,10 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
         h, _ = make(cfg)
         s = h.open("uuid-1", "ip", "ua")
+        self.assertFalse(h.passthrough_locked(1))
         s.had_video = True
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        self.assertTrue(h.passthrough_locked(1))   # the engine is told not to add its tuned stream back
         s.close()
 
     def test_passthrough_engine_gets_every_stream_until_video_has_reached_the_dvr(self):

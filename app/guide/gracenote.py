@@ -460,7 +460,7 @@ def number_near(numbers, matcher, guide_info, channel_name):
     the most shared words, then the shortest name, then the lowest number. "" for none."""
     sid = str((guide_info or {}).get("station_id") or "")
     if sid and numbers.get("affiliates", {}).get(sid):
-        return numbers["affiliates"][sid]
+        return numbers.get("twin", {}).get(numbers["affiliates"][sid], numbers["affiliates"][sid])
     by_id = matcher.by_id if matcher is not None else {}
     memo = numbers.get("_words")
     if memo is None or memo[0] is not matcher:
@@ -474,7 +474,7 @@ def number_near(numbers, matcher, guide_info, channel_name):
         return sum(1 for a in mine if any(a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)) for b in theirs))
     best = min(((-shared(words), len(words), float(num), num) for words, num in memo[1] if words and shared(words)),
                default=None)
-    memo[2][(sid, channel_name)] = best[3] if best else ""
+    memo[2][(sid, channel_name)] = numbers.get("twin", {}).get(best[3], best[3]) if best else ""
     return memo[2][(sid, channel_name)]
 
 

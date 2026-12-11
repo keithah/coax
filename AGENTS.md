@@ -498,7 +498,7 @@ end; team channels the same, by Gracenote's airing when a guide build matched it
 start and stop in `cache/event-team-airings.json`, read by `team_aired` in `_team`), later day, no catalog name. `entries` fills the hour after an airing's stop with its
 title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
 lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
-programs (`_is_event_channel`); hidden slots keep their `<channel>` and get no program; a listed untimed
+programs (`_is_event_channel`); idle and nameless slots keep their `<channel>` and get no program (a slot hidden until a later day keeps its *Up next* and airing); a listed untimed
 or unreadable slot gets its name for `FILLER_HOURS`. A gracenote-only lineup gets no
 event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
 the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the scoreboard days a full rebuild kept in

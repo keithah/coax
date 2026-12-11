@@ -1562,6 +1562,14 @@ class Hub:
                     self._ref_routes[ref] = route
         return out
 
+    def passthrough_locked(self, channel_id):
+        """True once the channel's one session plays in passthrough and video has reached the DVR: its engine has
+        no backups from then on, the stream it was tuned on included (it may have left it before the first video)."""
+        with self._lock:
+            mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
+        return (len(mine) == 1 and mine[0].had_video and not mine[0].encoder
+                and str(self._config().get("transcode") or "off") == "off")
+
     def _failover_plan(self, channel_id):
         """(session, config, plan): every usable stream of the channel in failover order for its one session, as
         (provider, line, stream id, route, reach, bad, playing). `reach`: the session's engine can play it itself

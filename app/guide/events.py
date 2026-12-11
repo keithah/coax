@@ -2087,16 +2087,19 @@ def fight_card(p, guide, now):
                                      <= now + datetime.timedelta(days=ESPN_AHEAD_DAYS)):
         return ""     # as Espn.game: a name left up from last week, or a card far ahead, asks nothing
     cards = list({g["id"]: g for day in _espn_days(p, now) for g in guide.espn._day(day) if g.get("card")}.values())
-    # "UFC 334: Main Card" parses as the label UFC and the slot 334: a three-digit slot is the card's number
-    # ("UFC 01:" is a slot of a UFC group, and the name after it says which card).
-    number = _UFC_NUMBER.search(said) or _UFC_NUMBER.search(
-        "%s %s" % (p.get("label") or "", p.get("slot") or "") if len(str(p.get("slot") or "")) == 3 else "")
+    number = _UFC_NUMBER.search(said)
+    # "UFC 334: Main Card" parses as the label UFC and the slot 334: a three-digit slot may be the card's number
+    # ("UFC 01:" is a slot of a UFC group). Tried after the fighters, since a group's slots can also run past 100.
+    slot = _UFC_NUMBER.search("%s %s" % (p.get("label") or "", p.get("slot") or "")
+                              if len(str(p.get("slot") or "")) == 3 else "")
     if number:
         hits = [g for g in cards if number.group(1) in _UFC_NUMBER.findall(g["name"])]
     else:
         hits = [g for g in cards
                 if any(_key(f).split()[-1:] and _key(f).split()[-1] in words for b in g["card"] for f in b["fighters"])]
-        if not hits and len(p.get("sides") or _sides(p["event"])) != 2:
+        if not hits and slot:
+            hits = [g for g in cards if slot.group(1) in _UFC_NUMBER.findall(g["name"])]
+        elif not hits and len(p.get("sides") or _sides(p["event"])) != 2:
             hits = cards    # names no fighters: the only card there is; fighters no card has take none
     if len(hits) != 1:
         return ""

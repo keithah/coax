@@ -174,7 +174,7 @@ class RealNumbersTest(unittest.TestCase):
             self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")][4], "418")
             with mock.patch.object(output, "_is_event", side_effect=lambda _cfg, ch: ch["id"] == 5):
                 got = [n for _c, n, _x in output.numbered(cfg, "cable")]
-            self.assertEqual(got, ["3", "62", "40", "1000", "1001"])     # 39 is the lineup's ESPN2: never handed out
+            self.assertEqual(got, ["703", "62", "40", "1000", "1001"])   # beside KTVU's HD number; 39 is ESPN2's: never handed out
             self.assertEqual([names for _c, names in output.grouped(dict(cfg, lineups=[dict(
                 cfg["lineups"][0], number_lineup_name="X")]), "cable")], [[], [], [], [], []])   # beside is not carried
 
