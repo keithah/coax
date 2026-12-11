@@ -31,33 +31,60 @@ These settled decisions change. Each needs the maintainer's go, recorded in CLAU
 
 ## The Sports page
 
-A top-level page, beside Channels and Guide.
+A top-level page, beside Channels and Guide. It looks like the approved mockup,
+[2026-12-11-sports-page-mockup.png](2026-12-11-sports-page-mockup.png), with one change: the search box spans the
+top of the page, above the tabs. The mockup is the Schedule view, which is the default view. One page, two
+views (Schedule and Browse), one shared sports list on the left,
+and a short help line at the top saying what the two controls do.
 
-**Tree:** sport, then league or cup, then team. Sports have fixed labels:
+**Sports** have fixed labels:
 
 - *American Football*: NFL, NCAA, CFL, UFL.
 - *Unamerican Football*: what everyone outside the US calls football. "Soccer" is never a sport title.
 - Basketball, Hockey, Baseball, Cricket, Rugby League, Rugby Union, Australian Rules, Tennis, Golf, Motorsport,
   Combat, Cycling, Darts, Snooker, Handball, Volleyball, Kabaddi, Multi-sport (Olympics, Commonwealth Games).
 
-Leagues are grouped by country under each sport (Unamerican Football > England > EFL Championship > Wrexham).
-International competitions (UEFA Champions League, FIFA World Cup, the Ashes) sit in an *International* group.
+**Two controls, named for what they do:**
 
-**Each row shows:**
-- the games in the next 7 days, each with start time, its source badge (FastChannels, HDHomeRun, IPTV, or
-  **No source** highlighted), and whether it is in the 24-hour window now;
-- the number of games per week, for a league or a team.
+- **Pin** (sports only). Keeps a sport at the top of the sports list, under *Pinned sports*. It changes this page
+  only and never adds anything to the guide. The page opens on today with the pinned sports.
+- **Add to guide** (a switch on a league, cup, club or team; never on a sport). Gives each of its games its own
+  channel in Channels DVR from 24 hours before the start until it ends. The switch reads *Add to guide* when off
+  and *In guide* when on.
+  - A league or cup: every game of it.
+  - A club or team: every game it plays in any competition. Wrexham's league games, FA Cup, EFL Cup and friendlies
+    all come from one switch, cups added later included.
+  - Switching it off removes those game channels at the next refresh.
 
-**Following:**
-- A league or cup: every game of it.
-- A team or club: every game it plays in any competition. Wrexham's league games, FA Cup, EFL Cup and friendlies
-  all follow from one switch.
-- **A whole sport cannot be followed.** There is no switch on sport rows.
-- Unfollowing removes the game channels of that follow at the next refresh.
+Pins and guide choices are saved on the server, in coax's config, so every device sees the same page.
 
-**The 50 cap.** At most 50 game channels in any 24-hour period. The Sports page refuses a follow that would push
-any 24-hour window of the known schedule over 50 and says why, in plain words: Channels DVR lists only the first
-750 channels of a source and takes time to sync each change; a playlist of hundreds of short-lived channels makes
+**Search (top of the page, full width).** Finds teams and leagues across every sport; each result has its *Add to
+guide* switch. Picking a team opens its schedule; picking a league opens Browse at it.
+
+**Sports list (left).** *Pinned sports*, then *All sports*, each with the selected day's game count and a pin
+button. At phone width it becomes a row of chips.
+
+**Schedule view (like livesportsontv.com).**
+- A day strip: today and the next 13 days (14 days in all), scrolling. A game in progress shows *LIVE*.
+- The selected sport's games of that day, grouped by league, in start order: leagues in the guide first, then the
+  rest. Each league header shows its country (and *cup*) and carries its *Add to guide* switch.
+- Each game: local start time, the teams, and a source badge (FastChannels, HDHomeRun, IPTV, or a highlighted
+  *No source*). Games without a source are shown, never hidden. Hovering or tapping the badge lists the ranked
+  sources and why each matched.
+- A game in the guide says so under the teams: *Channel 6003 from Fri 15:00*, or in red *In guide when a source is
+  found*, or *Over the 50 limit*.
+- Tapping a team opens its own schedule across every competition, with its *Add to guide* switch.
+
+**Browse view.** It keeps phase 1's tree look (rows that open in place, crests, weekly counts), with the
+*Add to guide* switches added. Sport, then country (*International* first: UEFA Champions League, FIFA World Cup, the Ashes),
+then league or cup (marked *league* or *cup*), then club or team, each with its *Add to guide* switch and its game
+count in the next 14 days. Sport rows only offer *Pin*.
+
+**The counter.** At the top right of both views: *12 of 50 game channels in the next 24 h*.
+
+**The 50 cap.** At most 50 game channels in any 24-hour period. A switch that would push any 24-hour window of the
+known schedule over 50 is refused with the reason, shown next to the switch: Channels DVR lists only the first 750
+channels of a source and takes time to sync each change, and a playlist of hundreds of short-lived channels makes
 the guide slow and unusable. The message names the window and the count (for example "Saturday 12:00 to Sunday
 12:00 would have 63 game channels").
 
@@ -206,8 +233,10 @@ Each phase ships and is tested offline on its own.
 1. **Index and read-only Sports page.** Sources behind one interface (ESPN, TheSportsDB, JustWatch), `sports.db`, canonical teams and games, the tree, source badges with *No source* highlighted. No
    follows, no channels. Tested against recorded source answers (fixtures), and a dry run against the
    production catalogs over the API.
-2. **Follows and the cap.** Follow switches on league, cup and team rows, saved in config; the 24-hour cap check
-   and its message; overflow ranking. Still no channels.
+2. **Schedule and Browse views, Pin and Add to guide, the cap.** The page above, as in the approved mockup,
+   replaces phase 1's tree page; pins and guide choices saved in config; the index widened to 14 days; game
+   sources never default to 4K (HD or lower first); the 24-hour cap check and its message; overflow ranking.
+   Still no channels.
 3. **Game channels.** The pool, the outputs, the hub's candidate list, DVR sync, Status. Offline end to end:
    real hub, real engine, local feeds standing in for a FastChannels event row and an IPTV country channel.
 4. **Recording check** (above), then the guide entry's final form.
@@ -222,11 +251,11 @@ through its own hosted service (sportarr.net), which coax does not use. Phase 1 
 canonical teams with source ids (`alias`), structured broadcast rows with a country, proof ranked before guesses,
 replay words and other squads. What is left, by phase:
 
-**Phase 2 (follows and the cap)**
+**Phase 2 (Schedule and Browse, Add to guide, the cap)**
 - **Session filter on motorsport follows (D6).** An F1 league with every practice session is about 6 game
   channels a weekend. A motorsport league follow has a session filter (practice, sprint, qualifying, race; all on
-  by default), and the 50 cap counts only the sessions picked. Still open: whether a fight card is one game
-  channel or one per part (early prelims, prelims, main card).
+  by default), and the 50 cap counts only the sessions picked. A fight card is one game channel; its parts
+  (early prelims, prelims, main card) stay separate programs on that channel (Dec 9 rule).
 - **Team follows need no discovery step.** Sportarr finds a team's leagues once and misses new cups. coax matches
   games by the team's source ids under its canonical key, so a new cup tie follows with no extra step. Teamless
   sports (motorsport, golf, tennis, combat, cycling, darts) have only league follows.
@@ -265,6 +294,12 @@ replay words and other squads. What is left, by phase:
 - **D5.** Game channel numbers 6000 to 6299 are reserved. Only numbers holding a game are listed.
 - **D6.** A motorsport league follow has a session filter (practice, sprint, qualifying, race). A deliberate
   exception to the no-knobs rule, asked for by the maintainer. The rest of "From Sportarr" is approved.
+- **D7.** A fight card is one game channel, counted once in the 50 cap; its parts are separate programs on it.
+- **Page (Dec 11, after mockups).** The approved mockup: two views, Schedule and Browse; *Pin* for sports (page
+  only), *Add to guide* for leagues, cups, clubs and teams; search across the top. Pins and guide choices saved on
+  the server. The day strip covers 14 days. The page opens on today with the pinned sports. Games without a source
+  are shown, highlighted.
+- **4K.** Game sources rank HD and lower before 4K; a 4K stream plays only when nothing else carries the game.
 
 ## Measured on Dec 11, 2026 (production, read-only, over the API)
 
