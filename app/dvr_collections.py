@@ -77,6 +77,8 @@ def import_all(store, call=None):
     for lineup_id in [l["id"] for l in store.get().get("lineups") or [] if l.get("dvr") and l.get("collections_all")]:
         cfg = store.get()
         lineup = output.find_lineup(cfg, lineup_id)
+        if lineup is None:
+            continue
         skip = set(lineup.get("collections") or []) | set(lineup.get("collections_off") or [])
         for name in dict.fromkeys(g for _ch, names in output.grouped(cfg, lineup_id) for g in names):
             if name in skip:
@@ -87,12 +89,12 @@ def import_all(store, call=None):
             def mutate(c, name=name, rec=rec):
                 target = output.find_lineup(c, lineup_id)
                 if target is None or name in (target.get("collections") or []):
-                    return
+                    return False
                 target["collections"] = list(target.get("collections") or []) + [name]
                 if rec is not None:
                     c.setdefault("dvr_collections", {}).setdefault(name, rec)
-            store.update(mutate)
-            count += 1
+                return True
+            count += bool(store.update(mutate))
     return count
 
 

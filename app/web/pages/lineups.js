@@ -164,9 +164,6 @@ async function onColSwitch(e) {
   watchCols(l);
 }
 
-// Read the status again every 2 s while a sync is due or running (it starts a few seconds after a change), for
-// at most 2 minutes, so the outcome of the change shows when it is known. One watcher per lineup: another change
-// while it runs only gives it its 2 minutes again.
 // Match the TV lineup: a channel for each of its networks a stream is found for. Runs on the server; this only waits.
 async function matchLineup(l) {
   const tv = l.number_lineup_name || "the TV provider's lineup";
@@ -191,6 +188,9 @@ async function matchLineup(l) {
   }
 }
 
+// Read the status again every 2 s while a sync is due or running (it starts a few seconds after a change), for
+// at most 2 minutes, so the outcome of the change shows when it is known. One watcher per lineup: another change
+// while it runs only gives it its 2 minutes again.
 const watching = new Map(); // lineup id -> tries left
 async function watchCols(l) {
   const running = watching.has(l.id);

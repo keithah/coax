@@ -1414,7 +1414,7 @@ async function loadCatalog() {
   S.cat.loading = false;
   renderCatalogList();
 }
-// FastChannels says why a channel it lists cannot play right now ("pending review", "inactive"...); other providers send none.
+// FastChannels says why a channel it lists cannot play right now ("inactive", "DRM, no bridge"...); other providers send none.
 const fcPill = (s) => (s && s.fc_state ? `<span class="badge badge-warn" style="max-width:100%;min-width:0;align-self:flex-start" title="FastChannels: ${esc(s.fc_state)}">${icon("alert", 'style="width:11px;height:11px"')}<span class="ellip">${esc(s.fc_state)}</span></span>` : "");
 function renderCatalogList() {
   const list = $("#catList", root), foot = $("#catFoot", root), tot = $("#catTotal", root);

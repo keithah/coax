@@ -237,8 +237,8 @@ def grouped(config, lineup_id):
     carried, tv = set(), tv_group(lineup)
     if tv:
         _real_numbers(config, lineup, entries, carried)
-    return [(ch, [g for g in (ch.get("group") or "", tv if str(ch.get("id")) in carried else "") if g])
-            for ch, _p, _n in entries]
+    return [(ch, list(dict.fromkeys(g for g in (ch.get("group") or "", tv if str(ch.get("id")) in carried else "")
+                                    if g))) for ch, _p, _n in entries]
 
 
 def _is_event(config, ch):

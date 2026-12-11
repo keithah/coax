@@ -3792,6 +3792,8 @@ class Handler(BaseHTTPRequestHandler):
         with app.automatch_lock:
             job = app.lineup_match
             if job and job["state"] == "running":
+                if job["lineup"] != lineup_id:
+                    raise ApiError(409, "another lineup is being matched: wait for it to finish")
                 return dict(job)
             job = app.lineup_match = {"lineup": lineup_id, "state": "running", "done": 0, "total": 0, "error": None,
                                       "created": 0, "off": 0, "missing": 0}
@@ -3822,6 +3824,9 @@ class Handler(BaseHTTPRequestHandler):
         regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
                    for r in (cfg.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
         matcher = gracenote.cached_matcher(regions)
+        if matcher is None:
+            raise bad_request("the station list of your Auto-match region is not ready: set the region in Settings "
+                              "and run Auto-match once")
         have = set()
         for ch in cfg["channels"]:
             n = (gracenote.number_for(numbers, ch["guide"])
@@ -3848,8 +3853,9 @@ class Handler(BaseHTTPRequestHandler):
             taken = {(r["provider"], r["stream_id"]) for ch in c["channels"] for r in ch["streams"]}
             known = {p["id"] for p in c["providers"]}
             for f in found:
-                picks = [s for s in (f["sure"] or f["doubt"][:1])
+                picks = [s for s in (f["sure"] or f["doubt"])
                          if (s["provider"], s["stream_id"]) not in taken and s["provider"] in known]
+                picks = picks if f["sure"] else picks[:1]     # one doubtful stream, the best still free
                 if not picks:
                     continue
                 top = picks[0]
@@ -3964,7 +3970,7 @@ class Handler(BaseHTTPRequestHandler):
                       "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
                       "number_lineup": number_lineup,
                       "number_lineup_name": self._tv_name(body) if number_lineup else "",
-                      "block_start": int(body["block_start"]) if str(body.get("block_start") or "").strip().isdigit() else None,
+                      "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
                       "tuner_numbers": body.get("tuner_numbers") is not False,
                       "channels": members}
             cfg["lineups"].append(lineup)

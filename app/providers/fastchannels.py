@@ -355,8 +355,8 @@ def channel_state(channel):
         return "DASH"
     if channel.get("is_duplicate"):
         return "duplicate"
-    # A channel still in FC's review is offered like any other: coax turning it on or off (fcsync) is the review,
-    # since FC approves a channel at any explicit enable or disable.
+    # A channel still in FC's review is offered like any other: coax turning it on (fcsync, when FC has it off, as it
+    # does nearly all of them) or off is the review, since FC approves a channel at any explicit enable or disable.
     if channel.get("review_state") not in ("approved", "pending"):
         return "not approved"
     if not channel.get("is_active", True):
