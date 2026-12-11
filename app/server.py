@@ -3269,7 +3269,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_sports_day(self):
         """One day of one sport (days in coax's time zone): its games by league, the next 14 days' counts, each
-        sport's count that day and the game channel counter."""
+        sport's count that day, the game channel counter and the index's refresh status."""
         index, taxonomy = lazy("app.sports.index"), lazy("app.sports.taxonomy")
         cfg, now = self.app.store.get(), time.time()
         zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
@@ -3311,7 +3311,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"date": date.isoformat(), "sport": sport,
                 "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
                 "leagues": sorted(leagues.values(), key=lambda x: (not x["in_guide"], x["games"][0]["start"])),
-                "sports": sports, "counter": counter}
+                "sports": sports, "counter": counter, "status": index.status()}
 
     def h_sports_browse(self):
         """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide."""

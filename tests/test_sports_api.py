@@ -178,6 +178,8 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual((data["date"], data["sport"]), (self.date, SOCCER))
         self.assertEqual(len(data["days"]), 14)
         self.assertEqual(data["counter"], {"used": 0, "limit": 50})
+        self.assertEqual(data["status"], {"state": "ready", "refreshed_at": self.now, "sources": {
+            "espn": "ok", "justwatch": "ok", "thesportsdb": "off"}})
         self.assertEqual(data["sports"], [{"sport": SOCCER, "pinned": False, "games": sum(
             len(lg["games"]) for lg in data["leagues"])}])
         self.assertTrue(all(g["guide"] is None for lg in data["leagues"] for g in lg["games"]))

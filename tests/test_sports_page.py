@@ -255,15 +255,14 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn("Arsenal v. Bournemouth", got["team"])
 
     def test_status_line_is_quiet_text_by_the_counter(self):
+        # the day's answer carries the status: no other request on load
         status = {"state": "ready", "refreshed_at": NOW - 600, "sources": {"espn": "ok", "justwatch": "off", "thesportsdb": "HTTP 503"}}
-        got = self.run_js("""ROUTES["GET /api/sports"] = { status: %s, sports: [] };
-await pickDay(undefined); const before = bodyHtml(); await loadStatus(); return { before, after: bodyHtml(), asked };""" % json.dumps(status))
-        self.assertEqual(got["asked"], ["GET /api/sports/day", "GET /api/sports"])
-        self.assertNotIn("sp-status", got["before"])
-        self.assertIn('game channels in the next 24 h<span class="sp-status">Updated 10 min ago · TheSportsDB: HTTP 503</span></span>', got["after"])
-        self.assertNotIn("badge-bad", got["after"].split("sp-status")[1].split("</span>")[0])
-        failed = self.run_js("await pickDay(undefined); await loadStatus(); return bodyHtml();")   # 404: nothing shown
-        self.assertNotIn("sp-status", failed)
+        got = self.run_js("""ROUTES["GET /api/sports/day"].status = %s;
+await pickDay(undefined); return { html: bodyHtml(), asked };""" % json.dumps(status))
+        self.assertEqual(got["asked"], ["GET /api/sports/day"])
+        self.assertIn('game channels in the next 24 h<span class="sp-status">Updated 10 min ago · TheSportsDB: HTTP 503</span></span>', got["html"])
+        self.assertNotIn("badge-bad", got["html"].split("sp-status")[1].split("</span>")[0])
+        self.assertNotIn("sp-status", self.run_js("await pickDay(undefined); return bodyHtml();"))   # none sent: nothing shown
         self.assertIn("Building the sports index...", self.run_js('return statusHtml({ state: "building", sources: {} });'))
 
     def test_empty_index(self):

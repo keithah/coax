@@ -39,14 +39,7 @@ export async function mount(el) {
     const i = e.target.closest("input[data-guide]");
     if (i) setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
   });
-  loadStatus();
   await loadDay();
-}
-
-// The index's last refresh and any source that failed, once per visit; nothing when it cannot be read.
-export async function loadStatus() {
-  try { st.status = (await api.sports()).status; } catch { return; }
-  draw();
 }
 
 export function unmount() { hideRefused(); root = null; }
@@ -81,6 +74,7 @@ async function loadDay(date, sport) {
     st.day = await api.sportsDay(date, sport);
     st.sport = st.day.sport;
     st.counter = st.day.counter;
+    st.status = st.day.status || st.status;   // the index's last refresh and any source that failed
     st.error = null;
   } catch (e) { st.error = e.message; }
   draw();
@@ -218,7 +212,7 @@ async function reload() {
     st.team ? api.sportsTeam(st.team.team.key).catch(() => st.team) : null,
     st.q ? api.sportsSearch(st.q).catch(() => st.found) : null,
   ]);
-  if (d) { st.day = d; st.counter = d.counter || st.counter; }
+  if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
   st.sport = sport;
   if (b) st.browse = b;
   if (t) st.team = t;
