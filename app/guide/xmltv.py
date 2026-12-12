@@ -420,6 +420,7 @@ def refresh(config, wait=True):
         try:
             threading.Thread(target=index.commit_all, args=(good,), name="guide-index-build", daemon=True).start()
             _match_plex(config)
+            _fill_zap2it(config)
             return summary
         except RuntimeError as e:
             log.warning("no thread for the search index, the refresh waits for it: %s", e)

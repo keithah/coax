@@ -1,10 +1,13 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
+import urllib.error
 import xml.etree.ElementTree as ET
 from unittest import mock
 
+from app import cleanup
 from app import config as configmod
 from app import guide
 from app.guide import xmltv, zap2it
@@ -39,7 +42,7 @@ class Zap2itTest(unittest.TestCase):
     def grid(self, fail_at=None):
         calls = []
 
-        def fetch(path, params=None):
+        def fetch(path, params=None, **_):
             calls.append(params)
             if fail_at is not None and len(calls) > fail_at:
                 raise zap2it.Zap2itError("HTTP 500")
@@ -73,10 +76,56 @@ class Zap2itTest(unittest.TestCase):
             self.assertTrue(zap2it.fill(config()))
         self.assertEqual(zap2it.load(LINEUP)["error"], "HTTP 500")
 
+    def test_a_cut_short_run_keeps_the_later_listings(self):
+        far = event("Far", "2027-01-20T12:00:00Z", "2027-01-20T13:00:00Z")
+        zap2it._save(LINEUP, {"at": 0, "stations": ["19"], "found": {"19": [far]}})
+        with self.grid(fail_at=8)[1]:
+            zap2it.fill(config())
+        self.assertEqual([e["program"]["title"] for e in zap2it.load(LINEUP)["found"]["19"]], ["News", "Far"])
+        self.assertTrue(zap2it._due(zap2it.load(LINEUP), {"19"}, NOW + zap2it.RETRY))
+
+    def test_find_fails_fast_and_reads_the_lineups(self):
+        asked = []
+
+        def fetch(path, params=None, **kw):
+            asked.append(kw)
+            return {"Providers": [{"headendId": "H", "lineupId": "L", "name": "Cable", "location": "Town"}, {}]}
+        with mock.patch.object(zap2it, "fetch", fetch):
+            found = zap2it.providers("USA", "94103")
+        self.assertEqual([p["name"] for p in found], ["Cable - Town"])
+        self.assertEqual(asked[0]["backoff"], ())
+        with self.assertRaises(zap2it.Zap2itError):
+            zap2it.providers("USA", "1")
+
+    def test_fetch_waits_on_429_only(self):
+        error = urllib.error.HTTPError("u", 429, "slow", {}, None)
+        with mock.patch.object(zap2it.urllib.request, "urlopen", side_effect=error) as opened:
+            with self.assertRaises(zap2it.Zap2itError):
+                zap2it.fetch("/x")
+        self.assertEqual(opened.call_count, len(zap2it.BACKOFF) + 1)
+
+    def test_a_channel_with_programs_is_left_alone(self):
+        with self.grid()[1]:
+            zap2it.fill(config())
+        writer = xmltv._LineupWriter(self.dir, "1")
+        self.addCleanup(writer.discard)
+        writer.covered.add(1)
+        xmltv._add_zap2it(config(), {"1": writer})
+        self.assertEqual((writer.channel_count, writer.programme_count), (0, 0))
+
+    def test_cleanup_keeps_only_configured_lineups(self):
+        cache = os.path.join(self.dir, "cache")
+        with mock.patch.object(guide, "cache_dir", lambda: cache):
+            zap2it._save(LINEUP, {})
+            zap2it._save(dict(LINEUP, lineup="gone"), {})
+            cleanup.run(config(), self.dir, tmp_dir=os.path.join(self.dir, "tmp"), now=time.time() + 2 * cleanup.DAY)
+            self.assertEqual(os.listdir(cache), [os.path.basename(zap2it.path_of(LINEUP))])
+
     def test_programme(self):
         p = zap2it.programme_xml(event())
         self.assertEqual(p.get("start"), "20270115120000 +0000")
         self.assertEqual(p.findtext("category"), "news")
+        self.assertEqual(p.find("rating").get("system"), "VCHIP")
         self.assertEqual(p.find("icon").get("src"), "https://zpmc.tmsimg.com/assets/p1.jpg")
         self.assertEqual([e.text for e in p.findall("episode-num")], ["S02E03", "1 . 2 . ", "EP1"])
         self.assertIsNotNone(p.find("new"))

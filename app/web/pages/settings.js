@@ -33,6 +33,7 @@ let plexGuide = null;                          // GET /api/guide/plex: what the 
 let zapStatus = null;                          // GET /api/guide/zap2it: what each listings lineup has stored
 let zapFound = null;                           // the lineups the last search found (or {error}); not part of the form
 let zapPlace = { country: "USA", postal: "" };
+let zapTurn = 0;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -50,7 +51,7 @@ let egDirect = null;   // where direct traffic leaves from: this host's own publ
 export async function mount(el) {
   root = el;
   // The last visit's guide status is old: show it as being read, and drop a read still on its way.
-  guideStatus = null; guideFailed = false; guideTurn++;
+  guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
   const asked = askedTab();
   if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
@@ -164,9 +165,9 @@ async function loadGuide() {
 const zapKey = (l) => [l.country, l.postal, l.headend, l.lineup, l.device].join("|");
 function zapListHtml() {
   const rows = (draft?.zap2it || []).map((l, i) => {
-    const at = (cfg.zap2it?.lineups || []).findIndex((x) => zapKey(x) === zapKey(l));   // the status is the saved list's
-    const got = at < 0 ? null : zapStatus?.lineups?.[at];
-    const text = at < 0 ? "Save to start the download."
+    const saved = (cfg.zap2it?.lineups || []).some((x) => zapKey(x) === zapKey(l));
+    const got = (zapStatus?.lineups || []).find((x) => x.key === zapKey(l));
+    const text = !saved ? "Save to start the download."
       : got?.read_at ? `${got.stations} of ${plural(zapStatus.wanted, "station")}, read ${new Date(got.read_at * 1000).toLocaleString()}` : "Not downloaded yet.";
     return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small">${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}">Remove</button></div>`;
   }).join("");
@@ -185,10 +186,13 @@ function drawZap() {
   set("#gZapFound", zapFoundHtml());
 }
 async function findZap() {
-  const mine = root;
-  try { zapFound = (await api.guideZap2itProviders(zapPlace)).providers; }
-  catch (e) { zapFound = { error: e.message || "Could not search" }; }
-  if (root === mine) drawZap();
+  const turn = ++zapTurn;   // a later search or a remount (Revert) drops this answer
+  let found;
+  try { found = (await api.guideZap2itProviders(zapPlace)).providers; }
+  catch (e) { found = { error: e.message || "Could not search" }; }
+  if (turn !== zapTurn) return;
+  zapFound = found;
+  drawZap();
 }
 // The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
 // the form, `s.enabled` what is saved.
@@ -215,6 +219,7 @@ function plexGuideHtml(s, on) {
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
   set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
+  set("#gZapList", zapListHtml());
   // The saved Base URL: the M3U answers only once one is saved (the XMLTV does not need it).
   const saved = (cfg?.server?.base_url || "").replace(/\/+$/, ""), base = saved || location.origin.replace(/\/+$/, "");
   if (!guideStatus) {
@@ -223,7 +228,6 @@ function drawGuide() {
     set("#gSources", ""); set("#gPlayers", "");
     return;
   }
-  set("#gZapList", zapListHtml());
   set("#gSummary", guideSummaryHtml(guideStatus));
   set("#gSources", guideSourcesHtml(guideStatus));
   set("#gPlayers", otherPlayersHtml(guideStatus, base, !!saved));

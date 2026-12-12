@@ -55,13 +55,13 @@ def pause(seconds):
     time.sleep(seconds)
 
 
-def fetch(path, params=None):
+def fetch(path, params=None, backoff=BACKOFF, timeout=TIMEOUT):
     """One GET of the site as JSON."""
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    for wait in BACKOFF + (None,):
+    for wait in backoff + (None,):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENT}),
-                                        timeout=TIMEOUT) as response:
+                                        timeout=timeout) as response:
                 return json.load(response)
         except urllib.error.HTTPError as e:
             if e.code != 429 or wait is None:
@@ -83,7 +83,9 @@ def providers(country, postal):
     postal = clean_postal(country, postal)
     if not postal:
         raise Zap2itError("give a country (USA or CAN) and its postal code")
-    data = fetch("/gapzap_webapi/api/Providers/getPostalCodeProviders/%s/%s/gapzap/en-us" % (country, postal))
+    # Someone is waiting at the button: no backoff, a short timeout.
+    data = fetch("/gapzap_webapi/api/Providers/getPostalCodeProviders/%s/%s/gapzap/en-us" % (country, postal),
+                 backoff=(), timeout=15)
     out = []
     for p in (data or {}).get("Providers") or []:
         if p.get("headendId") and p.get("lineupId"):
@@ -98,8 +100,12 @@ def lineups(config):
     return (config.get("zap2it") or {}).get("lineups") or []
 
 
+def key_of(lineup):
+    return "|".join(str(lineup.get(k) or "") for k in ("country", "postal", "headend", "lineup", "device"))
+
+
 def path_of(lineup):
-    key = "|".join(str(lineup.get(k) or "") for k in ("country", "postal", "headend", "lineup", "device"))
+    key = key_of(lineup)
     return os.path.join(guide.cache_dir(), "zap2it-%s.json" % hashlib.sha1(key.encode("utf-8")).hexdigest()[:16])
 
 
@@ -138,15 +144,14 @@ def wanted_stations(config):
 
 
 def _due(kept, wanted, now):
-    tried = kept.get("tried") or 0
-    if kept.get("error") and now - tried < RETRY:
-        return False
+    if kept.get("error"):
+        return now - (kept.get("tried") or 0) >= RETRY
     return now - (kept.get("at") or 0) >= STALE or bool(wanted - set(kept.get("stations") or []))
 
 
 def download(lineup, wanted, zone, now):
-    """The wanted stations' programs for DAYS from now: ({station: [event]}, the error that cut it short or ""). Raises
-    Zap2itError when not even the first day came."""
+    """The wanted stations' programs for DAYS from now: ({station: [event]}, the error that cut it short or "", the time
+    it got to). Raises Zap2itError when not even the first day came."""
     found, seen = {}, set()
     start = int(now) - int(now) % 3600
     for n in range(DAYS * 24 * 3600 // CHUNK):
@@ -161,7 +166,7 @@ def download(lineup, wanted, zone, now):
         except Zap2itError as e:
             if n * CHUNK < 86400:
                 raise
-            return found, str(e)
+            return found, str(e), start + n * CHUNK
         for channel in (data or {}).get("channels") or []:
             station = str(channel.get("channelId") or "")
             if station not in wanted:
@@ -171,7 +176,18 @@ def download(lineup, wanted, zone, now):
                 if at not in seen:
                     seen.add(at)
                     found.setdefault(station, []).append(_slim(event))
-    return found, ""
+    return found, "", start + DAYS * 24 * 3600
+
+
+def _later(found, kept, wanted, since):
+    """A run cut short adds nothing past `since`: the last good file's later events stay."""
+    for station, events in (kept.get("found") or {}).items():
+        if station not in wanted:
+            continue
+        have = {e.get("startTime") for e in found.get(station, ())}
+        more = [e for e in events if (_epoch(e.get("startTime")) or 0) >= since and e.get("startTime") not in have]
+        if more:
+            found.setdefault(station, []).extend(more)
 
 
 def _slim(event):
@@ -197,11 +213,13 @@ def fill(config):
         if not _due(kept, wanted, now):
             continue
         try:
-            found, error = download(lineup, wanted, tz.effective(config)[0], now)
+            found, error, got_to = download(lineup, wanted, tz.effective(config)[0], now)
         except Zap2itError as e:
             log.warning("zap2it %s: %s; kept the last listings", lineup.get("name"), e)
             _save(lineup, dict(kept, tried=now, error=str(e)))
             continue
+        if error:
+            _later(found, kept, wanted, got_to)
         log.info("zap2it %s: %d of %d stations%s", lineup.get("name"), len(found), len(wanted),
                  "; cut short: " + error if error else "")
         _save(lineup, {"at": now, "tried": now, "error": error, "stations": sorted(wanted), "found": found})
@@ -257,7 +275,7 @@ def status(config):
     out = []
     for lineup in lineups(config):
         kept = load(lineup)
-        out.append({"name": lineup.get("name") or lineup.get("lineup"), "read_at": kept.get("at"),
+        out.append({"key": key_of(lineup), "name": lineup.get("name") or lineup.get("lineup"), "read_at": kept.get("at"),
                     "stations": len(kept.get("found") or {}), "error": kept.get("error") or ""})
     return {"lineups": out, "wanted": len(wanted_stations(config))}
 
@@ -302,7 +320,8 @@ def programme_xml(event):
     for name in event.get("filter") or []:
         add("category", str(name).replace("filter-", ""))
     if event.get("rating"):
-        ET.SubElement(add("rating", attrs={"system": "MPAA"}), "value").text = _clean(event["rating"])
+        system = "VCHIP" if str(event["rating"]).startswith("TV") else "MPAA"
+        ET.SubElement(add("rating", attrs={"system": system}), "value").text = _clean(event["rating"])
     flags, tags = event.get("flag") or [], event.get("tags") or []
     for flag, tag in (("New", "new"), ("Live", "live"), ("Premiere", "premiere"), ("Finale", "last-chance")):
         if flag in flags:

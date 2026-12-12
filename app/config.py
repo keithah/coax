@@ -471,6 +471,11 @@ def _egress(cfg):
 
 
 
+def _zap_postal(lineup):
+    from app.guide import zap2it
+    return zap2it.clean_postal(lineup.get("country"), lineup.get("postal")) == lineup.get("postal")
+
+
 def validate(cfg):
     """Raise ConfigError with a readable message when cfg is not usable."""
     _require(isinstance(cfg, dict), "config must be a JSON object")
@@ -495,7 +500,8 @@ def validate(cfg):
     _require(isinstance(zap, dict) and isinstance(zap.get("lineups"), list), "zap2it.lineups must be a list")
     for lineup in zap["lineups"]:
         _require(isinstance(lineup, dict) and lineup.get("country") in ("USA", "CAN")
-                 and all(isinstance(lineup.get(k), str) and lineup.get(k) for k in ("postal", "headend", "lineup")),
+                 and all(isinstance(lineup.get(k), str) and lineup.get(k) for k in ("postal", "headend", "lineup"))
+                 and _zap_postal(lineup),
                  "a zap2it lineup needs a country (USA or CAN), postal, headend and lineup")
     plex = cfg.get("plex")
     _require(isinstance(plex, dict), "plex must be an object")
