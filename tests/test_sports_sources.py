@@ -326,6 +326,13 @@ class SportsDbTest(unittest.TestCase):
             self.assertTrue(sources.sportsdb_day("secretkey", "20261212",
                                                  lambda url: load("sportsdb-eventsday-2026-12-12.json")))
 
+    def test_day_at_the_most_one_answer_holds_is_logged(self):
+        row = load("sportsdb-eventsday-2026-12-12.json")["events"][0]
+        full = {"events": [dict(row, idEvent=str(i)) for i in range(sources.SPORTSDB_DAY_MOST)]}
+        with self.assertLogs("coax.sports.sources", "WARNING") as logs:
+            self.assertEqual(len(sources.sportsdb_day("paid", "20261212", lambda url: full)), sources.SPORTSDB_DAY_MOST)
+        self.assertIn("1500 games, the most one answer holds", logs.output[0])
+
     def test_tv(self):
         seen = []
 

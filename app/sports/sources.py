@@ -66,6 +66,7 @@ ALL_BOARDS = ("soccer", "mma")
 HEADER_SPORTS = ("cricket",)
 LEAGUES_DAYS = 7
 WORKERS = 8
+SPORTSDB_DAY_MOST = 1500    # eventsday.php rows with a premium key (documented; 1229 on Saturday Dec 12, 2026)
 SPORTSDB_FREE = schedule.SPORTSDB_FREE    # free keys: one TV listing a day, so none are asked
 ZONE = zoneinfo.ZoneInfo(schedule.SCHEDULE_ZONE)
 
@@ -355,7 +356,10 @@ def sportsdb_day(key, day, get_json=None):
         return None
     try:
         data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, "eventsday.php?d=%s" % _date(day))) or {}
-        return [g for g in map(_sportsdb_game, data.get("events") or []) if g]
+        rows = data.get("events") or []
+        if len(rows) >= SPORTSDB_DAY_MOST:
+            log.warning("TheSportsDB day %s: %d games, the most one answer holds; some may be missing", day, len(rows))
+        return [g for g in map(_sportsdb_game, rows) if g]
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB day %s not read (%s)", day, _failed("thesportsdb", exc))
         return None
