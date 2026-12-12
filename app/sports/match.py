@@ -230,7 +230,8 @@ def find(config, games, guide=None, catalogs=None, now=None):
             key = _canon(cast.get("name") or "")
             if not key:
                 continue
-            want = _country(cast.get("country")) or "US"
+            # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
+            want = _country(cast.get("country")) if cast.get("country") else "US"
             hits += [(rec, False, NETWORK, "broadcaster %s" % cast.get("name")) for rec in streams.by_channel.get(key, [])
                      if (rec["country"] or "US") == want and not _other_match(rec, teams)]
             if (cast.get("kind") == "streaming" or key in PACKAGES) and len(teams) == 2:
