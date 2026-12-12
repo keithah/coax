@@ -259,8 +259,8 @@ def build_plan(config, extra=None, routes=None):
 
 
 def _is_event_channel(config, ch):
-    from app.guide import events
-    return events.event_group(config, ch) is not None
+    from app.guide import output
+    return output.source_only(config, ch)
 
 
 # ----------------------------------------------------------------------
@@ -630,8 +630,8 @@ def _add_plex(config, writers):
 
 
 def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):
-    """Airings read from event channels' stream names (app.guide.events): every slot channel, and channels with
-    no guide of their own or whose XMLTV id got no programs. only limits it to those channel ids. A failure leaves
+    """Airings read from event channels' stream names (app.guide.events): channels outside an event group with
+    no guide of their own or whose XMLTV id got no programs (slot and team channels are left out). only limits it to those channel ids. A failure leaves
     them out and keeps the rest of the guide, or with strict raises (the caller then keeps the old file)."""
     from app.guide import events
     try:
@@ -642,6 +642,10 @@ def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=F
             raise
         log.exception("event guide entries for lineup %s failed", lineup_id)
         return
+    # A slot or team channel is in no output (output.source_only): no <channel> and no programs for it.
+    hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
+    channels = [c for c in channels if c.get("id") not in hidden]
+    programs = [p for p in programs if p.get("channel") not in hidden]
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
         out.write("  " + ET.tostring(elem, encoding="unicode"))

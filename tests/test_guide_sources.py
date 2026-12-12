@@ -81,7 +81,7 @@ class SourcesTest(unittest.TestCase):
         out = sources.summary(config(), now=NOW)
         self.assertEqual(self.row(out, "p1")["channels"], 1)
         self.assertEqual(out["fastchannels"], {"channels": 1})
-        self.assertEqual(out["events"], 1)
+        self.assertEqual(out["events"], 0)      # the slot channel (3) is in no output, so it is not counted
         self.assertEqual(out["xmltv_none"], 1)
         self.assertEqual(out["dvr"], {"configured": True, "stations": 2})
         self.assertEqual(out["lineups"], [{"id": "main", "name": "Main", "guide": "per-channel"}])

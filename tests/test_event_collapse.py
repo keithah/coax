@@ -56,56 +56,75 @@ SLOT = {"visible": True, "label": "NFL 01", "title": "NFL: 49ers at Seahawks", "
 TEAM = {"visible": True, "status": "game", "game": {"id": "401"}}
 
 
+def in_group(cfg, ch):
+    """events.event_group for lineup_config: channel 1 is in a team group, 2 in a slot group."""
+    return {1: {"kind": "teams"}, 2: {"kind": "slots"}}.get(ch["id"])
+
+
 class M3uTests(unittest.TestCase):
-    """Channel 1 is the Seahawks' team channel, 2 a slot with the same game, 3 an ordinary channel."""
+    """Channel 1 is the Seahawks' team channel, 2 a slot with the same game, 3 an ordinary channel. Since Dec 11
+    neither a team channel nor a slot is listed, whatever the old setting says."""
 
     def m3u(self, prefer):
         slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
         team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
         with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
+                mock.patch.object(events, "event_group", in_group), \
                 mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"):
             return output.m3u(lineup_config(prefer), "main")
 
     def names(self, text):
         return [line.rsplit(",", 1)[1] for line in text.splitlines() if line.startswith("#EXTINF")]
 
-    def test_team_mode_lists_the_team_channel(self):
-        self.assertEqual(self.names(self.m3u("team")), ["Ch 1", "Ch 3"])
+    def test_team_mode_lists_neither(self):
+        self.assertEqual(self.names(self.m3u("team")), ["Ch 3"])
 
-    def test_event_mode_lists_the_slot_by_its_game(self):
-        self.assertEqual(self.names(self.m3u("event")), ["NFL: 49ers at Seahawks", "Ch 3"])
+    def test_event_mode_lists_neither(self):
+        self.assertEqual(self.names(self.m3u("event")), ["Ch 3"])
 
-    def test_both_lists_both(self):
-        self.assertEqual(self.names(self.m3u("both")), ["Ch 1", "NFL: 49ers at Seahawks", "Ch 3"])
+    def test_both_lists_neither(self):
+        self.assertEqual(self.names(self.m3u("both")), ["Ch 3"])
+
+    def test_every_output_reads_the_same_list_and_a_tune_still_plays(self):
+        from app import hdhr, hub, xcapi
+        cfg = lineup_config()
+        cfg["lineups"][0]["start_number"] = 100
+        with mock.patch.object(events, "event_group", in_group):
+            self.assertEqual([(ch["id"], n) for ch, n, _name in output.numbered(cfg, "main")], [(3, "102")])
+            self.assertEqual([ch["id"] for ch, _groups in output.grouped(cfg, "main")], [3])
+            self.assertEqual([ch["id"] for ch in output.listed_channels(cfg, "main")], [3])
+            self.assertEqual([ch["id"] for ch, _n, _name in xcapi.entries(cfg)], [3])
+            self.assertEqual(xcapi.find(cfg, 2)["uuid"], "u2")    # not listed, still played for an app's old list
+            self.assertIsNone(xcapi.find(cfg, 7))
+            self.assertEqual([row["GuideNumber"] for row in hdhr.lineup_json(cfg, "main", "http://coax.test")], ["102"])
+        # An old playlist's address of a slot or team channel still finds its channel: a tune plays as before.
+        self.assertEqual(hub.channel_of(cfg, uuid="u2")["id"], 2)
+        self.assertEqual(hub.channel_of(cfg, uuid="u1")["id"], 1)
 
 
 class DvrSnapshotTests(unittest.TestCase):
-    """The DVR sync's visible channels agree with the M3U, so a channel the setting brings back gets its guide."""
+    """The DVR sync's channels agree with the M3U: a team channel and a slot are in neither."""
 
-    def test_snapshot_hides_what_the_m3u_hides(self):
+    def test_snapshot_leaves_out_what_the_m3u_leaves_out(self):
         from app import channels_dvr
-        slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
-        team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
-        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
-                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"), \
-                mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: True), \
+        with mock.patch.object(events, "event_group", in_group), \
                 mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
-            for prefer, shown in (("team", {1, 3}), ("event", {2, 3}), ("both", {1, 2, 3})):
-                self.assertEqual(channels_dvr._snapshot(lineup_config(prefer), "main", output.m3u)["channels"], shown)
+            for prefer in ("team", "event", "both"):
+                snap = channels_dvr._snapshot(lineup_config(prefer), "main", output.m3u)
+                self.assertEqual((snap["channels"], snap["listed"]), ({3}, {3}))
+                self.assertEqual([f[0] for f in snap["guide_fields"]], [3])
+                self.assertNotIn("coax-1", snap["m3u"])
+                self.assertNotIn("coax-2", snap["m3u"])
 
-    def test_snapshot_skips_what_the_m3u_skips(self):
-        # Channel 1 has no uuid: the M3U leaves it out, so the slot (2) is the game's listed channel in both.
+    def test_snapshot_drops_the_event_entries_of_a_group(self):
+        # An entry of a channel in an event group (last field) never reaches the snapshot; an untagged one does.
         from app import channels_dvr
-        slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
-        team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
-        cfg = lineup_config("team")
-        cfg["channels"][0]["uuid"] = ""
-        with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
-                mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"), \
-                mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: True), \
-                mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
-            self.assertIn(2, channels_dvr._snapshot(cfg, "main", output.m3u)["channels"])
-            self.assertIn('tvg-id="coax-2"', output.m3u(cfg, "main"))
+        grouped = (2, "event", "abc", "2026-10-30", True, True, "", "")
+        untagged = (3, "event", "def", "2026-10-30", True, False, "", "")
+        with mock.patch.object(events, "event_group", in_group), \
+                mock.patch.object(events, "fingerprint", lambda cfg, lineup: [grouped, untagged]):
+            self.assertEqual(channels_dvr._snapshot(lineup_config(), "main", output.m3u)["events"], [untagged])
+
 
 class LentMovedTests(unittest.TestCase):
     """Team channel 1 borrows slot 2's stream p1/2: it is left only when slot 2 is known to carry another game."""

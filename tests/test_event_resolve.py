@@ -389,7 +389,7 @@ class SharedAiringTests(Base):
         cfg["server"] = {"base_url": "http://coax.test"}
         with at(NOW):
             text = output.m3u(cfg, "main")
-        self.assertIn('tvg-name="NFL: San Francisco 49ers at Seattle Seahawks"', text)
+        self.assertEqual(text, "#EXTM3U\n")    # the name is its guide entry's: a slot channel is in no playlist
 
 
 if __name__ == "__main__":

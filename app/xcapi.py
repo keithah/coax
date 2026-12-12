@@ -63,7 +63,7 @@ def live_streams(config, category=None):
 
 
 def find(config, channel_id):
-    """The listed channel with this id (stream_id), else None. A game channel is found by its number, so one that
+    """The channel with this id (stream_id) to play, else None: a listed one, or a source only one. A game channel is found by its number, so one that
     ended since the app read the list is gone."""
     if str(channel_id).isdigit() and int(channel_id) > GAME_IDS:
         from app.sports import channels
@@ -73,7 +73,10 @@ def find(config, channel_id):
     for ch, _number, _name in entries(config):
         if str(ch["id"]) == str(channel_id):
             return ch
-    return None
+    # A slot or team channel is never listed (output.source_only), but an app with an older list still plays it.
+    return next((ch for ch in config.get("channels") or []
+                 if str(ch.get("id")) == str(channel_id) and ch.get("uuid") and ch.get("enabled", True)
+                 and output.source_only(config, ch)), None)
 
 
 def login_info(base, username, password, timezone="UTC"):
