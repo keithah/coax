@@ -83,19 +83,26 @@ async function drawAudit() {
 }
 export function unmount() { clearInterval(timer); }
 
+let polling = false;
 async function poll() {
-  let r;
-  try { r = await api.log(seq ?? undefined, seq == null ? 2000 : 2000); } catch { return; }
-  if (!root || !root.isConnected) return;
-  const got = Array.isArray(r) ? r : r?.lines || [];
-  if (r?.last_seq != null) seq = r.last_seq;
-  if (got.length) {
-    lines = lines.concat(got).slice(-MAX);
-    if (paused) return;
-    if (view.level === "all" && view.source === "all" && !view.q && lines.length < MAX) append(got);
-    else draw();
-  }
-  else if (!lines.length) draw();
+  // One poll at a time (Dec 2026 review): with an 8 s fetch timeout and a 1.5 s interval, overlapping polls
+  // with the same seq both appended the same lines.
+  if (polling) return;
+  polling = true;
+  try {
+    let r;
+    try { r = await api.log(seq ?? undefined, seq == null ? 2000 : 2000); } catch { return; }
+    if (!root || !root.isConnected) return;
+    const got = Array.isArray(r) ? r : r?.lines || [];
+    if (r?.last_seq != null) seq = r.last_seq;
+    if (got.length) {
+      lines = lines.concat(got).slice(-MAX);
+      if (paused) return;
+      if (view.level === "all" && view.source === "all" && !view.q && lines.length < MAX) append(got);
+      else draw();
+    }
+    else if (!lines.length) draw();
+  } finally { polling = false; }
 }
 
 const lvOf = (l) => String(l.level || "").toUpperCase();

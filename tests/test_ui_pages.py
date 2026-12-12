@@ -528,6 +528,7 @@ const cols = {}; let reads = 0;
 const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 3 }; };
 const setTimeout = (f) => { f(); };
 const watching = new Map();
+let pageGen = 0;
 %s
 watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % self.lineups_fn("watchCols")
         self.assertEqual(run(script), 3)
@@ -569,6 +570,7 @@ const cols = {}; let reads = 0; const timers = [];
 const loadCols = async (l) => { reads++; cols[l.id] = { syncing: reads < 4 }; };
 const setTimeout = (f) => { timers.push(f); };
 const watching = new Map();
+let pageGen = 0;
 %s
 const tick = async () => { while (timers.length) { timers.shift()(); await new Promise((r) => queueMicrotask(r)); await null; await null; } };
 watchCols({id: 'main'}); watchCols({id: 'main'}); watchCols({id: 'main'});

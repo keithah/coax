@@ -27,9 +27,15 @@ export function keepOnServer(d, key, { send, alive, current, saved, conflict, re
     .catch(async (e) => {
       if (!alive()) return;
       if (e?.status === 409) {
-        if (!(await conflict(d)) && alive() && current()) {
+        // Edits made while this copy was in flight (again queued) live only in the page's pre-conflict state.
+        // Adopting the server's copy discards them: say so plainly instead of losing them silently. (Dec 2026)
+        const lostEdits = d.again;
+        const adopted = await conflict(d);
+        if (!adopted && alive() && current()) {
           d.again = false;
           setTimeout(() => { if (alive() && current()) retry(); }, 5000);
+        } else if (adopted && lostEdits && alive()) {
+          toastError(`Changes made just now were replaced by the newer copy from another window (the ${what} could not be merged)`);
         }
         return;
       }

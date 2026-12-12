@@ -19,7 +19,6 @@ async function cached(key, fn, maxAgeMs) {
 export const invalidate = (...keys) => (keys.length ? keys.forEach((k) => cache.delete(k)) : cache.clear());
 
 export const loadProviders = (fresh = false) => { if (fresh) invalidate("providers"); return cached("providers", api.listProviders, 15000); };
-export const loadChannels = (fresh = false) => { if (fresh) invalidate("channels"); return cached("channels", api.listChannels, 15000); };
 export const loadLineups = (fresh = false) => { if (fresh) invalidate("lineups"); return cached("lineups", api.listLineups, 15000); };
 export const loadConfig = (fresh = false) => { if (fresh) invalidate("config"); return cached("config", api.getConfig, 15000); };
 
