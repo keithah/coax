@@ -34,6 +34,11 @@ three sources gave the same minute for all 9 sessions compared (Miami and Abu Dh
 nearest two sessions of one kind and number were 4 h 25 min apart (a NASCAR qualifying and its race; an F1 sprint
 qualifying and sprint 19 h 30 min), so 30 minutes joins a session and never two.
 
+Golf is listed per tournament by ESPN and per round by TheSportsDB: a round joins the one tournament of another
+source whose days span it and whose title has its words (_join_rounds). Tennis is not joined: ESPN lists a
+tournament ("Nitto ATP Finals") and TheSportsDB untimed single matches under another name ("Masters Cup Zverev vs
+Jodar"), so they share no words; each stays listed by its source.
+
 A game a source gives a date but no time ("timed": False, see app.sports.sources) has no clock to compare. An
 untimed motorsport session joins the one timed session of its series, kind and number on its date (_join_untimed)
 and takes its start. One that joins nothing stays listed on its date, "timed" False, until the date is over
@@ -234,6 +239,31 @@ def _join_untimed(groups):
                     found[0]["members"] += g["members"]
                     groups.remove(g)
                 break
+
+
+ROUND = re.compile(r"(?: (?:first|second|third|fourth|final) round| round \d)+$")     # of events._key
+
+
+def _join_rounds(groups):
+    """A golf day of one source joins the tournament of another that spans it, when exactly one fits. ESPN lists a
+    tournament as one event from its first day to its last ("DP World Tour Championship", stop the last day's
+    00:00 Eastern); TheSportsDB lists each round ("DP WORLD TOUR CHAMPIONSHIP DUBAI Final Round", often untimed).
+    They fit when the words of one title, its round words left out, are all in the other's, and the day starts
+    from the tournament's start to a day after its stop. Measured with the premium key on Nov 15 and Dec 13, 2026."""
+    def first(x):
+        return x["members"][0][0]
+
+    def words(x):
+        return set(ROUND.sub("", events._key(first(x).get("title"))).split())
+    golf = [x for x in groups if first(x)["sport"] == "Golf" and not first(x).get("teams")]
+    spans = [x for x in golf if (first(x).get("stop") or 0) - first(x)["start"] >= 86400]
+    for g in [x for x in golf if x not in spans]:
+        mine = words(g)
+        found = [x for x in spans if first(x)["source"] != first(g)["source"] and mine and words(x)
+                 and (mine <= words(x) or words(x) <= mine) and first(x)["start"] <= g["start"] < first(x)["stop"] + 86400]
+        if len(found) == 1:
+            found[0]["members"] += g["members"]
+            groups.remove(g)
 
 
 def _days(now, zone):
@@ -545,6 +575,7 @@ def _build(raw, now):
         group["members"].append((g, lkey, tkeys))
     _join_numbers(groups)
     _join_untimed(groups)
+    _join_rounds(groups)
 
     # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post
     # Season", TheSportsDB "NCAA Division 1 Football"): a league is the better source's league when two thirds of

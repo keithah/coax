@@ -526,6 +526,23 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual(len(got(jw("s", "Abu Dhabi Grand Prix race", noon + 2 * H))), 2)
         self.assertEqual(len(got(jw("s", "Abu Dhabi sprint 2", noon + 2 * H))), 2)
 
+    def test_a_golf_round_joins_the_tournament_that_spans_it(self):
+        tsdb = sportsdb("sportsdb-eventsday-golf.json")       # premium answers of Nov 15 and Dec 13, 2026
+
+        def espn(gid, title, start, stop):
+            return dict(session("espn", gid, title, start, "DP World Tour"), sport="Golf", stop=stop)
+        dubai = espn("401822709", "DP World Tour Championship", 1794459600, 1794718800)     # Nov 12 to 15, 05:00Z
+        mauritius = espn("401921634", "AfrAsia Bank Mauritius Open", 1796878800, 1797138000)    # Dec 10 to 13
+        raw = {("espn", "", "20261112"): (0, [dubai, mauritius]), ("thesportsdb", "", "20261115"): (0, tsdb)}
+        got = {g["key"]: [m["id"] for m in g["sources_of"]] for g in index._build(raw, 1794459600)["games"]}
+        self.assertEqual(got["espn:401822709"], ["401822709", "2360241"])         # "... DUBAI Final Round"
+        self.assertEqual(got["espn:401921634"], ["401921634", "2607599"])         # "...  Final Round", untimed
+        self.assertEqual(len(got), 5)       # the Japan, Sunshine and Asian tour rounds stay on their own
+        # two tournaments that fit join nothing
+        raw[("espn", "", "20261112")] = (0, [dubai, dict(dubai, id="2", title="DP World Tour Championship Dubai")])
+        got = {g["key"]: len(g["sources_of"]) for g in index._build(raw, 1794459600)["games"]}
+        self.assertEqual((got["espn:401822709"], got["espn:2"], got["thesportsdb:2360241"]), (1, 1, 1))
+
     def test_an_untimed_game_stays_on_its_date_without_a_clock(self):
         f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]
         noon = FP3 + 90 * 60
