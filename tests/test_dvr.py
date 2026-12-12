@@ -906,7 +906,8 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(len(self.xmltv_calls), 1)   # one rebuild for both lineups
         self.assertEqual(self.events_calls, [])
 
-    def test_new_event_on_a_tagged_slot_rebuilds_events_only(self):
+    def test_new_event_on_a_tagged_slot_changes_nothing(self):
+        # A slot or team channel is in no output, so its events are no part of the snapshot: nothing to rebuild.
         def second_lineup(cfg):
             cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]})
         self.store.update(second_lineup)
@@ -918,11 +919,8 @@ class SyncerTests(DvrTestCase):
                                lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", True, True)]):
             self.syncer.on_change(None, None)
             self.wait_idle()
-        calls = self.fake.calls()
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
-        self.assertNotIn(("PUT", "/dvr/lineups/X-M3U"), calls)       # event slots only: the stations are left alone
-        self.assertEqual(len(self.events_calls), 1)  # one events-only rebuild for both lineups
+        self.assertEqual(self.fake.calls(), [])
+        self.assertEqual(self.events_calls, [])
         self.assertEqual(self.xmltv_calls, [])
 
     def test_channel_untagged_since_last_sync_gets_full_rebuild(self):

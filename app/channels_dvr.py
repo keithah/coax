@@ -357,16 +357,19 @@ _visible_failing = set()   # channel ids whose visibility check is failing, each
 
 
 def _snapshot(cfg, lineup_id, m3u_func):
-    """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot), all listed members and guide fields."""
+    """What the DVR cares about for one lineup: playlist text, member channels (listed, and no slot or team
+    channel: output.source_only), and their guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
     # Only channels that are in the playlist: adding a disabled channel (auto-add) changes nothing for the DVR,
     # and switching a lineup or provider back on downloads the guide for the channels it brings back.
     off = output.off_providers(cfg)
+    # A slot or team channel (output.source_only) is in no output, so it is no member here either: nothing below
+    # (visibility, the collapse, the event entries of a group) has anything of an event group left to act on.
     members = [] if lineup.get("enabled", True) is False else [
-        cid for cid in lineup.get("channels") or [] if output.listed(by_id.get(cid) or {}, off)]
+        cid for cid in lineup.get("channels") or []
+        if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
     from app.guide import events
     visible = set()
     memo = {}   # team schedules, asked once per league and day
@@ -402,7 +405,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
         text, built = "error: %s" % exc, False
     try:
         from app.guide import events
-        event_entries = events.fingerprint(cfg, lineup_id)
+        event_entries = [e for e in events.fingerprint(cfg, lineup_id) if not _in_event_group(e)]
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
