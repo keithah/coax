@@ -727,9 +727,10 @@ def channel_fields_from_stream(provider_id, stream, event=False):
     }
 
 
-def sports_game(g, follows=(frozenset(), frozenset())):
+def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     """A sports index game for the browser: only the listed fields, its league and teams marked "in_guide" from
-    follows (league keys, team keys), each stream source cut to who carries it and why,
+    follows (league keys, team keys), each stream source cut to who carries it and why, a motorsport game's
+    "session" and its league's "sessions" (from picked, app.sports.guide.sessions; None when not in the guide),
     and "watch": the Guide page row and feed of its best source that is not 4K (else the best), None without one. The
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
@@ -740,8 +741,12 @@ def sports_game(g, follows=(frozenset(), frozenset())):
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
         pid, sid = str(best["provider"]), str(best["stream_id"])
         watch = {"row": "s:%s/%s" % (pid, sid), "provider": pid, "stream_id": sid}
-    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"],
-            "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0]},
+    more, league = {}, {}
+    if g.get("sport") == "Motorsport":
+        more = {"session": lazy("app.sports.guide").session(g)}
+        league = {"sessions": (picked or {}).get(g["league"].get("key"))}
+    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
+            "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
             "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
@@ -3240,8 +3245,8 @@ class Handler(BaseHTTPRequestHandler):
         return plan, sguide.counter(games, plan, now)
 
     @staticmethod
-    def _sports_games(games, plan, follows):
-        return [dict(sports_game(g, follows), guide=plan.get(g["key"])) for g in games]
+    def _sports_games(games, plan, follows, picked):
+        return [dict(sports_game(g, follows, picked), guide=plan.get(g["key"])) for g in games]
 
     def h_sports_league(self):
         found = lazy("app.sports.index").league(self.query.get("key") or "")
@@ -3251,7 +3256,7 @@ class Handler(BaseHTTPRequestHandler):
         plan = self._sports_plan(cfg, time.time())[0]
         follows = lazy("app.sports.guide").follows(cfg)
         return {**found, "in_guide": found["league"]["key"] in follows[0],
-                "games": self._sports_games(found["games"], plan, follows)}
+                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
@@ -3261,7 +3266,7 @@ class Handler(BaseHTTPRequestHandler):
         plan = self._sports_plan(cfg, time.time())[0]
         follows = lazy("app.sports.guide").follows(cfg)
         return {**found, "in_guide": found["team"]["key"] in follows[1],
-                "games": self._sports_games(found["games"], plan, follows)}
+                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
 
     def h_sports_search(self):
         found = lazy("app.sports.index").search(self.query.get("q") or "")
@@ -3309,7 +3314,7 @@ class Handler(BaseHTTPRequestHandler):
                 (sport, datetime.datetime.fromtimestamp(start, zone).date()), 0) + 1
         sport = self._sports_sport(cfg, by_sport)
         plan, counter = self._sports_plan(cfg, now)
-        follows = lazy("app.sports.guide").follows(cfg)
+        follows, picked = lazy("app.sports.guide").follows(cfg), lazy("app.sports.guide").sessions(cfg)
         followed = follows[0]
         games = index.starting(lo, hi, sport)
         info = index.leagues_of({g["league_key"] for g in games})
@@ -3318,8 +3323,10 @@ class Handler(BaseHTTPRequestHandler):
             lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
                                                 "kind": "league", "logo": ""}
             row = leagues.setdefault(g["league_key"], {k: lg[k] for k in ("key", "name", "country", "kind", "logo")}
-                                     | {"in_guide": g["league_key"] in followed, "games": []})
-            row["games"].append(dict(sports_game(g, follows), guide=plan.get(g["key"])))
+                                     | {"in_guide": g["league_key"] in followed, "games": []}
+                                     # a motorsport league's session filter: what is picked, None when not in the guide
+                                     | ({"sessions": picked.get(g["league_key"])} if sport == "Motorsport" else {}))
+            row["games"].append(dict(sports_game(g, follows, picked), guide=plan.get(g["key"])))
         pinned = cfg["sports"]["pinned"]
         sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
                   for s in pinned + [s for s in taxonomy.SPORTS if s not in pinned and by_sport.get(s)]]
@@ -3329,7 +3336,8 @@ class Handler(BaseHTTPRequestHandler):
                 "sports": sports, "counter": counter, "status": index.status()}
 
     def h_sports_browse(self):
-        """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide."""
+        """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide (and each
+        motorsport league's "sessions": those picked, None when not in the guide)."""
         index = lazy("app.sports.index")
         cfg = self.app.store.get()
         counts = {}
@@ -3337,10 +3345,13 @@ class Handler(BaseHTTPRequestHandler):
             counts[s] = counts.get(s, 0) + 1
         sport = self._sports_sport(cfg, counts)
         leagues, teams = lazy("app.sports.guide").follows(cfg)
+        picked = lazy("app.sports.guide").sessions(cfg)
         countries = index.browse(sport)
         for c in countries:
             for lg in c["leagues"]:
                 lg["in_guide"] = lg["key"] in leagues
+                if sport == "Motorsport":
+                    lg["sessions"] = picked.get(lg["key"])
                 for t in lg["teams"]:
                     t["in_guide"] = t["key"] in teams
         return {"sport": sport, "countries": countries}
@@ -3361,7 +3372,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_sports_guide(self):
         """Add a league or team to the guide, or take it out. Refused (409) when it would put more than 50 game
-        channels in a 24-hour window."""
+        channels in a 24-hour window. "sessions" (a list out of practice, sprint, qualifying, race) with "on": true
+        sets what a motorsport league is followed for, also on one already in the guide; without it a league keeps
+        what it had."""
         index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
         body = self._body_object()
         kind, key, on = body.get("kind"), body.get("key"), body.get("on")
@@ -3377,12 +3390,26 @@ class Handler(BaseHTTPRequestHandler):
         # an unknown key can always be taken out (a league with no games left drops out of the index)
         if on and not index.exists(kind, key):
             raise bad_request("unknown %s %s" % (kind, key))
-        entry, now = {"kind": kind, "key": key}, time.time()
+        sessions = body.get("sessions")
+        if sessions is not None and not isinstance(sessions, list):
+            raise bad_request("sessions must be a list")
+        # only a motorsport league has sessions: for anything else they are left out, not refused
+        if kind != "league" or not on or (index.leagues_of([key]).get(key) or {}).get("sport") != "Motorsport":
+            sessions = None
+        now = time.time()
 
         def mutate(cfg):
             old = copy.deepcopy(cfg)
-            rest = [e for e in cfg["sports"]["guide"] if e != entry]
-            cfg["sports"]["guide"] = rest + [entry] if on else rest
+            entries = cfg["sports"]["guide"]
+            was = next((e for e in entries if (e["kind"], e["key"]) == (kind, key)), None)
+            entry = {"kind": kind, "key": key}
+            picked = (was or {}).get("sessions") if sessions is None else lazy("app.config").sports_sessions(sessions)
+            if picked is not None:
+                entry["sessions"] = picked
+            if on and was:      # a change of sessions keeps the entry's place
+                cfg["sports"]["guide"] = [entry if e is was else e for e in entries]
+            else:
+                cfg["sports"]["guide"] = [e for e in entries if e is not was] + ([entry] if on else [])
             if on:
                 leagues, teams = sguide.follows(cfg)
                 over = sguide.check(index.followed(leagues, teams), old, cfg, now)

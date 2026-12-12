@@ -275,5 +275,82 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.store.get()["sports"]["guide"], [])
 
 
+class SportsSessionsApiTest(SportsBase):
+    F1 = "motorsport/intl/formula-1"
+    ALL = ["practice", "sprint", "qualifying", "race"]
+
+    def setUp(self):
+        super().setUp()
+        self.store.update(lambda cfg: cfg.update(timezone="UTC"))
+        self.date = datetime.datetime.fromtimestamp(self.now + 2 * H, datetime.timezone.utc).date().isoformat()
+
+    def seed_f1(self, titles):
+        today = index._days(self.now, ZONE)[0]
+        games = [{"source": "espn", "id": str(i), "sport": "Motorsport", "country": "", "league": "Formula 1",
+                  "league_id": "racing/f1", "kind": "league", "start": self.now + 2 * H, "stop": None, "title": t,
+                  "teams": [], "broadcasts": []} for i, t in enumerate(titles)]
+        games.append(game("900", "English Premier League", "soccer/eng.1", self.now + 2 * H, "Arsenal", "Bournemouth"))
+        index.refresh({}, now=self.now, sleep=lambda s: None, sources={
+            "espn": lambda day: games if day == today else []})
+
+    def follow(self, **more):
+        return self.post("/api/sports/guide", dict({"kind": "league", "key": self.F1, "on": True}, **more))
+
+    def league(self):
+        return self.get("/api/sports/day", date=self.date, sport="Motorsport")["leagues"][0]
+
+    def browse(self):
+        return self.get("/api/sports/browse", sport="Motorsport")["countries"][0]["leagues"][0]
+
+    def test_sessions_on_the_rows_and_a_change_on_a_league_in_the_guide(self):
+        self.seed_f1(["Miami Grand Prix Practice 1", "Miami Grand Prix Qualifying", "Miami Grand Prix"])
+        row = self.league()
+        self.assertEqual((row["key"], row["in_guide"], row["sessions"]), (self.F1, False, None))
+        self.assertEqual({g["title"]: g["session"] for g in row["games"]}, {
+            "Miami Grand Prix Practice 1": "practice", "Miami Grand Prix Qualifying": "qualifying",
+            "Miami Grand Prix": "race"})
+        self.assertIsNone(row["games"][0]["league"]["sessions"])
+        self.assertIsNone(self.browse()["sessions"])
+
+        self.assertEqual(self.follow()[1], {"guide": [{"kind": "league", "key": self.F1}],
+                                            "counter": {"used": 3, "limit": 50}})
+        self.assertEqual((self.league()["sessions"], self.browse()["sessions"]), (self.ALL, self.ALL))
+
+        status, out = self.follow(sessions=["race", "qualifying", "parade"])
+        self.assertEqual((status, out), (200, {"guide": [{"kind": "league", "key": self.F1,
+                                                          "sessions": ["qualifying", "race"]}],
+                                               "counter": {"used": 2, "limit": 50}}))
+        row = self.league()
+        self.assertEqual((row["sessions"], self.browse()["sessions"]), (["qualifying", "race"], ["qualifying", "race"]))
+        self.assertEqual(row["games"][0]["league"]["sessions"], ["qualifying", "race"])      # the game panel's switch
+        self.assertEqual({g["session"]: (g["guide"] or {}).get("channel") for g in row["games"]},
+                         {"practice": None, "qualifying": 6001, "race": 6002})     # practice gave 6000 back
+        from app.sports import channels
+        self.assertEqual([c["number"] for c in channels.channels()], ["6001", "6002"])
+        # on again without sessions keeps them; a list that is not one is refused; all four stores nothing
+        self.assertEqual(self.follow()[1]["guide"][0]["sessions"], ["qualifying", "race"])
+        self.assertEqual(self.follow(sessions="race")[0], 400)
+        self.assertEqual(self.follow(sessions=self.ALL)[1]["guide"], [{"kind": "league", "key": self.F1}])
+
+    def test_other_sports_carry_no_sessions(self):
+        self.seed_f1(["Miami Grand Prix"])
+        epl = "unamerican-football/england/english-premier-league"
+        status, out = self.post("/api/sports/guide", {"kind": "league", "key": epl, "on": True, "sessions": ["race"]})
+        self.assertEqual((status, out["guide"]), (200, [{"kind": "league", "key": epl}]))
+        row = self.get("/api/sports/day", date=self.date, sport=SOCCER)["leagues"][0]
+        self.assertNotIn("sessions", row)
+        self.assertNotIn("session", row["games"][0])
+        self.assertNotIn("sessions", row["games"][0]["league"])
+        self.assertNotIn("sessions", self.get("/api/sports/browse", sport=SOCCER)["countries"][0]["leagues"][0])
+
+    def test_the_cap_is_checked_on_the_sessions_picked(self):
+        self.seed_f1(["Practice %d" % i for i in range(30)] + ["Race %d" % i for i in range(30)])
+        self.assertEqual(self.follow()[0], 409)
+        self.assertEqual(self.follow(sessions=["race"])[0], 200)
+        status, out = self.follow(sessions=["practice", "race"])
+        self.assertEqual((status, out["count"]), (409, 60))
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.F1, "sessions": ["race"]}])
+
+
 if __name__ == "__main__":
     unittest.main()
