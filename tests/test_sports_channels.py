@@ -38,9 +38,9 @@ class ChannelsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        patch = mock.patch.object(configmod, "DATA_DIR", tmp.name)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(configmod, "DATA_DIR", tmp.name), mock.patch.object(channels, "_owed", False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def stored(self):
         with open(channels.path(), encoding="utf-8") as f:
@@ -100,6 +100,18 @@ class ChannelsTest(unittest.TestCase):
             refresh.side_effect = OSError("disk")
             channels.plan(follows, NOW + 6 * H, games=[game("g2", NOW + 7 * H)])   # a failure never raises
             self.assertEqual(refresh.call_count, 3)
+            refresh.side_effect = None
+            channels.plan(follows, NOW + 6 * H + 60, games=[game("g2", NOW + 7 * H)])   # unchanged: tried again
+            self.assertEqual(refresh.call_count, 4)
+            channels.plan(follows, NOW + 6 * H + 120, games=[game("g2", NOW + 7 * H)])  # done: no more
+            self.assertEqual(refresh.call_count, 4)
+
+    def test_a_postponed_game_keeps_its_number_and_never_shares_it(self):
+        follows = cfg(("league", "l/epl"))
+        channels.plan(follows, NOW, games=[game("a", NOW + 2 * H)])
+        # a moves three days on; b, due now, ends before a's new window opens
+        out = channels.plan(follows, NOW + 60, games=[game("a", NOW + 72 * H), game("b", NOW + 3 * H)])
+        self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6000": "a", "6001": "b"})
 
     def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
         late = game("late", NOW + 10 * H)
@@ -245,3 +257,21 @@ class ChannelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SportsWorkerTest(unittest.TestCase):
+    def test_a_failed_pass_never_ends_the_worker(self):
+        from app import main
+
+        class Stop(BaseException):
+            pass
+        fake = mock.Mock()
+        threads = []
+        with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
+            main.start_sports(mock.Mock(), first=0, every=1)
+        with mock.patch.object(main.importlib, "import_module", side_effect=[OSError("io")] + [fake] * 3), \
+                mock.patch.object(main.time, "sleep", side_effect=[None, None, Stop()]), \
+                self.assertLogs("coax", "ERROR"), self.assertRaises(Stop):
+            threads[0]["target"]()
+        self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran
+        self.assertEqual(fake.plan.call_count, 1)

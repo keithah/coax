@@ -464,6 +464,19 @@ class SportsRecordApiTest(SportsGuideApiTest):
         self.assertEqual(gone.call_args[0][1], "1797100000-6000")
         self.assertEqual(record.requests(), {})
 
+    def test_cancel_under_the_key_the_game_had_before_a_better_source_took_it(self):
+        from app import channels_dvr
+        from app.sports import record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        self.post("/api/sports/record", {"key": key, "on": True})
+        record.scheduled(key, "1797100000-6000")
+        old = "justwatch:9"     # the key the page was opened with
+        with mock.patch.object(index, "renamed", lambda keys: {old: key} if old in keys else {}), \
+                mock.patch.object(channels_dvr, "unschedule") as gone:
+            self.assertEqual(self.post("/api/sports/record", {"key": old, "on": False})[0], 200)
+        self.assertEqual(gone.call_args[0][1], "1797100000-6000")
+        self.assertEqual(record.requests(), {})
+
     def test_refused(self):
         self.assertEqual(self.post("/api/sports/record", {"key": "espn:nope", "on": True})[0], 400)
         self.assertEqual(self.post("/api/sports/record", {"key": "", "on": True})[0], 400)

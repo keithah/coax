@@ -14,7 +14,7 @@ const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying",
 
 // view: schedule, browse or team; back: the view a team was opened from
 export const st = {};
-let root, asks = 0;
+let root, asks = 0, dayAsks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
@@ -24,6 +24,7 @@ reset();
 
 export async function mount(el) {
   root = el;
+  dayAsks++;      // a day asked by an earlier mount never lands here
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
   <label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams and leagues" autocomplete="off"></label>
@@ -78,13 +79,17 @@ function draw() {
 // ---------- loading ----------
 
 async function loadDay(date, sport) {
-  try {
-    st.day = await api.sportsDay(date, sport);
-    st.sport = st.day.sport;
-    st.counter = st.day.counter;
-    st.status = st.day.status || st.status;   // the index's last refresh and any source that failed
-    st.error = null;
-  } catch (e) { st.error = e.message; }
+  const n = ++dayAsks;
+  let day, error = null;
+  try { day = await api.sportsDay(date, sport); } catch (e) { error = e.message; }
+  if (n !== dayAsks) return;      // a later day (or another mount) owns the view
+  if (day) {
+    st.day = day;
+    st.sport = day.sport;
+    st.counter = day.counter;
+    st.status = day.status || st.status;   // the index's last refresh and any source that failed
+  }
+  st.error = error;
   draw();
 }
 
@@ -309,7 +314,8 @@ export function scheduleHtml(d) {
 
 // an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
 const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
-const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + LIVE_FOR);
+// an untimed game's start is 12:00 UTC of its date: it is not over until that date is over everywhere (as Record allows)
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + (g.timed === false ? 86400 : LIVE_FOR));
 const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
 
 // The watch page in its own tab, on the game's best stream (the server picks HD before 4K).
@@ -346,9 +352,10 @@ const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) 
 let panel = null;
 
 // A game on screen by its key: the day's, the team's, or a team's opened in Browse.
+const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
+
 export function findGame(key) {
-  const lists = [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
-  for (const games of lists) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
+  for (const games of gameLists()) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
   return null;
 }
 
@@ -375,6 +382,8 @@ export async function setRecord(key, on, btn) {
   try {
     const r = await api.sportsRecord(key, on);
     if (r?.counter) st.counter = r.counter;
+    // the answer first, so a refresh that fails cannot show the old state
+    for (const games of gameLists()) (games || []).forEach((g) => { if (g.key === key) g.record = r?.record ?? null; });
     await reload();
     return true;
   } catch (e) {
@@ -384,7 +393,7 @@ export async function setRecord(key, on, btn) {
   }
 }
 
-// The panel's Record part for a game not started: Record, or where the request stands and Cancel recording.
+// The panel's Record part: Record (a game not started), or where the request stands and Cancel recording (until the end).
 export function recordHtml(g) {
   const r = g.record;
   if (!r) return `<button type="button" class="btn btn-primary" data-record="${esc(g.key)}" data-on="1">${icon("record")}Record</button>`;
@@ -404,7 +413,7 @@ export function panelHtml(g) {
   const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
-    ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}`;
+    ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}${g.record ? recordHtml(g) : ""}`;
   else if (isOver(g)) now = `<span>Ended</span><span class="faint small">started ${esc(longWhen(g.start))}</span>`;
   else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;

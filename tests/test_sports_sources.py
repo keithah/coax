@@ -202,6 +202,12 @@ class EspnLeaguesTest(Base):
         self.assertIn("nfl", {l["slug"] for l in sources.espn_leagues(Fake())})
 
 
+    def test_a_partial_list_keeps_the_old_copy_of_a_league_not_answered(self):
+        sources.espn_leagues(Fake())
+        failing = Fake(fail=("https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2",))
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)}, {"eng.2", "uefa.champions", "nfl"})
+
 class EspnDayTest(Base):
     def test_day(self):
         games = {g["title"]: g for g in sources.espn_day("20261212", Fake())}
@@ -262,6 +268,22 @@ class EspnDayTest(Base):
         some = sources.espn_day("20261212", Fake(fail=(sources.SCOREBOARD % ("soccer/all", "20261212"),)))
         self.assertIn("Kansas City Chiefs at Cincinnati Bengals", [g["title"] for g in some])
 
+
+    def test_a_429_beside_answered_boards_marks_espn_busy(self):
+        sources.espn_leagues(Fake())
+        busy = Fake()
+        url = sources.SCOREBOARD % ("soccer/all", "20261212")
+
+        def fetch(u):
+            if u == url:
+                raise urllib.error.HTTPError(u, 429, "too many", None, None)
+            return busy(u)
+        some = sources.espn_day("20261212", fetch)
+        self.assertIn("Kansas City Chiefs at Cincinnati Bengals", [g["title"] for g in some])
+        self.assertTrue(sources.busy("espn"))
+        self.assertEqual(sources.why["espn"], "HTTP 429")
+        self.assertIsNone(sources.espn_day("20261213", busy))       # not asked while busy
+        self.assertFalse([u for u in busy.asked if "dates=20261213" in u])
 
 class SportsDbTest(unittest.TestCase):
     def test_day(self):

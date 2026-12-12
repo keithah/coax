@@ -41,10 +41,12 @@ everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
 
 A league key can stop being a league: when leagues of two sources become one row the better source's key wins
 (the merge needs a shared game, so it can appear days after a follow was saved), and a league whose country was
-found from its name leaves '<sport>/intl/...'. The alias table keeps each such key (source "key", kind "league")
-with the key it is filed under now; canonical() reads it and app.sports.guide.follows resolves every stored follow
-through it, so config is never rewritten. Team keys never merge after the fact (a team is matched when it is first
-seen), so they have no such alias.
+found from its name leaves '<sport>/intl/...'. A team key can stop being a team too: a club seen only in an
+international competition is '<sport>/intl/<name>' until a game of its own country comes into the window, which
+files it under that country (national games are matched first). The alias table keeps each such key (source
+"key", kind "league" or "team") with the key it is filed under now, from build to build even after the games
+that proved it are gone (while it is no league or team itself); canonical() reads it and
+app.sports.guide.follows resolves every stored follow through it, so config is never rewritten.
 
 Stream URLs and credentials never enter the index.
 """
@@ -273,6 +275,11 @@ def _load(con):
     return raw, fetched, meta, matched
 
 
+def _kept_keys(con):
+    """The key aliases (source "key") of the last build: {(source, old key, kind): key}."""
+    return {(s, sid, kind): key for s, sid, kind, key in con.execute("SELECT * FROM alias WHERE source = 'key'")}
+
+
 def refresh(config, now=None, sources=None, sleep=time.sleep):
     """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
     "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
@@ -287,11 +294,12 @@ def refresh(config, now=None, sources=None, sleep=time.sleep):
 
 
 def _refresh(config, now, fns, sleep):
-    raw, fetched, meta, matched = {}, {}, {}, {}
+    raw, fetched, meta, matched, kept = {}, {}, {}, {}, {}
     if os.path.exists(path()):
         try:
             with sqlite3.connect(path()) as con:
                 raw, fetched, meta, matched = _load(con)
+                kept = _kept_keys(con)
         except sqlite3.Error as exc:
             log.warning("sports index not readable, built again (%s)", exc)
     from .sources import ZONE
@@ -326,6 +334,9 @@ def _refresh(config, now, fns, sleep):
             streak[name], answered[name] = 0, answered[name] + 1
             failed.pop((source, scope, day), None)
             fetched[(source, scope, day)] = now
+            if told.busy(name):     # answered in part, and said 429 too
+                stopped[name] = told.why.get(name) or ""
+                log.warning("%s left alone until the next refresh (%s)", name, stopped[name])
             return answer
         failed[(source, scope, day)] = error
         streak[name] = streak.get(name, 0) + 1
@@ -339,13 +350,15 @@ def _refresh(config, now, fns, sleep):
             raw[(source, scope, day)] = (now, answer)
 
     first = min(eastern[0], utc[0])
-    raw = {k: v for k, v in raw.items() if k[2] >= first}
+    # and yesterday's answers: a game that started late yesterday can still be on (_build drops those that are over)
+    since = min(_days(now - 86400, ZONE)[0], _days(now - 86400, datetime.timezone.utc)[0])
+    raw = {k: v for k, v in raw.items() if k[2] >= since}
     fetched = {k: v for k, v in fetched.items() if k[2] >= first}
     cold = "refreshed_at" not in meta
 
     def publish(last):
         nonlocal matched
-        built = _build(raw, now)
+        built = _build(raw, now, kept)
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -440,7 +453,7 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
-def _build(raw, now):
+def _build(raw, now, kept=None):
     source_games, tv = _merged_raw(raw)
     def last(g):
         if g.get("timed") is False:
@@ -468,6 +481,7 @@ def _build(raw, now):
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
     leagues, teams, aliases, buckets_of, groups, buckets, moved = {}, {}, {}, {}, [], {}, {}
+    moved_teams = {}
 
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
@@ -522,6 +536,8 @@ def _build(raw, now):
             team["sources"].append(ref)
         if sid:
             aliases[(g["source"], sid, "team")] = found
+        if not country and team["country"]:     # a club met abroad: the key it had while only its cup was listed
+            moved_teams["%s/intl/%s" % (_slug(sport), _slug(name) or "team")] = found
         return found
 
     for g in source_games:
@@ -577,6 +593,7 @@ def _build(raw, now):
     # every key that is no longer a league, with the league it is now (see the module note)
     aliases.update({("key", old, "league"): merged(new)
                     for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
+    aliases.update({("key", old, "team"): new for old, new in moved_teams.items() if old not in teams})
 
     games = []
     for group in groups:
@@ -604,6 +621,13 @@ def _build(raw, now):
                       "broadcasts": casts,
                       "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
     games.sort(key=lambda x: (x["start"], x["key"]))
+    # a key that led to a league or team in the last build still does once the games that proved it are gone, as
+    # long as it is no league or team itself and what it led to is one now (or leads on to one)
+    for k, new in (kept or {}).items():
+        live = leagues if k[2] == "league" else teams
+        new = aliases.get(("key", new, k[2]), new)
+        if k not in aliases and k[1] not in live and new in live:
+            aliases[k] = new
     return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games}
 
 
@@ -789,8 +813,9 @@ def leagues_of(keys):
 
 
 def canonical(kind, keys):
-    """{key: the key it is filed under now} of the league keys among these that became another league's (two
-    sources' leagues merged, or a country found from the name). Other keys are left out."""
+    """{key: the key it is filed under now} of the league (kind "league") or team ("team") keys among these that
+    became another's (two sources' leagues merged, a country found from the name, a club met abroad given its
+    country). Other keys are left out."""
     keys = list(keys)
     return _read(lambda con: dict(con.execute(
         "SELECT source_id, key FROM alias WHERE source = 'key' AND kind = ? AND source_id IN (%s)"

@@ -133,6 +133,11 @@ class FindTest(unittest.TestCase):
         self.assertTrue(got[0]["why"].startswith("event "))
         self.assertEqual(got[1]["why"], "broadcaster Fox")
 
+    def test_event_row_naming_the_away_side_by_its_initials(self):
+        cats = {3: {"streams": [stream(1, "L1 03: PSG vs Marseille @ 10:00 AM ET")]}}
+        got = find([game(teams=("Paris Saint-Germain", "Marseille"))], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(1, True)])
+
     def test_row_naming_another_match_is_dropped(self):
         cats = {3: {"streams": [stream(1, "FOX: Chelsea vs Everton"), stream(2, "Chelsea v. Everton", "Peacock")]}}
         casts = [cast("FOX: Chelsea vs Everton"), cast("Peacock", "streaming")]

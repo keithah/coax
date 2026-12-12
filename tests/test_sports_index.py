@@ -7,6 +7,7 @@ import random
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from app import guide
 from app.guide import events
@@ -189,6 +190,44 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(listed(6), ["espn:2"])
         self.assertEqual(listed(6.1), [])
 
+    def test_a_late_game_stays_listed_past_eastern_midnight(self):
+        late = dict(game("espn", "8", "NFL", "football/nfl", NOW + 9 * H, ("Bears", "11"), ("Packers", "12"),
+                         country="United States"), sport="American Football")    # 22:00 Eastern on Dec 11
+        self.fakes.espn["20261211"] = [ONE, PREM, late]
+        self.refresh(NOW + H)
+        self.refresh(NOW + 11.5 * H)        # 00:30 Eastern on Dec 12: Dec 11 is no longer read
+        self.assertIn("espn:8", [g["key"] for g in index.games(NOW + 8 * H, NOW + 12 * H)])
+
+    def test_a_team_followed_from_a_cup_keeps_its_games_once_it_has_a_country(self):
+        from app.sports import guide as sguide
+        ucl = game("espn", "50", "UEFA Champions League", "soccer/uefa.champions", NOW + 7 * H, ("Inter", "51"),
+                   ("Ajax", "52"), kind="international", country="")
+        self.fakes.espn = {"20261211": [ucl]}
+        self.refresh(NOW + H)
+        [ajax] = [t["key"] for g in index.games(NOW, NOW + D) for t in g["teams"] if t["name"] == "Ajax"]
+        self.assertEqual(ajax, "unamerican-football/intl/ajax")
+        follow = {"sports": {"guide": [{"kind": "team", "key": ajax}]}}
+        # a league game of Ajax comes into the window: the club is filed under its country from now on
+        ere = game("espn", "60", "Dutch Eredivisie", "soccer/ned.1", NOW + 26 * H, ("PSV", "61"), ("Ajax", "52"),
+                   country="Netherlands")
+        self.fakes.espn = {"20261211": [ucl], "20261212": [ere]}
+        self.refresh(NOW + 2 * H)
+        leagues, teams = sguide.follows(follow)
+        self.assertEqual(sorted(g["key"] for g in index.followed(leagues, teams)), ["espn:50", "espn:60"])
+        self.assertEqual(index.canonical("team", [ajax]), {ajax: "unamerican-football/netherlands/ajax"})
+
+    def test_a_merged_league_key_leads_to_its_league_after_the_shared_game_is_over(self):
+        later = game("espn", "9", "English League One", "soccer/eng.3", NOW + 2 * D, ("Wrexham", "12"),
+                     ("Leyton Orient", "11"))
+        self.fakes.espn = {"20261211": [ONE, PREM], "20261213": [CUP, later]}
+        self.fakes.sdb = {"20261211": [dict(SDB, league="EFL League One")]}
+        self.refresh(NOW + H)
+        old, new = "unamerican-football/england/efl-league-one", "unamerican-football/england/english-league-one"
+        self.assertEqual(index.canonical("league", [old]), {old: new})
+        self.refresh(NOW + 8 * H)       # the one game the two sources shared is over
+        self.assertEqual(index.canonical("league", [old]), {old: new})
+        self.assertEqual(index.canonical("league", [new]), {})
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
@@ -351,6 +390,21 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(sorted(a for a in asked if a[1] >= "20261223"),
                          [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
         self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+
+    def test_espn_busy_after_an_answered_day_is_not_asked_again(self):
+        from app.guide import schedule
+        from app.sports import sources as told
+        asked = []
+
+        def espn(day):
+            asked.append(day)
+            told.why["espn"] = "HTTP 429"
+            schedule._failed[("sports", "espn")] = events.clock()    # one scoreboard said 429, the others answered
+            return []
+        with mock.patch.dict(schedule._failed, clear=True):
+            index.refresh({}, now=NOW + 6 * H, sources={"espn": espn}, sleep=lambda s: None)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(index.status()["sources"]["espn"], "not answered (HTTP 429)")
 
     def cold(self, countries, espn=None):
         """A first build in an empty folder with every source stubbed: the JustWatch reads, and the fakes."""

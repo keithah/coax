@@ -43,6 +43,7 @@ FIRST_ID = 900000000    # far above any config channel id
 OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change there would be more than %d game channels "
             "in 24 hours, and the games placed first keep theirs.")
 _lock = threading.Lock()
+_owed = False   # the last guide rebuild after a change failed: the next plan tries it again
 
 
 def path():
@@ -147,11 +148,14 @@ def plan(config, now=None, health=None, games=None):
         except Exception:  # noqa: BLE001 - the stored channels stay as they were
             log.exception("game channel plan failed")
             return before
-    if out != before:
+    global _owed
+    if out != before or _owed:
         try:
             from app.guide import xmltv
             xmltv.refresh_events(config or {})
-        except Exception:  # noqa: BLE001 - the next full guide refresh lists them
+            _owed = False
+        except Exception:  # noqa: BLE001 - the next plan tries again
+            _owed = True
             log.exception("could not add the game channels to the guide")
     return out
 

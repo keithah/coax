@@ -155,6 +155,9 @@ Date.now = () => %d;
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
         self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        held = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "record": {"state": "scheduled", "error": ""}}))
+        self.assertIn('data-record="g4" data-on="0">Cancel recording', held)     # a request can be cancelled after kickoff
+        self.assertNotIn('data-on="1"', held)
         nosrc = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "sources": [], "badge": None, "watch": None}))
         self.assertNotIn("Watch", nosrc)
         self.assertIn("None of your sources carries this game.", nosrc)
@@ -170,6 +173,33 @@ Date.now = () => %d;
         self.assertIn("<span>Ended</span><span class=\"faint small\">started Sunday, Dec 6, 09:26</span>", ended)
         self.assertNotIn("Watch", ended)
         self.assertNotIn("Record", ended)
+
+    def test_an_untimed_game_can_be_recorded_all_its_date(self):
+        untimed = {**GAME_NONE, "timed": False, "start": NOW - 8 * 3600, "stop": None}    # 12:00 UTC of its date
+        html = self.run_js("return panelHtml(%s);" % json.dumps(untimed))
+        self.assertIn("time not announced", html)
+        self.assertIn('data-record="g2" data-on="1">', html)
+        self.assertNotIn("Ended", html)
+        final = self.run_js("return panelHtml(%s);" % json.dumps({**untimed, "final": True}))
+        self.assertIn("<span>Ended</span>", final)
+
+    def test_record_shows_the_answer_when_the_refresh_fails(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => url === "/api/sports/record"
+  ? answer(200, { record: JSON.parse(opts.body).on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } })
+  : url.startsWith("/api/sports/day") ? answer(500, { error: "busy" }) : real(url, opts);
+await setRecord("g2", true); const on = findGame("g2").record;
+await setRecord("g2", false); return [on, findGame("g2").record];""")
+        self.assertEqual(got, [{"state": "held", "error": ""}, None])
+
+    def test_the_last_day_picked_wins_when_answers_come_out_of_order(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch; let release;
+globalThis.fetch = async (url, opts) => { if (url.includes("2026-12-09")) await new Promise((r) => { release = r; }); return real(url, opts); };
+const wed = pickDay("2026-12-09"), today = pickDay("2026-12-06");
+await today; release(); await wed; return st.day.date;""")
+        self.assertEqual(got, "2026-12-06")
 
     def test_games_live_first_then_by_start(self):
         ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
