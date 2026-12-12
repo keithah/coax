@@ -747,9 +747,6 @@ class Feeder:
         self._end_helper(now=True)
         return self.pat + self.pmt_out
 
-    def audio_pids(self):
-        return set(self.fam)
-
     # -- output packets ---------------------------------------------------------------------------------
     def _packets(self, pid, pay, s=None):
         out = []

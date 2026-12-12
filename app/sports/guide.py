@@ -288,12 +288,54 @@ def counter(games, planned, now):
 def check(games, old_config, new_config, now):
     """The fullest moment of a game channel the new follows add, as (moment, 24 hours later, count: the games under
     way then plus those starting in between) when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
-    without a source; a change that adds no game is never refused."""
-    old, new = chosen(games, old_config, now), _units(chosen(games, new_config, now))
-    starts, ends = sorted(g["start"] for g, _, _ in new), sorted(end(g) for g, _, _ in new)
-    worst = max((_worst(starts, ends, g["start"], end(g)) for g, _, parts in new if set(parts) - old.keys()),
+    without a source; a change that adds no game is never refused.
+
+    The decision simulates plan()'s exact placement (priority order, running peak, held numbers exempt), so
+    the gate and the planner cannot disagree (Dec 2026 review): the old global-worst test refused follows
+    plan would have placed (dropping a lower-priority old unit instead), and counted held games the planner
+    exempts. The reported count is still the global peak, for the refusal message."""
+    from . import channels as store_mod
+    held = set()
+    try:
+        for a in store_mod._load()["channels"].values():
+            for p in a.get("parts") or []:
+                held.add(p["key"])
+    except Exception:  # noqa: BLE001 - an unreadable store: the old follows below still incumbent-protect
+        held = set()
+    # Incumbents are held too: units already followed under the old config keep their place ahead of new ones,
+    # as a numbered channel does in plan (Dec 2026 review): without this, picking earlier sessions (practice)
+    # would silently evict the race itself to over_limit. Stored numbers are the narrower truth; the old
+    # follows are the wider, safer proxy when a unit was followed but never numbered.
+    incumbent = held | set(chosen(games, old_config, now))
+    order = {str(p.get("id")): i for i, p in enumerate((new_config or {}).get("providers") or [])}
+
+    def mine(parts):
+        return any(k in incumbent for k in parts)
+
+    def priority(item):
+        g, b, parts = item
+        first = (g.get("sources") or [{}])[0].get("provider")
+        return (not mine(parts), g["start"] - AHEAD > now, ("team", "league", "game").index(b), g["start"], order.get(str(first), len(order)),
+                g["key"])
+
+    old_keys = set(chosen(games, old_config, now))
+    units = _units(chosen(games, new_config, now))
+    starts, ends, refused_new = [], [], False
+    for g, b, parts in sorted(units, key=priority):
+        bisect.insort(starts, g["start"])
+        bisect.insort(ends, end(g))
+        if not mine(parts) and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
+            starts.remove(g["start"])
+            ends.remove(end(g))
+            if set(parts) - old_keys:
+                refused_new = True
+    if not refused_new:
+        return None
+    all_starts = sorted(g["start"] for g, _, _ in units)
+    all_ends = sorted(end(g) for g, _, _ in units)
+    worst = max((_worst(all_starts, all_ends, g["start"], end(g)) for g, _, parts in units if set(parts) - old_keys),
                 key=lambda x: x[1], default=None)
-    return (worst[0], worst[0] + WINDOW, worst[1]) if worst and worst[1] > LIMIT else None
+    return (worst[0], worst[0] + WINDOW, worst[1]) if worst else None
 
 
 def message(window, zone):

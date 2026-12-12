@@ -3904,6 +3904,11 @@ class Handler(BaseHTTPRequestHandler):
                 request = record.hold(game, added)
             except OSError:
                 raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
+            # Wake the DVR syncer even when the game was already followed (added=False, no config write above):
+            # _record runs at the end of a sync pass, and without the wake a Record pressed minutes before
+            # start waited for the next pass or tick, possibly past the airing. (Dec 2026 review)
+            if self.app.dvr is not None:
+                self.app.dvr.on_change(None, None)
         else:
             key = index.renamed([key]).get(key, key)    # a page can still hold the key from before its source moved
             request = record.requests(now).get(key)

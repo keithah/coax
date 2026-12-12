@@ -197,7 +197,6 @@ tout = 0.0
 HW = None
 GPUDEC = [True]
 FST = [0.0]
-STL = collections.deque()
 
 def hwpick():
     global HW
@@ -467,6 +466,8 @@ AQ = {"pid": None, "t0": 0.0, "a": None, "told": False, "ever": False, "n": 0, "
 SK = set()   # encoders coax itself killed (not a GPU decoding failure)
 
 NB = [0]        # bytes sent to the running encoder
+SV = [False]    # this process has fed video to the encoder (rwait's before-first-video cap keys off this, not
+                # tout: tout is restored from the previous engine's state file on a resume)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
 
@@ -503,13 +504,15 @@ def fferr(p):
                 continue
             if p.pid in QF:
                 continue
-            el = FEL.get(p.pid)
-            if el is not None:
-                el.append(s)
             if DECN.search(s):
                 if mono() - t0 > 10:
                     n += 1
             else:
+                # Only meaningful lines are kept for gpufail: a flood of decoder noise in the first seconds
+                # evicted the startup GPU/audio error lines from the 20-line ring. (Dec 2026 review)
+                el = FEL.get(p.pid)
+                if el is not None:
+                    el.append(s)
                 sys.stderr.write(s + "\n")
                 sys.stderr.flush()
             if n and mono() - tl >= 60:
@@ -549,6 +552,7 @@ def pump():
     t0p = mono()
     kq = False
     stk = False
+    wk = 0.0   # last stale-writer encoder kill (see below)
     while True:
         with fql:
             p = fq[0] if fq else None
@@ -557,6 +561,17 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.25)
+        if not r and mono() - wb > 10 and mono() - wk > 10 and p.poll() is None:
+            # The writer is blocked feeding this encoder (it hung, or its stdout filled behind a stalled DVR
+            # socket): put() has no timeout, so kill the encoder to unblock it with EPIPE and let remux restart
+            # in-process instead of waiting for the hub's frozen-feed restart. (Dec 2026 review)
+            wk = mono()
+            SK.add(p.pid)   # coax killed it: not a GPU decoding failure
+            log("output: the encoder is not taking input; restarting it")
+            try:
+                p.kill()
+            except Exception:
+                pass
         if not r and mono() - rb >= RBT and (not stk):
             stk = True
             skf = True
@@ -598,8 +613,15 @@ def pump():
                 try:
                     p.wait(1)
                 except Exception:
-                    pass
+                    # Still alive after its stdout closed: popped, so killall could never reach it (a GPU-hung
+                    # orphan would keep its contexts until the hub kills the process group). Kill it here.
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
                 shut.pop(p.pid, None)
+                SK.discard(p.pid)   # prune with the reap: a recycled pid must not inherit a stale mark
+                QF.discard(p.pid)
                 b = b"\xff" * ((188 - ob % 188) % 188)
             elif p.poll() is not None:
                 time.sleep(0.05)
@@ -631,6 +653,8 @@ def gone():
 def put(b):
     if SEGSTORE:
         return   # HLS serving: bytes were stored at fetch time; nothing reaches a remuxer
+    if b:
+        SV[0] = True
     if FEED:
         if NB[0] == 0 and FEED.wants_more(b):
             remux(ofs=OFS[0])   # this encoder has had nothing yet: build the one these bytes need (nobody sees
@@ -981,6 +1005,11 @@ try:
         xb = float(j.get("xb", 0.0)) if RST else 0.0
         pk = max(1, int(j.get("pk", 1)))
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        # The output clock too (Dec 2026 review): tsloop's offset, and its output end (dl[prim] + off, its
+        # qend) as our oend, so passthrough keeps one timeline across the switch instead of resetting it.
+        off = float(j.get("off", 0.0) or 0.0)
+        _dl, _prim = j.get("dl") or {}, j.get("prim")
+        oend = (_dl[str(_prim)] + off) if _prim is not None and str(_prim) in _dl else None
         # Join only as deep as the viewer is behind live: the MPEG-TS engine's unsent reserve plus the time since it
         # wrote it. A cold start takes the whole playlist (about 60 s back) and replays what was already shown.
         xgap = max(float(j.get("res") or 0.0), 0.0) + max(time.time() - j["t"], 0.0)
@@ -2040,7 +2069,7 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
-        dl = rwait(ra, tout) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
+        dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))

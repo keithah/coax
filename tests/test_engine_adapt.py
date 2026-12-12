@@ -385,11 +385,13 @@ class RetryAfterTest(unittest.TestCase):
     def test_wait_is_short_until_video_was_written(self):
         for name in ENGINES:
             rwait = extract(name, {"rwait"}, {})["rwait"]
-            self.assertEqual(rwait("30", 0.0), 10, name)     # tout 0.0: nothing written on this tune yet
-            self.assertEqual(rwait("5", 0.0), 5, name)
-            self.assertEqual(rwait("30", 12.5), 30, name)    # after video: the provider's value, as before
-            self.assertEqual(rwait("120", 12.5), 30, name)
-            self.assertIn("rwait(ra, tout) if ra.isdigit()", engine_source(name))
+            self.assertEqual(rwait("30", False), 10, name)   # nothing written on this tune yet
+            self.assertEqual(rwait("5", False), 5, name)
+            self.assertEqual(rwait("30", True), 30, name)    # after video: the provider's value, as before
+            self.assertEqual(rwait("120", True), 30, name)
+            # Keyed off SV (this process fed video), not tout: a resumed tune restores tout from the previous
+            # engine's state file and got the 30s cap before its first video. (Dec 2026 review)
+            self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
 if __name__ == "__main__":

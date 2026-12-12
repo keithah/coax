@@ -102,13 +102,17 @@ def with_stored(games, stored=None):
 
 def _streams(parts, config):
     """The parts' sources once each as {provider, stream_id}: provider priority, every 4K/UHD/2160 stream after
-    every other one (match.find ranks 4K last only within a provider)."""
+    every other one (match.find ranks 4K last only within a provider). A stream disabled on a config channel is
+    left out (Dec 2026 review): match excludes disabled refs when it runs, but its answer is snapshotted here,
+    so a stream disabled mid-hour stayed playable in the game channel until the next match."""
     order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
+    off = {(str(s.get("provider")), str(s.get("stream_id")))
+           for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
     seen, found = set(), []
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
-            if s.get("stream_id") in (None, "") or k in seen:
+            if s.get("stream_id") in (None, "") or k in seen or k in off:
                 continue
             seen.add(k)
             found.append(s)
@@ -232,6 +236,72 @@ def _plan(config, now, health, games):
         except OSError:
             log.exception("could not write %s", path())
     return channels
+
+
+def seed_follows(store):
+    """Seed Sports guide follows from existing team event groups (D1 migration, Dec 2026 review).
+
+    D1 removed slot/team channels from every output, but nothing carried an existing teams setup over: a
+    lineup silently lost those channels with no game channels in their place until the user re-followed by
+    hand. For each teams-tagged group: the league key comes from the index alias table (the tag's ESPN path
+    or tsdb id), and each channel in the group whose name matches exactly one of that league's index teams
+    (events._same_team levels, as team_state matches) becomes a team follow. Slots tags carry no league, so
+    they seed nothing. Idempotent: entries already in the guide are left alone, and an unresolvable team is
+    retried next cycle. Returns how many follows were added. Never raises."""
+    added = []
+    try:
+        cfg = store.get()
+        entries = ((cfg.get("sports") or {}).get("guide") or [])
+        have = {(e.get("kind"), e.get("key")) for e in entries if isinstance(e, dict)}
+        from . import index as sports_index
+        league_keys = {}
+        for ch in cfg.get("channels") or []:
+            try:
+                tag, stream = events._event_stream(cfg, ch)
+            except Exception:  # noqa: BLE001 - one bad channel never stops the seeding
+                continue
+            if not tag or tag.get("kind") != "teams":
+                continue
+            ref = tag.get("league") or ""
+            source, ref_id = ("thesportsdb", ref.split(":", 1)[1]) if ref.startswith("tsdb:") else ("espn", ref)
+            if not ref_id:
+                continue
+            league_key = league_keys.get((source, ref_id))
+            if league_key is None:
+                league_key = sports_index.league_key_for(source, ref_id) or ""
+                league_keys[(source, ref_id)] = league_key
+            if not league_key:
+                continue
+            league = sports_index.league(league_key)
+            if not league:
+                continue
+            name = ch.get("name") or (stream or {}).get("name") or ""
+            team_key = None
+            for level in (0, 1):
+                hits = [t for t in league["teams"] if events._same_team(name, t.get("name") or "", level)]
+                if len(hits) == 1:
+                    team_key = hits[0]["key"]
+                    break
+                if len(hits) > 1:
+                    break
+            if team_key and ("team", team_key) not in have:
+                have.add(("team", team_key))
+                added.append(team_key)
+        if added:
+            def mutate(c):
+                guide_list = c.setdefault("sports", {}).setdefault("guide", [])
+                known = {(e.get("kind"), e.get("key")) for e in guide_list if isinstance(e, dict)}
+                fresh = [k for k in added if ("team", k) not in known]
+                for k in fresh:
+                    guide_list.append({"kind": "team", "key": k})
+                return len(fresh)
+            count = store.update(mutate)
+            if count:
+                log.info("sports: followed %d team(s) from existing team channels (%s)", count, ", ".join(added))
+            return count or 0
+    except Exception:  # noqa: BLE001 - seeding never stops coax; the next cycle retries
+        log.exception("sports follow seeding failed")
+    return 0
 
 
 def channel(number, a):

@@ -105,20 +105,38 @@ def start_guide(store, prepare=lambda: None):
 
 def start_sports(store, health=None, first=60, every=3600):
     """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request), and plan
-    the game channels after each refresh."""
+    the game channels after each refresh. Also after the intermediate cold-start publish (so imminent games get
+    channels without waiting for the full build), on config changes (so a disabled stream leaves the game
+    channels, and new team event groups seed their follows), and once before the first refresh."""
     def run():
+        wake = threading.Event()   # the config listener only wakes this thread: planning reads the index and
+                                   # can rebuild lineup XMLTV, too much for a saver's thread
+        def planned():
+            channels.seed_follows(store)                  # never raises
+            channels.plan(store.get(), health=health)     # never raises
+
+        store.listeners.append(lambda _old, _new: wake.set())
         time.sleep(first)
         while True:
             try:    # the imports too: a pass that fails is logged and the next one tries again
                 index = importlib.import_module("app.sports.index")
                 channels = importlib.import_module("app.sports.channels")
                 record = importlib.import_module("app.sports.record")
-                index.refresh(store.get())
+                index.refresh(store.get(), on_publish=planned)
                 record.expire(store)                          # never raises; the DVR syncer's passes do it too
-                channels.plan(store.get(), health=health)     # never raises
+                planned()
             except Exception:  # noqa: BLE001 - every exception in a background thread is caught (AGENTS.md)
                 log.exception("sports pass failed")
-            time.sleep(every)
+            # A config save re-plans promptly; only the hourly timer refreshes the index. Saves arrive in
+            # bursts (feed-health reorders, autosaves): coalesce briefly before planning.
+            while wake.wait(every):
+                wake.clear()
+                time.sleep(0.25)
+                wake.clear()
+                try:
+                    planned()
+                except Exception:  # noqa: BLE001 - a failed re-plan retries at the next pass
+                    log.exception("sports pass failed")
     try:
         thread = threading.Thread(target=run, name="sports-index", daemon=True)
         thread.start()
