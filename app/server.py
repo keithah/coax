@@ -3220,8 +3220,10 @@ class Handler(BaseHTTPRequestHandler):
     def _sports_plan(self, cfg, now):
         """The followed games, their game channel plan and the counter."""
         index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
+        channels = lazy("app.sports.channels")
         games = index.followed(*sguide.follows(cfg))
-        plan = sguide.plan(games, cfg, now, held=lazy("app.sports.channels").held())   # the stored numbers first
+        # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
+        plan = sguide.plan(channels.with_stored(games), cfg, now, held=channels.held())
         return plan, sguide.counter(games, plan, now)
 
     @staticmethod

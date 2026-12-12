@@ -56,7 +56,7 @@ class ChannelsTest(unittest.TestCase):
         a = self.stored()["channels"]["6000"]
         self.assertEqual(a["game_key"], "g1")
         self.assertEqual((a["from"], a["end"], a["by"]), (NOW - 22 * H, NOW + 5 * H, "league"))
-        self.assertEqual(a["name"], "A v B")
+        self.assertEqual(a["name"], "B v A")      # [away, home]: home first
         # every 4K stream after every other one, then provider order; each stream once
         self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
                                         {"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "22"}])
@@ -118,6 +118,16 @@ class ChannelsTest(unittest.TestCase):
         channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])
         self.assertEqual(channels.plan(cfg(("team", "t/other")), NOW, games=[]), {})   # its team no longer followed
 
+    def test_with_stored_adds_the_games_the_index_dropped(self):
+        nfl = game("nfl", NOW - 3.5 * H, sport="American Football")
+        channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])
+        self.assertEqual([g["key"] for g in channels.with_stored([])], ["nfl"])
+        self.assertEqual([g["key"] for g in channels.with_stored([nfl])], ["nfl"])          # never twice
+        # the page's plan then keeps 6000 for it, and a new game takes 6001
+        new = game("new", NOW + 2 * H, teams=("t/a", "t/c"))
+        page = guide.plan(channels.with_stored([new]), cfg(("team", "t/a")), NOW, held=channels.held())
+        self.assertEqual((page["nfl"]["channel"], page["new"]["channel"]), (6000, 6001))
+
     def test_a_source_found_later_joins_and_no_source_keeps_the_channel(self):
         g = game("g1", NOW + 2 * H)
         self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW, games=[g])["6000"]["streams"], [])
@@ -149,8 +159,8 @@ class ChannelsTest(unittest.TestCase):
         channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
         self.assertEqual(len(bell.notes), 1)
         kind, name, text = bell.notes[0]
-        self.assertEqual((kind, name), ("overflow", "X50 v Y50"))
-        self.assertIn("X50 v Y50 (", text)
+        self.assertEqual((kind, name), ("overflow", "Y50 v X50"))
+        self.assertIn("Y50 v X50 (", text)
         self.assertIn("more than 50 game channels would start in 24 hours", text)
         channels.plan(cfg(("league", "l/epl")), NOW + 60, bell, games=many)
         self.assertEqual(len(bell.notes), 1)                       # never again for the same game
@@ -166,7 +176,7 @@ class ChannelsTest(unittest.TestCase):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
         channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
         [note] = bell.list()["items"]
-        self.assertEqual((note["kind"], note["channel"], note["undo"], note["read"]), ("overflow", "X50 v Y50", None,
+        self.assertEqual((note["kind"], note["channel"], note["undo"], note["read"]), ("overflow", "Y50 v X50", None,
                                                                                       False))
         self.assertEqual(FeedHealth(None, configmod.DATA_DIR).list()["unread"], 1)     # saved
 

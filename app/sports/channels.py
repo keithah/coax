@@ -74,6 +74,14 @@ def _stored_parts(a):
             for i, p in enumerate(a.get("parts") or [])]
 
 
+def with_stored(games, stored=None):
+    """The index games plus the parts of stored game channels the index no longer lists, so the page and the pool
+    plan from the same games. stored defaults to the stored game channels."""
+    stored = _load()["channels"] if stored is None else stored
+    known = {g["key"] for g in games}
+    return list(games) + [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+
+
 def _streams(parts, config):
     """The parts' sources once each as {provider, stream_id}: provider priority, every 4K/UHD/2160 stream after
     every other one (match.find ranks 4K last only within a provider)."""
@@ -93,7 +101,7 @@ def _streams(parts, config):
 def _name(g, parts):
     teams = [t.get("name") for t in g.get("teams") or [] if t.get("name")]
     if len(teams) == 2:
-        return "%s v %s" % tuple(teams)
+        return "%s v %s" % (teams[1], teams[0])     # teams are [away, home]: the home side first
     title = parts[0].get("title") or ""
     if len(parts) > 1:    # a card is named for the event, not its first part
         title = re.sub(r"[\s:|-]+$", "", events._CARD_PART.sub("", title)).strip() or title
@@ -126,9 +134,7 @@ def _plan(config, now, health, games):
     if games is None:
         from . import index
         games = index.followed(*guide.follows(config))
-    games = list(games)
-    known = {g["key"] for g in games}
-    games += [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+    games = with_stored(games, stored)
     hold = {p["key"]: int(n) for n, a in stored.items() for p in a.get("parts") or []}
     owner = {p["key"]: a["game_key"] for a in stored.values() for p in a.get("parts") or []}
     planned = guide.plan(games, config, now, held=hold)

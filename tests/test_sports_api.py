@@ -226,20 +226,21 @@ class SportsGuideApiTest(SportsBase):
 
     def test_a_follow_plans_the_game_channels(self):
         from app.sports import channels
+        chelsea = "unamerican-football/england/chelsea"
+        # Chelsea's cup game (+5 h) is numbered first; the league's earlier game (+2 h) comes in later
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": chelsea, "on": True})[0], 200)
+        self.assertEqual([(c["uuid"], c["name"]) for c in channels.channels()], [("game-6000", "Arsenal v Chelsea")])
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
-        [ch] = channels.channels()
-        self.assertEqual((ch["uuid"], ch["name"], ch["streams"]),
-                         ("game-6000", "Arsenal v Bournemouth", [{"provider": "p1", "stream_id": "777"}]))
+        self.assertEqual([(c["uuid"], c["name"], c["streams"]) for c in channels.channels()],
+                         [("game-6000", "Arsenal v Chelsea", []),
+                          ("game-6001", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
         with open(channels.path(), encoding="utf-8") as f:
             self.assertNotIn(SECRET_URL, f.read())
-        # a team follow brings in another game in its window: it takes the next number, the page agrees
-        self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "unamerican-football/england/chelsea",
-                                                         "on": True})[0], 200)
-        self.assertEqual({c["uuid"]: c["id"] for c in channels.channels()},
-                         {"game-6000": ch["id"], "game-6001": channels.find(uuid="game-6001")["id"]})
-        team = self.get("/api/sports/team", key="unamerican-football/england/chelsea")
-        self.assertEqual(team["games"][0]["guide"]["channel"], 6001)
-        self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": False})[0], 200)
+        # the page reads the stored numbers: the same as the playlist
+        day = self.get("/api/sports/day", date=self.date)
+        self.assertEqual({g["title"]: g["guide"]["channel"] for lg in day["leagues"] for g in lg["games"]},
+                         {"Arsenal at Bournemouth": 6001, "Chelsea at Arsenal": 6000})
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": chelsea, "on": False})[0], 200)
         self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6001"])
 
     def test_pin(self):
