@@ -1,6 +1,7 @@
 """Game channels (app.sports.channels) in the outputs: the M3U, HDHomeRun, Xtream Codes, the lineup XMLTV and the
 Channels DVR sync. The stored pool is written directly; the planner has its own tests (test_sports_channels)."""
 
+import datetime
 import json
 import os
 import tempfile
@@ -10,7 +11,7 @@ from unittest import mock
 
 from app import config as configmod
 from app import hdhr
-from app.guide import output
+from app.guide import events, output
 
 NOW = time.time()
 H = 3600
@@ -148,8 +149,9 @@ class GameOutputs(unittest.TestCase):
         soon, match = programs
         self.assertEqual({p.get("channel") for p in programs}, {"coax-game-6000"})
         self.assertEqual((soon.findtext("title"), soon.findtext("sub-title")), ("Premier League", "Home v Away"))
-        self.assertTrue(soon.findtext("desc").startswith("Starts "))
-        self.assertIn("Home v Away, Premier League.", soon.findtext("desc"))
+        local = datetime.datetime.fromtimestamp(start, events._zone(config())).strftime("%a %b %-d, %-I:%M %p")
+        self.assertEqual(soon.findtext("desc"), "Starts %s. The stream opens at the start; until then this channel "
+                         "may show nothing. Home v Away, Premier League." % local)
         self.assertEqual(soon.get("stop"), match.get("start"))
         self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Premier League", "Home v Away"))
         self.assertEqual([c.text for c in match.findall("category")], ["Sports event", "Soccer"])

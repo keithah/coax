@@ -658,8 +658,9 @@ SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label,
 
 def game_entries(config, lineup_id, now=None):
     """XMLTV channel and program elements of the live game channels a lineup lists (output.games): (channels,
-    programs). From the channel's start, 24 hours ahead, to the game an Upcoming program, then the game itself, or
-    each part of a fight card as its own program (D7), to the channel's end."""
+    programs). From the channel's start, 24 hours ahead, to the game an Upcoming program (it says when the game
+    starts, in coax's zone, and that the stream opens then: a source may answer 503 until the start), then the game
+    itself, or each part of a fight card as its own program (D7), to the channel's end."""
     from app.guide import events, output
     from app.sports import channels as games, guide as sports
     lineup = output.find_lineup(config, lineup_id)
@@ -682,7 +683,8 @@ def game_entries(config, lineup_id, now=None):
         teams = " v ".join(t.get("name") or "" for t in reversed(g.get("teams") or []))   # [away, home]: home first
         about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
         soon = events._program(cid, when(start - sports.AHEAD), when(start), league,
-                               "Starts %s. %s" % (kickoff, about), logo)
+                               "Starts %s. The stream opens at the start; until then this channel may show "
+                               "nothing. %s" % (kickoff, about), logo)
         events._text(soon, "sub-title", ch.get("name") or "", lang="en")
         programs.append(events._order(soon))
         parts = sorted(g.get("parts") or [{"key": g.get("key"), "start": start}], key=lambda p: p["start"])
