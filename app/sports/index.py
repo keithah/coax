@@ -6,6 +6,11 @@ them in a temporary file that is renamed over the old one, so a reader never see
 does not answer, or answers with nothing, keeps its previous rows. ESPN answers are replaced per league and day:
 a day where some scoreboards failed never deletes the games of the leagues that did not answer.
 
+A source that refuses GIVE_UP reads in a row, or says it is busy (HTTP 429), is not asked again in that refresh;
+what was not read stays due for the next one. Each source's status counts the days whose last read failed (kept
+in meta "failed"): "ok", "ok, 2 days not answered (HTTP 503)", or "not answered (HTTP 429)" from half the days up
+or when nothing it was asked in this refresh was answered. A refresh that asks a source nothing keeps its status.
+
 Canonical keys: league '<sport>/<country or intl>/<slug>', team '<sport>/<country or intl>/<slug>', game
 '<source>:<id>' of its first source in SOURCES order. Teams of different sources are one team when their names
 are (events._same_team) in the same sport and country with the same squad words (a women's league's
@@ -40,6 +45,7 @@ NEAR_DAYS = 2               # today and tomorrow are read again every hour, late
 NEAR_AGE = 50 * 60
 FAR_AGE = 6 * 3600 - 10 * 60
 PAUSE = 2                   # seconds between two source reads, so a low-power host is not hammered
+GIVE_UP = 2                 # reads of one source refused in a row: it is left alone until the next refresh
 SOURCES = ("espn", "justwatch", "thesportsdb")
 NEAR = int(events.CLOCK_NEAR.total_seconds())
 WOMEN = {"women", "womens", "ladies"}
@@ -190,27 +196,42 @@ def _refresh(config, now, fns, sleep):
     from .sources import ZONE
     eastern, utc = _days(now, ZONE), _days(now, datetime.timezone.utc)
     key = str(config.get("thesportsdb_key") or "").strip()
-    status = {}
+    from . import sources as told
+    try:    # [[source, scope, day, reason]] of the reads that failed last time they were tried
+        failed = {tuple(k[:3]): k[3] for k in json.loads(meta.get("failed") or "[]")}
+    except (ValueError, TypeError, IndexError):
+        failed = {}
+    streak, stopped, answered = {}, {}, {}
 
     def read(source, scope, day, i, call):
         """Calls call() when (source, scope, day) is due. The answer, or None when not due or not answered."""
         at = fetched.get((source, scope, day))
         if at is not None and now - at < (NEAR_AGE if i < NEAR_DAYS else FAR_AGE):
             return None
+        name = _name(source)
+        if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
+            failed[(source, scope, day)] = stopped[name]
+            return None
+        told.why.pop(name, None)
+        answered.setdefault(name, 0)
         try:
             answer = call()
         except Exception as exc:  # noqa: BLE001 - one source never stops the others
             answer, error = None, _error(exc)
         else:
-            error = "not answered" if answer is None else None
+            error = None if answer is not None else told.why.get(name) or ""
         sleep(PAUSE)
-        name = "thesportsdb" if source.startswith("thesportsdb") else source
-        if error:
-            status[name] = error
-        else:
-            status.setdefault(name, "ok")
+        if error is None:
+            streak[name], answered[name] = 0, answered[name] + 1
+            failed.pop((source, scope, day), None)
             fetched[(source, scope, day)] = now
-        return answer
+            return answer
+        failed[(source, scope, day)] = error
+        streak[name] = streak.get(name, 0) + 1
+        if streak[name] >= GIVE_UP or told.busy(name):
+            stopped[name] = error
+            log.warning("%s left alone until the next refresh (%s)", name, error or "not answered")
+        return None
 
     def keep(source, scope, day, answer):
         if answer:      # an empty answer never replaces good data
@@ -221,7 +242,7 @@ def _refresh(config, now, fns, sleep):
         try:
             countries = fns["justwatch_countries"]() or []
         except Exception as exc:  # noqa: BLE001
-            status["justwatch"] = _error(exc)
+            log.warning("JustWatch country list not read (%s)", _error(exc))
     for i, day in enumerate(eastern):
         if "espn" in fns:
             games = read("espn", "", day, i, lambda: fns["espn"](day))
@@ -242,6 +263,7 @@ def _refresh(config, now, fns, sleep):
     first = min(eastern[0], utc[0])
     raw = {k: v for k, v in raw.items() if k[2] >= first}
     fetched = {k: v for k, v in fetched.items() if k[2] >= first}
+    failed = {k: v for k, v in failed.items() if k[2] >= first}
     built = _build(raw, now)
 
     if "match" in fns:
@@ -254,12 +276,30 @@ def _refresh(config, now, fns, sleep):
     keys = {g["key"] for g in built["games"]}
     matched = {k: v for k, v in matched.items() if k in keys}
 
+    meta["failed"] = json.dumps([list(k) + [v] for k, v in sorted(failed.items())])
     for name in SOURCES:
-        meta["source:" + name] = status.get(name, meta.get("source:" + name, "ok"))
+        if name in answered or "source:" + name not in meta:
+            meta["source:" + name] = _status(name, failed, answered.get(name, 1))
     if not key:
         meta["source:thesportsdb"] = "off"
     meta["refreshed_at"] = str(int(now))
     _write(raw, fetched, meta, matched, built)
+
+
+def _name(source):
+    return "thesportsdb" if source.startswith("thesportsdb") else source
+
+
+def _status(name, failed, answered):
+    """A source's status from the reads that failed last time: "ok" while fewer than half its days are missing
+    and it answered something (answered: how many reads of this refresh it answered)."""
+    mine = {k: v for k, v in failed.items() if _name(k[0]) == name}
+    days = len({k[2] for k in mine})
+    if not days:
+        return "ok"
+    why = next((v for _, v in sorted(mine.items(), key=lambda kv: kv[0][2], reverse=True) if v), "")
+    text = "not answered" if days * 2 >= DAYS or not answered else "ok, %d day%s not answered" % (days, "" if days == 1 else "s")
+    return text + (" (%s)" % why if why else "")
 
 
 def _merged_raw(raw):

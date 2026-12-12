@@ -267,6 +267,38 @@ class SportsIndexTest(unittest.TestCase):
         bowl = index.games(NOW + 20 * H, NOW + 20 * H + 1)[0]
         self.assertEqual((bowl["key"], bowl["league"]["name"]), ("justwatch:se-afb-3", "NCAA - Football"))
 
+    def test_status_names_the_days_not_answered(self):
+        """The first production build: JustWatch refused days 12 and 13 ahead in every country, and TheSportsDB
+        the last day."""
+        from app.sports import sources as told
+        asked = []
+
+        def justwatch(country, day):
+            asked.append((country, day))
+            if day >= "20261223":
+                told.why["justwatch"] = "HTTP 503"
+                return None
+            return []
+
+        def sportsdb(key, day):
+            if day == "20261225":
+                told.why["thesportsdb"] = "HTTP 429"
+                return None
+            return []
+        fakes = {"espn": lambda day: [], "justwatch": justwatch, "justwatch_countries": lambda: ["DE", "ES", "US"],
+                 "sportsdb": sportsdb}
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok, 2 days not answered (HTTP 503)",
+                                                     "thesportsdb": "ok, 1 day not answered (HTTP 429)"})
+        # refused twice in a row: left alone for the rest of the refresh, not asked 6 times
+        self.assertEqual([a for a in asked if a[1] >= "20261223"], [("DE", "20261223"), ("ES", "20261223")])
+        del asked[:]
+        fakes["justwatch"] = lambda country, day: asked.append((country, day)) or []
+        fakes["sportsdb"] = lambda key, day: []
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H + 600, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(sorted(asked), [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])
