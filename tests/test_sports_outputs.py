@@ -218,7 +218,10 @@ class GameDvrSync(unittest.TestCase):
         self.addCleanup(self.fake.close)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        for patch in (mock.patch.object(configmod, "DATA_DIR", tmp.name), mock.patch.object(dvr, "LOOKUP_DELAY", 0)):
+        self.timers = []     # (delay, function) of each check the syncer set for later; never run by a clock here
+        timer = lambda delay, fn: self.timers.append((delay, fn)) or mock.Mock()
+        for patch in (mock.patch.object(configmod, "DATA_DIR", tmp.name), mock.patch.object(dvr, "LOOKUP_DELAY", 0),
+                      mock.patch.object(dvr.threading, "Timer", timer)):
             patch.start()
             self.addCleanup(patch.stop)
         self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
@@ -295,6 +298,17 @@ class GameDvrSync(unittest.TestCase):
         self.assertNotIn(self.REFRESH, self.fake.calls())
         self.fake.requests.clear()
         self.syncer.sync_all(tick=True)              # still missing: never asked again
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_programs_missing_a_minute_later_are_downloaded_once_more_before_the_tick(self):
+        self.come()
+        self.assertEqual([delay for delay, _fn in self.timers], [60])
+        self.fake.device_guide["M3U-coaxcable"] = [
+            {"Channel": {"ChannelID": "coax-game-6002"}, "Airings": [{"Source": "placeholder", "Time": NOW}]}]
+        self.timers[0][1]()                          # the minute is up
+        self.assertEqual(self.fake.calls()[-1], self.DOWNLOAD)
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)              # the tick has nothing left to check
         self.assertEqual(self.fake.calls(), [])
 
     def test_programs_there_at_the_next_tick_ask_nothing_more(self):

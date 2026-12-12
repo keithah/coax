@@ -41,6 +41,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 # plays a stream limit message when a tune finds every line taken (server.STREAM_LIMIT_CLIP).
 TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
+GAME_CHECK_DELAY = 60     # a new game channel's programs are looked for in Channels DVR this long after its download
 GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
 
 # DVR guide options and how they map to lineup["guide"] in the config.
@@ -619,8 +620,23 @@ class Syncer:
                         self.results[lineup_id]["guide_forced"] = not self._owed
             self._save_guide_state()
 
+    def _check_later(self, lineup_id):
+        """Look for the new game channels' programs GAME_CHECK_DELAY after their download (measured on production,
+        Dec 11: Channels DVR's first download misses them, the second has them). The next tick is the fallback:
+        whichever comes first takes the ids, so each channel is still checked once."""
+        def check():
+            came = self._guide_check.pop(lineup_id, None)
+            if came:
+                try:
+                    self._check_games(self.store.get(), lineup_id, came)
+                except Exception:  # noqa: BLE001 - a timer thread must never die silently
+                    log.exception("the new game channels' programs could not be checked")
+        timer = threading.Timer(GAME_CHECK_DELAY, check)
+        timer.daemon = True
+        timer.start()
+
     def _check_games(self, cfg, lineup_id, ids):
-        """The tick after a game channel came: when Channels DVR still has no programs for it, one more guide
+        """A minute after a game channel came (or the next tick): when Channels DVR still has no programs for it, one more guide
         download. Once per channel, whatever the answer: the DVR's own next download is the fallback."""
         with self.lock:
             try:
@@ -802,6 +818,7 @@ class Syncer:
                             log.warning("could not read the channels of %s from Channels DVR: %s",
                                         source_key(lineup_id), exc.message)
                         self._guide_check.setdefault(lineup_id, set()).update(came)
+                        self._check_later(lineup_id)
                     result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
                     result["guide_started"] = bool(result["guide_lineup"])
                     if result["guide_started"]:
