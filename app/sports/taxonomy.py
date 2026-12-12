@@ -57,10 +57,6 @@ ESPN_COUNTRY = {
     "womens-college-water-polo": US,
 }
 
-# TheSportsDB's strCountry is where a game is played: a league of two countries takes its own (idLeague -> country),
-# so its games in Canada meet ESPN's copies, filed in the United States. 5338: the NLL.
-SPORTSDB_COUNTRY = {"5338": US}
-
 # An ESPN soccer slug starts with its country's code ("kor.1", "eng.fa", "usa.nwsl"): FIFA's trigram, or ESPN's own.
 # The table wins over the country ESPN's league detail names, so one country has one spelling ("USA" there).
 SOCCER_COUNTRY = {

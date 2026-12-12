@@ -756,3 +756,14 @@ class CrossBorderLeagueTest(unittest.TestCase):
                          [("lacrosse/united-states/national-lacrosse-league", 2)])
         self.assertEqual(sorted(built["teams"]), ["lacrosse/united-states/saskatchewan-rush",
                                                   "lacrosse/united-states/toronto-rock"])
+
+    def test_a_sportsdb_league_espn_also_lists_is_filed_where_espn_files_it(self):
+        # production's raw answers for Dec 12, 2026: TheSportsDB put two NHL games in Canada, where they were played
+        with open(os.path.join(FIX, "index-nhl-20261212.json"), encoding="utf-8") as f:
+            games = json.load(f)["games"]
+        raw = {(s, "", "20261212"): (NOW, [g for g in games if g["source"] == s]) for s in ("espn", "thesportsdb")}
+        built = index._build(raw, NOW)
+        self.assertEqual([(g["league_key"], len(g["sources_of"])) for g in built["games"]],
+                         [("hockey/united-states/national-hockey-league", 2)] * 2)
+        self.assertEqual({k.rsplit("/", 1)[0] for k in built["teams"]}, {"hockey/united-states"})
+        self.assertEqual(set(built["leagues"]), {"hockey/united-states/national-hockey-league"})
