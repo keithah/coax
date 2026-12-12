@@ -84,6 +84,23 @@ class ChannelsTest(unittest.TestCase):
         self.assertIsNone(channels.find({}, uuid="game-6001", now=NOW))
         self.assertIsNone(channels.find({}, uuid="game-6000", now=NOW + 6 * H))     # past its end
 
+    def test_guide_rebuilt_only_when_the_stored_channels_change(self):
+        g1 = game("g1", NOW + 2 * H)
+        follows = cfg(("league", "l/epl"))
+        with mock.patch("app.guide.xmltv.refresh_events") as refresh:
+            channels.plan(follows, NOW - 23 * H, games=[g1])        # not due yet: nothing stored
+            self.assertEqual(refresh.call_count, 0)
+            channels.plan(follows, NOW, games=[g1])                 # due: a new game channel
+            self.assertEqual(refresh.call_count, 1)
+            self.assertIs(refresh.call_args[0][0], follows)
+            channels.plan(follows, NOW + 60, games=[g1])            # nothing changed
+            self.assertEqual(refresh.call_count, 1)
+            channels.plan(follows, NOW + 5 * H, games=[g1])         # ended: dropped
+            self.assertEqual(refresh.call_count, 2)
+            refresh.side_effect = OSError("disk")
+            channels.plan(follows, NOW + 6 * H, games=[game("g2", NOW + 7 * H)])   # a failure never raises
+            self.assertEqual(refresh.call_count, 3)
+
     def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
         late = game("late", NOW + 10 * H)
         channels.plan(cfg(("league", "l/epl")), NOW, games=[late])

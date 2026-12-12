@@ -122,14 +122,25 @@ def _when(epoch, config):
 
 def plan(config, now=None, health=None, games=None):
     """Store the game channels due now, and return {number: assignment}. health (a FeedHealth) gets one bell note
-    per chosen game left out; games (index games) default to the index's followed games. Never raises."""
+    per chosen game left out; games (index games) default to the index's followed games. When the stored channels
+    change, the lineups' XMLTV files are rebuilt from their last full refresh (xmltv.refresh_events), so a game
+    channel added since is in the guide that Xtream and HDHomeRun clients read, not only in the playlist.
+    Never raises."""
     now = time.time() if now is None else now
     with _lock:
+        before = _load()["channels"]
         try:
-            return _plan(config or {}, now, health, games)
+            out = _plan(config or {}, now, health, games)
         except Exception:  # noqa: BLE001 - the stored channels stay as they were
             log.exception("game channel plan failed")
-            return _load()["channels"]
+            return before
+    if out != before:
+        try:
+            from app.guide import xmltv
+            xmltv.refresh_events(config or {})
+        except Exception:  # noqa: BLE001 - the next full guide refresh lists them
+            log.exception("could not add the game channels to the guide")
+    return out
 
 
 def _plan(config, now, health, games):
