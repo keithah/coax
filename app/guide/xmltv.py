@@ -425,6 +425,7 @@ def refresh(config, wait=True):
             log.warning("no thread for the search index, the refresh waits for it: %s", e)
     index.commit_all(good)
     _match_plex(config)
+    _fill_zap2it(config)
     return summary
 
 
@@ -437,6 +438,16 @@ def _match_plex(config):
             plexjob.run_later(config)
         except Exception:  # noqa: BLE001 - a bonus: never fails a refresh
             log.exception("Plex matching not started")
+
+
+def _fill_zap2it(config):
+    """Download the zap2it lineups that are due, in the background; the guide is rebuilt when they are in."""
+    try:
+        from app.guide import zap2it
+        from app.providers import scheduler
+        zap2it.fill_later(config, scheduler.request_guide)
+    except Exception:  # noqa: BLE001 - a bonus: never fails a refresh
+        log.exception("zap2it fill not started")
 
 
 def _refresh(config, sinks):
@@ -547,7 +558,8 @@ def _refresh(config, sinks):
                 continue
             _add_events(config, lineup_id, writer, event_guide)
             written[lineup_id] = writer
-        # Plex's fill comes last, for what is still empty, and only for the lineups that are being written.
+        # zap2it's and then Plex's fill come last, for what is still empty, and only for the lineups being written.
+        _add_zap2it(config, written)
         _add_plex(config, written)
         for lineup_id, writer in written.items():
             try:
@@ -563,6 +575,55 @@ def _refresh(config, sinks):
             writer.discard()
     summary["finished_at"] = _now()
     return summary, failed
+
+
+def _add_channel(writer, coax_id, ch):
+    """The <channel> element of a channel only a fill has programs for."""
+    if coax_id in writer.listed:
+        return
+    elem = ET.Element("channel", {"id": ""})
+    ET.SubElement(elem, "display-name").text = str(ch.get("name") or "")
+    if ch.get("logo"):
+        ET.SubElement(elem, "icon", {"src": str(ch["logo"])})
+    writer.channels.write(_serialize(elem, coax_id, "id"))
+    writer.channel_count += 1
+    writer.listed.add(coax_id)
+
+
+def _add_zap2it(config, writers):
+    """The zap2it listings (Settings > Guide) for a channel with a station that got no programs from any other guide
+    in a lineup. A bonus: a failure changes no lineup."""
+    from app.guide import zap2it
+    if not zap2it.lineups(config):
+        return
+    try:
+        listed = zap2it.listings(config)
+        channels = {str(ch.get("id")): ch for ch in config.get("channels") or []}
+        for lineup in config.get("lineups") or []:
+            writer = writers.get(str(lineup.get("id")))
+            if writer is None:
+                continue
+            for cid in lineup.get("channels") or []:
+                ch = channels.get(str(cid))
+                if not ch or not ch.get("enabled", True) or _is_event_channel(config, ch):
+                    continue
+                events = listed.get(str((ch.get("guide") or {}).get("station_id") or "").strip())
+                try:
+                    coax_id = int(cid)
+                except (TypeError, ValueError):
+                    continue
+                if not events or coax_id in writer.covered:
+                    continue
+                elements = [e for e in map(zap2it.programme_xml, events) if e is not None]
+                if not elements:
+                    continue
+                _add_channel(writer, coax_id, ch)
+                for element in elements:
+                    writer.programmes.write(_serialize(element, coax_id, "channel"))
+                    writer.programme_count += 1
+                writer.covered.add(coax_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("zap2it guide not added: %s", type(e).__name__)
 
 
 def _add_plex(config, writers):
@@ -609,14 +670,7 @@ def _add_plex(config, writers):
             for coax_id, ch, writer in users:
                 if not programs:
                     continue
-                if coax_id not in writer.listed:
-                    elem = ET.Element("channel", {"id": ""})
-                    ET.SubElement(elem, "display-name").text = str(ch.get("name") or "")
-                    if ch.get("logo"):
-                        ET.SubElement(elem, "icon", {"src": str(ch["logo"])})
-                    writer.channels.write(_serialize(elem, coax_id, "id"))
-                    writer.channel_count += 1
-                    writer.listed.add(coax_id)
+                _add_channel(writer, coax_id, ch)
                 for p in programs:
                     writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
                     writer.programme_count += 1

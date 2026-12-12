@@ -76,6 +76,9 @@ def default_config():
         # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
+        # Gracenote's free listings (app.guide.zap2it) for station channels without programs; a lineup is what
+        # Settings > Guide found for a postal code. None: off.
+        "zap2it": {"lineups": []},
         "transcode": "off",
         "transcode_dolby": False,   # always send Dolby Digital 5.1 at 640k while transcoding
         "audio_language": "",       # ISO 639-2 code of the audio track to prefer while transcoding ("" = main)
@@ -316,6 +319,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("plex_guide"), dict):
         cfg["plex_guide"] = {}
     _fill(cfg["plex_guide"], default_config()["plex_guide"])
+    if not isinstance(cfg.get("zap2it"), dict):
+        cfg["zap2it"] = {}
+    _fill(cfg["zap2it"], default_config()["zap2it"])
     for dest in ("jellyfin", "emby"):   # a config from before Jellyfin or Emby: switched off
         if not isinstance(cfg.get(dest), dict):
             cfg[dest] = {}
@@ -485,6 +491,12 @@ def validate(cfg):
              "audio_language must be empty or a 2 or 3 letter language code")
     _require(isinstance(cfg.get("plex_guide"), dict) and isinstance(cfg["plex_guide"].get("enabled"), bool),
              "plex_guide.enabled must be true or false")
+    zap = cfg.get("zap2it")
+    _require(isinstance(zap, dict) and isinstance(zap.get("lineups"), list), "zap2it.lineups must be a list")
+    for lineup in zap["lineups"]:
+        _require(isinstance(lineup, dict) and lineup.get("country") in ("USA", "CAN")
+                 and all(isinstance(lineup.get(k), str) and lineup.get(k) for k in ("postal", "headend", "lineup")),
+                 "a zap2it lineup needs a country (USA or CAN), postal, headend and lineup")
     plex = cfg.get("plex")
     _require(isinstance(plex, dict), "plex must be an object")
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")

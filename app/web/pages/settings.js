@@ -30,6 +30,9 @@ let langs = { top: 0, languages: [] };
 let root, cfg, draft, dirty = false;
 let guideStatus = null, guideFailed = false, guideTurn = 0;   // GET /api/guide/sources: the Guide tab's read-only cards
 let plexGuide = null;                          // GET /api/guide/plex: what the Plex guide card says under its switch
+let zapStatus = null;                          // GET /api/guide/zap2it: what each listings lineup has stored
+let zapFound = null;                           // the lineups the last search found (or {error}); not part of the form
+let zapPlace = { country: "USA", postal: "" };
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -62,6 +65,7 @@ export async function mount(el) {
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
+    zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
     audio_language: cfg.audio_language || "",
     xmltv_sources: JSON.parse(JSON.stringify(cfg.xmltv_sources || [])),
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
@@ -148,12 +152,43 @@ function goTab(id) {
 // Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {
   const mine = root, turn = ++guideTurn;   // an answer to an older read is dropped: it may come after a newer one
-  let status = null, plex = null;
+  let status = null, plex = null, zap = null;
   try { status = await api.guideSources(); } catch {}
   try { plex = await api.guidePlex(); } catch {}
+  try { zap = await api.guideZap2it(); } catch {}
   if (turn !== guideTurn) return;
-  guideStatus = status; guideFailed = !status; plexGuide = plex;
+  guideStatus = status; guideFailed = !status; plexGuide = plex; zapStatus = zap;
   if (root === mine) drawGuide();
+}
+// The free listings card: the chosen lineups with what each has stored, and the search that adds one.
+const zapKey = (l) => [l.country, l.postal, l.headend, l.lineup, l.device].join("|");
+function zapListHtml() {
+  const rows = (draft?.zap2it || []).map((l, i) => {
+    const at = (cfg.zap2it?.lineups || []).findIndex((x) => zapKey(x) === zapKey(l));   // the status is the saved list's
+    const got = at < 0 ? null : zapStatus?.lineups?.[at];
+    const text = at < 0 ? "Save to start the download."
+      : got?.read_at ? `${got.stations} of ${plural(zapStatus.wanted, "station")}, read ${new Date(got.read_at * 1000).toLocaleString()}` : "Not downloaded yet.";
+    return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small">${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}">Remove</button></div>`;
+  }).join("");
+  return rows || `<p class="faint small">No lineups yet.</p>`;
+}
+function zapFoundHtml() {
+  if (!zapFound) return "";
+  if (zapFound.error) return `<p class="small">${esc(zapFound.error)}</p>`;
+  if (!zapFound.length) return `<p class="small">No lineups for that postal code.</p>`;
+  const have = new Set((draft.zap2it || []).map(zapKey));
+  return zapFound.map((l, i) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere">${esc(l.name)} <span class="faint">${esc(l.type)}</span></div><button class="btn btn-sm" data-zapadd="${i}" ${have.has(zapKey(l)) ? "disabled" : ""}>${have.has(zapKey(l)) ? "Added" : "Add"}</button></div>`).join("");
+}
+function drawZap() {
+  const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
+  set("#gZapList", zapListHtml());
+  set("#gZapFound", zapFoundHtml());
+}
+async function findZap() {
+  const mine = root;
+  try { zapFound = (await api.guideZap2itProviders(zapPlace)).providers; }
+  catch (e) { zapFound = { error: e.message || "Could not search" }; }
+  if (root === mine) drawZap();
 }
 // The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
 // the form, `s.enabled` what is saved.
@@ -188,6 +223,7 @@ function drawGuide() {
     set("#gSources", ""); set("#gPlayers", "");
     return;
   }
+  set("#gZapList", zapListHtml());
   set("#gSummary", guideSummaryHtml(guideStatus));
   set("#gSources", guideSourcesHtml(guideStatus));
   set("#gPlayers", otherPlayersHtml(guideStatus, base, !!saved));
@@ -360,6 +396,11 @@ function render() {
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
+
+    <section class="card" data-tab="guide"><div class="card-head"><div><h2>Free Gracenote listings</h2><p class="faint small">The public listings grid that zap2it became, for the United States and Canada. A channel with a Gracenote station and no programs from another guide gets this station's next 14 days in the XMLTV coax serves to other players. No account. Channels DVR keeps using its own Gracenote guide. It is an unofficial address that the site can change or block at any time.</p></div></div>
+      <div class="card-body stack" style="gap:12px"><div class="stack" id="gZapList" style="gap:8px">${zapListHtml()}</div>
+        <div class="row row-wrap" style="gap:8px" id="gZapFind"><select class="input" style="width:auto" data-zapcountry aria-label="Country">${["USA", "CAN"].map((c) => `<option ${c === zapPlace.country ? "selected" : ""}>${c}</option>`).join("")}</select><input class="input mono" style="width:10em" data-zappostal aria-label="Postal code" placeholder="Postal code" autocomplete="off" spellcheck="false" value="${esc(zapPlace.postal)}"><button class="btn" data-zapfind>Find lineups</button></div>
+        <div class="stack" id="gZapFound" style="gap:8px">${zapFoundHtml()}</div></div></section>
 
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Type a new key to replace the saved one, or leave it empty to keep it." : ""}</span>
@@ -1003,6 +1044,10 @@ function wire() {
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
+    if (t.closest("#gZapFind")) {       // a search, not a setting
+      if (t.matches("[data-zappostal]")) zapPlace.postal = t.value; else zapPlace.country = t.value;
+      return;
+    }
     if (t.dataset.k) {
       draft[t.dataset.k] = t.type === "range" || t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.xf) {
@@ -1053,6 +1098,12 @@ function wire() {
     markDirty();
   });
   form.addEventListener("click", (e) => {
+    const zf = e.target.closest("[data-zapfind]");
+    if (zf) { busy(zf, findZap); return; }
+    const za = e.target.closest("[data-zapadd]");
+    if (za) { const { type, ...l } = zapFound[Number(za.dataset.zapadd)]; draft.zap2it.push(l); drawZap(); markDirty(); return; }
+    const zd = e.target.closest("[data-zapdel]");
+    if (zd) { draft.zap2it.splice(Number(zd.dataset.zapdel), 1); drawZap(); markDirty(); return; }
     const pc = e.target.closest("[data-plexconnect]");
     if (pc) { if (!pc.disabled) startConnect(); return; }
     const pd = e.target.closest("[data-plexdisconnect]");
@@ -1174,6 +1225,7 @@ async function save() {
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },
+      zap2it: { lineups: d.zap2it },
       audio_language: d.audio_language || "",
       events: { prefer: d.events_prefer || "team" },
       xmltv_sources: sources,
