@@ -571,6 +571,7 @@ function dvrCardHtml(d) {
 const DVR_ASK = {
   stop: (n) => ({ title: `Stop recording ${n}?`, message: "The recording stops now. What has been recorded so far is kept in Channels DVR.", confirm: "Stop recording", danger: true }),
   skip: (n) => ({ title: `Skip ${n}?`, message: "Channels DVR will not record this airing. The series pass keeps recording the others, and Unskip brings this one back.", confirm: "Skip", danger: true }),
+  unskip: (n) => ({ title: `Record ${n} again?`, message: "Channels DVR puts this airing back on its schedule.", confirm: "Unskip" }),
   cancel: (n) => ({ title: `Cancel the recording of ${n}?`, message: "This one-time recording is removed from the Channels DVR schedule.", confirm: "Cancel recording", danger: true }),
 };
 const DVR_DONE = { stop: "Recording stopped", skip: "Airing skipped", unskip: "Airing back on the schedule", cancel: "Recording canceled" };

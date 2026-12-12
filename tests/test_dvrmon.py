@@ -137,7 +137,7 @@ class PollTests(Base):
                          ("android", "203.0.113.9", False, "Raccoon Network Late Show", "Trash Panda Tuesday",
                           "Raccoon Network HD", "remux", "1080p"))
         self.assertEqual((den["position"], den["duration"], den["logo"], den["art"]),
-                         (600, 1800, "/api/dvr/art/logo/63", "/api/dvr/art/airing/63"))
+                         (600, 1800, "/api/dvr/art/logo/63", "/api/dvr/art/airing/63?t=%d" % (NOW - 600)))
         lr = p["3-stream-107AD491-2.1-192.168.1.40"]
         self.assertEqual((lr["brand"], lr["stoppable"], lr["title"], lr["episode_title"], lr["position"],
                           lr["paused"]), ("appletv", True, "College Basketball", "Northwestern at Michigan", 2400, False))
@@ -297,6 +297,17 @@ class HistoryTests(Base):
         h = self.mon.history(days=1)
         self.assertEqual((h["total"], h["stats"]["sessions"], h["stats"]["devices"]), (1, 1, 1))
         self.assertEqual(h["devices"], [{"name": "Bedroom", "brand": "firetv"}])
+
+    def test_clearing_the_dvr_closes_open_sessions(self):
+        self.mon.poll()
+        self.fake.now = NOW + 20
+        self.mon.poll()
+        self.fake.now = NOW + 30
+        self.mon.enabled = lambda: False
+        self.mon.poll()
+        self.assertEqual({r["ended"] for r in self.lines()}, {NOW + 20})
+        self.assertEqual(len(self.lines()), 4)
+        self.assertEqual(self.mon.snapshot()["now_playing"], [])
 
     def test_restore_closes_open_sessions_at_last_seen(self):
         self.mon.poll()

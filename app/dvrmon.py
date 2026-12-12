@@ -300,6 +300,17 @@ class Monitor:
         """Read the DVR once and update sessions, the DVR card and history. Never raises: a failed read logs once
         per failure streak and keeps the last good snapshot, marked stale."""
         if not self.enabled():
+            # Channels DVR was cleared in Settings: what was playing is over, written at its last-seen time.
+            with self._lock:
+                closed, self._sessions = list(self._sessions.values()), {}
+                self._view, self._busy_jobs = {}, None
+            for s in closed:
+                try:
+                    self._write(self._record(s))
+                except OSError as exc:
+                    log.info("dvrmon: could not write history (%s)", type(exc).__name__)
+            if closed:
+                self._save_open({})
             return
         now = self.clock()
         src = self.source()
@@ -640,7 +651,8 @@ class Monitor:
                  stoppable=s["kind"] != "web" and private_ip(s["ip"]),
                  logo="/api/dvr/art/logo/%s" % s["channel"] if s["channel"] else "",
                  art="/api/dvr/art/file/%s" % s["file_id"] if s["file_id"] else
-                 "/api/dvr/art/airing/%s" % s["channel"] if s["program"] else "")
+                 # the program's start in the address: a new program is a new picture, not the cached one
+                 "/api/dvr/art/airing/%s?t=%s" % (s["channel"], s["program"][0]) if s["program"] else "")
         return p
 
     def _card(self, found, streams, channels, dvr, now):
