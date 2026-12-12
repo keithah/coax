@@ -211,14 +211,13 @@ own while the DVR is connected:
   failure is not held against it" (proxy errors, or TS short connections).
 - **Switching engines** (`_failover_plan`, `backup_urls`, `_engine_stuck`). An engine plays only its own format,
   and tsloop reaches every stream by its own tuned route. `_failover_plan` lists the channel's candidates
-  (borrowed event streams included) with `reach` (same format; for TS also the same route); `backup_urls`
+  with `reach` (same format; for TS also the same route); `backup_urls`
   gives the engine the playing stream plus the reachable ones ranked before the first it cannot reach, so the
   channel's order holds across engines. When the engine logs "no backup stream ... staying on this feed" (or a
   backup it was still trying then stops answering), `_engine_stuck`, transcoding only, marks the old stream bad
   and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
   `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
-  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
-  it does nothing while an event session is `returning` home (the engine's next stall line asks again).
+  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -489,9 +488,10 @@ with a start number or a TV lineup gives every other channel the number it had. 
 *Source only*. Removed with it: `events.collapse`, `events.prefer`, `events.visible`, `config.events.prefer` (an old
 config's `events` entry is left alone and read by nothing; a Settings PUT drops the key) and its Settings control,
 the snapshot's visibility and collapse, the Guide tab's *Event slots* row, and the slot and team part of the
-events-only XMLTV rebuild. Kept, because a tune of a slot or team channel's own address still runs them: the
-`visible` field of `slot_state` / `team_state`, `channel_game`, `events.borrowed`, `lent_moved` and the hub's
-`check_lent` (below). Kept for the Guide page and the "events" index (`browse`, `eventindex`): `lineup_events`,
+events-only XMLTV rebuild. Lending (a slot or team channel tuned by hand taking the streams of the other channels
+with its game as backups: `events.borrowed`, `lent_moved`, `channel_game`, `slot_game`, `team_game`, the hub's
+`check_lent`, `_lent_gone`, `_return_home`, `LENT_CHECK` and the Status card's *From* rows) was removed with D1
+(Dec 12, 2026): a slot or team channel tuned by hand plays only its own streams. Kept for the Guide page and the "events" index (`browse`, `eventindex`): `lineup_events`,
 `stream_airing`, `channel_airing`, `resolve`, fight cards. `events.entries` still builds a slot or team channel's
 elements (it also keeps `cache/event-team-airings.json`, which `team_state` reads) and `xmltv._add_events` leaves
 them out; `_real_numbers` still numbers a source only channel in the block (it goes over `listing`).
@@ -508,7 +508,7 @@ under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need
 `SUGGEST_TEAMS` names that are one team each). It is never saved: the dialog's Use button fills the tag in, `zone` is
 set only when the names state one after a time, and the dialog refuses a slots tag without a zone. Suggestions held
 by Auto-match for a channel that is an event channel now are dropped by the Channels page (`settleHeld`).
-`slot_state(config, ch, now)` is the one reading of a slot (the Guide page, lookups, borrowed backups): `parse(..., group_zone=, day=)` reads bare 12 and
+`slot_state(config, ch, now)` is the one reading of a slot (the Guide page, lookups): `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
 coax's zone or airing now (a resolved game's own start and stop, else `LEAGUES` hours or `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
@@ -528,7 +528,7 @@ with `Espn(offline=True)`: `Espn.game` reads the scoreboard days a full rebuild 
 
 Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the end of every pass that is not the
 five-minute tick, after the push (a provider refresh calls `on_change`, so its names are looked up on the pass it starts,
-so the "events" index and a tune's borrowed backups have the answers), and by `xmltv._refresh` after `schedule.refresh` with the
+so the "events" index has the answers), and by `xmltv._refresh` after `schedule.refresh` with the
 rebuild's `Guide`, whose `Espn` reads 2-hour-old scoreboard days from disk): `_lookups` reads every stream in a selected slot group from the
 catalog and keeps the names `parse` reads as an `event` starting from `RESOLVE_BACK` (6 h) ago to `RESOLVE_AHEAD` (48 h)
 ahead (one or two sides), or `untimed` with two sides; language notes are skipped. `_find` takes exactly one game:
@@ -577,22 +577,6 @@ site's sitemap (names from the address, no dates, daily) and takes the date, ven
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
 (the name's notes are appended) and lists `CARD_ALSO` (5) bouts after the first.
 
-Borrowed backups (reached only by a tune of a slot or team channel's own uuid or Xtream id, since no output lists
-one; a game channel borrows nothing): `events.channel_game` is `events.slot_game(slot)` / `events.team_game(team)`
-(kind and `game_key`) of a channel whose state is `visible`. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowed(cfg, ch)` after the channel's own
-streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
-kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
-to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). The Status card lists a borrowed stream that is
-playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
-every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
-borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream. A session playing
-a borrowed stream that is no longer among its channel's candidates (the lending slot moved on to another game) is
-moved by `check_lent`, run once a minute (`LENT_CHECK`) from the session's byte loop (`_lent_gone`,
-`_return_home`, which ranks the streams as a tune does, so an unblocked stream still carrying the game beats a
-blocked own one, and does nothing once an engine handoff already reached an own stream), never after a failed
-lookup, and never while `_engine_stuck` switches the session (`auto_switching`; `_engine_stuck` likewise waits while
-`returning`).
-
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
 A tag `{"kind": "teams", "league": id}` (league is an ESPN path such as `football/nfl`, or `tsdb:<idLeague>`; the
@@ -603,7 +587,7 @@ name (else its stream's) is matched to exactly one team of the league's cached t
 team whose side appears in the window's games. Listed: a game today in coax's zone that has not ended, a game
 airing now, an unknown or ambiguous team (`unknown_team`), a league with no cached schedule for today
 (`source_down`). Hidden: a known team with no game today. That `visible` field no longer decides any output (a team
-channel is never listed); `channel_game` reads it for the borrowed backups.
+channel is never listed).
 
 `schedule.py` holds the sources. ESPN scoreboards are cached per league and day in `cache/espn-board-<league>-<day>.json`
 (Eastern days: yesterday, today, tomorrow), team lists in `cache/espn-teams-*.json` (TheSportsDB's too, under
