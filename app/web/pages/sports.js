@@ -385,7 +385,7 @@ export async function setRecord(key, on, btn) {
   }
 }
 
-// The panel's Record part for a game not started: Record, or where the request stands and Cancel recording.
+// The panel's Record part: Record (a game not started), or where the request stands and Cancel recording (until the end).
 export function recordHtml(g) {
   const r = g.record;
   if (!r) return `<button type="button" class="btn btn-primary" data-record="${esc(g.key)}" data-on="1">${icon("record")}Record</button>`;
@@ -405,7 +405,7 @@ export function panelHtml(g) {
   const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
-    ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}`;
+    ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}${g.record ? recordHtml(g) : ""}`;
   else if (isOver(g)) now = `<span>Ended</span><span class="faint small">started ${esc(longWhen(g.start))}</span>`;
   else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;

@@ -155,6 +155,9 @@ Date.now = () => %d;
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
         self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        held = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "record": {"state": "scheduled", "error": ""}}))
+        self.assertIn('data-record="g4" data-on="0">Cancel recording', held)     # a request can be cancelled after kickoff
+        self.assertNotIn('data-on="1"', held)
         nosrc = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "sources": [], "badge": None, "watch": None}))
         self.assertNotIn("Watch", nosrc)
         self.assertIn("None of your sources carries this game.", nosrc)
