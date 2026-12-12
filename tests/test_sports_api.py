@@ -117,7 +117,7 @@ class SportsApiCase(SportsBase):
         self.assertEqual(data["league"]["name"], "English Premier League")
         self.assertEqual(sorted(t["name"] for t in data["teams"]), ["Arsenal", "Bournemouth"])
         g = data["games"][0]
-        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "sources", "guide", "watch"})
+        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "sources", "guide", "watch", "record"})
         # the Guide page's row of the stream and its feed, for the watch page
         self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")
@@ -402,3 +402,74 @@ class SportsSessionsApiTest(SportsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SportsRecordApiTest(SportsGuideApiTest):
+    def games(self):
+        return {g["title"]: g for lg in self.get("/api/sports/day", date=self.date)["leagues"] for g in lg["games"]}
+
+    def test_record_puts_the_game_in_the_guide_and_cancel_takes_it_out(self):
+        from app.sports import channels, record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        self.assertIsNone(self.games()["Arsenal at Bournemouth"]["record"])
+        status, out = self.post("/api/sports/record", {"key": key, "on": True})
+        self.assertEqual((status, out), (200, {"record": {"state": "held", "error": ""},
+                                               "counter": {"used": 1, "limit": 50}}))
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "game", "key": key}])
+        self.assertEqual([c["name"] for c in channels.channels()], ["Bournemouth v Arsenal"])
+        row = self.games()["Arsenal at Bournemouth"]
+        self.assertEqual((row["record"], row["guide"]["by"]), ({"state": "held", "error": ""}, "game"))
+        self.assertIsNone(self.games()["Chelsea at Arsenal"]["record"])
+        with open(record.path(), encoding="utf-8") as f:     # held in the data folder, never in config
+            self.assertEqual(set(json.load(f)), {key})
+        # a second press keeps the one request and the one guide entry
+        self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 200)
+        self.assertEqual(len(self.store.get()["sports"]["guide"]), 1)
+
+        status, out = self.post("/api/sports/record", {"key": key, "on": False})
+        self.assertEqual((status, out["record"]), (200, None))
+        self.assertEqual(self.store.get()["sports"]["guide"], [])
+        self.assertEqual(channels.channels(), [])
+        self.assertIsNone(self.games()["Arsenal at Bournemouth"]["record"])
+
+    def test_a_game_its_league_follows_adds_no_entry_and_cancel_keeps_the_follow(self):
+        self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 200)
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.EPL}])
+        self.assertEqual(self.post("/api/sports/record", {"key": key, "on": False})[0], 200)
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.EPL}])
+
+    def test_cancel_deletes_the_channels_dvr_job_coax_made(self):
+        from app import channels_dvr
+        from app.sports import record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        self.post("/api/sports/record", {"key": key, "on": True})
+        record.scheduled(key, "1797100000-6000")
+        self.assertEqual(self.games()["Arsenal at Bournemouth"]["record"], {"state": "scheduled", "error": ""})
+        with mock.patch.object(channels_dvr, "unschedule",
+                               side_effect=channels_dvr.DvrError("could not reach Channels DVR")) as gone:
+            status, out = self.post("/api/sports/record", {"key": key, "on": False})
+        self.assertEqual(status, 502, out)
+        self.assertIn(key, record.requests())      # kept, so Cancel can be pressed again
+        with mock.patch.object(channels_dvr, "unschedule") as gone:
+            self.assertEqual(self.post("/api/sports/record", {"key": key, "on": False})[0], 200)
+        self.assertEqual(gone.call_args[0][1], "1797100000-6000")
+        self.assertEqual(record.requests(), {})
+
+    def test_refused(self):
+        self.assertEqual(self.post("/api/sports/record", {"key": "espn:nope", "on": True})[0], 400)
+        self.assertEqual(self.post("/api/sports/record", {"key": "", "on": True})[0], 400)
+        self.assertEqual(self.post("/api/sports/record", {"key": "x", "on": "yes"})[0], 400)
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        with mock.patch("time.time", return_value=self.now + 3 * H):
+            self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 400)
+        self.assertEqual(self.post("/api/sports/record", {"key": "espn:nope", "on": False})[0], 200)
+
+    def test_over_the_cap_is_409_and_nothing_is_held(self):
+        from app.sports import record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        with mock.patch("app.sports.guide.check", return_value=(self.now, self.now + 24 * H, 51)):
+            status, out = self.post("/api/sports/record", {"key": key, "on": True})
+        self.assertEqual((status, out["count"]), (409, 51))
+        self.assertEqual((self.store.get()["sports"]["guide"], record.requests()), ([], {}))

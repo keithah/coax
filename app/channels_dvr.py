@@ -27,6 +27,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 import requests
 
@@ -237,6 +238,12 @@ def without_programs(cfg, lineup_id, ids, now=None):
             if isinstance(r, dict) and any(isinstance(a, dict) and a.get("Source") != "placeholder"
                                            for a in r.get("Airings") or [])}
     return set(ids) - have
+
+
+def unschedule(cfg, job_id):
+    """Delete a Channels DVR recording job (DELETE /dvr/jobs/<id>, the call of Channels DVR's own web UI, which also
+    takes a 404 as done)."""
+    _call(cfg, "DELETE", "/dvr/jobs/%s" % quote(str(job_id), safe=""), missing_ok=True)
 
 
 def _game_ids(games):

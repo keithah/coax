@@ -897,6 +897,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/sports/browse", "h_sports_browse"),
         ("POST", r"/api/sports/pin", "h_sports_pin"),
         ("POST", r"/api/sports/guide", "h_sports_guide"),
+    ("POST", r"/api/sports/record", "h_sports_record"),
         ("GET", r"/api/watch", "h_watch"),
         ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
         ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
@@ -3243,7 +3244,10 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _sports_games(games, plan, follows, picked):
-        return [dict(sports_game(g, follows, picked), guide=plan.get(g["key"])) for g in games]
+        record = lazy("app.sports.record")
+        held = record.requests()
+        return [dict(sports_game(g, follows, picked), guide=plan.get(g["key"]), record=record.public(held.get(g["key"])))
+                for g in games]
 
     def h_sports_league(self):
         found = lazy("app.sports.index").league(self.query.get("key") or "")
@@ -3315,6 +3319,8 @@ class Handler(BaseHTTPRequestHandler):
         followed = follows[0]
         games = index.starting(lo, hi, sport)
         info = index.leagues_of({g["league_key"] for g in games})
+        record = lazy("app.sports.record")
+        held = record.requests(now)
         leagues = {}
         for g in games:
             lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
@@ -3323,7 +3329,8 @@ class Handler(BaseHTTPRequestHandler):
                                      | {"in_guide": g["league_key"] in followed, "games": []}
                                      # a motorsport league's session filter: what is picked, None when not in the guide
                                      | ({"sessions": picked.get(g["league_key"])} if sport == "Motorsport" else {}))
-            row["games"].append(dict(sports_game(g, follows, picked), guide=plan.get(g["key"])))
+            row["games"].append(dict(sports_game(g, follows, picked), guide=plan.get(g["key"]),
+                                     record=record.public(held.get(g["key"]))))
         pinned = cfg["sports"]["pinned"]
         sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
                   for s in pinned + [s for s in taxonomy.SPORTS if s not in pinned and by_sport.get(s)]]
@@ -3422,6 +3429,55 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         lazy("app.sports.channels").plan(cfg, now, self.app.health)    # never raises
         return {"guide": cfg["sports"]["guide"], "counter": self._sports_plan(cfg, now)[1]}
+
+    def h_sports_record(self):
+        """Record one game, or cancel it. on: a game that has not started is held until Channels DVR has the
+        recording (app.sports.record); a game no follow puts in the guide goes in on its own (kind game), refused
+        (409) like any follow over the 50 cap. off: the request goes, with the Channels DVR job coax made (502 when
+        Channels DVR cannot be reached; the request stays) and the guide entry Record added."""
+        index, sguide, record = lazy("app.sports.index"), lazy("app.sports.guide"), lazy("app.sports.record")
+        body = self._body_object()
+        key, on = body.get("key"), body.get("on")
+        if not isinstance(key, str) or not key.strip():
+            raise bad_request("key is required")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        key, now = key.strip(), time.time()
+        if on:
+            game = next((g for g in index.followed((), (), [key]) if g["key"] == key), None)
+            if game is None:
+                raise bad_request("unknown game %s" % key)
+            if game["start"] <= now:
+                raise bad_request("the game has started: Record is for a game that has not")
+            cfg = self.app.store.get()
+            added = key not in sguide.chosen([game], cfg, now)
+
+            def mutate(cfg):
+                old = copy.deepcopy(cfg)
+                cfg["sports"]["guide"].append({"kind": "game", "key": key})
+                leagues, teams = sguide.follows(cfg)
+                over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
+                if over:
+                    zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+                    raise ApiError(409, sguide.message(over, zone),
+                                   {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
+            if added and key not in record.requests(now):
+                self.app.store.update(mutate)
+            request = record.hold(game, added)
+        else:
+            request = record.requests(now).get(key)
+            if request and request.get("job_id"):
+                try:
+                    lazy("app.channels_dvr").unschedule(self.app.store.get(), request["job_id"])
+                except lazy("app.channels_dvr").DvrError as exc:
+                    raise ApiError(502, "Could not cancel the recording in Channels DVR: %s" % exc.message)
+            gone = record.drop(key)
+            if gone and gone.get("added"):
+                record.unpick(self.app.store, [key])
+            request = None
+        cfg = self.app.store.get()
+        lazy("app.sports.channels").plan(cfg, now, self.app.health)    # never raises
+        return {"record": record.public(request), "counter": self._sports_plan(cfg, now)[1]}
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""

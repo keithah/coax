@@ -93,9 +93,11 @@ def start_sports(store, health=None, first=60, every=3600):
     def run():
         index = importlib.import_module("app.sports.index")
         channels = importlib.import_module("app.sports.channels")
+        record = importlib.import_module("app.sports.record")
         time.sleep(first)
         while True:
             index.refresh(store.get())
+            record.expire(store)                          # never raises; the DVR syncer's passes do it too
             channels.plan(store.get(), health=health)     # never raises
             time.sleep(every)
     try:
