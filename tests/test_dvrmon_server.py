@@ -78,7 +78,7 @@ class DvrMonitorRoutes(ApiTestCase):
         self.device_posts = []
         self.mon = dvrmon.Monitor(
             self.dir, lambda m, p: channels_dvr._call(self.store.get(), m, p, timeout=5),
-            device_get=lambda ip, path, timeout: {"status": "playing"},
+            device_get=lambda ip, path, timeout: {"status": "playing", "channel": {"number": "2.1"}},
             device_post=lambda ip, path, timeout: self.device_posts.append((ip, path)), clock=lambda: NOW)
         self.app.dvrmon = self.mon
         self.mon.touch()

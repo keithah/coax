@@ -82,7 +82,8 @@ def start_dvrmon(store, data_dir):
         dvr = importlib.import_module("app.channels_dvr")
         mon = importlib.import_module("app.dvrmon").Monitor(
             data_dir, lambda method, path: dvr._call(store.get(), method, path, timeout=5),
-            enabled=lambda: bool(((store.get().get("channels_dvr") or {}).get("url") or "").strip()))
+            enabled=lambda: bool(((store.get().get("channels_dvr") or {}).get("url") or "").strip()),
+            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip())
         mon.start()
         return mon
     except Exception:  # noqa: BLE001 - coax works without the DVR monitor

@@ -7,10 +7,11 @@ Session identity is the DVR's activity key: a key seen first opens a session, a 
 it and appends it to `<data_dir>/dvr-history.jsonl`. Open sessions are saved to `<data_dir>/cache/dvr-open.json` so a
 restart closes them at their last-seen time instead of losing them.
 
-The Channels app on a LAN device answers on port 57000 with its real position and pause state. Those reads, and the
-guide's current programs, happen only while someone has the Status page open (touch()), and only private (RFC 1918)
-addresses are ever contacted. Every network call is injected, so tests and server.py decide how requests are made.
+The Channels app on a LAN device answers on port 57000 with its real position and pause state. Those reads happen only
+while someone has the Status page open (touch()), and only private (RFC 1918) addresses are ever contacted. The
+guide's current programs are read while Status is open or something plays live (so history names the program). Every network call is injected, so tests and server.py decide how requests are made.
 """
+import datetime
 import ipaddress
 import json
 import logging
@@ -255,8 +256,11 @@ class Monitor:
     Channels DVR is set; clock() is time.time. Construction closes sessions left in dvr-open.json and prunes history.
     """
 
-    def __init__(self, data_dir, dvr, device_get=None, device_post=None, clock=time.time, enabled=lambda: True):
-        self.dvr, self.clock, self.enabled = dvr, clock, enabled
+    def __init__(self, data_dir, dvr, device_get=None, device_post=None, clock=time.time, enabled=lambda: True,
+                 source=lambda: ""):
+        """`source()` names the DVR now configured (its URL): when it changes, every cached read is dropped."""
+        self.dvr, self.clock, self.enabled, self.source = dvr, clock, enabled, source
+        self._source = None
         self.device_get, self.device_post = device_get or _http_get, device_post or _http_post
         self.history_path = os.path.join(data_dir, "dvr-history.jsonl")
         self.open_path = os.path.join(data_dir, "cache", "dvr-open.json")
@@ -270,6 +274,8 @@ class Monitor:
         self._view = {}           # recording, upcoming, tuners, disk of the last good read
         self._at = None
         self._error = ""
+        self._busy_jobs = None    # job ids recording now, by the last good read; None before one
+        self._unwritten = []      # finished sessions a failed history write left, retried each pass
         self._touched = float("-inf")
         self._saved = float("-inf")
         self._pruned = clock()
@@ -296,6 +302,11 @@ class Monitor:
         if not self.enabled():
             return
         now = self.clock()
+        src = self.source()
+        if src != self._source:   # another DVR: its channel names, tuners and jobs are not the old one's
+            with self._lock:
+                self._cache.clear()
+            self._source = src
         try:
             dvr, activity = self.dvr("GET", "/dvr") or {}, self.dvr("GET", "/dvr/activity") or {}
             if not (isinstance(dvr, dict) and isinstance(activity, dict)):   # a login page or another server
@@ -303,6 +314,8 @@ class Monitor:
             streams = {s.get("key"): s for s in activity.get("streams") or [] if isinstance(s, dict)}
         except Exception as exc:  # noqa: BLE001 - the DVR may be down; Status keeps the last read
             msg = clean(exc)
+            with self._lock:
+                self._busy_jobs = None   # what records now is unknown: job actions fall back to the airing times
             if not self._error:
                 log.info("dvrmon: could not read Channels DVR activity: %s", msg)
             self._error = msg
@@ -337,10 +350,21 @@ class Monitor:
             if save:
                 self._saved = now
                 opened = {k: self._record(s) for k, s in self._sessions.items()}
-        for s in closed:
-            self._write(self._record(s))
-        if save:
-            self._save_open(opened)
+        pending, self._unwritten = self._unwritten + [self._record(s) for s in closed], []
+        for i, r in enumerate(pending):
+            try:
+                self._write(r)
+            except OSError as exc:   # a full or read-only disk: keep them and try again next pass
+                if not self._unwritten:
+                    log.info("dvrmon: could not write history (%s)", type(exc).__name__)
+                self._unwritten = pending[i:]
+                break
+        if save or self._unwritten:
+            if not save:
+                with self._lock:
+                    opened = {k: self._record(s) for k, s in self._sessions.items()}
+            # Sessions a failed write left stay in the checkpoint, so a restart still writes them.
+            self._save_open(dict(opened, **{"unwritten-%d" % i: r for i, r in enumerate(self._unwritten)}))
         if now - self._pruned >= 86400:
             self._pruned = now
             self.prune()
@@ -398,9 +422,11 @@ class Monitor:
         if s["kind"] == "web" or not private_ip(s["ip"]):
             raise MonitorError("only a Channels app on the local network can be stopped", 400)
         try:
-            self.device_get(s["ip"], "/api/status", STOP_TIMEOUT)
+            answer = self.device_get(s["ip"], "/api/status", STOP_TIMEOUT)
         except Exception:  # noqa: BLE001 - reported to the user below
             raise MonitorError("the Channels app on %s does not answer" % s["client"], 502)
+        if not _device_match(s, answer):   # it moved on since the last read: never stop what was not chosen
+            raise MonitorError("%s is playing something else now" % s["client"], 409)
         try:
             self.device_post(s["ip"], "/api/stop", STOP_TIMEOUT)
         except Exception as exc:  # noqa: BLE001
@@ -425,7 +451,8 @@ class Monitor:
         series, now = bool(job.get("RuleID")), self.clock()
         start = job.get("Time") or 0
         # The activity says what records now (a job runs through its padding); the airing window is the fallback.
-        busy = getattr(self, "_busy_jobs", None)
+        with self._lock:
+            busy = self._busy_jobs
         running = job_id in busy if busy is not None else start <= now < start + (job.get("Duration") or 0)
         if op == "stop" and not running:
             raise MonitorError("that recording is not running", 409)
@@ -443,6 +470,13 @@ class Monitor:
         with self._lock:
             self._cache.pop("jobs", None)
             self._cache.pop("rules", None)
+            # Show the result now, not at the next read: a stopped or canceled job leaves the card, a skip marks it.
+            view = dict(self._view)
+            for part in ("recording", "upcoming"):
+                rows = [r for r in view.get(part) or [] if not (r["id"] == job_id and op in ("stop", "cancel"))]
+                view[part] = [dict(r, skipped=op == "skip") if r["id"] == job_id and op in ("skip", "unskip") else r
+                              for r in rows]
+            self._view = view
         log.info("dvrmon: %s job %s", op, job_id)
 
     def history(self, days=7, device="", q="", offset=0, limit=50):
@@ -456,7 +490,8 @@ class Monitor:
                    "sessions"}], "top_channels": [{"name", "hours", "sessions"}], "top_titles": [same]}}
         """
         now, days = self.clock(), max(1, min(int(days or 7), KEEP_DAYS))
-        rows = [r for r in self._load() if (r.get("ended") or 0) >= now - days * 86400]
+        # By start, as the per-day chart counts them, so its bars add up to the hours.
+        rows = [r for r in self._load() if (r.get("started") or 0) >= now - days * 86400]
         devices = {}
         for r in rows:
             if r.get("client"):
@@ -480,9 +515,12 @@ class Monitor:
             if len(keep) == len(rows):
                 return
             tmp = self.history_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.writelines(json.dumps(r) + "\n" for r in keep)
-            os.replace(tmp, self.history_path)
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in keep)
+                os.replace(tmp, self.history_path)
+            except OSError as exc:   # the history stays as it was; the next daily prune tries again
+                log.info("dvrmon: could not prune history (%s)", type(exc).__name__)
 
     # ------------------------------------------------------------ reads
     def _run(self):
@@ -516,8 +554,10 @@ class Monitor:
         self._failing.discard(name)
         expires = now + TTL[name]
         if name == "now":   # read again as soon as a current program ends
-            ends = [a["Time"] + a["Duration"] for row in value or [] for a in row.get("Airings") or []
-                    if (a.get("Time") or 0) + (a.get("Duration") or 0) > now and a.get("Time") is not None]
+            ends = [a["Time"] + a["Duration"] for row in value if isinstance(row, dict)
+                    for a in row.get("Airings") or [] if isinstance(a, dict)
+                    and isinstance(a.get("Time"), (int, float)) and isinstance(a.get("Duration"), (int, float))
+                    and a["Time"] + a["Duration"] > now]
             expires = min([expires] + ends)
         with self._lock:
             self._cache[name] = (expires, value)
@@ -626,7 +666,8 @@ class Monitor:
                 row["start"] = row["start"] or _int(a["job_id"].split("-")[0])
                 recording.append(row)
         busy = {r["id"] for r in recording}
-        self._busy_jobs = busy   # recording now by the DVR's own activity, padding and extensions included
+        with self._lock:   # recording now by the DVR's own activity, padding and extensions included
+            self._busy_jobs = busy
         upcoming = [dict(job_row(jid, j), skipped=bool(j.get("skipped"))) for jid, j in jobs.items()
                     if jid not in busy and now < (j.get("start_time") or 0) <= now + UPCOMING]
         recording.sort(key=lambda r: r["start"] or 0)
@@ -645,7 +686,8 @@ class Monitor:
         disk = dvr.get("disk") or {}
         return {"recording": recording, "upcoming": upcoming, "disk": {"free": disk.get("free") or 0,
                                                                        "total": disk.get("total") or 0},
-                "tuners": {"in_use": len(used), "total": sum(s["total"] for s in sources), "sources": sources}}
+                "tuners": {"in_use": sum(s["in_use"] for s in sources), "total": sum(s["total"] for s in sources),
+                           "sources": sources}}
 
     # ------------------------------------------------------------ history files
     def _record(self, s):
@@ -694,9 +736,17 @@ class Monitor:
         except (OSError, ValueError) as exc:
             log.info("dvrmon: could not read open sessions (%s)", type(exc).__name__)
             opened = {}
-        for r in opened.values():
-            self._write(r)
-        os.remove(self.open_path)
+        try:
+            for r in (opened.values() if isinstance(opened, dict) else []):
+                if isinstance(r, dict) and isinstance(r.get("started"), (int, float)) \
+                        and isinstance(r.get("ended"), (int, float)):
+                    self._write(r)
+        except OSError as exc:
+            log.info("dvrmon: could not write the open sessions to history (%s)", type(exc).__name__)
+        try:   # always: a file that cannot be read must not stop every later start
+            os.remove(self.open_path)
+        except OSError:
+            pass
 
 
 def _stats(rows, days, now):
@@ -711,7 +761,9 @@ def _stats(rows, days, now):
         return [dict(t, hours=round(t["hours"], 2))
                 for t in sorted(out.values(), key=lambda t: (-t["hours"], t["name"]))[:10]]
 
-    per_day = {time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)): 0.0 for i in range(days - 1, -1, -1)}
+    # Every calendar day the range touches, its first partial day included (a 23-hour DST day is never skipped).
+    first, today = datetime.date.fromtimestamp(now - days * 86400), datetime.date.fromtimestamp(now)
+    per_day = {(first + datetime.timedelta(days=i)).isoformat(): 0.0 for i in range((today - first).days + 1)}
     for r in rows:
         day = time.strftime("%Y-%m-%d", time.localtime(r.get("started") or 0))
         if day in per_day:

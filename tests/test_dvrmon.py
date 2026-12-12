@@ -303,7 +303,7 @@ class HistoryTests(Base):
         h = self.mon.history(days=7)
         self.assertEqual(([s["key"] for s in h["sessions"]], h["stats"]["hours"], h["stats"]["top_channel"]),
                          (["c", "b"], 1.5, "KTVU"))
-        self.assertEqual(len(h["stats"]["per_day"]), 7)
+        self.assertEqual(len(h["stats"]["per_day"]), 8)   # 7 x 24 h touch 8 calendar days
         self.assertEqual(sum(d["hours"] for d in h["stats"]["per_day"]), 1.5)
         self.assertEqual(h["stats"]["top_devices"][0], {"name": "Living Room", "hours": 1.0, "sessions": 1,
                                                         "brand": "appletv"})
@@ -362,6 +362,12 @@ class ActionTests(Base):
         self.assertEqual(cm.exception.status, 502)
         self.assertEqual(len(self.fake.posts), 1)
         self.assertNotIn("203.0.113.9", [ip for ip, _ in self.fake.device_calls])
+        # The device moved to another program since the last read: nothing is stopped.
+        self.fake.devices["192.168.1.41"] = dict(self.fake.devices["192.168.1.41"], now_playing={"title": "Other"})
+        with self.assertRaises(dvrmon.MonitorError) as cm:
+            self.mon.stop_playback("6-file-5938-192.168.1.41")
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(len(self.fake.posts), 1)
         # Den Streamer is away from home: its local_ip is on its own network and is never contacted.
         self.assertNotIn("192.168.1.99", [ip for ip, _ in self.fake.device_calls])
 
