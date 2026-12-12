@@ -444,7 +444,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
-        guide_fields.append((cid, g.get("mode"), g.get("station_id"), g.get("xmltv_id"), g.get("xmltv_provider")))
+        # plex_key included: setting a Plex station by hand (or the plex_guide toggle below) changes the
+        # lineup XMLTV's programs, so the snapshot must see it or the DVR keeps the old guide until the
+        # next 12 h/provider refresh.
+        guide_fields.append((cid, g.get("mode"), g.get("station_id"), g.get("xmltv_id"), g.get("xmltv_provider"),
+                             g.get("plex_key", "")))
     built = True
     try:
         text = m3u_func(cfg, lineup_id)
@@ -476,7 +480,8 @@ def _snapshot(cfg, lineup_id, m3u_func):
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
-            "games": games, "numbers": numbers}    # None: unknown, the caller keeps the last
+            "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
+            "numbers": numbers}    # None: unknown, the caller keeps the last
 
 
 def _in_event_group(entry):
@@ -841,7 +846,7 @@ class Syncer:
                     self.baseline[lineup_id] = new
                     return None
                 old = old or {}
-                settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
+                settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url", "plex_guide"))
                 # The selected source type flipped (HLS <-> MPEG-TS) without a guide/base
                 # change: the DVR source must be rewritten, or it keeps serving the old type.
                 # A baseline from before type tracking (no source_type) counts as changed, so

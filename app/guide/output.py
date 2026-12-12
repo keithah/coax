@@ -177,6 +177,35 @@ def row_numbers(rows, keep=bool):
     return out
 
 
+def _claim_pool(rows):
+    """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
+    game channel holds moves above the highest number here, on every numbering path (its own number, a start
+    number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one number
+    files the game's program on the wrong channel in Channels DVR. "" (no number) is left alone."""
+    held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
+    if not held:
+        return rows
+
+    def key_of(n):
+        whole, _dot, frac = n.partition(".")
+        return (int(whole), frac) if whole.isdigit() else None
+
+    top = max((int(n.partition(".")[0]) for _ch, n, _name in rows
+               if n and n.partition(".")[0].isdigit()), default=0)
+    taken = {k for k in (key_of(n) for _ch, n, _name in rows if n) if k is not None}
+    out = []
+    for ch, n, name in rows:
+        if n and not is_game(ch) and key_of(n) in held:
+            top += 1
+            while (top, "") in taken:
+                top += 1
+            taken.add((top, ""))
+            out.append((ch, str(top), name))
+        else:
+            out.append((ch, n, name))
+    return out
+
+
 def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
@@ -184,11 +213,11 @@ def numbered(config, lineup_id):
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
-        return _real_numbers(config, lineup, entries) + games(config, lineup)
+        return _claim_pool(_real_numbers(config, lineup, entries) + games(config, lineup))
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
-    return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-            for ch, position, name in entries] + games(config, lineup)
+    return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
+                        for ch, position, name in entries] + games(config, lineup))
 
 
 def carries_games(lineup):

@@ -236,6 +236,20 @@ def _year(month, day, today):
     return best
 
 
+def _wall(date, hour, minute, tz):
+    """A wall-clock time in tz as an aware datetime. A time the spring-forward clocks skip does not exist:
+    combine() would silently read it an hour late (2:30am becomes 3:30am EDT, airing an hour behind the
+    kickoff). Step forward to the first minute that exists, as browse.start_of does. A repeated fall-back
+    time keeps fold 0 (the first one), which the round-trip accepts unchanged."""
+    wall = datetime.datetime.combine(date, datetime.time(hour, minute))
+    for _ in range(180):
+        at = wall.replace(tzinfo=tz)
+        if datetime.datetime.fromtimestamp(at.timestamp(), tz).replace(tzinfo=None) == wall:
+            return at
+        wall += datetime.timedelta(minutes=1)
+    return wall.replace(tzinfo=tz)
+
+
 def _when(m, now, group_zone=None):
     """The kickoff a SCHEDULE match names, as an aware datetime, or None when it states no zone or is not a real
     date. In an event group a time with no zone is on the group's clock (group_zone)."""
@@ -269,7 +283,7 @@ def _when(m, now, group_zone=None):
             hour, minute = int(g["h"]) % 12 + (12 if g["ap"].lower() == "p" else 0), int(g["mi"] or 0)
         else:
             hour, minute = int(g["h24"]), int(g["mi24"])
-        when = datetime.datetime.combine(date, datetime.time(hour, minute), tz)
+        when = _wall(date, hour, minute, tz)
     except (ValueError, TypeError, KeyError):
         return None
     if date is None or abs((date - today).days) > FAR_DAYS:
@@ -419,8 +433,8 @@ def _window(base, rest, w, zone, now, group_zone):
         return _untimed(base, body, notes)
     tz = zoneinfo.ZoneInfo(ZONES[w.group("tz").upper()]) if w.group("tz") else group_zone
     try:
-        start = datetime.datetime(int(w.group("y")), int(w.group("mo")), int(w.group("d")),
-                                  int(w.group("h")), int(w.group("mi")), tzinfo=tz)
+        start = _wall(datetime.date(int(w.group("y")), int(w.group("mo")), int(w.group("d"))),
+                      int(w.group("h")), int(w.group("mi")), tz)
     except ValueError:
         return None
     if not body or abs((start.date() - now.astimezone(tz).date()).days) > FAR_DAYS:
@@ -455,12 +469,18 @@ def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
     body = _peel_notes(m.group("body").strip(" -|:@"), notes)
     if not body:
         return None
-    tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if m.group("tz") else group_zone
-    day = day or now.astimezone(group_zone).date()
-    start = datetime.datetime.combine(day, datetime.time(hour, minute), tz)
+    named = bool(m.group("tz"))
+    tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if named else group_zone
+    if named and tz.key != group_zone.key:
+        # The name states its own clock: the day is that clock's day (seen's moment in it, else now's), not
+        # the group zone's, which is a day off whenever the two clocks straddle midnight differently.
+        day = (seen or now).astimezone(tz).date()
+    else:
+        day = day or now.astimezone(group_zone).date()
+    start = _wall(day, hour, minute, tz)
     if seen is not None:
         hours = LEAGUES[base["league"]][2] if base.get("league") in LEAGUES else GENERIC_HOURS
-        later = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(hour, minute), tz)
+        later = _wall(day + datetime.timedelta(days=1), hour, minute, tz)
         if start + datetime.timedelta(hours=hours) <= seen and later - seen <= datetime.timedelta(hours=ROLL_HOURS):
             start = later
     return _event(base, body, notes, start, zone)
@@ -1301,6 +1321,7 @@ class Espn:
         games = []
         if self._deadline is None:
             self._deadline = time.monotonic() + LOOKUP_SECONDS
+        answered = 0
         for path in ESPN_BOARDS:
             if time.monotonic() > self._deadline:
                 log.warning("ESPN scoreboards too slow; the rest of the streaming events use their names only")
@@ -1315,7 +1336,13 @@ class Espn:
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
                 self._down = True
                 break
+            answered += 1
             games.extend(board_games(path, data))
+        if not answered and not self._down:
+            # Every board refused (an ESPN outage or rate limit read as per-board HTTP errors): an empty day
+            # kept to disk would read as an authoritative "no games" for RESOLVE_RETRY. Down, and not kept.
+            log.warning("ESPN scoreboards all refused for %s; streaming events use their names only", day)
+            self._down = True
         self._days[day] = games
         if not self._down:
             _keep_day(day, games)    # every board answered or refused: the events-only rebuild reads this copy
@@ -2162,13 +2189,19 @@ def _find(p, sides, guide, now):
     espn = _espn_find(p, sides, guide, now)
     if gracenote is not None:
         g = gracenote
-        # ESPN's id and place only for the same airing: two games of the same teams can both be near the name.
+        # ESPN's place only for the same airing: two games of the same teams can both be near the name.
         same = espn is not None and abs(espn["start"] - g["start"]) <= AIRING_NEAR
+        # The game id keys the one-listing rule, and a team channel keys the same game by its schedule id
+        # (espn:/tsdb-) even when Gracenote overlays its listing. So the slot keys by ESPN's id whenever the
+        # name's ESPN game is the same two teams within MATCH_HOURS of the airing, not only within
+        # AIRING_NEAR: a flexed start must not split one game into two listings (espn: here, gracenote:
+        # there). gracenote: remains only when ESPN has no such game at all.
+        near = espn is not None and abs(espn["start"] - g["start"]) <= datetime.timedelta(hours=MATCH_HOURS)
         return {"source": "gracenote", "id": g["program"], "title": g["title"], "name": g["event"] or p["event"],
                 "place": espn["place"] if same else "", "summary": g["summary"], "image": g["image"],
                 "start": g["start"], "stop": g["stop"],
                 "categories": list(dict.fromkeys(g["genres"] + g["categories"])), "live": g["live"],
-                "new": g["new"], "game_id": "espn:" + espn["id"] if same else "gracenote:" + g["program"]}
+                "new": g["new"], "game_id": "espn:" + espn["id"] if near else "gracenote:" + g["program"]}
     if espn is None:
         return None
     g = espn
@@ -2434,7 +2467,22 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
             times = "%s / %s%s" % (west.strftime("%-I:%M %p %Z"), "" if east.date() == west.date() else east.strftime("%a "),
                                    east.strftime("%-I:%M %p %Z"))
             about = airing["desc"] if airing["desc"] and airing["desc"] != airing["name"] else ""
-            at = hour
+            # Hourly rows only for the last day before kickoff. A name dated weeks out used to write ~500
+            # programmes per channel into the lineup XMLTV, bloating the file and slowing the DVR's guide
+            # ingest; before that window one programme carries the same "starts ..." text for the whole span.
+            rows_from = max(hour, (kick - datetime.timedelta(hours=24)).astimezone(datetime.timezone.utc)
+                            .replace(minute=0, second=0, microsecond=0))
+            if rows_from > hour:
+                left = max(int((kick - hour).total_seconds() // 60), 0)
+                wait = " ".join(x for x in ("%d h" % (left // 60) if left >= 60 else "", "%d min" % (left % 60) if left % 60 else "") if x)
+                text = "Starts %s, %s%s.%s" % (west.strftime("%a %b %-d"), times, ", in " + wait if wait else "",
+                                               " " + about if about else "")
+                soon = _program(cid, hour, rows_from, "%s%s: %s" % ("" if today else west.strftime("%a "), times, airing["name"]),
+                                text, airing["image"] or logo)
+                if wait:
+                    _text(soon, "sub-title", "Starts in " + wait, lang="en")
+                programs.append(_order(soon))
+            at = rows_from
             while at < start:
                 end = min(at + datetime.timedelta(hours=1), start)
                 left = max(int((kick - at).total_seconds() // 60), 0)
