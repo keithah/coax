@@ -895,10 +895,10 @@ def exists(kind, key):
     return bool(_read(lambda con: con.execute("SELECT 1 FROM %s WHERE key = ?" % table, (key,)).fetchone()))
 
 
-def browse(sport):
+def browse(sport, offseason=False):
     """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, games}]}]}] of one sport:
     "International" first, then countries, leagues and teams by name. A team's games are all of its games, in any
-    competition; leagues without games are left out."""
+    competition; leagues without games are left out, or listed with games 0 when offseason."""
     def q(con):
         teams = {}
         for lk, tk, name, logo, n in con.execute(
@@ -909,8 +909,8 @@ def browse(sport):
             teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "games": n})
         countries = {}
         for key, name, country, kind, n in con.execute(
-                "SELECT l.key, l.name, l.country, l.kind, COUNT(*) FROM league l JOIN game g ON g.league_key = l.key "
-                "WHERE l.sport = ? GROUP BY l.key", (sport,)):
+                "SELECT l.key, l.name, l.country, l.kind, COUNT(g.key) FROM league l %s JOIN game g "
+                "ON g.league_key = l.key WHERE l.sport = ? GROUP BY l.key" % ("LEFT" if offseason else ""), (sport,)):
             countries.setdefault(country or "International", []).append(
                 {"key": key, "name": name, "kind": kind, "games": n,
                  "teams": sorted(teams.get(key, []), key=lambda t: t["name"].lower())})
@@ -948,11 +948,12 @@ def _hit(needle, name):
     return (" %s" % needle) in " " + common._key(name)
 
 
-def search(text, limit=50):
+def search(text, limit=50, offseason=False):
     """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
     league_names, games}], "countries": [country]} whose names hold text as whole words or a word's start, ignoring
     case and accents, and every league and team of a country the text names (countries_named, given back as
-    "countries"): name hits first, at most limit of each, only those with games."""
+    "countries"): name hits first, at most limit of each. Only those with games, and leagues without games too (games
+    0) when offseason."""
     needle = common._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
@@ -966,7 +967,8 @@ def search(text, limit=50):
         leagues = pick([{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
                         for k, n, s, c, kd, lg, g in con.execute(
                             "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(g.key) FROM league l "
-                            "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")])
+                            "%s JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name"
+                            % ("LEFT" if offseason else ""))])
         teams = pick([{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
                        "games": g}
                       for k, n, s, c, lg, ls, g in con.execute(

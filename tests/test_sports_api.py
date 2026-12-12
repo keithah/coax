@@ -164,6 +164,11 @@ class SportsApiCase(SportsBase):
         self.assertEqual(self.request("/api/sports/league")[0], 404)
 
 
+def lazy_taxonomy():
+    from app.sports import taxonomy
+    return taxonomy
+
+
 class SportsGuideApiTest(SportsBase):
     EPL = "unamerican-football/england/english-premier-league"
     ARSENAL = "unamerican-football/england/arsenal"
@@ -264,12 +269,34 @@ class SportsGuideApiTest(SportsBase):
         with mock.patch.object(index, "followed", return_value=[]):     # dropped three hours after its start
             self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"], {"used": 1, "limit": 50})
 
+    def test_off_season_leagues_only_with_the_toggle(self):
+        wnba = {"sport": "basketball", "slug": "wnba", "id": "59", "name": "WNBA", "country": "United States",
+                "kind": "league"}
+        from app.sports import sources
+        self.assertIs(index._default_sources()["espn_leagues"], sources.espn_leagues)
+        index.refresh({}, now=self.now, sleep=lambda s: None,
+                      sources={"espn": lambda day: [], "espn_leagues": lambda: [wnba]})
+        key = "basketball/united-states/wnba"
+        self.assertEqual(self.get("/api/sports/search", q="wnba")["leagues"], [])
+        found = self.get("/api/sports/search", q="wnba", offseason="1")["leagues"]
+        self.assertEqual([(x["key"], x["games"]) for x in found], [(key, 0)])
+        self.assertEqual(self.get("/api/sports/browse", sport="Basketball")["countries"], [])
+        shown = self.get("/api/sports/browse", sport="Basketball", offseason="1")["countries"]
+        self.assertEqual([(c["country"], [lg["key"] for lg in c["leagues"]]) for c in shown], [("United States", [key])])
+        self.assertEqual(self.get("/api/sports/league", key=key)["games"], [])      # a deep link always answers
+        status, out = self.post("/api/sports/guide", {"kind": "league", "key": key, "on": True})
+        self.assertEqual(status, 200, out)          # followed now, it waits for its games
+
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})
         self.assertEqual((status, out), (200, {"pinned": ["Hockey"]}))
         data = self.get("/api/sports/day", date=self.date)
-        self.assertEqual(data["sport"], "Hockey")
+        # a pinned sport with no games in the 14 days is hidden, and the page opens on one that has games
+        self.assertEqual((data["sport"], [s["sport"] for s in data["sports"]]), (SOCCER, [SOCCER]))
+        data = self.get("/api/sports/day", date=self.date, offseason="1")      # unless Off-season is on
         self.assertEqual(data["sports"][0], {"sport": "Hockey", "pinned": True, "games": 0})
+        self.assertEqual(len(data["sports"]), len(lazy_taxonomy().SPORTS))
+        self.assertEqual(self.get("/api/sports/day", date=self.date, sport="Hockey")["sport"], "Hockey")
         self.assertEqual(self.post("/api/sports/pin", {"sport": "Hockey", "pinned": False})[1], {"pinned": []})
         self.assertEqual(self.post("/api/sports/pin", {"sport": "Soccer", "pinned": True})[0], 400)
 
