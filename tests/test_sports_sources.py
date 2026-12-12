@@ -342,7 +342,9 @@ class SportsDbTest(unittest.TestCase):
         self.assertEqual((pursuit["sport"], pursuit["league"], pursuit["kind"], pursuit["country"], pursuit["teams"]),
                          ("Winter Sports", "Biathlon World Cup", "international", "", []))
         self.assertNotIn("timed", pursuit)
-        self.assertIs(games["Mens Sprint Free"]["timed"], False)     # 00:00:00 without sides: a date alone
+        sprint = games["Mens Sprint Free"]
+        self.assertIs(sprint["timed"], False)     # 00:00:00 without sides: a date alone
+        self.assertEqual(sprint["league"], "FIS Cross-Country Ski World Cup")    # answered " FIS Cross-Country ..."
         self.assertEqual(games["Mens Sharqiyah International 5km"]["sport"], "Athletics")
         rock = games["Toronto Rock vs Saskatchewan Rush"]
         self.assertEqual((rock["sport"], [t["name"] for t in rock["teams"]]),

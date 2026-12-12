@@ -341,7 +341,7 @@ def _sportsdb_game(e):
         start = None if day is None else day - day % 86400 + 12 * 3600
     if not label or start is None or not e.get("idEvent") or str(e.get("strPostponed") or "").lower() == "yes":
         return None
-    league = e.get("strLeague") or ""
+    league = (e.get("strLeague") or "").strip()     # " FIS Cross-Country Ski World Cup" (Dec 12, 2026)
     kind = taxonomy.league_kind(league)
     teams = [{"name": away, "id": str(e.get("idAwayTeam") or ""), "logo": e.get("strAwayTeamBadge") or ""},
              {"name": home, "id": str(e.get("idHomeTeam") or ""), "logo": e.get("strHomeTeamBadge") or ""}]
