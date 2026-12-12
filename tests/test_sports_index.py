@@ -290,14 +290,77 @@ class SportsIndexTest(unittest.TestCase):
         index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H, sources=fakes, sleep=lambda s: None)
         self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok, 2 days not answered (HTTP 503)",
                                                      "thesportsdb": "ok, 1 day not answered (HTTP 429)"})
-        # refused twice in a row: left alone for the rest of the refresh, not asked 6 times
-        self.assertEqual([a for a in asked if a[1] >= "20261223"], [("DE", "20261223"), ("ES", "20261223")])
+        # refused twice in a row: left alone for the rest of the refresh, no other country asked
+        self.assertEqual([a for a in asked if a[1] >= "20261223"], [("US", "20261223"), ("US", "20261224")])
+        self.assertEqual({c for c, _ in asked}, {"US"})
         del asked[:]
         fakes["justwatch"] = lambda country, day: asked.append((country, day)) or []
         fakes["sportsdb"] = lambda key, day: []
         index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H + 600, sources=fakes, sleep=lambda s: None)
-        self.assertEqual(sorted(asked), [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
+        self.assertEqual(sorted(a for a in asked if a[1] >= "20261223"),
+                         [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
         self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+
+    def cold(self, countries, espn=None):
+        """A first build in an empty folder with every source stubbed: the JustWatch reads, and the fakes."""
+        shutil.rmtree(self.dir)
+        os.mkdir(self.dir)
+        asked = []
+
+        def justwatch(country, day):
+            asked.append((country, day))
+            start = NOW + 2 * H + D * (int(day) - 20261211)
+            return [dict(game("justwatch", "se-" + day, "Liga", "scn-1", start, ("Sevilla %s" % day, ""),
+                              ("Betis %s" % day, ""), casts=[{"country": country, "name": "TV " + country,
+                                                              "kind": "tv"}]), country="")]
+        fakes = dict(self.fakes.sources(), justwatch=justwatch, justwatch_countries=lambda: list(countries))
+        if espn:
+            fakes["espn"] = espn
+        return asked, fakes
+
+    def test_a_first_build_reads_justwatch_44_times_not_364(self):
+        countries = ["%s%s" % (a, b) for a in "ABC" for b in "ABCDEFGH"] + ["GB", "US"]     # 26, as JustWatch lists
+        asked, fakes = self.cold(countries)
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sources=fakes, sleep=lambda s: None)
+        days = ["202612%02d" % d for d in range(11, 25)]
+        self.assertEqual(len(asked), 14 + index.JW_LATER)
+        self.assertEqual(len(asked), 44)
+        self.assertEqual(asked[:14], [("US", d) for d in days])     # every day's events, from one country
+        self.assertEqual(asked[14:], [(c, "20261211") for c in sorted(countries)[:25]] + [
+            (c, "20261212") for c in sorted(countries)[:5]])        # then offers, near days first
+        self.assertEqual(len(index.games(NOW, NOW + 14 * D, league="unamerican-football/intl/liga")), 14)
+        self.assertEqual(index.status()["sources"]["justwatch"], "ok")
+
+    def test_deferred_justwatch_countries_are_all_read_on_later_refreshes(self):
+        countries = ["AU", "DE", "ES", "GB", "IN", "US"]
+        asked, fakes = self.cold(countries)
+        for hour in range(4):       # 14 x 5 deferred reads, 30 a refresh: 3 refreshes
+            index.refresh({}, now=NOW + hour * H, sources=fakes, sleep=lambda s: None)
+        days = ["202612%02d" % d for d in range(11, 25)]
+        self.assertEqual({a for a in asked}, {(c, d) for c in countries for d in days})
+        self.assertEqual(len([a for a in asked if a[0] != "US"]), 70)       # each once: nothing is due again yet
+        last = index.games(NOW + 13 * D, NOW + 14 * D, league="unamerican-football/intl/liga")[0]
+        self.assertEqual({b["country"] for b in last["broadcasts"]}, set(countries))
+        del asked[:]
+        index.refresh({}, now=NOW + 9 * H, sources=fakes, sleep=lambda s: None)     # and they are read again
+        self.assertEqual(len([a for a in asked if a[0] != "US"]), index.JW_LATER)
+
+    def test_a_first_build_is_ready_once_espn_is_in(self):
+        seen = []
+        asked, fakes = self.cold(["US"])
+        first = fakes["justwatch"]
+
+        def justwatch(country, day):
+            if not seen:
+                seen.append((index.status(), [g["key"] for g in index.games(NOW, NOW + D)]))
+            return first(country, day)
+        fakes["justwatch"] = justwatch
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sources=fakes, sleep=lambda s: None)
+        status, keys = seen[0]
+        self.assertEqual((status["state"], keys), ("ready", ["espn:1", "espn:2"]))
+        self.assertEqual(status["sources"], {"espn": "ok", "justwatch": "not read yet", "thesportsdb": "not read yet"})
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+        self.assertEqual(len(index.games(NOW, NOW + D)), 3)
 
     def test_no_index_yet(self):
         os.remove(index.path())

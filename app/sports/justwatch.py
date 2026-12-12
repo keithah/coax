@@ -12,7 +12,8 @@ What was measured:
   x 373 + 100), so a page is BUCKETS competitions of up to BUCKET_SIZE events. A competition with more events than
   that on a day (NCAA basketball: 350 on Dec 12) is asked again on its own with a bucket of up to MAX_EVENTS.
   A normal day is 1 to 3 requests per country (Dec 12: 21 competitions, 454 events, 2 requests).
-- The events are the same in every country; only the offers differ. Competitions name no country, so a game's
+- The events are the same in every country; only the offers differ (so the index reads each day's events with
+  one country's offers first and the other countries' a few a refresh). Competitions name no country, so a game's
   country is "" (the index can take it from another source's league). Names are asked in English everywhere.
 - The countries are the site's hreflang links (26 on Dec 11); "uk" in a path is GB.
 - There is no horizon on the date: days 12 and 13 ahead (Dec 23 and 24) answered HTTP 200 with games on Dec 11.

@@ -6,6 +6,13 @@ them in a temporary file that is renamed over the old one, so a reader never see
 does not answer, or answers with nothing, keeps its previous rows. ESPN answers are replaced per league and day:
 a day where some scoreboards failed never deletes the games of the leagues that did not answer.
 
+A first build is written as soon as ESPN's days are in (status ready, the other sources "not read yet") and again
+at the end. JustWatch's events are the same in every country and only the offers differ, so each day's events
+are read from one country (JW_FIRST) on ESPN's schedule, 14 reads on a first build, and the other countries'
+offers follow JW_LATER reads a refresh: never read first, near days first, then whatever is oldest once it is
+FAR_AGE old. With 26 countries that is 44 reads on a first build instead of 364, every country and day read
+within 12 hourly refreshes (today and tomorrow within 2), and each read again about every 12 hours.
+
 A source that refuses GIVE_UP reads in a row, or says it is busy (HTTP 429), is not asked again in that refresh;
 what was not read stays due for the next one. Each source's status counts the days whose last read failed (kept
 in meta "failed"): "ok", "ok, 2 days not answered (HTTP 503)", or "not answered (HTTP 429)" from half the days up
@@ -45,6 +52,8 @@ NEAR_DAYS = 2               # today and tomorrow are read again every hour, late
 NEAR_AGE = 50 * 60
 FAR_AGE = 6 * 3600 - 10 * 60
 PAUSE = 2                   # seconds between two source reads, so a low-power host is not hammered
+JW_FIRST = "US"             # JustWatch's events are read with this country's offers (else the first listed)
+JW_LATER = 30               # reads of the other countries' offers in one refresh
 GIVE_UP = 2                 # reads of one source refused in a row: it is left alone until the next refresh
 SOURCES = ("espn", "justwatch", "thesportsdb")
 NEAR = int(events.CLOCK_NEAR.total_seconds())
@@ -203,10 +212,10 @@ def _refresh(config, now, fns, sleep):
         failed = {}
     streak, stopped, answered = {}, {}, {}
 
-    def read(source, scope, day, i, call):
+    def read(source, scope, day, i, call, age=None):
         """Calls call() when (source, scope, day) is due. The answer, or None when not due or not answered."""
         at = fetched.get((source, scope, day))
-        if at is not None and now - at < (NEAR_AGE if i < NEAR_DAYS else FAR_AGE):
+        if at is not None and now - at < (age or (NEAR_AGE if i < NEAR_DAYS else FAR_AGE)):
             return None
         name = _name(source)
         if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
@@ -237,12 +246,37 @@ def _refresh(config, now, fns, sleep):
         if answer:      # an empty answer never replaces good data
             raw[(source, scope, day)] = (now, answer)
 
-    countries = []
-    if "justwatch" in fns and "justwatch_countries" in fns:
-        try:
-            countries = fns["justwatch_countries"]() or []
-        except Exception as exc:  # noqa: BLE001
-            log.warning("JustWatch country list not read (%s)", _error(exc))
+    first = min(eastern[0], utc[0])
+    raw = {k: v for k, v in raw.items() if k[2] >= first}
+    fetched = {k: v for k, v in fetched.items() if k[2] >= first}
+    cold = "refreshed_at" not in meta
+
+    def publish(last):
+        nonlocal matched
+        built = _build(raw, now)
+        if last and "match" in fns:
+            try:
+                found = fns["match"](config, built["games"]) or {}
+                badge = fns.get("badge") or (lambda s: None)
+                matched = {k: (v, badge(v)) for k, v in found.items()}
+            except Exception:  # noqa: BLE001 - the games stay listed with their previous sources
+                log.exception("sports stream matching failed")
+        keys = {g["key"] for g in built["games"]}
+        matched = {k: v for k, v in matched.items() if k in keys}
+        mine = {k: v for k, v in failed.items() if k[2] >= first}
+        meta["failed"] = json.dumps([list(k) + [v] for k, v in sorted(mine.items())])
+        for name in SOURCES:
+            if name in answered or last or "source:" + name not in meta:
+                meta["source:" + name] = _status(name, mine, answered.get(name, 1)) if name in answered or last \
+                    else "not read yet"
+        if "justwatch" in fns and not countries:
+            meta["source:justwatch"] = "not answered (country list)"
+        if not key:
+            meta["source:thesportsdb"] = "off"
+        meta["refreshed_at"] = str(int(now))
+        _write(raw, fetched, meta, matched, built)
+
+    countries = ["-"]       # not asked for yet
     for i, day in enumerate(eastern):
         if "espn" in fns:
             games = read("espn", "", day, i, lambda: fns["espn"](day))
@@ -251,39 +285,35 @@ def _refresh(config, now, fns, sleep):
                 by_league.setdefault(g.get("league_id") or g.get("league") or "", []).append(g)
             for scope, part in by_league.items():
                 keep("espn", scope, day, part)
-        if "justwatch" in fns:
-            for c in countries:
-                keep("justwatch", c, day, read("justwatch", c, day, i, lambda: fns["justwatch"](c, day)))
+    if cold and answered.get("espn"):      # a first build is usable once ESPN's days are in; the rest fills in below
+        publish(False)
+
+    countries = []
+    if "justwatch" in fns and "justwatch_countries" in fns:
+        try:
+            countries = sorted(fns["justwatch_countries"]() or [], key=lambda c: (c != JW_FIRST, c))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("JustWatch country list not read (%s)", _error(exc))
+
+    def justwatch(c, day, i, age=None):
+        keep("justwatch", c, day, read("justwatch", c, day, i, lambda: fns["justwatch"](c, day), age))
+
+    for i, day in enumerate(eastern):       # the events, which are the same in every country, from one
+        if countries:
+            justwatch(countries[0], day, i)
     for i, day in enumerate(utc):
         if key and "sportsdb" in fns:
             keep("thesportsdb", "", day, read("thesportsdb", "", day, i, lambda: fns["sportsdb"](key, day)))
         if key and "sportsdb_tv" in fns:
             keep("thesportsdb-tv", "", day, read("thesportsdb-tv", "", day, i, lambda: fns["sportsdb_tv"](key, day)))
-
-    first = min(eastern[0], utc[0])
-    raw = {k: v for k, v in raw.items() if k[2] >= first}
-    fetched = {k: v for k, v in fetched.items() if k[2] >= first}
-    failed = {k: v for k, v in failed.items() if k[2] >= first}
-    built = _build(raw, now)
-
-    if "match" in fns:
-        try:
-            found = fns["match"](config, built["games"]) or {}
-            badge = fns.get("badge") or (lambda s: None)
-            matched = {k: (v, badge(v)) for k, v in found.items()}
-        except Exception:  # noqa: BLE001 - the games stay listed with their previous sources
-            log.exception("sports stream matching failed")
-    keys = {g["key"] for g in built["games"]}
-    matched = {k: v for k, v in matched.items() if k in keys}
-
-    meta["failed"] = json.dumps([list(k) + [v] for k, v in sorted(failed.items())])
-    for name in SOURCES:
-        if name in answered or "source:" + name not in meta:
-            meta["source:" + name] = _status(name, failed, answered.get(name, 1))
-    if not key:
-        meta["source:thesportsdb"] = "off"
-    meta["refreshed_at"] = str(int(now))
-    _write(raw, fetched, meta, matched, built)
+    # the other countries' offers, JW_LATER reads a refresh: never read first, then the oldest, near days first
+    later = sorted(((fetched.get(("justwatch", c, day), 0), i, c, day)
+                    for i, day in enumerate(eastern) for c in countries[1:]))
+    for at, i, c, day in [x for x in later if not x[0] or now - x[0] >= FAR_AGE][:JW_LATER]:
+        if "justwatch" in stopped:
+            break
+        justwatch(c, day, i, FAR_AGE)
+    publish(True)
 
 
 def _name(source):
