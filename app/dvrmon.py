@@ -304,7 +304,8 @@ class Monitor:
         watched = now - self._touched < WATCH_WINDOW
         clients = self._read("clients", now) or []
         channels = self._read("channels", now) or {}
-        guide_now = self._read("now", now) if watched else None
+        # Live sessions read the current programs even with Status closed, so history names the program (cached 60 s).
+        guide_now = self._read("now", now) if watched or streams else None
         found = {}
         for key, text in (dvr.get("activity") or {}).items():
             a = parse_activity(key, text)

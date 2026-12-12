@@ -162,11 +162,16 @@ class PollTests(Base):
             {"name": "HDHomeRun QUATRO", "total": 4, "in_use": 1}, {"name": "Coax", "total": 6, "in_use": 2}]})
         self.assertEqual(snap["disk"], {"free": 122253193216, "total": 210241560576})
 
-    def test_no_device_or_guide_reads_unless_watched(self):
+    def test_no_device_reads_unless_watched(self):
+        # Live sessions still read the current programs, so history can name them with Status closed.
         self.mon.poll()
         self.assertEqual(self.fake.device_calls, [])
+        self.assertIn(("GET", "/devices/ANY/guide/now"), self.fake.calls)
+        self.fake.data["/dvr/activity"] = {"streams": []}
+        self.fake.calls.clear()
+        self.fake.now = NOW + 120
+        self.mon.poll()
         self.assertNotIn(("GET", "/devices/ANY/guide/now"), self.fake.calls)
-        self.assertEqual(self.playing()["3-stream-107AD491-2.1-192.168.1.40"]["title"], "KTVU")
 
     def test_device_backoff(self):
         del self.fake.devices["192.168.1.40"]
