@@ -49,7 +49,7 @@ WINDOW = 24 * 3600               # the cap's window
 OVERTIME = int(events.OVERTIME.total_seconds())
 HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
 CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
-MESSAGE = ("%s to %s would have %d game channels. coax allows %d in any 24 hours: Channels DVR lists only the first "
+MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
            "750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the "
            "guide slow and unusable.")
 

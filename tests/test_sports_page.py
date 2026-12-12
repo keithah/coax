@@ -45,7 +45,7 @@ TEAM = {"team": {"key": "t:lee", "name": "Leeds", "sport": "Unamerican Football"
 FOUND = {"leagues": [{"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "games": 10, "in_guide": False}],
          "teams": [{"key": "t:sun", "name": "Sunderland", "sport": "Unamerican Football", "country": "England",
                     "league_names": ["EFL Championship", "FA Cup"], "games": 4, "in_guide": False}]}
-REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 in any 24 hours: Channels DVR lists only the "
+REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
            "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
 ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
           "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
