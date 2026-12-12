@@ -15,6 +15,10 @@ window keeps its place, then a team follow beats a league follow, then the earli
 Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
 take the lowest number from FIRST not held by another placed game whose channel overlaps, in order of "from".
 
+Sessions (D6): a motorsport league may be followed for some of practice, sprint, qualifying and race only (its
+entry's "sessions"; all four by default). A game of a session not picked is not chosen: no channel, not in the cap
+or the counter, and a stored channel goes at the next plan like an unfollowed game's. A team follow is never filtered.
+
 A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
 once in the cap; each part keeps its own key and program. cards() groups them.
 
@@ -27,6 +31,8 @@ import datetime
 import re
 
 from app.guide import events
+
+from . import taxonomy
 
 LIMIT = 50
 FIRST, LAST = 6000, 6299         # the reserved pool (D5)
@@ -77,6 +83,14 @@ def follows(config):
             {e["key"] for e in entries if e.get("kind") == "team"})
 
 
+def sessions(config):
+    """{league key: the sessions it is followed for} of every league in the guide: all four unless its entry stores
+    a list (app.config.sports_sessions). Only a motorsport game has a session, so only its leagues are filtered."""
+    entries = ((config or {}).get("sports") or {}).get("guide") or []
+    return {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
+            for e in entries if e.get("kind") == "league"}
+
+
 def by(game, leagues, teams):
     """'team' when one of the game's teams is followed, 'league' when its league is, else None."""
     if any(t.get("key") in teams for t in game.get("teams") or []):
@@ -85,12 +99,15 @@ def by(game, leagues, teams):
 
 
 def chosen(games, config, now):
-    """{game key: (game, by)} of the followed games not over yet."""
+    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for."""
     leagues, teams = follows(config)
+    picked = sessions(config)
     out = {}
     for g in games:
         b = by(g, leagues, teams)
-        if b and end(g) > now:
+        # a league followed for some sessions only (D6): its other sessions are not chosen; a team follow is whole
+        kind = session(g) if b == "league" else None
+        if b and end(g) > now and (kind is None or kind in picked.get(g.get("league_key"), ())):
             out[g["key"]] = (g, b)
     return out
 

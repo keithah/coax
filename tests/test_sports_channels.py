@@ -126,6 +126,17 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(self.stored()["channels"], {})
         self.assertEqual(self.stored()["next_id"], 900000002)     # ids are never handed out again
 
+    def test_dropped_when_its_session_is_no_longer_picked(self):
+        fp1 = game("fp1", NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport", title="Miami Grand Prix Practice 1")
+        race = game("race", NOW + 20 * H, league="l/f1", teams=(), sport="Motorsport", title="Miami Grand Prix")
+        c = cfg(("league", "l/f1"))
+        self.assertEqual(set(channels.plan(c, NOW, games=[fp1, race])), {"6000", "6001"})
+        c["sports"]["guide"][0]["sessions"] = ["race"]
+        # even when the index no longer lists it: the stored game is judged by its own stored sport and title
+        for games in ([fp1, race], [race]):
+            out = channels.plan(c, NOW + 60, games=games)
+            self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6001": "race"})
+
     def test_kept_when_the_index_drops_the_game_mid_window(self):
         nfl = game("nfl", NOW - 3.5 * H, sport="American Football", sources=[("p1", "7", "NFL")])
         channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])

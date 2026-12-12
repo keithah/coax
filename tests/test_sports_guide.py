@@ -53,6 +53,46 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(plan["g2"]["by"], "team")
         self.assertEqual(guide.plan(games, cfg(("league", "l/epl")), NOW)["g1"]["by"], "league")
 
+    def test_a_motorsport_league_is_followed_for_its_picked_sessions_only(self):
+        def f1(key, start, title, **more):
+            return dict(game(key, start, league="l/f1", teams=(), sport="Motorsport", **more), title=title)
+
+        games = [f1("fp1", NOW + 2 * H, "Miami Grand Prix Practice 1"),
+                 f1("ss", NOW + 6 * H, "Miami Grand Prix Sprint Shootout"),
+                 f1("quali", NOW + 26 * H, "Miami Grand Prix Qualifying"), f1("race", NOW + 47 * H, "Miami Grand Prix"),
+                 game("g1", NOW + 2 * H)]
+
+        def follow(picked=None):
+            c = cfg(("league", "l/f1"), ("league", "l/epl"))
+            if picked is not None:
+                c["sports"]["guide"][0]["sessions"] = picked
+            return c
+
+        self.assertEqual(set(guide.plan(games, follow(), NOW)), {"fp1", "ss", "quali", "race", "g1"})
+        plan = guide.plan(games, follow(["qualifying", "race"]), NOW)
+        self.assertEqual(set(plan), {"quali", "race", "g1"})          # the soccer league is not filtered
+        self.assertEqual(plan["g1"]["channel"], 6000)                 # practice holds no number
+        self.assertEqual(guide.counter(games, plan, NOW), {"used": 1, "limit": 50})
+        self.assertEqual(guide.counter(games, guide.plan(games, follow(), NOW), NOW), {"used": 3, "limit": 50})
+        self.assertEqual(set(guide.plan(games, follow([]), NOW)), {"g1"})
+        # a team follow is whole, whatever the league's filter
+        teams = [dict(f1("fp1", NOW + 2 * H, "Practice 1"), teams=[{"key": "t/a", "name": "A"}])]
+        c = follow(["race"])
+        c["sports"]["guide"].append({"kind": "team", "key": "t/a"})
+        self.assertEqual(guide.plan(teams, c, NOW)["fp1"]["by"], "team")
+
+    def test_the_cap_counts_only_the_sessions_picked(self):
+        f1 = [dict(game("p%d" % i, NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice %d" % i)
+              for i in range(30)]
+        f1 += [dict(game("r%d" % i, NOW + 3 * H, league="l/f1", teams=(), sport="Motorsport"), title="Race %d" % i)
+               for i in range(30)]
+        every, races = cfg(("league", "l/f1")), cfg(("league", "l/f1"))
+        races["sports"]["guide"][0]["sessions"] = ["race"]
+        self.assertEqual(guide.check(f1, cfg(), every, NOW)[2], 60)
+        self.assertIsNone(guide.check(f1, cfg(), races, NOW))
+        self.assertEqual(guide.check(f1, races, every, NOW)[2], 60)      # picking practice again is a change that adds
+        self.assertIsNone(guide.check(f1, every, races, NOW))
+
     def test_lengths(self):
         self.assertEqual(guide.end(game("g", 0)), 3 * H)                                   # 2 h + overtime
         self.assertEqual(guide.end(game("g", 0, sport="American Football")), int(4.5 * H))
