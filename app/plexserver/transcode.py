@@ -512,7 +512,7 @@ class Transcoder:
                     if not s.ended and now - s.last > (max(self.idle, WHOLE_IDLE) if s.whole else self.idle)]
         for session in idle:
             log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
-            if self.stop(session.id, quiet=True) and session.args:
+            if self.stop(session.id, quiet=True, sync=True) and session.args:
                 with self._lock:   # the player may only have had a full buffer: revive() brings it back
                     self._idle_ended[session.id] = (session.args, (session.hls_time, session.hls_next,
                                                                    list(session.made)))
@@ -813,12 +813,17 @@ class Transcoder:
         if sessions:
             threading.Thread(target=go, name="plex-end", daemon=True).start()
 
-    def stop(self, sid, quiet=False):
+    def stop(self, sid, quiet=False, sync=False):
         with self._lock:
             session = self._sessions.pop(sid, None)
         if session is None:
             return False
-        self._end_async([session], quiet=quiet)
+        if sync:
+            # The idle sweeper ends inline: it records the revive state (where HLS was) right after stop()
+            # returns, and that state is only complete once _hls_keep has run inside _end.
+            self._end(session)
+        else:
+            self._end_async([session], quiet=quiet)
         return True
 
     def stop_viewer(self, viewer, client=None):

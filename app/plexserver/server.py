@@ -1258,16 +1258,24 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _started_conversion(self, sid, viewer, client_id):
         """True when this request comes from whoever started conversion `sid`: the same token (by its hash), else the
         same Plex app at the same address. Segment addresses carry no token: then the same address. When a token
-        is sent and an owner is recorded, a mismatched token is refused outright (Dec 2026 review): behind one
-        NAT address, the client-supplied identifier alone let a revoked household member spoof the owner's app."""
+        is sent and an owner is recorded, a mismatched token needs the same app at the same address AND a token
+        the sidecar still honors (Dec 2026 review): behind one NAT the client-supplied identifier alone let a
+        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works."""
         token = authmod.token_of(self.headers, self.query)
         address = self.client_address[0]
         if not token:
             return address == viewer
         owner = self.service.conversion_owner(sid)
-        if owner is not None:
-            return owner == authmod.token_hash(token)
-        return address == viewer and self._client_key() == (client_id or viewer)
+        if owner is not None and owner == authmod.token_hash(token):
+            return True
+        if address != viewer or self._client_key() != (client_id or viewer):
+            return False
+        if owner is None:
+            return True
+        try:
+            return bool(self.service.auth.authorize(token).valid)
+        except authmod.Unavailable:
+            return False
 
     def h_transcode_start(self, extension):
         key = _key_of(self.query.get("path"))
