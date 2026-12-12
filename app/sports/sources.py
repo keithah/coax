@@ -1,0 +1,392 @@
+"""Schedule sources of the sports index: every game of a day, from ESPN and TheSportsDB, as normalized games.
+
+A game is a dict:
+    source      "espn" or "thesportsdb"
+    id          the source's event id (a string)
+    sport       a label of taxonomy.SPORTS
+    country     the league's country, "" for an international competition or when the source does not say
+    league, league_id, kind ("league", "cup" or "international")
+    start       unix seconds; stop: unix seconds or None
+    title       the source's event name
+    teams       [away, home] as {"name", "id", "logo"}, or [] for an event without two sides (golf, racing)
+    broadcasts  [{"country", "name", "kind": "tv" or "streaming"}]
+    final       True once ESPN says the game is over (status completed, or state "post"); left out otherwise
+    timed       False for a game its source gives a date but no time (start is then 12:00 UTC of that date, so the
+                game stays on its date in nearly every zone); left out when the start is a real time
+Every function returns None when its source does not answer and [] for a day without games.
+
+ESPN, probed live on Dec 11, 2026 (public API, no credentials):
+- The league list is sports.core.api.espn.com/v2/sports, then /v2/sports/<sport>/leagues?limit=1000: both are
+  lists of $ref links only, so each league's name and country take one more request (league detail). That is
+  about 350 requests, kept in cache/sports-espn-leagues.json for LEAGUES_DAYS. The detail names a country only
+  for national football leagues (eng.2 England; uefa.champions and nfl none), so taxonomy.ESPN_COUNTRY fills the
+  other national leagues. The core list of cricket leagues is empty.
+- site.api.espn.com/apis/site/v2/sports/<sport>/all/scoreboard?dates= answers for soccer (143 games on Dec 12,
+  every game of 11 sampled league scoreboards among them; the default limit is 100, so limit=1000) and mma (UFC
+  and PFL). It answers 400 for football, basketball, hockey, baseball and racing, 404 for cricket, and for golf it
+  answered but left out the DP World Tour event. So soccer and mma use "all" (ALL_BOARDS); its games name their
+  league only by id, in uid "s:600~l:<id>~e:<id>", looked up in the league list.
+- Cricket comes from site.web.api.espn.com/apis/v2/scoreboard/header?sport=cricket&dates= (all leagues, one
+  request; it lists matches running on the day, multi-day tests included, and has no broadcasts).
+- Every other sport is one scoreboard per league and day, WORKERS at a time. A racing weekend with typed
+  competitions (F1) is one game per session (_espn_games).
+Broadcasts are ESPN's US listings: competitions[].geoBroadcasts (type STREAMING or TV), then
+competitions[].broadcasts[].names not already listed.
+
+TheSportsDB: eventsday.php?d=<date> without a league answers every sport of a day (the free key "123" answers
+3 games). Its TV listings are the v2 route /api/v2/json/filter/tv/day/<date> with the key in the X-API-KEY header
+(premium only; the response shape is TheSportsDB's published example, filter_tv_events_by_date.json, not checked
+against a live answer; each filter answers at most 100 rows). Keys are never logged: a failure is logged as its
+HTTP status or exception type, never its URL (the v1 URL holds the key). The free key answered every day asked on
+Dec 11, 2026 (Dec 12 and Dec 25, HTTP 200): there is no horizon on the date. TheSportsDB limits requests per minute
+(HTTP 429); after one, it is not asked again for schedule.FAIL_SECONDS.
+"""
+
+import concurrent.futures
+import datetime
+import json
+import logging
+import os
+import urllib.parse
+import zoneinfo
+
+from app.guide import events, schedule
+from app.providers.catalog import atomic_write_json
+
+from . import taxonomy
+
+log = logging.getLogger("coax.sports.sources")
+
+CORE = "https://sports.core.api.espn.com/v2/sports"
+SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/%s/scoreboard?dates=%s&limit=1000"
+HEADER = "https://site.web.api.espn.com/apis/v2/scoreboard/header?sport=%s&dates=%s"
+ALL_BOARDS = ("soccer", "mma")
+HEADER_SPORTS = ("cricket",)
+LEAGUES_DAYS = 7
+WORKERS = 8
+SPORTSDB_V2 = "https://www.thesportsdb.com/api/v2/json/"
+SPORTSDB_FREE = ("123", "3")    # free keys: no v2, so no TV listings
+ZONE = zoneinfo.ZoneInfo(schedule.SCHEDULE_ZONE)
+
+
+why = {}    # source -> why its last request failed ("HTTP 429"), for the index's status
+
+
+def _failed(source, exc):
+    """Notes why a source failed and returns it for the log line: the HTTP status, a source's own message
+    (ValueError), else the exception type. Never a URL. After HTTP 429 (too many requests) the whole source is
+    not asked again for schedule.FAIL_SECONDS (busy)."""
+    code = getattr(exc, "code", None)
+    why[source] = "HTTP %d" % code if isinstance(code, int) else str(exc) if isinstance(exc, ValueError) \
+        else type(exc).__name__
+    if code == 429:
+        schedule._failed[("sports", source)] = events.clock()
+    return why[source]
+
+
+def busy(source):
+    """Whether the source answered HTTP 429 in the last schedule.FAIL_SECONDS."""
+    return schedule._backing_off(("sports", source), events.clock())
+
+
+def _unix(text):
+    try:
+        when = datetime.datetime.fromisoformat(str(text).replace(" ", "T"))
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return int(when.timestamp())
+
+
+def _slug(ref):
+    return urllib.parse.urlsplit(ref).path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _pool(jobs, run):
+    """run(job) for every job, WORKERS at a time: [(job, result or the exception)]."""
+    def safe(job):
+        try:
+            return job, run(job)
+        except Exception as exc:  # noqa: BLE001 - one league never stops the others
+            return job, exc
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+        return list(pool.map(safe, jobs))
+
+
+# ---------------------------------------------------------------- ESPN leagues
+
+def _league(sport, d):
+    name = d.get("name") or d.get("shortName") or d.get("slug") or ""
+    country = taxonomy.espn_country("%s/%s" % (sport, d.get("slug") or ""))
+    if country is None:
+        country = ((d.get("country") or {}).get("name") or "").strip()
+    kind = "international" if sport == "soccer" and not country else taxonomy.league_kind(name, bool(country))
+    return {"sport": sport, "slug": d.get("slug") or "", "id": str(d.get("id") or ""), "name": name,
+            "abbreviation": d.get("abbreviation") or "", "country": "" if kind == "international" else country,
+            "kind": kind}
+
+
+def _enumerate(fetch):
+    """Every ESPN league of a sport with a label, and whether some request failed. Raises when nothing answered."""
+    sports = [s for s in (_slug(i["$ref"]) for i in (fetch(CORE + "?limit=1000") or {}).get("items") or [])
+              if taxonomy.sport_of("espn", s)]
+    pairs, failed = [], 0
+    for sport, result in _pool(sports, lambda s: fetch("%s/%s/leagues?limit=1000" % (CORE, s))):
+        if isinstance(result, Exception):
+            failed += 1
+            continue
+        pairs += [(sport, _slug(i["$ref"])) for i in (result or {}).get("items") or []]
+    leagues = []
+    for (sport, slug), result in _pool(pairs, lambda p: fetch("%s/%s/leagues/%s" % (CORE, p[0], p[1]))):
+        if isinstance(result, Exception) or not isinstance(result, dict):
+            failed += 1
+        else:
+            leagues.append(_league(sport, dict(result, slug=result.get("slug") or slug)))
+    if failed:
+        log.warning("ESPN league list: %d requests not answered", failed)
+    if not leagues and failed:
+        raise ValueError("no league answered")
+    return leagues, bool(failed)
+
+
+def espn_leagues(get_json=None):
+    """Every ESPN league as {"sport" (ESPN slug), "slug", "id", "name", "abbreviation", "country", "kind"}, kept
+    LEAGUES_DAYS. When ESPN does not answer, the old copy whatever its age, else None. A list with some leagues
+    missing is kept but asked again after schedule.FAIL_SECONDS."""
+    from app import guide
+    path = os.path.join(guide.cache_dir(), "sports-espn-leagues.json")
+    now = events.clock()
+    try:
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)
+        leagues = stored["leagues"] if isinstance(stored["leagues"], list) else None
+        fresh = leagues is not None and events._time_ok(stored.get("fetched_at"), LEAGUES_DAYS)
+    except (OSError, ValueError, KeyError, TypeError):
+        leagues, fresh = None, False
+    key = ("sports", "espn-leagues")
+    if fresh or schedule._backing_off(key, now):
+        return leagues
+    try:
+        found, partial = _enumerate(get_json or events._espn_json)
+    except Exception as exc:  # noqa: BLE001 - an old list beats none
+        log.warning("ESPN league list not read (%s)%s", type(exc).__name__, "; using the last copy" if leagues else "")
+        schedule._failed[key] = now
+        return leagues
+    if partial:     # stamped stale, so it is asked again once the backoff is over
+        schedule._failed[key] = now
+        stamp = now - datetime.timedelta(days=LEAGUES_DAYS)
+    else:
+        schedule._failed.pop(key, None)
+        stamp = now
+    try:
+        atomic_write_json(path, {"fetched_at": stamp.isoformat(), "leagues": found})
+    except OSError as exc:
+        log.warning("could not keep the ESPN league list: %s", exc)
+    return found
+
+
+# ---------------------------------------------------------------- ESPN games
+
+def _broadcasts(comp):
+    found = []
+    for b in comp.get("geoBroadcasts") or []:
+        name = ((b.get("media") or {}).get("shortName") or "").strip()
+        kind = "streaming" if ((b.get("type") or {}).get("shortName") or "").upper() == "STREAMING" else "tv"
+        if name and not any(x["name"] == name for x in found):
+            found.append({"country": "US", "name": name, "kind": kind})
+    for b in comp.get("broadcasts") or []:
+        for name in b.get("names") or []:
+            if name and not any(x["name"] == name for x in found):
+                found.append({"country": "US", "name": name, "kind": "tv"})
+    return found
+
+
+def _teams(competitors):
+    sides = [c for c in competitors or [] if c.get("type", "team") == "team"]
+    if len(sides) != 2 or len(competitors) != 2:
+        return []
+    sides.sort(key=lambda c: c.get("homeAway") != "away")
+    out = []
+    for c in sides:
+        t = c.get("team") or c
+        out.append({"name": t.get("displayName") or t.get("name") or "", "id": str(t.get("id") or c.get("id") or ""),
+                    "logo": t.get("logo") or ""})
+    return out
+
+
+def _espn_game(e, sport, lg):
+    """A normalized game of a scoreboard or header event; lg is its league (from _league), or None."""
+    comp = (e.get("competitions") or [e])[0]
+    # a header event's "status" is text ("post"); its object is fullStatus
+    status = next((s for s in (comp.get("status"), e.get("status"), e.get("fullStatus")) if isinstance(s, dict)),
+                  {}).get("type") or {}
+    label = taxonomy.sport_of("espn", sport)
+    start = _unix(e.get("date") or comp.get("date"))
+    if not label or start is None or not e.get("id") or status.get("name") in ("STATUS_POSTPONED", "STATUS_CANCELED"):
+        return None
+    name = lg["name"] if lg else comp.get("altGameNote") or ""
+    kind = lg["kind"] if lg else taxonomy.league_kind(name)
+    return {"source": "espn", "id": str(e["id"]), "sport": label,
+            "country": "" if kind == "international" else (lg or {}).get("country", ""),
+            "league": name, "league_id": "%s/%s" % (sport, lg["slug"]) if lg and lg["slug"] else "",
+            "kind": kind, "start": start, "stop": _unix(e["endDate"]) if e.get("endDate") else None,
+            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp),
+            # over: the scoreboard's status type, or the header's text status ("post") for cricket
+            **({"final": True} if status.get("completed") or "post" in (status.get("state"), e.get("status"))
+               or status.get("name") == "STATUS_FINAL" else {})}
+
+
+# ESPN's racing competition types (F1), as the words a session is told by (app.sports.guide.session)
+SESSION = {"FP1": "Practice 1", "FP2": "Practice 2", "FP3": "Practice 3", "Qual": "Qualifying",
+           "SS": "Sprint Shootout", "SR": "Sprint", "Race": "Race"}
+
+
+def _espn_games(e, sport, lg):
+    """The normalized games of a scoreboard event: one, or one per session for a racing weekend whose competitions
+    name their type. Probed live on Dec 11, 2026: an F1 weekend is one event with five competitions (type
+    abbreviation FP1, FP2, FP3, SS, SR, Qual, Race), each with its own id, date and broadcasts; NASCAR and IndyCar
+    events are the race alone, one competition without a type."""
+    comps = [c for c in e.get("competitions") or [] if (c.get("type") or {}).get("abbreviation")] \
+        if sport == "racing" else []
+    parts = [dict(e, id=c.get("id"), date=c.get("date"), endDate=None, competitions=[c],
+                  name="%s %s" % (e.get("name") or "", SESSION.get(c["type"]["abbreviation"],
+                                                                   c["type"]["abbreviation"])))
+             for c in comps] or [e]
+    return [g for g in (_espn_game(x, sport, lg) for x in parts) if g]
+
+
+def _league_id(e):
+    for part in str(e.get("uid") or "").split("~"):
+        if part.startswith("l:"):
+            return part[2:]
+    return ""
+
+
+def _day_bounds(day):
+    start = datetime.datetime.strptime(day, "%Y%m%d").replace(tzinfo=ZONE)
+    return int(start.timestamp()), int((start + datetime.timedelta(days=1)).timestamp())
+
+
+def espn_day(day, get_json=None):
+    """ESPN's games of an Eastern day (`YYYYMMDD`) in every league. None when the league list or every scoreboard
+    did not answer; a day where only some scoreboards answered gives their games (the failures are logged)."""
+    fetch = get_json or events._espn_json
+    leagues = espn_leagues(get_json)
+    if leagues is None:
+        return None
+    by_id = {(l["sport"], l["id"]): l for l in leagues}
+    jobs = [("all", s, None) for s in ALL_BOARDS] + [("header", s, None) for s in HEADER_SPORTS] + [
+        ("league", l["sport"], l) for l in leagues
+        if l["slug"] and l["sport"] not in ALL_BOARDS + HEADER_SPORTS and taxonomy.sport_of("espn", l["sport"])]
+    lo, hi = _day_bounds(day)
+
+    def run(job):
+        how, sport, lg = job
+        if how == "header":
+            data = fetch(HEADER % (sport, day)) or {}
+            games = []
+            for s in data.get("sports") or []:
+                for hl in s.get("leagues") or []:
+                    league = _league(sport, hl)
+                    for e in hl.get("events") or []:
+                        g = _espn_game(e, sport, league)
+                        if g and g["start"] < hi and (g["stop"] or g["start"]) >= lo:
+                            games.append(g)
+            return games
+        data = fetch(SCOREBOARD % ("%s/%s" % (sport, "all" if how == "all" else lg["slug"]), day)) or {}
+        return [g for e in data.get("events") or []
+                for g in _espn_games(e, sport, lg or by_id.get((sport, _league_id(e))))]
+
+    results = _pool(jobs, run)
+    failed = [job for job, r in results if isinstance(r, Exception)]
+    if failed:
+        log.warning("ESPN day %s: %d of %d scoreboards not read (%s)", day, len(failed), len(jobs),
+                    type(next(r for _, r in results if isinstance(r, Exception))).__name__)
+    if jobs and len(failed) == len(jobs):
+        return None
+    seen, games = set(), []
+    for _, r in results:
+        for g in r if isinstance(r, list) else []:
+            if g["id"] not in seen:
+                seen.add(g["id"])
+                games.append(g)
+    return games
+
+
+# ---------------------------------------------------------------- TheSportsDB
+
+def _sportsdb_game(e):
+    label = taxonomy.sport_of("thesportsdb", e.get("strSport"))
+    start = _unix(e.get("strTimestamp"))
+    away, home = e.get("strAwayTeam") or "", e.get("strHomeTeam") or ""
+    # An event with a date but no time is stamped 00:00 (seen Dec 11, 2026: F2 "Abu Dhabi Sprint Race", strTime
+    # "00:00:00"). Midnight UTC is also a real start (19:00 Eastern), so with two sides it is believed unless
+    # strTime is empty; an event without sides (a race session, a card) at exactly 00:00:00 is taken as untimed.
+    untimed = start is None or start % 86400 == 0 and (not e.get("strTime") or not (away and home))
+    if untimed:
+        day = _unix(e.get("dateEvent")) if e.get("dateEvent") else start
+        start = None if day is None else day - day % 86400 + 12 * 3600
+    if not label or start is None or not e.get("idEvent") or str(e.get("strPostponed") or "").lower() == "yes":
+        return None
+    league = e.get("strLeague") or ""
+    kind = taxonomy.league_kind(league)
+    teams = [{"name": away, "id": str(e.get("idAwayTeam") or ""), "logo": e.get("strAwayTeamBadge") or ""},
+             {"name": home, "id": str(e.get("idHomeTeam") or ""), "logo": e.get("strHomeTeamBadge") or ""}]
+    return {"source": "thesportsdb", "id": str(e["idEvent"]), "sport": label,
+            # shortcut: strCountry is the event's country, which is the league's except for a game played abroad;
+            # the league's own country is one lookupleague.php request per league, if the tree needs it exact.
+            "country": "" if kind == "international" else e.get("strCountry") or "",
+            "league": league, "league_id": str(e.get("idLeague") or ""), "kind": kind, "start": start,
+            "stop": None, "title": e.get("strEvent") or "", "teams": teams if away and home else [],
+            "broadcasts": [], **({"timed": False} if untimed else {})}
+
+
+def _date(day):
+    return "%s-%s-%s" % (day[:4], day[4:6], day[6:])
+
+
+def sportsdb_day(key, day, get_json=None):
+    """TheSportsDB's games of a day (`YYYYMMDD`; TheSportsDB's own date, UTC) in every sport. None without a key
+    or when it does not answer (or answered HTTP 429 a moment ago)."""
+    key = str(key or "").strip()
+    if not key or busy("thesportsdb"):
+        return None
+    try:
+        data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, "eventsday.php?d=%s" % _date(day))) or {}
+        return [g for g in map(_sportsdb_game, data.get("events") or []) if g]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("TheSportsDB day %s not read (%s)", day, _failed("thesportsdb", exc))
+        return None
+
+
+def _v2_json(url, headers):
+    import urllib.request
+    request = urllib.request.Request(url, headers=dict(headers, Accept="application/json"))
+    with urllib.request.urlopen(request, timeout=schedule.SPORTSDB_TIMEOUT) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+def sportsdb_tv(key, day, get_json=None):
+    """TheSportsDB's TV listings of a day (`YYYYMMDD`) as {event id: [broadcast]}, the country a name ("United
+    Kingdom"). {} without a key or with a free key (no v2); None when it does not answer. get_json(url, headers)."""
+    key = str(key or "").strip()
+    if not key or key in SPORTSDB_FREE:
+        return {}
+    if busy("thesportsdb"):
+        return None
+    try:
+        data = (get_json or _v2_json)(SPORTSDB_V2 + "filter/tv/day/%s" % _date(day), {"X-API-KEY": key}) or {}
+        rows = data.get("filter") or []
+    except Exception as exc:  # noqa: BLE001
+        log.warning("TheSportsDB TV listings %s not read (%s)", day, _failed("thesportsdb", exc))
+        return None
+    found = {}
+    for row in rows if isinstance(rows, list) else []:
+        event, name = str(row.get("idEvent") or ""), (row.get("strChannel") or "").strip()
+        if not event or not name:
+            continue
+        cast = {"country": row.get("strCountry") or "", "name": name, "kind": "tv"}
+        if cast not in found.setdefault(event, []):
+            found[event].append(cast)
+    return found

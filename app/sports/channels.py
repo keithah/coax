@@ -1,0 +1,242 @@
+"""The live game channels: which followed game holds which number of the pool, stored, and the channel each one is
+(docs/superpowers/specs/2026-12-11-sports-design.md, "Game channels", "Where game channels plug in", D5, D7).
+
+plan() runs after every sports index refresh and every change of the guide follows. It keeps each stored game
+channel while its game is still followed and not past its end (a game keeps its number for life; a game ESPN
+marked final ends without the overtime, guide.end), drops it at the first plan after, and gives each newly due game (from its start minus 24 hours) the number guide.plan gives it,
+planned around the stored ones. A stored game is judged by its own stored league and teams when the index no longer
+lists it (the index drops a game three hours after its start; an unreadable index reads as no games), so a channel
+never goes away mid-game. A stored game the index now lists under another key (a better source's copy took it over,
+index.renamed) is that game: it keeps its number and channel id under the new key, never a second channel. Streams are read again from the index at each plan: a game with no source keeps its
+channel with no streams.
+
+Stored in <data>/sports-channels.json (data, never config): {"channels": {number: assignment}, "notified": {game
+key: end}, "next_id": int}, the second the games already reported to the bell as left out (each once), the third
+the next hub channel id to hand out.
+
+Identity: each number has the uuid game-<n> and the tvg-id coax-game-<n>, so its playlist address never changes;
+each game has its own numeric channel id (channel_id, from FIRST_ID up, never reused, kept for the game's life),
+so Smart Standby blocks, failure clocks and resume state never pass from one game to the next on the same number,
+and the engines, which take only numeric channel ids, treat a game channel like any other.
+"""
+
+import copy
+import datetime
+import json
+import logging
+import os
+import re
+import threading
+import time
+
+from app import config as configmod
+from app.guide import events
+
+from . import guide
+from .match import UHD
+
+log = logging.getLogger("coax.sports.channels")
+
+FILE = "sports-channels.json"
+GROUP = "Sports"
+FIRST_ID = 900000000    # far above any config channel id
+OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change there would be more than %d game channels "
+            "in 24 hours, and the games placed first keep theirs.")
+_lock = threading.Lock()
+
+
+def path():
+    return os.path.join(configmod.DATA_DIR, FILE)
+
+
+def _load():
+    try:
+        with open(path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
+        log.exception("could not read %s; no game channels until the next plan", path())
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    next_id = data.get("next_id")
+    return {"channels": data.get("channels") if isinstance(data.get("channels"), dict) else {},
+            "notified": data.get("notified") if isinstance(data.get("notified"), dict) else {},
+            "next_id": next_id if isinstance(next_id, int) and next_id > FIRST_ID else FIRST_ID}
+
+
+def _renamed(stored):
+    """The stored game channels with every game under the key the index has for it now (index.renamed)."""
+    from . import index
+    now = index.renamed([p["key"] for a in stored.values() for p in a.get("parts") or []])
+    for a in stored.values() if now else ():
+        a["game_key"] = now.get(a.get("game_key"), a.get("game_key"))
+        for p in a.get("parts") or []:
+            p["key"] = now.get(p["key"], p["key"])
+    return stored
+
+
+def held():
+    """{game key: number} of every part of every stored game channel, for guide.plan."""
+    return {p["key"]: int(n) for n, a in _renamed(_load()["channels"]).items() for p in a.get("parts") or []}
+
+
+def _stored_parts(a):
+    """A stored game channel's parts as index games, for when the index no longer lists them."""
+    league = a.get("league") or {}
+    return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
+             "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
+             "title": p.get("title") or a.get("name") or "",
+             "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
+            for i, p in enumerate(a.get("parts") or [])]
+
+
+def with_stored(games, stored=None):
+    """The index games plus the parts of stored game channels the index no longer lists, so the page and the pool
+    plan from the same games. stored defaults to the stored game channels."""
+    stored = _renamed(_load()["channels"]) if stored is None else stored
+    known = {g["key"] for g in games}
+    return list(games) + [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+
+
+def _streams(parts, config):
+    """The parts' sources once each as {provider, stream_id}: provider priority, every 4K/UHD/2160 stream after
+    every other one (match.find ranks 4K last only within a provider)."""
+    order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
+    seen, found = set(), []
+    for g in parts:
+        for s in g.get("sources") or []:
+            k = (str(s.get("provider")), str(s.get("stream_id")))
+            if s.get("stream_id") in (None, "") or k in seen:
+                continue
+            seen.add(k)
+            found.append(s)
+    found.sort(key=lambda s: (bool(UHD.search(s.get("name") or "")), order.get(str(s.get("provider")), len(order))))
+    return [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
+
+
+def _name(g, parts):
+    teams = [t.get("name") for t in g.get("teams") or [] if t.get("name")]
+    if len(teams) == 2:
+        return "%s v %s" % (teams[1], teams[0])     # teams are [away, home]: the home side first
+    title = parts[0].get("title") or ""
+    if len(parts) > 1:    # a card is named for the event, not its first part
+        title = re.sub(r"[\s:|-]+$", "", events._CARD_PART.sub("", title)).strip() or title
+    return title
+
+
+def _when(epoch, config):
+    try:
+        return datetime.datetime.fromtimestamp(epoch, events._zone(config)).strftime("%a %b %-d %H:%M")
+    except Exception:  # noqa: BLE001 - the time is only for the message
+        return time.strftime("%b %d %H:%M", time.localtime(epoch))
+
+
+def plan(config, now=None, health=None, games=None):
+    """Store the game channels due now, and return {number: assignment}. health (a FeedHealth) gets one bell note
+    per chosen game left out; games (index games) default to the index's followed games. When the stored channels
+    change, the lineups' XMLTV files are rebuilt from their last full refresh (xmltv.refresh_events), so a game
+    channel added since is in the guide that Xtream and HDHomeRun clients read, not only in the playlist.
+    Never raises."""
+    now = time.time() if now is None else now
+    with _lock:
+        before = _load()["channels"]
+        try:
+            out = _plan(config or {}, now, health, games)
+        except Exception:  # noqa: BLE001 - the stored channels stay as they were
+            log.exception("game channel plan failed")
+            return before
+    if out != before:
+        try:
+            from app.guide import xmltv
+            xmltv.refresh_events(config or {})
+        except Exception:  # noqa: BLE001 - the next full guide refresh lists them
+            log.exception("could not add the game channels to the guide")
+    return out
+
+
+def _plan(config, now, health, games):
+    state = _load()
+    old = copy.deepcopy(state)
+    stored = _renamed(state["channels"])
+    if games is None:
+        from . import index
+        games = index.followed(*guide.follows(config), guide.picks(config))
+    games = with_stored(games, stored)
+    hold = {p["key"]: int(n) for n, a in stored.items() for p in a.get("parts") or []}
+    owner = {p["key"]: a["game_key"] for a in stored.values() for p in a.get("parts") or []}
+    ids = {a["game_key"]: a["channel_id"] for a in stored.values() if isinstance(a.get("channel_id"), int)}
+    next_id = state["next_id"]
+    planned = guide.plan(games, config, now, held=hold)
+
+    units = {}
+    for g in games:
+        p = planned.get(g["key"])
+        if p and p["state"] != "no_time":       # an untimed game: no channel, and no bell (nothing was left out)
+            units.setdefault(p.get("card") or g["key"], []).append((g, p))
+    channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
+    for key, members in units.items():
+        parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
+        p = members[0][1]
+        lead = next((g for g in parts if g["key"] == key), parts[0])
+        end = max(guide.end(g) for g in parts)
+        number = p["channel"]
+        if number is None:
+            if key not in notified and health is not None:
+                text = OVERFLOW % (_name(lead, parts), _when(lead["start"], config), guide.LIMIT)
+                health.note("overflow", _name(lead, parts), text, now)
+                notified[key] = end
+            continue
+        game_key = next((owner[g["key"]] for g in parts if g["key"] in owner), key)
+        if p["from"] > now and not any(g["key"] in owner for g in parts):
+            continue    # not due yet
+        logo = next((t.get("logo") for t in reversed(lead.get("teams") or []) if t.get("logo")), "") or ""
+        cid = ids.get(game_key)
+        if cid is None:
+            cid, next_id = next_id, next_id + 1
+        channels[str(number)] = {
+            "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
+            "logo": logo, "league": {"key": lead.get("league_key"), "name": (lead.get("league") or {}).get("name")},
+            "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
+                                                  for t in lead.get("teams") or []],
+            "start": parts[0]["start"], "stop": lead.get("stop"),
+            # "final" is stored so the early end holds once the index no longer lists the game
+            "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
+                       **({"final": True} if g.get("final") else {})} for g in parts],
+            "streams": _streams(parts, config)}
+    state = {"channels": channels, "notified": notified, "next_id": next_id}
+    if state != old:
+        try:
+            configmod.atomic_write(path(), json.dumps(state, sort_keys=True).encode("utf-8"))
+        except OSError:
+            log.exception("could not write %s", path())
+    return channels
+
+
+def channel(number, a):
+    """The channel dict of one stored game channel, shaped like a config channel."""
+    n = int(number)
+    ch = configmod.default_channel()
+    ch.update({"id": str(a["channel_id"]), "uuid": "game-%d" % n, "number": str(n), "name": a.get("name") or "",
+               "logo": a.get("logo") or "", "group": GROUP, "enabled": True,
+               "streams": [dict(s) for s in a.get("streams") or []]})
+    ch["guide"].update({"mode": "xmltv", "xmltv_id": "coax-game-%d" % n})
+    ch["game"] = {"key": a["game_key"], "start": a.get("start"), "end": a.get("end"), "sport": a.get("sport"),
+                  "league": a.get("league"), "teams": a.get("teams") or [], "parts": a.get("parts") or []}
+    ch["game_number"] = n
+    return ch
+
+
+def channels(config=None, now=None):
+    """The live game channels (stored, from reached, end not passed), by number. config is unused for now: the
+    stored plan already reflects it."""
+    now = time.time() if now is None else now
+    return [channel(n, a) for n, a in sorted(_load()["channels"].items(), key=lambda kv: int(kv[0]))
+            if a.get("from", 0) <= now < a.get("end", 0) and isinstance(a.get("channel_id"), int)]
+
+
+def find(config=None, uuid=None, id=None, now=None):
+    """The live game channel with this uuid (game-<n>) or channel id (its channel_id), else None."""
+    return next((c for c in channels(config, now) if (uuid is not None and c["uuid"] == str(uuid))
+                 or (id is not None and c["id"] == str(id))), None)

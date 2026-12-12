@@ -172,11 +172,15 @@ class RealNumbersTest(unittest.TestCase):
         with mock.patch.object(gracenote, "cached_matcher", return_value=gracenote.Matcher(index)):
             # not an event slot, a channel without a station stands beside one like it too (NFL Network on 417)
             self.assertEqual([n for _c, n, _x in output.numbered(cfg, "cable")][4], "418")
-            with mock.patch.object(output, "_is_event", side_effect=lambda _cfg, ch: ch["id"] == 5):
-                got = [n for _c, n, _x in output.numbered(cfg, "cable")]
-            self.assertEqual(got, ["703", "62", "40", "1000", "1001"])   # beside KTVU's HD number; 39 is ESPN2's: never handed out
+            # an event slot is not listed; it still takes its block number, so the channels after it keep theirs
+            cfg["channels"].append(named(6, "Otter Shopping Network"))
+            cfg["lineups"][0]["channels"].append(6)
+            with mock.patch.object(output, "source_only", side_effect=lambda _cfg, ch: ch["id"] == 5):
+                got = [(c["id"], n) for c, n, _x in output.numbered(cfg, "cable")]
+            # beside KTVU's HD number; 39 is ESPN2's: never handed out
+            self.assertEqual(got, [(1, "703"), (2, "62"), (3, "40"), (4, "1000"), (6, "1002")])
             self.assertEqual([names for _c, names in output.grouped(dict(cfg, lineups=[dict(
-                cfg["lineups"][0], number_lineup_name="X")]), "cable")], [[], [], [], [], []])   # beside is not carried
+                cfg["lineups"][0], number_lineup_name="X")]), "cable")], [[], [], [], [], [], []])   # beside is not carried
 
     def test_numbers_cached_before_affiliates_were_kept_are_read_again(self):
         import json

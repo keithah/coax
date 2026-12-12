@@ -1,0 +1,110 @@
+{
+ "sports": [
+  {
+   "id": "200",
+   "leagues": [
+    {
+     "abbreviation": "India Women in South Africa 2026-27",
+     "events": [
+      {
+       "competitors": [
+        {
+         "displayName": "South Africa Women",
+         "homeAway": "home",
+         "id": "3328",
+         "logo": "https://a.espncdn.com/i/teamlogos/cricket/500/3328.png"
+        },
+        {
+         "displayName": "India Women",
+         "homeAway": "away",
+         "id": "1812",
+         "logo": "https://a.espncdn.com/i/teamlogos/cricket/500/1812.png"
+        }
+       ],
+       "date": "2026-12-09T08:00:00Z",
+       "endDate": "2026-12-13T23:59:00Z",
+       "fullStatus": {
+        "addedClock": 0,
+        "battingTeamId": 3328,
+        "clock": 0,
+        "dayNumber": 3,
+        "displayClock": "0'",
+        "longSummary": "South Africa Women trail by 22 runs with 8 wickets remaining",
+        "period": 3,
+        "presentLocalTime": "00:18",
+        "session": "Day 3",
+        "summary": "SA Women trail by 22 runs",
+        "type": {
+         "description": "Stumps",
+         "detail": "Live",
+         "id": "112",
+         "shortDetail": "Live",
+         "state": "in"
+        }
+       },
+       "id": "1543896",
+       "name": "South Africa Women v India Women",
+       "uid": "s:200~e:1543896~c:1543896"
+      }
+     ],
+     "id": "24559",
+     "isTournament": false,
+     "name": "India Women tour of South Africa 2026/27",
+     "slug": "24559",
+     "uid": "s:200~l:24559"
+    },
+    {
+     "abbreviation": "New Zealand in Australia 2026-27",
+     "events": [
+      {
+       "competitors": [
+        {
+         "displayName": "Australia",
+         "homeAway": "home",
+         "id": "2",
+         "logo": "https://a.espncdn.com/i/teamlogos/cricket/500/2.png"
+        },
+        {
+         "displayName": "New Zealand",
+         "homeAway": "away",
+         "id": "5",
+         "logo": "https://a.espncdn.com/i/teamlogos/cricket/500/5.png"
+        }
+       ],
+       "date": "2026-12-09T02:20:00Z",
+       "endDate": "2026-12-14T23:59:00Z",
+       "fullStatus": {
+        "addedClock": 0,
+        "battingTeamId": 5,
+        "clock": 0,
+        "dayNumber": 3,
+        "displayClock": "0'",
+        "longSummary": "New Zealand lead by 4 runs with 3 wickets remaining in the 1st innings",
+        "period": 2,
+        "presentLocalTime": "06:18",
+        "session": "Day 3",
+        "summary": "New Zealand lead by 4 runs",
+        "type": {
+         "description": "Stumps",
+         "detail": "Live",
+         "id": "112",
+         "shortDetail": "Live",
+         "state": "in"
+        }
+       },
+       "id": "1528711",
+       "name": "Australia v New Zealand",
+       "uid": "s:200~e:1528711~c:1528711"
+      }
+     ],
+     "id": "24270",
+     "isTournament": false,
+     "name": "New Zealand tour of Australia 2026/27",
+     "slug": "24270",
+     "uid": "s:200~l:24270"
+    }
+   ],
+   "slug": "cricket"
+  }
+ ]
+}

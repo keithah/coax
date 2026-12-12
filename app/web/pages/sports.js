@@ -1,0 +1,493 @@
+// Sports: a day's games of one sport (Schedule), every league and team of a sport (Browse), a team's games, and search.
+// Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
+// sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
+// A motorsport league in the guide also has its sessions (practice, sprint, qualifying, race): only those picked get channels.
+// Record (a game not started) asks coax to schedule that one game in Channels DVR once its channel is in the guide.
+import { api } from "../api.js";
+import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
+
+export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", iptv: "IPTV" };
+const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
+// shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
+const LIVE_FOR = 3 * 3600;
+const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying", "Qualifying"], ["race", "Race"]];
+
+// view: schedule, browse or team; back: the view a team was opened from
+export const st = {};
+let root, asks = 0;
+
+function reset() {
+  Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
+    q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, error: null });
+}
+reset();
+
+export async function mount(el) {
+  root = el;
+  reset();
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
+  <label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams and leagues" autocomplete="off"></label>
+  <div id="spBody"></div>`;
+  const box = $("#spQ", root);
+  box.addEventListener("input", () => search(box.value.trim()));
+  box.addEventListener("keydown", (e) => { if (e.key === "Escape") { box.value = ""; search(""); } });
+  root.addEventListener("click", onClick);
+  root.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.dataset?.game) { e.preventDefault(); openGame(e.target.dataset.game); }
+  });
+  // toggle does not bubble: listen in the capture phase. Kept in st.open so a redraw keeps the tree as it was.
+  root.addEventListener("toggle", (e) => {
+    const n = e.target, id = n.dataset?.id;
+    if (!id) return;
+    if (n.open) { st.open.add(id); if (n.dataset.fill) fillTeam(n.dataset.fill); } else st.open.delete(id);
+  }, true);
+  root.addEventListener("change", onChange);
+  await loadDay();
+}
+
+export function unmount() { hideRefused(); panel?.close(); root = null; }
+
+function onClick(e) {
+  if (e.target.closest("a")) return;      // the play icon opens the watch page itself
+  const t = e.target.closest("button");
+  if (!t) {   // anywhere else on a game row opens its panel
+    const row = e.target.closest("[data-game]");
+    if (row) openGame(row.dataset.game);
+    return;
+  }
+  const d = t.dataset;
+  if (d.src !== undefined) toggleSources(t);
+  else if (d.tab) showView(d.tab);
+  else if (d.date) pickDay(d.date);
+  else if (d.pin) pin(d.pin, t.getAttribute("aria-pressed") !== "true");
+  else if (d.sport) pickSport(d.sport);
+  else if (d.team) openTeam(d.team);
+  else if (d.league) openLeague(d.league, d.leagueSport);
+  else if (d.back !== undefined) { st.view = st.back; st.team = null; draw(); }
+}
+
+function draw() {
+  hideRefused();
+  if (!root) return;
+  // the day strip and the phone's sport chips scroll sideways: keep where they were across a redraw
+  const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
+  $("#spBody", root).innerHTML = bodyHtml();
+  [".sp-days", ".sp-sports"].forEach((s, i) => { const el = $(s, root); if (el) el.scrollLeft = kept[i]; });
+}
+
+// ---------- loading ----------
+
+async function loadDay(date, sport) {
+  try {
+    st.day = await api.sportsDay(date, sport);
+    st.sport = st.day.sport;
+    st.counter = st.day.counter;
+    st.status = st.day.status || st.status;   // the index's last refresh and any source that failed
+    st.error = null;
+  } catch (e) { st.error = e.message; }
+  draw();
+}
+
+async function loadBrowse(sport) {
+  try { st.browse = await api.sportsBrowse(sport); st.error = null; } catch (e) { st.error = e.message; }
+  draw();
+}
+
+export const pickDay = (date) => loadDay(date, st.sport);
+
+export async function pickSport(sport) {
+  st.sport = sport;
+  if (st.view === "browse") return loadBrowse(sport);
+  st.view = "schedule";
+  st.team = null;
+  return loadDay(st.day?.date, sport);
+}
+
+export async function showView(view) {
+  st.view = view;
+  st.team = null;
+  draw();
+  if (view === "browse" && st.browse?.sport !== st.sport) return loadBrowse(st.sport);
+  if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
+}
+
+function clearSearch() {
+  st.q = "";
+  st.found = null;
+  asks++;
+  if (root) $("#spQ", root).value = "";
+}
+
+export async function openTeam(key) {
+  clearSearch();
+  if (st.view !== "team") st.back = st.view;
+  st.view = "team";
+  st.team = null;
+  draw();
+  try { st.team = await api.sportsTeam(key); st.error = null; } catch (e) { st.error = e.message; }
+  draw();
+}
+
+// Browse at a league: its sport, its country and the league itself open, scrolled into view.
+export async function openLeague(key, sport) {
+  clearSearch();
+  st.view = "browse";
+  st.team = null;
+  if (sport) st.sport = sport;
+  await loadBrowse(st.sport);
+  const c = (st.browse?.countries || []).find((x) => (x.leagues || []).some((l) => l.key === key));
+  if (c) { st.open.add(`c:${c.country}`); st.open.add(`l:${key}`); }
+  draw();
+  if (root) root.querySelector(`[data-row="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center" });
+}
+
+// Teams and leagues are searched on the server; only the newest answer is drawn.
+export async function search(text) {
+  const n = ++asks;
+  st.q = text;
+  let ans = null;
+  if (text) {
+    try { ans = await api.sportsSearch(text); } catch (e) { ans = { error: e.message }; }
+    if (n !== asks) return;
+  }
+  st.found = ans;
+  draw();
+}
+
+export async function pin(sport, on) {
+  try {
+    const r = await api.sportsPin(sport, on);
+    const pinned = new Set(r.pinned || []);
+    for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
+  } catch (e) { toastError("Could not pin the sport", e); }
+  draw();
+}
+
+// A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
+// sessions: the sessions a motorsport league is followed for, when one of its boxes was the change.
+export async function setGuide(kind, key, on, input, sessions) {
+  try {
+    const r = await api.sportsGuide(kind, key, on, sessions);
+    if (r?.counter) st.counter = r.counter;
+    await reload();
+    return true;
+  } catch (e) {
+    if (input) input.checked = !input.checked;
+    showRefused(input?.closest(".switch, .sp-session"), e.message);
+    return false;
+  }
+}
+
+// A change of a guide switch or of a session box, saved: null for any other change, else whether it was saved.
+export function onChange(e) {
+  const i = e.target.closest("input[data-guide], input[data-session]");
+  if (!i) return null;
+  if (i.dataset.guide) return setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
+  const picked = [...i.closest(".sp-sessions").querySelectorAll("input:checked")].map((x) => x.dataset.session);
+  return setGuide("league", i.dataset.key, true, i, picked);
+}
+
+// The refused message: one at a time, in coax's popover look, gone on the next click, Esc, a redraw or after 8 s.
+let refused = null, refusedTimer;
+export function hideRefused() {
+  if (!refused) return;
+  clearTimeout(refusedTimer);
+  refused.remove();
+  refused = null;
+  document.removeEventListener("click", hideRefused, true);
+  document.removeEventListener("keydown", onRefusedKey, true);
+}
+const onRefusedKey = (e) => { if (e.key === "Escape") hideRefused(); };
+
+function showRefused(anchor, text) {
+  hideRefused();
+  if (!anchor?.isConnected) return;
+  refused = document.createElement("div");
+  refused.className = "popover sp-refused measuring";
+  refused.setAttribute("role", "alert");
+  refused.innerHTML = `<div class="pop-title">${esc(text)}</div>`;
+  document.body.appendChild(refused);
+  // below the switch, above when there is no room; the window scrolls, so the card is placed in page coordinates
+  const r = anchor.getBoundingClientRect(), p = refused.getBoundingClientRect(), gap = 10;
+  const left = Math.max(8, Math.min(r.left + r.width / 2 - p.width / 2, innerWidth - p.width - 8));
+  const above = r.bottom + gap + p.height > innerHeight - 8 && r.top - gap - p.height >= 8;
+  refused.style.left = `${Math.round(left + scrollX)}px`;
+  refused.style.top = `${Math.round((above ? r.top - gap - p.height : r.bottom + gap) + scrollY)}px`;
+  refused.style.setProperty("--arrow-x", `${Math.round(Math.max(14, Math.min(r.left + r.width / 2 - left, p.width - 14)))}px`);
+  refused.classList.toggle("below", !above);
+  refused.classList.remove("measuring");
+  refused.classList.add("open");
+  refusedTimer = setTimeout(hideRefused, 8000);
+  // added after the click that was refused has finished, so only the next one closes it
+  document.addEventListener("click", hideRefused, true);
+  document.addEventListener("keydown", onRefusedKey, true);
+}
+
+// After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
+async function reload() {
+  const day = st.day, sport = st.sport;
+  const [d, b, t, f] = await Promise.all([
+    day ? api.sportsDay(day.date, day.sport).catch(() => day) : null,
+    st.browse ? api.sportsBrowse(st.browse.sport).catch(() => st.browse) : null,
+    st.team ? api.sportsTeam(st.team.team.key).catch(() => st.team) : null,
+    st.q ? api.sportsSearch(st.q).catch(() => st.found) : null,
+  ]);
+  if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
+  st.sport = sport;
+  if (b) st.browse = b;
+  if (t) st.team = t;
+  if (f) st.found = f;
+  const open = Object.keys(st.teams);
+  st.teams = {};
+  await Promise.all(open.map(fillTeam));
+  draw();
+}
+
+// ---------- drawing ----------
+
+export function bodyHtml() {
+  if (st.q) return resultsHtml(st.found);
+  if (st.error && !st.day) return `<p class="faint small sp-pad">${esc(st.error)}</p>`;
+  if (st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
+  const tab = st.view === "team" ? st.back : st.view;
+  const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
+  const view = st.view === "team" ? teamHtml(st.team) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
+  return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
+  <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
+  <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
+  <div class="sp-view">${st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
+}
+
+export function counterHtml(c) {
+  return c ? `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h` : "";
+}
+
+// Quiet text under the counter: the last refresh, and every source that failed ("off" is a source not switched on).
+export function statusHtml(s) {
+  if (!s) return "";
+  const when = s.state === "building" ? "Building the sports index..." : s.refreshed_at ? `Updated ${fmtAgo(s.refreshed_at)}` : "Not refreshed yet";
+  const bad = Object.entries(s.sources || {}).filter(([, v]) => v !== "ok" && v !== "off").map(([k, v]) => ` · ${SOURCE[k] || k}: ${v}`).join("");
+  return `<span class="sp-status">${esc(when + bad)}</span>`;
+}
+
+// Pinned sports first, then the rest, in the server's order; each with the selected day's games and its pin.
+export function sportsListHtml(sports, current) {
+  const row = (s) => `<div class="sp-sport${s.sport === current ? " on" : ""}"><button type="button" class="sp-sport-name" data-sport="${esc(s.sport)}"${s.sport === current ? ' aria-current="true"' : ""}><span class="sp-name">${esc(s.sport)}</span><span class="num faint small">${fmtInt(s.games)}</span></button>`
+    + `${pinHtml(s)}</div>`;
+  const pinned = sports.filter((s) => s.pinned), rest = sports.filter((s) => !s.pinned);
+  return `${pinned.length ? `<div class="sp-label" data-group="pinned">Pinned sports</div>${pinned.map(row).join("")}` : ""}`
+    + `${rest.length ? `<div class="sp-label" data-group="all">All sports</div>${rest.map(row).join("")}` : ""}`;
+}
+
+// The Add to guide switch of a league or a team.
+export function guideSwitch(kind, key, on) {
+  return switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"`).replace('class="switch"', 'class="switch sp-switch"');
+}
+
+// Under a motorsport league that is in the guide: the sessions it is followed for. sessions is the picked list, and
+// not a list for every other league (another sport, or not in the guide), which shows nothing.
+export function sessionsHtml(key, sessions) {
+  if (!Array.isArray(sessions)) return "";
+  return `<div class="sp-sessions" role="group" aria-label="Sessions in the guide">${SESSIONS.map(([v, text]) => `<label class="sp-session"><span class="check"><input type="checkbox" data-session="${v}" data-key="${esc(key)}"${sessions.includes(v) ? " checked" : ""}></span>${text}</label>`).join("")}</div>`;
+}
+
+const dayDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const weekday = (d) => d.toLocaleDateString([], { weekday: "short" });
+const monthDay = (d) => d.toLocaleDateString([], { month: "short", day: "numeric" });
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const when = (ts) => `${weekday(new Date(ts * 1000))} ${clock(ts)}`;
+
+export function scheduleHtml(d) {
+  if (!d) return '<p class="faint small sp-pad">Loading...</p>';
+  const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
+    return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
+  const ls = d.leagues || [];
+  const body = ls.length ? ls.map((l) => `<section class="sp-league" data-row="${esc(l.key)}"><div class="sp-row sp-lhead"><span class="sp-name"><b>${esc(l.name)}</b> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span>${guideSwitch("league", l.key, l.in_guide)}${sessionsHtml(l.key, l.sessions)}</div>${gamesHtml(l.games)}</section>`).join("")
+    : `<p class="faint small sp-pad">No ${esc(d.sport || "")} games on this day.</p>`;
+  return `<div class="sp-days">${strip}</div>${body}`;
+}
+
+// an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
+const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + LIVE_FOR);
+const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
+
+// The watch page in its own tab, on the game's best stream (the server picks HD before 4K).
+export const watchHref = (w) => `#/watch/${encodeURIComponent(w.row)}?provider=${encodeURIComponent(w.provider)}&stream_id=${encodeURIComponent(w.stream_id)}`;
+const watchLink = (w, cls, inner, label = "") => `<a class="${cls}" href="${esc(watchHref(w))}" target="_blank" rel="noopener"${label ? ` aria-label="${label}" title="${label}"` : ""}>${inner}</a>`;
+
+// LIVE games first, then the rest, each by start time
+export function gamesHtml(games, withDay = false) {
+  const order = [...games || []].sort((a, b) => isLive(b) - isLive(a) || a.start - b.start);
+  return order.length ? `<ul class="sp-games">${order.map((g) => gameHtml(g, withDay)).join("")}</ul>` : '<p class="faint small sp-pad">No games in the next 14 days.</p>';
+}
+
+export function gameHtml(g, withDay = false) {
+  const time = isLive(g) ? `<span class="sp-live">LIVE</span>${g.watch ? watchLink(g.watch, "sp-play", icon("play"), "Watch") : ""}`
+    : g.timed === false ? `${withDay ? esc(dateOnly(g.start, { weekday: "short" })) + " " : ""}<span class="faint">TBA</span>`
+    : esc(withDay ? when(g.start) : clock(g.start));
+  // teams come as [away, home]; shown home first
+  const teams = (g.teams || []).length
+    ? [...g.teams].reverse().map((t) => `<button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button>`).join(" v ")
+    : esc(g.title);
+  // a day's games sit under their league; a team's games name their competition
+  const comp = withDay ? `<span class="sp-comp faint small">${esc(g.league?.name || "")}</span>` : "";
+  return `<li class="sp-game" data-game="${esc(g.key)}" tabindex="0" aria-label="${esc(gameName(g))}"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${recDot(g.record)}${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
+}
+
+// A small dot before the teams of a game with a Record request, red when it could not be scheduled.
+const REC = { held: "Record requested", scheduled: "Recording scheduled", failed: "Could not schedule the recording" };
+const recDot = (r) => r ? `<span class="sp-rec${r.state === "failed" ? " bad" : r.state === "scheduled" ? " on" : ""}" role="img" aria-label="${REC[r.state] || REC.held}" title="${REC[r.state] || REC.held}"></span>` : "";
+
+const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) => t.name).join(" v ") : g.title || "Game";
+
+// ---------- the game panel ----------
+
+let panel = null;
+
+// A game on screen by its key: the day's, the team's, or a team's opened in Browse.
+export function findGame(key) {
+  const lists = [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
+  for (const games of lists) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
+  return null;
+}
+
+export function openGame(key) {
+  const g = findGame(key);
+  if (!g) return;
+  panel?.close();
+  const m = panel = openModal({ title: gameName(g), body: panelHtml(g), onClose: () => { if (panel === m) panel = null; } });
+  m.el.classList.add("sp-modal");
+  // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
+  const redraw = () => { const fresh = findGame(key); if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh); };
+  m.el.addEventListener("change", async (e) => {
+    if (await onChange(e)) redraw();   // not a switch, or refused: the switch flipped back
+  });
+  m.el.addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-record]");
+    if (b && await setRecord(b.dataset.record, b.dataset.on === "1", b)) redraw();
+  });
+}
+
+// Record or cancel one game. A refusal (the 50 limit, Channels DVR out of reach) pops up beside the button. True when saved.
+export async function setRecord(key, on, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api.sportsRecord(key, on);
+    if (r?.counter) st.counter = r.counter;
+    await reload();
+    return true;
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showRefused(btn, e.message);
+    return false;
+  }
+}
+
+// The panel's Record part for a game not started: Record, or where the request stands and Cancel recording.
+export function recordHtml(g) {
+  const r = g.record;
+  if (!r) return `<button type="button" class="btn btn-primary" data-record="${esc(g.key)}" data-on="1">${icon("record")}Record</button>`;
+  const text = r.state === "failed" ? `<span class="sp-note bad small">${REC.failed}${r.error ? `: ${esc(r.error)}` : ""}</span>`
+    : `<span class="sp-note small${r.state === "scheduled" ? " ok" : ""}">${recDot(r)}${r.state === "scheduled" ? "Recording scheduled in Channels DVR" : "Record requested: scheduled in Channels DVR once its channel is in the guide"}</span>`;
+  return `${text}<button type="button" class="btn" data-record="${esc(g.key)}" data-on="0">Cancel recording</button>`;
+}
+
+const longWhen = (ts) => `${new Date(ts * 1000).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })}, ${clock(ts)}`;
+
+// Teams with crests, the competition, the local start, what can be done now, the sources best first, and the switches.
+export function panelHtml(g) {
+  const teams = [...(g.teams || [])].reverse();   // home first
+  const head = teams.length
+    ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
+    : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
+  const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}</p>`;
+  let now;
+  if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
+    ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}`;
+  else if (isOver(g)) now = `<span>Ended</span><span class="faint small">started ${esc(longWhen(g.start))}</span>`;
+  else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
+  else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;
+  const srcs = (g.sources || []).length
+    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
+    : '<p class="faint small">None of your sources carries this game yet.</p>';
+  const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
+    ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
+  return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
+    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${follow}</div></div>`;
+}
+
+// Under the teams: the game's channel and when it appears, or why it has none.
+export function noteHtml(x) {
+  if (!x) return "";
+  if (x.state === "no_source") return '<span class="sp-note bad small">In guide when a source is found</span>';
+  if (x.state === "no_time") return '<span class="sp-note small">In guide once a start time is announced</span>';
+  if (x.state === "over_limit") return `<span class="sp-note bad small">Over the ${fmtInt(st.counter?.limit || 50)} limit</span>`;
+  const from = x.from > Date.now() / 1000 ? ` from ${when(x.from)}` : "";
+  return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
+}
+
+// The best source as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
+// Hover, focus or a tap shows every source, best first.
+export function badgeHtml(g) {
+  const label = BADGE[g.badge] || "No source";
+  const list = g.sources?.length
+    ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
+    : `<div class="sp-pop">None of your sources carries this game.</div>`;
+  return `<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
+}
+
+export function toggleSources(btn) {
+  const open = btn.getAttribute("aria-expanded") !== "true";
+  btn.setAttribute("aria-expanded", String(open));
+  btn.parentElement.classList.toggle("open", open);
+}
+
+const kindMark = (k) => `<span class="sp-kind">${k === "cup" ? "cup" : "league"}</span>`;
+const count = (n) => `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`;
+const node = (id, summary, kids, attrs = "") => `<details class="sp-node" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
+
+// Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
+// league or cup > team, each team opening in place to its games in every competition.
+export function browseHtml(b) {
+  if (!b) return '<p class="faint small sp-pad">Loading...</p>';
+  const cs = b.countries || [];
+  const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
+  const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
+  const countries = cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
+    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}">${esc(l.name)}</span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+      (l.teams || []).map((t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}">${esc(t.name)}</span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
+        st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`)).join("") || '<p class="faint small sp-pad">No teams listed.</p>',
+      ` data-row="${esc(l.key)}"`)).join(""))).join("");
+  return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
+    <div class="sp-kids">${countries || `<p class="faint small sp-pad">No ${esc(b.sport || "")} games in the next 14 days.</p>`}</div></details></div>`;
+}
+
+const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.sport)}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? "Unpin" : "Pin"} ${esc(s.sport)}" title="${s.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
+
+// A team opened in Browse: its games, fetched once and kept until the next switch.
+export async function fillTeam(key) {
+  if (st.teams[key]) return;
+  try { st.teams[key] = await api.sportsTeam(key); } catch (e) { st.teams[key] = { games: [], error: e.message }; }
+  draw();
+}
+
+function teamRowHtml(t, where = "") {
+  return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
+}
+
+export function teamHtml(t) {
+  if (!t) return '<p class="faint small sp-pad">Loading...</p>';
+  const x = t.team || {};
+  return `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-back>${icon("chevron", 'style="transform:rotate(90deg)"')}Back</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> <span class="faint small">${esc([x.sport, x.country || "International"].filter(Boolean).join(" · "))}</span></span>${guideSwitch("team", x.key, t.in_guide)}</div>${gamesHtml(t.games, true)}`;
+}
+
+// Search results under the box: leagues (open Browse at the league), then teams (open the team's games).
+export function resultsHtml(f) {
+  if (!f) return '<p class="faint small sp-pad">Searching...</p>';
+  if (f.error) return `<p class="faint small sp-pad">${esc(f.error)}</p>`;
+  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}" data-league-sport="${esc(l.sport)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
+  const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "))).join("");
+  if (!ls && !ts) return '<p class="faint small sp-pad">No team or league matches.</p>';
+  return `<div class="card sp-results">${ls ? `<div class="sp-label">Leagues</div>${ls}` : ""}${ts ? `<div class="sp-label">Teams</div>${ts}` : ""}</div>`;
+}

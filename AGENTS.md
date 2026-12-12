@@ -21,8 +21,8 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 
 ```
 app/
-  main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, backups, cleanup,
-                     scheduler, HTTP
+  main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, sports index timer
+                     (start_sports), backups, cleanup, scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
@@ -83,12 +83,17 @@ app/
                      plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
     plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
                      the Coax server, sets it up (App._plex_setup); works without PLEX=1
+  sports/            Sports page: the sports index (cache/sports.db) of today and the next 7 days. taxonomy.py
+                     (fixed sport labels, source sport and league names onto them), sources.py (ESPN and
+                     TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
+                     index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
+                     games, search)
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
                      tuner's /lineup.json, DRM channels left out, one group). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
-                     popover.js, app.css, pages/{channels,guide,ondemand,status,lineups,providers,settings,logs}.js,
+                     popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,
                      pages/watch.js (the browser player), pages/watchpage.js (the Watch tab)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
@@ -126,7 +131,7 @@ Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway), `cache/` (catalogs, XMLTV,
-`guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
+`guide-<source>.db`, `sports.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
 
 ## Request flow
@@ -206,14 +211,13 @@ own while the DVR is connected:
   failure is not held against it" (proxy errors, or TS short connections).
 - **Switching engines** (`_failover_plan`, `backup_urls`, `_engine_stuck`). An engine plays only its own format,
   and tsloop reaches every stream by its own tuned route. `_failover_plan` lists the channel's candidates
-  (borrowed event streams included) with `reach` (same format; for TS also the same route); `backup_urls`
+  with `reach` (same format; for TS also the same route); `backup_urls`
   gives the engine the playing stream plus the reachable ones ranked before the first it cannot reach, so the
   channel's order holds across engines. When the engine logs "no backup stream ... staying on this feed" (or a
   backup it was still trying then stops answering), `_engine_stuck`, transcoding only, marks the old stream bad
   and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
   `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
-  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
-  it does nothing while an event session is `returning` home (the engine's next stall line asks again).
+  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`).
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -406,15 +410,14 @@ restart) and the lineup card
 warns that renumbered channels may show the wrong programs. Each lineup also checks the other lineups' last numbers, so a number moving between
 lineups in one pass counts whichever is synced first.
 Never remove and re-add a source for this: it loses favorites, hidden channels and manual mappings.
-The snapshot also holds `events.fingerprint` (each event channel's event id and start, no filler), so a provider
-refresh that gives a slot a new event rebuilds the XMLTV (once per pass, whatever the number of lineups) and
-downloads the guide.
-The syncer also ticks every 300 s (`TICK_SECONDS`) with no change, so event slots that start or end move in and
-out of the M3U. A change that touches only event entries or slot visibility rebuilds just the event channels'
-XMLTV (`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide; any other
-guide change still does the full `xmltv.refresh`, except on a tick whose only difference is an untagged channel's
-event entry (a dated name aging out): that waits for the next config change, as before the tick. The snapshot's M3U half hashes only listed members, so a slot going
-on or off the M3U is a change; `events.fingerprint` also holds each slot's listed flag.
+The snapshot also holds `events.fingerprint` (the event id and start, no filler, of each channel with no guide whose
+stream name is an event; no slot or team channel, they are in no output), so a provider refresh that gives such a
+channel a new event does the full `xmltv.refresh` (once per pass, whatever the number of lineups) and downloads the
+guide, except on a tick whose only difference is such an entry (a dated name aging out): that waits for the next
+config change. The syncer ticks every 300 s (`TICK_SECONDS`) with no change, so game channels that start or end
+move in and out of the M3U. A change of the game channels alone (`games`) rewrites just their part of the XMLTV
+(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot has no
+per-channel visibility: its members (`listed`) are the listed channels outside an event group.
 
 Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
 `cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every
@@ -474,6 +477,25 @@ pass record every one of them).
 
 ### Event groups, slots (app/guide/events.py, server.h_provider_groups_save)
 
+**Never listed (Dec 11).** A channel in an event group, slot or team, is a source only: its games reach the outputs
+as game channels (app/sports, 6000 to 6299). `output.source_only(config, ch)` (`events.event_group`, a failed lookup
+means an ordinary channel) is the one check: `output._entries` leaves the channel out (M3U, `numbered`, `grouped`,
+`listed_channels`, so HDHomeRun, Xtream Codes, channel collections and the Settings Guide counts), `xmltv._add_events`
+drops its `<channel>` and programs, and `channels_dvr._snapshot` leaves it out of its members and drops its
+`fingerprint` entries. Its place is still counted (`_entries` position, `_real_numbers` over `listing`), so a lineup
+with a start number or a TV lineup gives every other channel the number it had. A tune of its uuid still plays
+(`hub.channel_of` reads config) and so does an Xtream play of its id (`xcapi.find`). The Channels page tags it
+*Source only*. Removed with it: `events.collapse`, `events.prefer`, `events.visible`, `config.events.prefer` (an old
+config's `events` entry is left alone and read by nothing; a Settings PUT drops the key) and its Settings control,
+the snapshot's visibility and collapse, the Guide tab's *Event slots* row, and the slot and team part of the
+events-only XMLTV rebuild. Lending (a slot or team channel tuned by hand taking the streams of the other channels
+with its game as backups: `events.borrowed`, `lent_moved`, `channel_game`, `slot_game`, `team_game`, the hub's
+`check_lent`, `_lent_gone`, `_return_home`, `LENT_CHECK` and the Status card's *From* rows) was removed with D1
+(Dec 12, 2026): a slot or team channel tuned by hand plays only its own streams. Kept for the Guide page and the "events" index (`browse`, `eventindex`): `lineup_events`,
+`stream_airing`, `channel_airing`, `resolve`, fight cards. `events.entries` still builds a slot or team channel's
+elements (it also keeps `cache/event-team-airings.json`, which `team_state` reads) and `xmltv._add_events` leaves
+them out; `_real_numbers` still numbers a source only channel in the block (it goes over `listing`).
+
 A provider's `event_groups` tag makes the group's channels slot channels (`events.event_group`: main stream's catalog
 group is tagged and selected; no catalog, or a renamed group, means an ordinary channel). Saving the Groups dialog
 (`PUT .../groups`; `event_groups` is a change set, a tag per changed group and `null` to remove one, merged into the
@@ -486,7 +508,7 @@ under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need
 `SUGGEST_TEAMS` names that are one team each). It is never saved: the dialog's Use button fills the tag in, `zone` is
 set only when the names state one after a time, and the dialog refuses a slots tag without a zone. Suggestions held
 by Auto-match for a channel that is an event channel now are dropped by the Channels page (`settleHeld`).
-`slot_state(config, ch, now)` is the one reading M3U and XMLTV share: `parse(..., group_zone=, day=)` reads bare 12 and
+`slot_state(config, ch, now)` is the one reading of a slot (the Guide page, lookups): `parse(..., group_zone=, day=)` reads bare 12 and
 24 hour times, dates with no zone and the start of a `start:` window in the group's zone (a name's own zone wins; DST
 gaps take fold 0); the day of a bare time is `seen_day` for that exact name. Visible: an event starting today in
 coax's zone or airing now (a resolved game's own start and stop, else `LEAGUES` hours or `GENERIC_HOURS`), an untimed or unreadable name. Hidden: idle (`PLACEHOLDER`,
@@ -496,18 +518,17 @@ label (`slot_labels`: five or more streams numbered 1 to 99) and the number has 
 "UFC 323" stays an event), ended (`OVERTIME`, 1 h, past the
 end; team channels the same, by Gracenote's airing when a guide build matched it: `entries` keeps the matched
 start and stop in `cache/event-team-airings.json`, read by `team_aired` in `_team`), later day, no catalog name. `entries` fills the hour after an airing's stop with its
-title and no episode-num. `output.m3u` counts a hidden slot's position (all sort modes), names slots by label, and
-lists every channel as usual if the event code raises (one warning). XMLTV: event-group channels never take provider
-programs (`_is_event_channel`); idle and nameless slots keep their `<channel>` and get no program (a slot hidden until a later day keeps its countdown rows and airing); a listed untimed
-or unreadable slot gets its name for `FILLER_HOURS`. A gracenote-only lineup gets no
-event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only event channels (a failure keeps
-the old file). It never asks ESPN (`Espn(offline=True)`): `Espn.game` reads the scoreboard days a full rebuild kept in
-`cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age. Recommended lineups: main on Both, Events on Both or
-XMLTV numbered high.
+title and no episode-num. `output._entries` counts a source only channel's position (all sort modes) and lists it
+as an ordinary channel if the event code raises (logged). XMLTV: event-group channels never take provider
+programs (`_is_event_channel`) and get no element of coax's either (`_add_events`). A gracenote-only lineup gets no
+event XMLTV. `xmltv.refresh_events` reads existing lineup files back and rewrites only the game channels (a failure
+keeps the old file); elements an older file has for a slot or team channel are dropped. The "events" index reads
+with `Espn(offline=True)`: `Espn.game` reads the scoreboard days a full rebuild kept in
+`cache/espn-days.json` (days before yesterday dropped), and team logos come from the kept team lists whatever their age.
 
 Resolving (`events.resolve`, run by `channels_dvr.Syncer._sync_all` at the end of every pass that is not the
 five-minute tick, after the push (a provider refresh calls `on_change`, so its names are looked up on the pass it starts,
-and the next tick's fingerprint carries the answers), and by `xmltv._refresh` after `schedule.refresh` with the
+so the "events" index has the answers), and by `xmltv._refresh` after `schedule.refresh` with the
 rebuild's `Guide`, whose `Espn` reads 2-hour-old scoreboard days from disk): `_lookups` reads every stream in a selected slot group from the
 catalog and keeps the names `parse` reads as an `event` starting from `RESOLVE_BACK` (6 h) ago to `RESOLVE_AHEAD` (48 h)
 ahead (one or two sides), or `untimed` with two sides; language notes are skipped. `_find` takes exactly one game:
@@ -527,8 +548,8 @@ the name's start until the next lookup. The online `Espn(fresh=RESOLVE_RETRY)` r
 venue and the kickoff in coax's zone in the description; the id is `game_key(game_id, notes)`). `game_id` is ESPN's
 (`espn:<id>`, looked up on the boards even when Gracenote matched) else `gracenote:<program>`; `_team_airing` builds
 a team channel's game the same way (`team_game_id`, Gracenote overlay through `Guide.match`), so one game is one
-listing on team and slot channels. A resolved slot's M3U and XMLTV name is `state["title"]`
-("<league or label>: <game name>"), and `state["game"]` is its game key, and `fingerprint` carries `source:id`, so a new answer rewrites the event XMLTV on the same pass. `DISTINCT`
+listing on team and slot channels. A resolved slot's title is `state["title"]`
+("<league or label>: <game name>"), and `state["game"]` is its game key. `DISTINCT`
 includes card parts (early prelims, prelims, main card, multiview).
 
 UFC cards (`fight_card`, called by `entries` and `stream_airing` for an event or untimed name saying "UFC", in
@@ -554,28 +575,7 @@ streaming service's pages (a kept list, then the schema.org `SportsEvent` of eac
 `Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. `Floracing` (`guide.floracing`, asked last) lists events from the
 site's sitemap (names from the address, no dates, daily) and takes the date, venue and picture from the event page. The scoreboard has no segment field: bouts of a segment share a start time, two times
 are prelims and main card, three add early prelims (`CARD_PARTS`). The text replaces the airing's description
-(the name's notes are appended), lists `CARD_ALSO` (5) bouts after the first, and is not in `fingerprint`, so a
-bout ESPN changes does not by itself push the guide to Channels DVR again.
-
-One listing per game (`config.events.prefer`: "team" default, "event", "both"; `events.prefer`): `output._entries`
-collects `events.slot_game(slot)` / `events.team_game(team)` (kind and `game_key`) for each listed channel and drops
-`events.collapse(games, mode)`: per game key, team keeps the first team channel (else the first slot), event the
-first slot (else the first team channel), both the first of each, in lineup order; dropped channels keep their
-position. `Hub._candidates(channel_cfg, providers, cfg)` appends `events.borrowed(cfg, ch)` after the channel's own
-streams (tune and the engine's backup list): every other enabled channel with the same game key right now, same
-kind first, minus streams already on the channel and disabled ones, each ref tagged `borrowed_from`; never written
-to config, so feedhealth never promotes one (`_try_promote` needs both keys in the channel). Settings PUT accepts
-`events: {prefer}` only with a known value. The channels_dvr snapshot's `visible` set subtracts collapsed channels
-in the M3U's order, so a channel that comes back gets its guide. The Status card lists a borrowed stream that is
-playing (`_feeds_view` row with `borrowed_from`, no drag, Disable on the owning channel); `feed_disabled` moves
-every session of the channel playing (or tuned to) the disabled key, and a session of another channel only when it
-borrows that key (a channel owning the same stream enabled keeps it), to that channel's best own stream. A session playing
-a borrowed stream that is no longer among its channel's candidates (the lending slot moved on to another game) is
-moved by `check_lent`, run once a minute (`LENT_CHECK`) from the session's byte loop (`_lent_gone`,
-`_return_home`, which ranks the streams as a tune does, so an unblocked stream still carrying the game beats a
-blocked own one, and does nothing once an engine handoff already reached an own stream), never after a failed
-lookup, and never while `_engine_stuck` switches the session (`auto_switching`; `_engine_stuck` likewise waits while
-`returning`).
+(the name's notes are appended) and lists `CARD_ALSO` (5) bouts after the first.
 
 ### Event groups, teams (app/guide/schedule.py, events.team_state)
 
@@ -586,15 +586,15 @@ open and the Event select is Off / Slots / Teams. `events.team_state(config, ch,
 name (else its stream's) is matched to exactly one team of the league's cached team list; no list means the one
 team whose side appears in the window's games. Listed: a game today in coax's zone that has not ended, a game
 airing now, an unknown or ambiguous team (`unknown_team`), a league with no cached schedule for today
-(`source_down`). Hidden: a known team with no game today. `output.m3u` hides it like a slot (position kept) but
-keeps the channel's name.
+(`source_down`). Hidden: a known team with no game today. That `visible` field no longer decides any output (a team
+channel is never listed).
 
 `schedule.py` holds the sources. ESPN scoreboards are cached per league and day in `cache/espn-board-<league>-<day>.json`
 (Eastern days: yesterday, today, tomorrow), team lists in `cache/espn-teams-*.json` (TheSportsDB's too, under
 `tsdb:<id>`); a cached copy is used whatever its age when the source fails, and a failed league/day is not asked again
 for `FAIL_SECONDS`. TheSportsDB fills a league/day ESPN cannot answer and supplies `tsdb:` leagues. Only
 `schedule.refresh`, called from `xmltv._refresh` (the full guide refresh: every `GUIDE_REFRESH_HOURS` = 12, or after a
-provider refresh), reaches the network. The M3U, the 5 minute sync tick and `xmltv.refresh_events` use
+provider refresh), reaches the network. Everything else uses
 `schedule.cached_games` / `cached_teams` only. The key is never logged. Not done: asking TheSportsDB when ESPN
 answers but lacks a team.
 
@@ -707,6 +707,20 @@ position is only an older playlist's), `GET /api/watch.m3u` (a playlist for VLC,
 for a line ends it with 409). The page's player (`createPlayer` in pages/watch.js) feeds MediaSource (or
 ManagedMediaSource), takes the codec from the init segment's avcC box, keeps the last minute, and stops its watch at
 coax on every exit.
+
+## Sports page (app/sports/, pages/sports.js)
+
+Read-only. `main.start_sports` refreshes the index in its own thread 60 s after start, then every hour (never on a
+request). A refresh reads only what is due (today and tomorrow hourly, later days about every 6 h), keeps each
+source's answers, and builds `cache/sports.db` again in a temporary file renamed over the old one. A source that fails
+or answers with nothing keeps its previous rows; TheSportsDB is `off` without `thesportsdb_key`. The file can always
+be rebuilt and is in no backup.
+
+**Routes** (`server.py`): `GET /api/sports` (`{status: {state: ready|building, refreshed_at, sources}, sports: tree}`;
+no file yet answers `building` and an empty tree), `/api/sports/league?key=`, `/api/sports/team?key=` (404 for an
+unknown key), `/api/sports/search?q=` (leagues and teams by name, case and accents ignored, 50 of each). Every game
+goes through `server.sports_game`: listed fields only, each stream source cut to provider, provider_kind, name and why.
+Stream ids, URLs and credentials never reach the browser.
 
 ## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
 

@@ -1,0 +1,502 @@
+"""The Sports page's own code, run in Node with the real ui.js and api.js and a fake fetch (skipped without Node)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+WEB = os.path.join(os.path.dirname(__file__), "..", "app", "web")
+NODE = shutil.which("node") or ("/usr/local/bin/node" if os.path.exists("/usr/local/bin/node") else None)
+
+NOW = 1796587200          # 3:00 PM in New York, Sunday 2026-12-06
+
+GAME_NONE = {"key": "g2", "start": NOW + 7200, "stop": None, "title": "", "league": {"key": "l:efl", "name": "EFL Championship"},
+             "teams": [{"key": "t:lee", "name": "Leeds", "logo": ""}, {"key": "t:sun", "name": "Sunderland", "logo": ""}],
+             "badge": None, "sources": [], "guide": {"state": "no_source", "channel": None, "from": NOW - 79200, "by": "league"}}
+GAME_FC = {"key": "g1", "start": NOW + 90000, "stop": NOW + 97200, "title": "Arsenal v. Bournemouth",
+           "league": {"key": "l:epl", "name": "Premier League"}, "teams": [],
+           "badge": "fastchannels",
+           "sources": [{"provider": "FastChannels", "provider_kind": "fastchannels", "name": "Peacock 1", "why": "broadcaster Peacock"},
+                       {"provider": "My IPTV", "provider_kind": "iptv", "name": "EPL 03", "why": "event slot"}],
+           "guide": {"state": "in_guide", "channel": 6003, "from": NOW + 3600, "by": "team"},
+           "watch": {"row": "s:fc/pea 1", "provider": "fc", "stream_id": "pea 1"}}
+GAME_LIVE = {**GAME_FC, "key": "g3", "start": NOW - 1800, "stop": NOW + 3600, "guide": {"state": "over_limit", "channel": None, "from": NOW - 88200, "by": "league"}}
+GAME_LIVE_TEAMS = {**GAME_LIVE, "key": "g4", "league": {"key": "l:efl", "name": "EFL Championship", "in_guide": True},
+                   "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "in_guide": False}, {"key": "t:sun", "name": "Sunderland", "logo": "", "in_guide": True}]}
+WATCH = "#/watch/s%3Afc%2Fpea%201?provider=fc&amp;stream_id=pea%201"
+DAYS = [{"date": "2026-12-%02d" % (6 + i), "games": i} for i in range(14)]
+SPORTS = [{"sport": "American Football", "pinned": False, "games": 2}, {"sport": "Unamerican Football", "pinned": True, "games": 12},
+          {"sport": "Cricket", "pinned": False, "games": 0}]
+
+
+def day(date, guide=False):
+    return {"date": date, "sport": "Unamerican Football", "days": DAYS,
+            "leagues": [{"key": "l:efl", "name": "EFL Championship", "country": "England", "kind": "league", "logo": "", "in_guide": guide, "games": [GAME_NONE, GAME_LIVE]}],
+            "sports": SPORTS, "counter": {"used": 13 if guide else 12, "limit": 50}}
+
+
+BROWSE = {"sport": "Unamerican Football", "countries": [
+    {"country": "International", "leagues": [{"key": "l:ucl", "name": "Champions League", "kind": "cup", "in_guide": False, "games": 4, "teams": []}]},
+    {"country": "England", "leagues": [{"key": "l:efl", "name": "EFL Championship", "kind": "league", "in_guide": False, "games": 10,
+                                        "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "in_guide": True, "games": 3}]}]}]}
+TEAM = {"team": {"key": "t:lee", "name": "Leeds", "sport": "Unamerican Football", "country": "England", "logo": ""}, "in_guide": True,
+        "games": [GAME_NONE, GAME_FC]}
+FOUND = {"leagues": [{"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "games": 10, "in_guide": False}],
+         "teams": [{"key": "t:sun", "name": "Sunderland", "sport": "Unamerican Football", "country": "England",
+                    "league_names": ["EFL Championship", "FA Cup"], "games": 4, "in_guide": False}]}
+REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
+           "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
+ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
+          "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
+          "GET /api/sports/browse?sport=Unamerican%20Football": BROWSE, "GET /api/sports/team?key=t%3Alee": TEAM,
+          "GET /api/sports/search?q=sunder": FOUND, "GET /api/sports/search?q=zzz": {"leagues": [], "teams": []}}
+
+
+def read(*path):
+    with open(os.path.join(WEB, *path), encoding="utf-8") as f:
+        return f.read()
+
+
+def plain(source):
+    """A module as plain script: without its imports and exports."""
+    return re.sub(r"^export ", "", re.sub(r"^import .*?;\n", "", source, flags=re.M | re.S), flags=re.M)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class SportsPageTests(unittest.TestCase):
+    def run_js(self, body):
+        # POSTs answer from the body: a guide switch is refused (409) while globalThis.full is set, else saved; pins are kept.
+        script = """
+globalThis.document = { addEventListener() {} };
+globalThis.location = { href: "", pathname: "/", hash: "#/sports" };
+const ROUTES = %s, REFUSED = %s;
+const asked = [], pins = new Set(["Unamerican Football"]);
+const answer = (status, data) => ({ ok: status < 300, status, statusText: "", text: async () => JSON.stringify(data) });
+globalThis.fetch = async (url, opts = {}) => {
+  const m = opts.method || "GET", body = opts.body ? JSON.parse(opts.body) : null;
+  asked.push(`${m} ${url}${body ? " " + JSON.stringify(body) : ""}`);
+  if (url === "/api/sports/guide") {
+    if (globalThis.full) return answer(409, { error: REFUSED, window: { start: 0, stop: 0 }, count: 63 });
+    const d = ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%%20Football"];
+    d.leagues[0].in_guide = body.on;
+    d.counter.used = body.on ? 13 : 12;
+    return answer(200, { guide: [], counter: { used: 13, limit: 50 } });
+  }
+  if (url === "/api/sports/pin") { body.pinned ? pins.add(body.sport) : pins.delete(body.sport); return answer(200, { pinned: [...pins] }); }
+  const hit = ROUTES[`${m} ${url}`];
+  return answer(hit ? 200 : 404, hit || { error: "Not found" });
+};
+%s
+%s
+%s
+Date.now = () => %d;
+(async () => { %s })().then((v) => { console.log(JSON.stringify(v)); process.exit(0); }, (e) => { console.error(e); process.exit(1); });
+""" % (json.dumps(ROUTES), json.dumps(REFUSED), plain(read("ui.js")), plain(read("api.js")), plain(read("pages", "sports.js")), NOW * 1000, body)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30, env={**os.environ, "TZ": "America/New_York"})
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_opens_on_today_with_the_servers_sport(self):
+        got = self.run_js("await pickDay(undefined); return { asked, html: bodyHtml() };")
+        self.assertEqual(got["asked"], ["GET /api/sports/day"])     # the server picks today and the first pinned sport
+        html = got["html"]
+        self.assertIn('aria-selected="true">Schedule<', html)
+        self.assertIn("<b class=\"num\">12</b> of <span class=\"num\">50</span> game channels in the next 24 h", html)
+        self.assertRegex(html, r'data-date="2026-12-06" aria-pressed="true" title="0 games"><b>Today</b><span class="small">Dec 6</span>')
+        self.assertIn('<b>Wed</b><span class="small">Dec 9</span>', html)   # weekday and date, in the local day
+        self.assertLess(html.index("Pinned sports"), html.index("All sports"))
+        self.assertLess(html.index("Unamerican Football"), html.index("American Football"))
+        self.assertIn('aria-current="true"><span class="sp-name">Unamerican Football', html)
+        self.assertIn('aria-label="Unpin Unamerican Football"', html)
+        self.assertIn('aria-label="Pin Cricket"', html)
+        self.assertNotIn("star", html)
+
+    def test_game_rows(self):
+        html = self.run_js("await pickDay(undefined); return bodyHtml();")
+        self.assertIn('<span class="sp-when num">17:00</span>', html)   # local start time
+        self.assertIn('<span class="sp-live">LIVE</span>', html)    # started, not ended
+        self.assertIn('data-team="t:sun">Sunderland</button> v <button type="button" class="sp-link" data-team="t:lee">Leeds', html)   # home v away
+        self.assertNotIn("sp-comp", html)                           # the league header names the competition
+        self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
+        self.assertIn('<span class="sp-note bad small">Over the 50 limit</span>', html)
+        self.assertRegex(html, r'class="badge badge-bad" data-src[^>]*>No source<')
+        quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
+        self.assertRegex(quiet, r'class="badge" data-src[^>]*>No source<')   # red only for a game in the guide
+        self.assertIn("Add to guide", html)
+        self.assertNotIn("http", html)
+        fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))
+        self.assertIn("Channel 6003 from Sun 16:00", fc)
+        self.assertIn("Mon 16:00", fc)                              # a team's games carry their day
+        self.assertIn("Premier League", fc)                         # and their competition
+        self.assertRegex(fc, r'class="badge badge-ok" data-src[^>]*>FastChannels<')
+        self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
+
+    def test_rows_open_the_panel_and_a_live_row_plays(self):
+        html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_LIVE, GAME_FC, GAME_NONE]))
+        self.assertIn('<li class="sp-game" data-game="g3" tabindex="0"', html)
+        self.assertIn('data-game="g2" tabindex="0" aria-label="Sunderland v Leeds"', html)
+        self.assertEqual(html.count('class="sp-play"'), 1)            # LIVE only, straight to Watch in a new tab
+        self.assertIn('<span class="sp-live">LIVE</span><a class="sp-play" href="%s" target="_blank" rel="noopener" aria-label="Watch"' % WATCH, html)
+        found = self.run_js("await pickDay(undefined); return [findGame('g3')?.key, findGame('nope')];")
+        self.assertEqual(found, ["g3", None])
+
+    def test_panel_of_a_live_game(self):
+        html = self.run_js("return panelHtml(%s);" % json.dumps(GAME_LIVE_TEAMS))
+        self.assertLess(html.index("<b>Sunderland</b>"), html.index("<b>Leeds</b>"))   # home first, with crests
+        self.assertEqual(html.count('class="logo logo-lg"'), 2)
+        self.assertIn("EFL Championship", html)
+        self.assertIn("since 14:30", html)                             # the local start
+        self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
+        self.assertNotIn("Record", html)
+        # the kind as a badge, the provider's own name only when it is not the kind's
+        self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*IPTV</span><span><b>My IPTV</b> EPL 03")
+        self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
+        self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
+        self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        nosrc = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "sources": [], "badge": None, "watch": None}))
+        self.assertNotIn("Watch", nosrc)
+        self.assertIn("None of your sources carries this game.", nosrc)
+
+    def test_panel_of_a_game_not_started_and_of_one_ended(self):
+        soon = self.run_js("return panelHtml(%s);" % json.dumps(GAME_FC))
+        self.assertIn("Starts Monday, Dec 7, 16:00", soon)
+        self.assertIn("Channel 6003 from Sun 16:00", soon)              # its guide note
+        self.assertNotIn("Watch", soon)
+        self.assertIn('data-record="g1" data-on="1">', soon)             # not started: Record
+        self.assertIn("<b>Arsenal v. Bournemouth</b>", soon)            # no teams: the title
+        ended = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE, "start": NOW - 20000, "stop": NOW - 10000}))
+        self.assertIn("<span>Ended</span><span class=\"faint small\">started Sunday, Dec 6, 09:26</span>", ended)
+        self.assertNotIn("Watch", ended)
+        self.assertNotIn("Record", ended)
+
+    def test_games_live_first_then_by_start(self):
+        ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
+        html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_FC, GAME_NONE, ended, GAME_LIVE]))
+        at = [html.index(x) for x in ("LIVE", "Sun 09:26", "Sun 17:00", "Mon 16:00")]   # a team's games
+        self.assertEqual(at, sorted(at))
+        day = self.run_js("await pickDay(undefined); return bodyHtml();")          # a league's games on the day
+        self.assertLess(day.index("sp-live"), day.index(">17:00<"))
+
+    def test_switch_on_then_off(self):
+        got = self.run_js("""await pickDay(undefined);
+await setGuide("league", "l:efl", true); const on = bodyHtml();
+await setGuide("league", "l:efl", false); return { on, off: bodyHtml(), asked };""")
+        self.assertIn('POST /api/sports/guide {"kind":"league","key":"l:efl","on":true}', got["asked"])
+        self.assertIn('POST /api/sports/guide {"kind":"league","key":"l:efl","on":false}', got["asked"])
+        self.assertRegex(got["on"], r'checked data-guide="league" data-key="l:efl"><span class="track"></span><span>In guide<')
+        self.assertIn("<b class=\"num\">13</b> of", got["on"])
+        self.assertRegex(got["off"], r'<input type="checkbox"\s+data-guide="league" data-key="l:efl"><span class="track"></span><span>Add to guide<')
+        self.assertNotIn("sp-err", got["off"])
+
+    def test_refused_switch_pops_the_servers_message_by_the_clicked_switch_until_the_next_click(self):
+        # a small DOM: elements added to the page, the document's listeners, and the clicked switch
+        got = self.run_js("""const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+const sw = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 100, right: 160, bottom: 124, width: 120, height: 24 }) };
+const input = { checked: true, closest: () => sw };
+await pickDay(undefined); const onLoad = added.length;
+globalThis.full = true; await setGuide("league", "l:efl", true, input);
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, cls: x.className, top: x.style.top }));
+const html = bodyHtml(), checked = input.checked;
+on.click(); const afterClick = added.length;
+await setGuide("league", "l:efl", true, input); on.keydown({ key: "Escape" }); const afterEsc = added.length;
+await setGuide("league", "l:efl", true, input); await pickDay("2026-12-09"); const afterDraw = added.length;
+await setGuide("league", "l:efl", true); const noAnchor = added.length;
+return { onLoad, shown, html, checked, afterClick, afterEsc, afterDraw, noAnchor, listeners: Object.keys(on) };""")
+        self.assertEqual(got["onLoad"], 0)                          # never on load
+        self.assertEqual(len(got["shown"]), 1)
+        shown = got["shown"][0]
+        self.assertIn("Saturday 12:00 to Sunday 12:00 would have 63 game channels", shown["html"])
+        self.assertEqual(shown["role"], "alert")
+        self.assertIn("popover", shown["cls"])
+        self.assertEqual(shown["top"], "134px")                     # under the switch
+        self.assertFalse(got["checked"])                            # the switch flips back
+        self.assertNotIn("63 game channels", got["html"])           # never beside the switch's copies
+        self.assertNotIn("sp-err", got["html"])
+        self.assertEqual(got["afterClick"], 0)                      # the next click closes it
+        self.assertEqual(got["afterEsc"], 0)
+        self.assertEqual(got["afterDraw"], 0)                       # so does a redraw
+        self.assertEqual(got["noAnchor"], 0)
+        self.assertEqual(got["listeners"], [])
+
+    # The panel lives in a modal outside the page: a fake openModal keeps its change listener and body, and a fake
+    # server marks the day's games after a guide POST, as the real one does.
+    PANEL = """const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+let modal = null;
+openModal = ({ title, body, onClose }) => { const h = {};
+  modal = { title, closed: false, el: { classList: { add() {} }, addEventListener: (k, f) => { h[k] = f; } }, body: { innerHTML: body },
+            change: (t) => h.change({ target: { closest: () => t } }), click: (t) => h.click({ target: { closest: () => t } }),
+            close() { this.closed = true; onClose(); } };
+  return modal; };
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const r = await real(url, opts);
+  if (url === "/api/sports/record" && !globalThis.full) {
+    const b = JSON.parse(opts.body);
+    for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
+      for (const g of d.leagues.flatMap((l) => l.games)) if (g.key === b.key) g.record = b.on ? { state: "held", error: "" } : null;
+    return answer(200, { record: b.on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } });
+  }
+  if (url === "/api/sports/record") return answer(409, { error: REFUSED, window: { start: 0, stop: 0 }, count: 63 });
+  if (url === "/api/sports/guide" && r.ok) {
+    const b = JSON.parse(opts.body);
+    for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
+      for (const g of d.leagues.flatMap((l) => l.games)) {
+        if (b.kind === "league" && g.league.key === b.key) g.league = { ...g.league, in_guide: b.on };
+        if (b.kind === "team") g.teams = g.teams.map((t) => t.key === b.key ? { ...t, in_guide: b.on } : t);
+      } }
+  return r; };
+// a switch in the panel: the input the change event comes from, inside its label
+const sw = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 300, right: 160, bottom: 324, width: 120, height: 24 }) };
+const flip = (kind, key, checked) => ({ dataset: { guide: kind, key }, checked, closest: () => sw });
+await pickDay(undefined); openGame("g2");
+"""
+
+    def test_panel_switches_save_and_draw_the_panel_again(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
+await modal.change(flip("league", "l:efl", true)); const league = modal.body.innerHTML;
+await modal.change(flip("team", "t:lee", true)); const team = modal.body.innerHTML;
+await modal.change(flip("team", "t:lee", false));
+return { title: modal.title, before, league, team, off: modal.body.innerHTML, posts: asked.slice(n).filter((a) => a.startsWith("POST")),
+         gets: asked.slice(n).filter((a) => a.startsWith("GET")).length, popups: added.length };""")
+        self.assertEqual(got["title"], "Sunderland v Leeds")
+        self.assertRegex(got["before"], r'<input type="checkbox"\s+data-guide="league" data-key="l:efl"')
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:efl","on":true}',
+                                        'POST /api/sports/guide {"kind":"team","key":"t:lee","on":true}',
+                                        'POST /api/sports/guide {"kind":"team","key":"t:lee","on":false}'])
+        self.assertGreaterEqual(got["gets"], 3)                    # each switch fetches the day again
+        self.assertRegex(got["league"], r'checked data-guide="league" data-key="l:efl"><span class="track"></span><span>In guide<')
+        self.assertRegex(got["league"], r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        self.assertRegex(got["team"], r'checked data-guide="league" data-key="l:efl"')
+        self.assertRegex(got["team"], r'checked data-guide="team" data-key="t:lee"><span class="track"></span><span>In guide<')
+        self.assertRegex(got["team"], r'<input type="checkbox"\s+data-guide="team" data-key="t:sun"')   # the other side alone
+        self.assertRegex(got["off"], r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"><span class="track"></span><span>Add to guide<')
+        self.assertEqual(got["popups"], 0)
+
+    def test_refused_switch_in_the_panel_flips_back_and_pops_by_it(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML; globalThis.full = true;
+const input = flip("league", "l:efl", true); await modal.change(input);
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, top: x.style.top }));
+const after = modal.body.innerHTML, checked = input.checked, open = !modal.closed;
+on.click(); return { shown, same: after === before, checked, open, left: added.length, asked };""")
+        self.assertIn('POST /api/sports/guide {"kind":"league","key":"l:efl","on":true}', got["asked"])
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0]["html"])
+        self.assertEqual(got["shown"][0]["role"], "alert")
+        self.assertEqual(got["shown"][0]["top"], "334px")          # under the panel's switch
+        self.assertFalse(got["checked"])                           # flipped back
+        self.assertTrue(got["same"])                               # the panel is not drawn again
+        self.assertTrue(got["open"])                               # and stays open
+        self.assertEqual(got["left"], 0)                           # the next click closes the message
+
+    def test_record_then_cancel_in_the_panel(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
+const btn = (on) => ({ dataset: { record: "g2", on: on ? "1" : "0" }, ...sw });
+await modal.click(btn(true)); const held = modal.body.innerHTML, row = bodyHtml();
+await modal.click(btn(false));
+return { before, held, row, off: modal.body.innerHTML, posts: asked.slice(n).filter((a) => a.startsWith("POST")) };""")
+        self.assertIn('<button type="button" class="btn btn-primary" data-record="g2" data-on="1">', got["before"])
+        self.assertEqual(got["posts"], ['POST /api/sports/record {"key":"g2","on":true}',
+                                        'POST /api/sports/record {"key":"g2","on":false}'])
+        self.assertIn("Record requested: scheduled in Channels DVR once its channel is in the guide", got["held"])
+        self.assertIn('data-record="g2" data-on="0">Cancel recording</button>', got["held"])
+        self.assertIn('<span class="sp-teams"><span class="sp-rec" role="img" aria-label="Record requested"', got["row"])
+        self.assertIn('data-record="g2" data-on="1">', got["off"])
+
+    def test_refused_record_pops_the_servers_message_by_the_button(self):
+        got = self.run_js(self.PANEL + """globalThis.full = true; const before = modal.body.innerHTML;
+const b = { dataset: { record: "g2", on: "1" }, disabled: false, ...sw };
+await modal.click(b);
+return { shown: added.map((x) => x.innerHTML), same: modal.body.innerHTML === before, disabled: b.disabled };""")
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0])
+        self.assertTrue(got["same"])
+        self.assertFalse(got["disabled"])
+
+    def test_record_states(self):
+        got = self.run_js("""const g = (record) => ({ key: "g9", record });
+return [recordHtml(g({ state: "scheduled", error: "" })), recordHtml(g({ state: "failed", error: "Channels DVR answered 500" })),
+        gameHtml({ ...%s, record: { state: "scheduled", error: "" } }), gameHtml({ ...%s, record: { state: "failed", error: "x" } }),
+        gameHtml(%s)];""" % (json.dumps(GAME_FC), json.dumps(GAME_FC), json.dumps(GAME_FC)))
+        self.assertIn('<span class="sp-note small ok"><span class="sp-rec on"', got[0])
+        self.assertIn("Recording scheduled in Channels DVR", got[0])
+        self.assertIn('<span class="sp-note bad small">Could not schedule the recording: Channels DVR answered 500</span>', got[1])
+        self.assertIn("Cancel recording", got[1])
+        self.assertIn('class="sp-rec on" role="img" aria-label="Recording scheduled"', got[2])
+        self.assertIn('class="sp-rec bad" role="img" aria-label="Could not schedule the recording"', got[3])
+        self.assertNotIn("sp-rec", got[4])
+
+    # A motorsport league in the guide shows its four session boxes: Schedule, Browse and the game panel.
+    F1 = """const game = { key: "f1", start: %d, stop: null, title: "Miami Grand Prix Qualifying", session: "qualifying", teams: [], badge: null, sources: [],
+  guide: null, league: { key: "l:f1", name: "Formula 1", in_guide: true, sessions: ["qualifying", "race"] } };
+const league = (more) => ({ key: "l:f1", name: "Formula 1", country: "", kind: "league", logo: "", games: [game], teams: [], ...more });
+const boxes = (html) => [...html.matchAll(/data-session="(\\w+)" data-key="l:f1"( checked)?>/g)].map((m) => m[1] + (m[2] ? "+" : ""));
+""" % (NOW + 7200)
+
+    def test_session_boxes_only_under_a_motorsport_league_in_the_guide(self):
+        got = self.run_js(self.F1 + """const on = league({ in_guide: true, sessions: ["qualifying", "race"] });
+const day = (l) => scheduleHtml({ date: "2026-12-06", sport: "Motorsport", days: [], leagues: [l] });
+const tree = (l) => browseHtml({ sport: "Motorsport", countries: [{ country: "International", leagues: [l] }] });
+return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(tree(on)), panel: boxes(panelHtml(game)),
+  all: boxes(day(league({ in_guide: true, sessions: ["practice", "sprint", "qualifying", "race"] }))),
+  off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
+        day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
+        panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
+  lhead: /class="sp-row sp-lhead">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><ul class="sp-games">/s.test(day(on)),
+  summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
+        picked = ["practice", "sprint", "qualifying+", "race+"]
+        self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
+        self.assertEqual(got["all"], ["practice+", "sprint+", "qualifying+", "race+"])
+        self.assertEqual(got["off"], [False] * 7)       # not in the guide, another sport, no list
+        self.assertTrue(got["lhead"])                   # inside the league header's row, over its games
+        self.assertTrue(got["summary"])                 # and in the Browse row itself, seen without opening it
+        self.assertIn('role="group" aria-label="Sessions in the guide"', got["html"])
+        self.assertIn('<label class="sp-session"><span class="check"><input type="checkbox" data-session="practice" '
+                      'data-key="l:f1"></span>Practice</label>', got["html"])
+        self.assertIn('data-session="race" data-key="l:f1" checked></span>Race</label>', got["html"])
+
+    SESSION_BOX = """const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+// the four boxes of one league: Practice was just unticked, or Sprint just ticked
+const label = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 200, right: 120, bottom: 218, width: 80, height: 18 }) };
+const group = { boxes: [], querySelectorAll(q) { return q === "input:checked" ? this.boxes.filter((b) => b.checked) : []; } };
+const box = (session, checked) => { const b = { dataset: { session, key: "l:f1" }, checked,
+  closest: (q) => q === ".sp-sessions" ? group : q.includes(".sp-session") ? label : b }; group.boxes.push(b); return b; };
+const [practice, sprint] = [box("practice", false), box("sprint", true)]; box("qualifying", true); box("race", true);
+await pickDay(undefined); const n = asked.length;
+"""
+
+    def test_a_session_box_saves_the_leagues_picked_sessions(self):
+        got = self.run_js(self.SESSION_BOX + """const saved = await onChange({ target: practice });
+const other = onChange({ target: { closest: () => null } });
+return { saved, other, posts: asked.slice(n).filter((a) => a.startsWith("POST")), gets: asked.slice(n).filter((a) => a.startsWith("GET")).length, popups: added.length };""")
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:f1","on":true,'
+                                        '"sessions":["sprint","qualifying","race"]}'])
+        self.assertTrue(got["saved"])
+        self.assertIsNone(got["other"])                 # a change of anything else is not the page's
+        self.assertGreaterEqual(got["gets"], 1)         # the day is read again: the counter and each game's note
+        self.assertEqual(got["popups"], 0)
+
+    def test_a_refused_session_box_flips_back_and_pops_the_servers_message_by_it(self):
+        got = self.run_js(self.SESSION_BOX + """globalThis.full = true;
+const saved = await onChange({ target: sprint });
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, top: x.style.top }));
+on.click(); return { saved, shown, sprint: sprint.checked, practice: practice.checked, left: added.length, posts: asked.slice(n).filter((a) => a.startsWith("POST")) };""")
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:f1","on":true,'
+                                        '"sessions":["sprint","qualifying","race"]}'])
+        self.assertFalse(got["saved"])
+        self.assertEqual((got["sprint"], got["practice"]), (False, False))      # only the clicked box flips back
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0]["html"])
+        self.assertEqual((got["shown"][0]["role"], got["shown"][0]["top"]), ("alert", "228px"))     # under the box
+        self.assertEqual(got["left"], 0)
+
+    def test_pin_moves_a_sport(self):
+        got = self.run_js("""await pickDay(undefined);
+await pin("Cricket", true); const pinned = sportsListHtml(st.day.sports, st.sport);
+await pin("Unamerican Football", false); return { pinned, unpinned: sportsListHtml(st.day.sports, st.sport), asked };""")
+        self.assertIn('POST /api/sports/pin {"sport":"Cricket","pinned":true}', got["asked"])
+        head, rest = got["pinned"].split("All sports")
+        self.assertIn('data-pin="Cricket" aria-pressed="true" aria-label="Unpin Cricket"', head)
+        self.assertNotIn("Cricket", rest)
+        head, rest = got["unpinned"].split("All sports")
+        self.assertNotIn("Unamerican Football", head)
+        self.assertIn('aria-label="Pin Unamerican Football"', rest)
+
+    def test_day_change(self):
+        got = self.run_js("await pickDay(undefined); await pickDay('2026-12-09'); return { asked, html: bodyHtml() };")
+        self.assertEqual(got["asked"][-1], "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football")
+        self.assertRegex(got["html"], r'data-date="2026-12-09" aria-pressed="true"[^>]*><b>Wed</b>')
+        self.assertRegex(got["html"], r'data-date="2026-12-06" aria-pressed="false"[^>]*><b>Today</b>')
+
+    def test_search_results_carry_switches_and_only_the_newest_answer_is_drawn(self):
+        got = self.run_js("""const real = globalThis.fetch;   // the older search answers last
+globalThis.fetch = async (u, o) => { if (u.includes("zzz")) await new Promise((r) => setTimeout(r, 50)); return real(u, o); };
+await Promise.all([search("zzz"), search("sunder")]);
+const html = bodyHtml();
+await setGuide("team", "t:sun", true);
+return { html, asked, none: resultsHtml({ leagues: [], teams: [] }) };""")
+        html = got["html"]
+        self.assertIn('data-league="l:efl" data-league-sport="Unamerican Football">EFL Championship<', html)
+        self.assertIn('data-team="t:sun">Sunderland<', html)
+        self.assertIn("Unamerican Football · EFL Championship · FA Cup", html)
+        self.assertIn('data-guide="team" data-key="t:sun"', html)
+        self.assertIn('data-guide="league" data-key="l:efl"', html)
+        self.assertNotIn("sp-days", html)                           # results replace the views
+        self.assertIn('POST /api/sports/guide {"kind":"team","key":"t:sun","on":true}', got["asked"])
+        self.assertEqual(got["asked"][-1], "GET /api/sports/search?q=sunder")   # the results are fetched again
+        self.assertIn("No team or league matches", got["none"])
+
+    def test_team_schedule_and_back(self):
+        got = self.run_js("""await pickDay(undefined); await search("sunder");
+await openTeam("t:lee"); const team = bodyHtml(); const q = st.q;
+st.view = st.back; st.team = null; return { team, q, back: bodyHtml(), asked };""")
+        self.assertEqual(got["q"], "")                              # picking a team leaves the search
+        self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])
+        team = got["team"]
+        self.assertIn("data-back", team)
+        self.assertRegex(team, r'checked data-guide="team" data-key="t:lee"><span class="track"></span><span>In guide<')
+        self.assertIn("Arsenal v. Bournemouth", team)               # every competition
+        self.assertIn("Channel 6003 from Sun 16:00", team)
+        self.assertIn("sp-days", got["back"])
+
+    def test_browse_tree_and_open_at_a_league(self):
+        got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
+await openLeague("l:efl", "Unamerican Football"); const opened = bodyHtml();
+await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
+        closed = got["closed"]
+        self.assertLess(closed.index("International"), closed.index("England"))
+        self.assertRegex(closed, r'<summary>.*<b class="sp-name">Unamerican Football</b>.*data-pin="Unamerican Football" aria-pressed="true"')
+        self.assertNotIn('data-guide="sport"', closed)               # a sport only pins
+        self.assertNotIn('data-id="c:England" open', closed)         # countries start closed
+        opened = got["opened"]
+        self.assertIn('aria-selected="true">Browse<', opened)
+        self.assertIn('data-id="c:England" open', opened)
+        self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
+        # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
+        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship">EFL Championship</span><span class="sp-end">'
+                                 r'<span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
+        self.assertRegex(opened, r'<span class="sp-name" title="Leeds">Leeds</span><span class="sp-end"><span[^>]*>3 games</span>'
+                                 r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
+        self.assertIn("10 games", opened)
+        self.assertIn('data-guide="league" data-key="l:efl"', opened)
+        self.assertIn('data-id="t:t:lee" data-fill="t:lee"', opened)
+        self.assertIn('data-guide="team" data-key="t:lee"', opened)
+        self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])  # a team opens in place to its games
+        self.assertIn("Arsenal v. Bournemouth", got["team"])
+
+    def test_status_line_is_quiet_text_by_the_counter(self):
+        # the day's answer carries the status: no other request on load
+        status = {"state": "ready", "refreshed_at": NOW - 600, "sources": {"espn": "ok", "justwatch": "off", "thesportsdb": "HTTP 503"}}
+        got = self.run_js("""ROUTES["GET /api/sports/day"].status = %s;
+await pickDay(undefined); return { html: bodyHtml(), asked };""" % json.dumps(status))
+        self.assertEqual(got["asked"], ["GET /api/sports/day"])
+        self.assertIn('game channels in the next 24 h<span class="sp-status">Updated 10 min ago · TheSportsDB: HTTP 503</span></span>', got["html"])
+        self.assertNotIn("badge-bad", got["html"].split("sp-status")[1].split("</span>")[0])
+        self.assertNotIn("sp-status", self.run_js("await pickDay(undefined); return bodyHtml();"))   # none sent: nothing shown
+        self.assertIn("Building the sports index...", self.run_js('return statusHtml({ state: "building", sources: {} });'))
+
+    def test_empty_index(self):
+        self.assertIn("No games yet", self.run_js("st.day = { sports: [] }; return bodyHtml();"))
+
+
+if __name__ == "__main__":
+    unittest.main()

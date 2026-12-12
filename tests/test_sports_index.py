@@ -1,0 +1,607 @@
+"""app.sports.index with fake source functions: no network."""
+
+import json
+import os
+import shutil
+import random
+import tempfile
+import time
+import unittest
+
+from app import guide
+from app.guide import events
+from app.sports import index, sources
+
+NOW = 1797012000    # Dec 11, 2026 18:00 UTC
+H, D = 3600, 86400
+SOCCER = "Unamerican Football"
+
+
+def game(source, gid, league, league_id, start, away, home, kind="league", country="England", casts=()):
+    return {"source": source, "id": gid, "sport": SOCCER, "country": country, "league": league,
+            "league_id": league_id, "kind": kind, "start": start, "stop": None, "title": "%s at %s" % (away, home),
+            "teams": [{"name": away[0], "id": away[1], "logo": ""}, {"name": home[0], "id": home[1], "logo": "w.png"}],
+            "broadcasts": list(casts)}
+
+
+ONE = game("espn", "1", "English League One", "soccer/eng.3", NOW + 2 * H, ("Leyton Orient", "11"),
+           ("Wrexham", "12"), casts=[{"country": "US", "name": "ESPN+", "kind": "streaming"}])
+PREM = game("espn", "2", "English Premier League", "soccer/eng.1", NOW + 3 * H, ("Arsenal", "21"),
+            ("Bournemouth", "22"))
+CUP = game("espn", "3", "English FA Cup", "soccer/eng.fa", NOW + 2 * D, ("Chelsea", "31"), ("Wrexham", "12"),
+           kind="cup")
+SDB = game("thesportsdb", "900", "English League One", "4396", NOW + 2 * H + 600, ("Leyton Orient", "a1"),
+           ("FC Wrexham", "a2"))
+
+
+class Fakes:
+    def __init__(self):
+        self.espn = {"20261211": [ONE, PREM], "20261213": [CUP]}
+        self.sdb = {"20261211": [SDB]}
+        self.tv = {"20261211": {"900": [{"country": "United Kingdom", "name": "Sky Sports", "kind": "tv"}]}}
+        self.matched = None
+
+    def sources(self):
+        return {"espn": lambda day: self.espn.get(day, []) if self.espn is not None else None,
+                "sportsdb": lambda key, day: self.sdb.get(day, []) if self.sdb is not None else None,
+                "sportsdb_tv": lambda key, day: self.tv.get(day, {}),
+                "match": self.match, "badge": lambda found: "iptv" if found else None}
+
+    def match(self, config, games):
+        self.matched = games
+        return {g["key"]: [{"provider": "P", "provider_kind": "iptv", "name": g["title"], "why": "test"}]
+                for g in games if "Arsenal" in g["title"]}
+
+
+class SportsIndexTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
+        self.fakes = Fakes()
+        self.refresh(NOW)
+
+    def tearDown(self):
+        guide.CACHE_DIR = self.old
+        shutil.rmtree(self.dir)
+
+    def refresh(self, now):
+        index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(), sleep=lambda s: None)
+
+    def test_merges_fc_wrexham_and_wrexham(self):
+        found = index.games(NOW, NOW + D)
+        self.assertEqual([g["key"] for g in found], ["espn:1", "espn:2"])
+        one = found[0]
+        self.assertEqual([t["key"] for t in one["teams"]],
+                         ["unamerican-football/england/leyton-orient", "unamerican-football/england/wrexham"])
+        self.assertEqual({(b["name"], b["source"]) for b in one["broadcasts"]},
+                         {("ESPN+", "espn"), ("Sky Sports", "thesportsdb")})
+        self.assertEqual(one["league"], {"key": "unamerican-football/england/english-league-one",
+                                         "name": "English League One"})
+
+    def test_cup_game_follows_the_team(self):
+        wrex = index.team("unamerican-football/england/wrexham")
+        self.assertEqual(wrex["team"]["logo"], "w.png")
+        self.assertEqual([(g["key"], g["league"]["name"]) for g in wrex["games"]],
+                         [("espn:1", "English League One"), ("espn:3", "English FA Cup")])
+        self.assertIsNone(index.team("nope"))
+
+    def test_failed_or_partial_source_keeps_rows(self):
+        self.fakes.espn = {"20261211": [PREM]}      # League One's scoreboard did not answer
+        self.fakes.sdb = None
+        self.refresh(NOW + H)
+        self.assertEqual([g["key"] for g in index.games(NOW, NOW + 3 * D)], ["espn:1", "espn:2", "espn:3"])
+        self.fakes.espn = None
+        self.refresh(NOW + 2 * H)
+        self.assertEqual(len(index.games(NOW, NOW + 3 * D)), 3)
+        self.assertEqual(index.status()["sources"]["espn"], "not answered")
+        self.assertEqual(index.status()["refreshed_at"], NOW + 2 * H)
+
+    def test_tree_counts(self):
+        tree = index.tree()
+        self.assertEqual([(s["sport"], s["games"]) for s in tree], [(SOCCER, 3)])
+        self.assertEqual([(c["country"], c["games"]) for c in tree[0]["countries"]], [("England", 3)])
+        self.assertEqual([(l["name"], l["kind"], l["games"]) for l in tree[0]["countries"][0]["leagues"]],
+                         [("English FA Cup", "cup", 1), ("English League One", "league", 1),
+                          ("English Premier League", "league", 1)])
+        lg = index.league("unamerican-football/england/english-league-one")
+        self.assertEqual([(t["name"], t["games"]) for t in lg["teams"]], [("Leyton Orient", 1), ("Wrexham", 1)])
+        self.assertIsNone(index.league("nope"))
+
+    def test_search_carries_crests(self):
+        found = index.search("wrex")
+        self.assertEqual([(t["name"], t["logo"]) for t in found["teams"]], [("Wrexham", "w.png")])
+        self.assertEqual([(l["name"], l["logo"]) for l in index.search("league one")["leagues"]],
+                         [("English League One", "")])     # no league has a logo yet: initials
+
+    def test_sources_and_badge(self):
+        by_key = {g["key"]: g for g in index.games(NOW, NOW + 3 * D)}
+        self.assertEqual(by_key["espn:2"]["badge"], "iptv")
+        self.assertEqual(by_key["espn:2"]["sources"][0]["provider"], "P")
+        self.assertIsNone(by_key["espn:1"]["badge"])
+        self.assertEqual(by_key["espn:1"]["sources"], [])
+
+    def test_same_team_id_in_another_sport_is_another_team(self):
+        nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + 4 * H, ("Bears", "11"), ("Packers", "12"),
+                        country="United States"), sport="American Football")
+        self.fakes.espn["20261211"] = [ONE, PREM, nfl]
+        self.refresh(NOW + H)
+        teams = [t["key"] for t in index.games(NOW + 4 * H, NOW + 4 * H + 1)[0]["teams"]]
+        self.assertEqual(teams, ["american-football/united-states/bears", "american-football/united-states/packers"])
+        self.assertEqual(index.team("unamerican-football/england/wrexham")["team"]["name"], "Wrexham")
+
+    def test_national_leagues_are_not_international(self):
+        # an ESPN answer kept from before the slug table (country "", international), and a league only JustWatch has
+        mls = game("espn", "40", "MLS", "soccer/usa.1", NOW + 6 * H, ("Austin FC", "41"), ("LAFC", "42"),
+                   kind="international", country="")
+        ucl = game("espn", "50", "UEFA Champions League", "soccer/uefa.champions", NOW + 7 * H, ("Inter", "51"),
+                   ("Ajax", "52"), kind="international", country="")
+        kl = game("justwatch", "jw-60", "K-League 1", "scn-foo-1", NOW + 8 * H, ("Ulsan HD", ""), ("Jeonbuk", ""),
+                  country="")
+        self.fakes.espn["20261211"] = [ONE, PREM, mls, ucl]
+        self.refresh(NOW + H)
+        index.refresh({}, now=NOW + H, sleep=lambda s: None,
+                      sources={"justwatch": lambda c, d: [kl] if d == "20261211" else [],
+                               "justwatch_countries": lambda: ["US"]})
+        where = {l["name"]: (c["country"], l["kind"]) for c in index.tree()[0]["countries"] for l in c["leagues"]}
+        self.assertEqual(where["MLS"], ("United States", "league"))
+        self.assertEqual(where["K-League 1"], ("South Korea", "league"))
+        self.assertEqual(where["UEFA Champions League"], ("International", "international"))
+
+    def test_a_league_without_a_country_takes_the_one_its_name_says(self):
+        def g(gid, sport, league, kind="league", source="espn"):
+            return dict(game(source, gid, league, "", NOW + 6 * H, ("Side A " + gid, ""), ("Side B " + gid, ""),
+                             kind=kind, country=""), sport=sport)
+        self.fakes.espn["20261211"] = [
+            g("c1", "Cricket", "Big Bash League"), g("c2", "Cricket", "International League T20", "international"),
+            g("c3", "Cricket", "New Zealand Cricket Women's One Day Competition"),
+            g("c4", "Cricket", "India Women tour of South Africa 2026/27", "international"),
+            g("c5", "Cricket", "Logan Cup", "cup"), g("r1", "Rugby Union", "Japan Rugby League One"),
+            g("r2", "Rugby Union", "Indian Premier League")]      # the cricket table is cricket's
+        self.refresh(NOW + H)
+        rows = {lg["name"]: (c["country"], lg["kind"]) for s in index.tree() for c in s["countries"]
+                for lg in c["leagues"] if s["sport"] != SOCCER}
+        self.assertEqual(rows, {
+            "Big Bash League": ("Australia", "league"), "International League T20": ("United Arab Emirates", "league"),
+            "New Zealand Cricket Women's One Day Competition": ("New Zealand", "league"),
+            "India Women tour of South Africa 2026/27": ("International", "international"),
+            "Logan Cup": ("Zimbabwe", "cup"), "Japan Rugby League One": ("Japan", "league"),
+            "Indian Premier League": ("India", "league")})
+        # a follow saved while the league sat under International finds it
+        self.assertEqual(index.canonical("league", ["cricket/intl/big-bash-league", "cricket/intl/logan-cup"]),
+                         {"cricket/intl/big-bash-league": "cricket/australia/big-bash-league",
+                          "cricket/intl/logan-cup": "cricket/zimbabwe/logan-cup"})
+
+    def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
+        nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
+                        country="United States"), sport="American Football")
+        self.fakes.espn["20261211"] = [ONE, dict(PREM, final=True), nfl]
+        self.refresh(NOW + H)
+        self.assertEqual({g["key"]: g["final"] for g in index.games(NOW, NOW + D)},
+                         {"espn:1": False, "espn:2": True, "espn:7": False})
+        raw = {("espn", "", "20261211"): (NOW, [nfl, dict(PREM, final=True)])}
+
+        def listed(after):
+            return [g["key"] for g in index._build(raw, NOW + after * H)["games"]]
+        # the NFL game (from NOW + 1 h): 3.5 h and the overtime, so "final" is still read; the football game
+        # (from NOW + 3 h, final): 3 h after its start, as before
+        self.assertEqual(listed(5.5), ["espn:7", "espn:2"])
+        self.assertEqual(listed(5.6), ["espn:2"])
+        self.assertEqual(listed(6), ["espn:2"])
+        self.assertEqual(listed(6.1), [])
+
+    def test_womens_league_club_is_another_team(self):
+        # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
+        wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
+                   ("London City Lionesses", "81"), ("Chelsea", "82"))
+        jw = dict(game("justwatch", "se-8", "Super League Women", "", NOW + 5 * H, ("London City Lionesses", ""),
+                       ("Chelsea FC", "")), country="")
+        self.fakes.espn["20261211"] = [ONE, PREM, wsl]
+        self.refresh(NOW + H)
+        index.refresh({}, now=NOW + H, sleep=lambda s: None,
+                      sources={"justwatch": lambda c, d: [jw] if d == "20261211" else [],
+                               "justwatch_countries": lambda: ["US"]})
+        found = index.games(NOW + 5 * H, NOW + 5 * H + 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual([t["name"] for t in found[0]["teams"]], ["London City Lionesses", "Chelsea Women"])
+        self.assertEqual([g["key"] for g in index.team("unamerican-football/england/chelsea")["games"]], ["espn:3"])
+
+    def test_justwatch_countries_merge(self):
+        jw = dict(game("justwatch", "se-1", "English Premier League", "", NOW + 3 * H, ("Arsenal", ""),
+                       ("Bournemouth", "")), country="")
+        offers = {"GB": [{"country": "GB", "name": "Sky Go", "kind": "streaming"}],
+                  "ES": [{"country": "ES", "name": "DAZN", "kind": "streaming"}]}
+        fakes = self.fakes.sources()
+        fakes["justwatch_countries"] = lambda: ["GB", "ES"]
+        fakes["justwatch"] = lambda c, day: [dict(jw, broadcasts=offers[c])] if day == "20261211" else []
+        index.refresh({}, now=NOW + H, sources=fakes, sleep=lambda s: None)
+        prem = [g for g in index.games(NOW, NOW + D) if "Arsenal" in g["title"]]
+        self.assertEqual([g["key"] for g in prem], ["espn:2"])
+        self.assertEqual({(b["country"], b["name"]) for b in prem[0]["broadcasts"] if b["source"] == "justwatch"},
+                         {("GB", "Sky Go"), ("ES", "DAZN")})
+        self.assertEqual(index.status()["sources"]["thesportsdb"], "off")
+
+    def test_fourteen_days_near_hourly_far_every_6_hours(self):
+        asked = []
+        fakes = {"espn": lambda day: asked.append(day) or []}
+        index.refresh({}, now=NOW + 7 * D, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(len(asked), 14)
+        self.assertEqual((asked[0], asked[-1]), ("20261218", "20261231"))
+        del asked[:]
+        index.refresh({}, now=NOW + 7 * D + H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(asked, ["20261218", "20261219"])
+        del asked[:]
+        index.refresh({}, now=NOW + 7 * D + 6 * H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(len(asked), 14)
+
+    def merged(self, *pairs, country="Spain", sport=SOCCER):
+        """The team names of a refresh where ESPN and TheSportsDB each name one side of each pair, by game."""
+        espn = [dict(game("espn", "r%d" % i, "Liga", "l1", NOW + (5 + i) * H, (a, "e%d" % i), ("Opp %d" % i, "o%d" % i),
+                          country=country), sport=sport) for i, (a, b) in enumerate(pairs)]
+        sdb = [dict(game("thesportsdb", "s%d" % i, "Liga", "x1", NOW + (5 + i) * H, (b, "t%d" % i),
+                         ("Opp %d" % i, "p%d" % i), country=country), sport=sport) for i, (a, b) in enumerate(pairs)]
+        self.fakes.espn, self.fakes.sdb, self.fakes.tv = {"20261211": espn}, {"20261211": sdb}, {}
+        self.refresh(NOW + H)
+        return [len(index.games(NOW + (5 + i) * H, NOW + (5 + i) * H + 1)) == 1 for i in range(len(pairs))]
+
+    def test_reserve_marks_are_one_side(self):
+        self.assertEqual(self.merged(("Real Sociedad II", "Real Sociedad B"), ("Real Sociedad", "Real Sociedad B"),
+                                     ("Real Sociedad II", "Real Sociedad")), [True, False, False])
+
+    def test_spelling_and_city_suffix(self):
+        self.assertEqual(self.merged(("Al Hazem", "Al-Hazm"), ("AlFateh", "Al Fateh"), ("Hertha BSC", "Hertha Berlin"),
+                                     country="Saudi Arabia"), [True, True, True])
+
+    def test_clubs_that_must_stay_apart(self):
+        self.assertEqual(self.merged(("Al Ittihad", "Al Ittifaq"), ("Al Nassr", "Al Nasr"),
+                                     ("Hertha Berlin", "Union Berlin"), ("Manchester City", "Manchester United"),
+                                     ("AC Milan", "Milan Futuro"), country="Saudi Arabia"), [False] * 5)
+
+    def test_womens_names_get_no_second_women(self):
+        names = ["Chelsea Ladies", "Real Madrid Femenino", "Eintracht Frankfurt Frauen", "London City Lionesses",
+                 "Arsenal Women", "Everton"]
+        wsl = [game("espn", "w%d" % i, "Women's Super League", "w1", NOW + (5 + i) * H, (n, "a%d" % i),
+                    ("Opp %d" % i, "b%d" % i)) for i, n in enumerate(names)]
+        self.fakes.espn, self.fakes.sdb = {"20261211": wsl}, None
+        self.refresh(NOW + H)
+        got = [g["teams"][0]["name"] for g in index.games(NOW + 5 * H, NOW + 11 * H)]
+        self.assertEqual(got, names[:5] + ["Everton Women"])
+
+    def test_ladies_and_women_are_one_squad(self):
+        self.assertEqual(self.merged(("Chelsea Ladies", "Chelsea Women"), ("Chelsea Femenino", "Chelsea")),
+                         [True, False])
+
+    def test_one_competition_under_each_sources_name_is_one_league(self):
+        """Names as answered on Dec 11, 2026: ESPN "NCAA - Football" and "NCAA Men's Basketball", JustWatch "NCAA,
+        Regular Season" (football and basketball) and "NCAA Division I, FBS Post Season", TheSportsDB "NCAA Division
+        1 Football"."""
+        US, FB, BB = "United States", "American Football", "Basketball"
+
+        def g(source, gid, sport, league, league_id, start, away, home):
+            return dict(game(source, gid, league, league_id, start, (away, ""), (home, ""), country=US), sport=sport)
+        espn = [g("espn", "401862844", FB, "NCAA - Football", "football/college-football", NOW + 26 * H,
+                  "Navy Midshipmen", "Army Black Knights"),
+                g("espn", "401862900", FB, "NCAA - Football", "football/college-football", NOW + 8 * D,
+                  "Toledo Rockets", "Boise State Broncos"),
+                g("espn", "b1", BB, "NCAA Men's Basketball", "basketball/mens-college-basketball", NOW + 5 * H,
+                  "Alabama State Hornets", "Hawaii Rainbow Warriors"),
+                g("espn", "w1", BB, "NCAA Women's Basketball", "basketball/womens-college-basketball", NOW + 5 * H,
+                  "Alabama State Hornets", "Hawaii Rainbow Warriors")]
+        jw = [g("justwatch", "se-afb-1", FB, "NCAA, Regular Season", "scn-afb-7605686", NOW + 26 * H,
+                "Navy Midshipmen", "Army Black Knights"),
+              g("justwatch", "se-afb-2", FB, "NCAA Division I, FBS Post Season", "scn-afb-31053580", NOW + 8 * D,
+                "Toledo Rockets", "Boise State Broncos"),
+              g("justwatch", "se-afb-3", FB, "NCAA Division I, FBS Post Season", "scn-afb-31053580", NOW + 20 * H,
+                "Prairie View A&M Panthers", "South Carolina State Bulldogs"),     # not on ESPN's scoreboard
+              g("justwatch", "se-bkb-1", BB, "NCAA, Regular Season", "scn-bkb-44650965", NOW + 5 * H,
+                "Alabama State Hornets", "Hawaii Rainbow Warriors"),
+              g("justwatch", "se-bkb-2", BB, "NCAA, Regular Season", "scn-bkb-44650965", NOW + 6 * H,
+                "Hawaii Hilo Vulcans", "Hawaii Pacific Sharks")]
+        sdb = [g("thesportsdb", "2499436", FB, "NCAA Division 1 Football", "4479", NOW + 26 * H, "Navy", "Army")]
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + H, sleep=lambda s: None, sources={
+            "espn": lambda day: espn if day == "20261211" else [],
+            "justwatch": lambda c, day: jw if day == "20261211" else [], "justwatch_countries": lambda: ["US"],
+            "sportsdb": lambda key, day: sdb if day == "20261211" else []})
+        rows = {s["sport"]: [(l["name"], l["key"], l["games"]) for l in s["countries"][0]["leagues"]]
+                for s in index.tree() if s["sport"] in (FB, BB)}
+        self.assertEqual(rows[FB], [("NCAA - Football", "american-football/united-states/ncaa-football", 3)])
+        self.assertEqual(rows[BB], [
+            ("NCAA Men's Basketball", "basketball/united-states/ncaa-men-s-basketball", 2),
+            ("NCAA Women's Basketball", "basketball/united-states/ncaa-women-s-basketball", 1)])
+        bowl = index.games(NOW + 20 * H, NOW + 20 * H + 1)[0]
+        self.assertEqual((bowl["key"], bowl["league"]["name"]), ("justwatch:se-afb-3", "NCAA - Football"))
+        # every key that merged away still leads to the league it is now; a key that is a league leads nowhere
+        ncaa = "american-football/united-states/ncaa-football"
+        gone = ["american-football/united-states/ncaa-regular-season",
+                "american-football/united-states/ncaa-division-i-fbs-post-season",
+                "american-football/united-states/ncaa-division-1-football"]
+        self.assertEqual(index.canonical("league", gone + [ncaa, "nope"]), dict.fromkeys(gone, ncaa))
+        self.assertEqual(index.canonical("team", gone), {})
+        self.assertEqual(index.canonical("league", []), {})
+
+    def test_status_names_the_days_not_answered(self):
+        """The first production build: JustWatch refused days 12 and 13 ahead in every country, and TheSportsDB
+        the last day."""
+        from app.sports import sources as told
+        asked = []
+
+        def justwatch(country, day):
+            asked.append((country, day))
+            if day >= "20261223":
+                told.why["justwatch"] = "HTTP 503"
+                return None
+            return []
+
+        def sportsdb(key, day):
+            if day == "20261225":
+                told.why["thesportsdb"] = "HTTP 429"
+                return None
+            return []
+        fakes = {"espn": lambda day: [], "justwatch": justwatch, "justwatch_countries": lambda: ["DE", "ES", "US"],
+                 "sportsdb": sportsdb}
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok, 2 days not answered (HTTP 503)",
+                                                     "thesportsdb": "ok, 1 day not answered (HTTP 429)"})
+        # refused twice in a row: left alone for the rest of the refresh, no other country asked
+        self.assertEqual([a for a in asked if a[1] >= "20261223"], [("US", "20261223"), ("US", "20261224")])
+        self.assertEqual({c for c, _ in asked}, {"US"})
+        del asked[:]
+        fakes["justwatch"] = lambda country, day: asked.append((country, day)) or []
+        fakes["sportsdb"] = lambda key, day: []
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + 6 * H + 600, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(sorted(a for a in asked if a[1] >= "20261223"),
+                         [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+
+    def cold(self, countries, espn=None):
+        """A first build in an empty folder with every source stubbed: the JustWatch reads, and the fakes."""
+        shutil.rmtree(self.dir)
+        os.mkdir(self.dir)
+        asked = []
+
+        def justwatch(country, day):
+            asked.append((country, day))
+            start = NOW + 2 * H + D * (int(day) - 20261211)
+            return [dict(game("justwatch", "se-" + day, "Liga", "scn-1", start, ("Sevilla %s" % day, ""),
+                              ("Betis %s" % day, ""), casts=[{"country": country, "name": "TV " + country,
+                                                              "kind": "tv"}]), country="")]
+        fakes = dict(self.fakes.sources(), justwatch=justwatch, justwatch_countries=lambda: list(countries))
+        if espn:
+            fakes["espn"] = espn
+        return asked, fakes
+
+    def test_a_first_build_reads_justwatch_44_times_not_364(self):
+        countries = ["%s%s" % (a, b) for a in "ABC" for b in "ABCDEFGH"] + ["GB", "US"]     # 26, as JustWatch lists
+        asked, fakes = self.cold(countries)
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sources=fakes, sleep=lambda s: None)
+        days = ["202612%02d" % d for d in range(11, 25)]
+        self.assertEqual(len(asked), 14 + index.JW_LATER)
+        self.assertEqual(len(asked), 44)
+        self.assertEqual(asked[:14], [("US", d) for d in days])     # every day's events, from one country
+        self.assertEqual(asked[14:], [(c, "20261211") for c in sorted(countries)[:25]] + [
+            (c, "20261212") for c in sorted(countries)[:5]])        # then offers, near days first
+        self.assertEqual(len(index.games(NOW, NOW + 14 * D, league="unamerican-football/intl/liga")), 14)
+        self.assertEqual(index.status()["sources"]["justwatch"], "ok")
+
+    def test_deferred_justwatch_countries_are_all_read_on_later_refreshes(self):
+        countries = ["AU", "DE", "ES", "GB", "IN", "US"]
+        asked, fakes = self.cold(countries)
+        for hour in range(4):       # 14 x 5 deferred reads, 30 a refresh: 3 refreshes
+            index.refresh({}, now=NOW + hour * H, sources=fakes, sleep=lambda s: None)
+        days = ["202612%02d" % d for d in range(11, 25)]
+        self.assertEqual({a for a in asked}, {(c, d) for c in countries for d in days})
+        self.assertEqual(len([a for a in asked if a[0] != "US"]), 70)       # each once: nothing is due again yet
+        last = index.games(NOW + 13 * D, NOW + 14 * D, league="unamerican-football/intl/liga")[0]
+        self.assertEqual({b["country"] for b in last["broadcasts"]}, set(countries))
+        del asked[:]
+        index.refresh({}, now=NOW + 9 * H, sources=fakes, sleep=lambda s: None)     # and they are read again
+        self.assertEqual(len([a for a in asked if a[0] != "US"]), index.JW_LATER)
+
+    def test_a_first_build_is_ready_once_espn_is_in(self):
+        seen = []
+        asked, fakes = self.cold(["US"])
+        first = fakes["justwatch"]
+
+        def justwatch(country, day):
+            if not seen:
+                seen.append((index.status(), [g["key"] for g in index.games(NOW, NOW + D)]))
+            return first(country, day)
+        fakes["justwatch"] = justwatch
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sources=fakes, sleep=lambda s: None)
+        status, keys = seen[0]
+        self.assertEqual((status["state"], keys), ("ready", ["espn:1", "espn:2"]))
+        self.assertEqual(status["sources"], {"espn": "ok", "justwatch": "not read yet", "thesportsdb": "not read yet"})
+        self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+        self.assertEqual(len(index.games(NOW, NOW + D)), 3)
+
+    def test_no_index_yet(self):
+        os.remove(index.path())
+        self.assertEqual(index.tree(), [])
+        self.assertEqual(index.status()["state"], "building")
+
+
+class TeamBucketTest(unittest.TestCase):
+    NAMES = ["Kansas", "Kansas State", "KC", "Kansas City", "NY Jets", "New York Jets", "PSG", "Paris Saint-Germain",
+             "FC Wrexham", "Wrexham", "Devils", "New Jersey Devils", "Real Sociedad", "Manchester United",
+             "Man United", "Inter Miami CF", "Inter Miami", "Club America", "America"]
+
+    def test_names_that_match_share_a_key(self):
+        for a in self.NAMES:
+            for b in self.NAMES:
+                if events._same_team(a, b, 0) or events._same_team(a, b, 1):
+                    self.assertTrue(index._bucket_keys(a) & index._bucket_keys(b), (a, b))
+
+    def test_thousands_of_teams_build_fast(self):
+        rnd = random.Random(7)
+        syll = ["ka", "lo", "mi", "ra", "te", "su", "no", "be", "do", "fi", "gu", "ha", "ze", "vo", "pa", "ri"]
+        words = {frozenset(("".join(rnd.choice(syll) for _ in range(3)), "".join(rnd.choice(syll) for _ in range(3))))
+                 for _ in range(4100)}
+        names = sorted(" ".join(sorted(w)).title() for w in words if len(w) == 2)[:4000]
+        games = [game("espn", str(i), "League %d" % (i % 40), "l%d" % (i % 40), NOW + H + i,
+                      (names[2 * i], "a%d" % i), (names[2 * i + 1], "b%d" % i)) for i in range(len(names) // 2)]
+        raw = {("espn", "", "20261211"): (NOW, games)}
+        began = time.monotonic()
+        built = index._build(raw, NOW)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(len(built["teams"]), len(names))
+        # the same games from a second source find the teams already there: no new team
+        again = [dict(g, source="thesportsdb", id="s" + g["id"],
+                      teams=[dict(t, id="x" + t["id"]) for t in g["teams"]]) for g in games]
+        raw[("thesportsdb", "", "20261211")] = (NOW, again)
+        self.assertEqual(len(index._build(raw, NOW)["teams"]), len(names))
+
+
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "sports")
+FP3, QUALI, RACE = 1796466600, 1796479200, 1796562000   # Abu Dhabi 2026: Dec 5 10:30 and 14:00, Dec 6 13:00 UTC
+FRIDAY = FP3 - D
+
+
+def sportsdb(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return [sources._sportsdb_game(e) for e in json.load(f)["events"]]
+
+
+def session(source, gid, title, start, league="Formula 1", country=""):
+    return {"source": source, "id": gid, "sport": "Motorsport", "country": country, "league": league,
+            "league_id": "", "kind": "league", "start": start, "stop": None, "title": title, "teams": [],
+            "broadcasts": []}
+
+
+def built(*answers):
+    raw = {(games[0]["source"], str(i), "20261205"): (FRIDAY, list(games)) for i, games in enumerate(answers)}
+    return [(g["key"], g["title"], [m["source"] for m in g["sources_of"]])
+            for g in index._build(raw, FRIDAY)["games"]]
+
+
+class TeamlessTest(unittest.TestCase):
+    """One session of a racing weekend under each source's own title. TheSportsDB's rows are its real answer of
+    Dec 11, 2026 (free key, 3 events a day). ESPN's are shaped like sources._espn_games: its event name carries the
+    sponsor (racing-f1-20260501.json); this weekend's was not fetched."""
+
+    def test_a_session_of_two_sources_is_one_game(self):
+        tsdb = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")
+        self.assertEqual([(g["title"], g["league"], g["start"]) for g in tsdb], [
+            ("Abu Dhabi Grand Prix Practice 3", "Formula 1", FP3),
+            ("Abu Dhabi Grand Prix Qualifying", "Formula 1", QUALI),
+            ("Abu Dhabi Sprint Race", "Formula 2", FP3 + 90 * 60)])       # no time given: its date's noon
+        self.assertEqual([g.get("timed") for g in tsdb], [None, None, False])
+        tsdb.append(dict(tsdb[0], id="2408226", title="Abu Dhabi Grand Prix", start=RACE))  # the race: the bare name
+        espn = [session("espn", "1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", FP3),
+                session("espn", "2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", QUALI),
+                session("espn", "3", "Etihad Airways Abu Dhabi Grand Prix Race", RACE + 300)]
+        both = ["espn", "thesportsdb"]
+        self.assertEqual(built(espn, tsdb), [
+            ("espn:1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", both),
+            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
+            ("espn:2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", both),
+            ("espn:3", "Etihad Airways Abu Dhabi Grand Prix Race", both)])
+        raw = {("espn", "", "20261205"): (FRIDAY, espn), ("thesportsdb", "", "20261205"): (FRIDAY, tsdb)}
+        leagues = index._build(raw, FRIDAY)["leagues"]      # and so one Formula 1, not one per race's country
+        self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/united-arab-emirates/formula-1"])
+
+    def test_an_untimed_session_takes_the_timed_copys_start(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]      # "Abu Dhabi Sprint Race", no time
+        noon = FP3 + 90 * 60
+
+        def got(*timed):
+            raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2), ("justwatch", "US", "20261205"): (FRIDAY, list(timed))}
+            return [(g["key"], g["start"], g["timed"], len(g["sources_of"])) for g in index._build(raw, FRIDAY)["games"]]
+
+        def jw(gid, title, start, league="Formula 2"):
+            return session("justwatch", gid, title, start, league)
+        alone = [("thesportsdb:2409307", noon, False, 1)]
+        self.assertEqual(got(), alone)
+        self.assertEqual(got(jw("s", "Abu Dhabi Grand Prix 2026 sprint", noon + 3 * H)),
+                         [("justwatch:s", noon + 3 * H, True, 2)])
+        # its date may be the venue's: a session late on Dec 4 or early on Dec 6 in UTC is still that day somewhere
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon - 14 * H)), [("justwatch:s", noon - 14 * H, True, 2)])
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon + 23 * H)), [("justwatch:s", noon + 23 * H, True, 2)])
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 25 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon - 27 * H))), 2)
+        # the one on its UTC date wins over one a day off; two on its date (sprint qualifying, sprint) join nothing
+        self.assertEqual(got(jw("q", "Abu Dhabi sprint", noon - 14 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H)),
+                         [("justwatch:q", noon - 14 * H, True, 1), ("justwatch:s", noon + 2 * H, True, 2)])
+        self.assertEqual(len(got(jw("q", "Abu Dhabi sprint", noon - 4 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H))), 3)
+        # never another series, session or number
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 2 * H, "Formula 1"))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi Grand Prix race", noon + 2 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint 2", noon + 2 * H))), 2)
+
+    def test_an_untimed_game_stays_on_its_date_without_a_clock(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]
+        noon = FP3 + 90 * 60
+        raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2)}
+        self.assertEqual(len(index._build(raw, noon + 24 * H)["games"]), 1)     # not gone 3 h after "its start"
+        self.assertEqual(index._build(raw, noon + 24 * H + 1)["games"], [])
+        folder, old = tempfile.mkdtemp(), guide.CACHE_DIR
+        guide.CACHE_DIR = folder
+        try:
+            index._write({}, {}, {}, {}, index._build(raw, FRIDAY))
+            self.assertEqual([(g["start"], g["timed"]) for g in index.starting(noon - 12 * H, noon + 12 * H,
+                                                                               "Motorsport")], [(noon, False)])
+        finally:
+            guide.CACHE_DIR = old
+            shutil.rmtree(folder)
+
+    def test_a_numbered_and_an_unnumbered_session_are_one_game_when_nothing_else_fits(self):
+        def got(*jw):
+            espn = [session("espn", "1", "Monaco Grand Prix Practice 1", FP3, "Formula 2"),
+                    session("espn", "2", "Monaco Grand Prix Practice 2", FP3 + 4 * H, "Formula 2")]
+            return [(key, sources) for key, _, sources in built(espn, list(jw))]
+
+        def jw(gid, title, gap, league="Formula 2"):
+            return session("justwatch", gid, title, FP3 + gap, league)
+        both = ["espn", "justwatch"]
+        self.assertEqual(got(jw("p", "Monaco practice", 600)), [("espn:1", both), ("espn:2", ["espn"])])
+        self.assertEqual(got(jw("p", "Monaco practice", 4 * H)), [("espn:1", ["espn"]), ("espn:2", both)])
+        self.assertEqual(len(got(jw("p", "Monaco practice", 2 * H))), 3)                   # near neither
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600, "Formula 3"))), 3)        # another series
+        self.assertEqual(len(got(jw("p", "Monaco qualifying", 600))), 3)                   # another session
+        # ambiguous: two unnumbered practices near practice 1, or one near two numbered ones
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600), jw("q", "Monaco free practice", -600))), 4)
+        two = [session("espn", "1", "Monaco Practice 1", FP3, "Formula 2"),
+               session("espn", "2", "Monaco Practice 2", FP3 + 1200, "Formula 2")]
+        self.assertEqual(len(built(two, [jw("p", "Monaco practice", 600)])), 3)
+
+    def test_other_sessions_stay_apart(self):
+        def apart(a, b, league="Formula 1", source="thesportsdb", gap=20 * 60, espn="Formula 1"):
+            return len(built([session("espn", "1", a, FP3, espn)], [session(source, "2", b, FP3 + gap, league)])) == 2
+        self.assertFalse(apart("Miami Grand Prix Practice 1", "Miami GP Practice 1"))
+        self.assertTrue(apart("Miami Grand Prix Practice 1", "Miami GP Practice 2"))       # never by the clock alone
+        self.assertTrue(apart("Miami Grand Prix Sprint", "Miami GP"))                      # a sprint is not the race
+        self.assertTrue(apart("Miami Grand Prix Sprint Shootout", "Miami GP Sprint", gap=19 * H))
+        self.assertTrue(apart("Miami Grand Prix Race", "Miami E-Prix", league="Formula E"))
+        self.assertTrue(apart("Miami Grand Prix Race", "Miami GP", source="espn"))         # one source's two games
+        # ESPN's and JustWatch's real names of one series
+        self.assertFalse(apart("SpeedyCash.com 250", "NASCAR Craftsman Truck Series at Texas SpeedyCash.com 250",
+                               league="NASCAR Craftsman Truck Series", source="justwatch", espn="NASCAR Truck Series"))
+
+    def test_a_series_is_not_its_sister_series(self):
+        same = (("NASCAR Truck Series", "NASCAR Craftsman Truck Series"), ("Formula 1", "FIA Formula 1 World Championship"),
+                ("Formula 2", "FIA Formula 2 Championship"), ("Formula 1", "Formula 1"),
+                ("NASCAR O'Reilly Auto Parts Series", "NASCAR O'Reilly Series"), ("IndyCar", "NTT IndyCar Series"))
+        other = (("Formula 1", "Formula 1 Academy"), ("Formula 1", "Formula 2"), ("Formula E", "Formula"),
+                 ("NASCAR", "NASCAR Cup Series"), ("NASCAR Series", "NASCAR Truck Series"),
+                 ("NASCAR Series", "NASCAR Xfinity Series"), ("IndyCar", "IndyCar NXT"), ("Indy", "Indy Lights"),
+                 ("World Rally Championship", "World Rally Championship 2"), ("Formula 3", "FIA Formula 3 Women"),
+                 ("W Series", "Series"), ("Supercars", "Supercars Sprint"), ("Formula 4", "Formula 4 Junior"),
+                 ("", "Formula 1"))
+        for a, b in same:
+            self.assertTrue(index._series(a, b) and index._series(b, a), (a, b))
+        for a, b in other:
+            self.assertFalse(index._series(a, b) or index._series(b, a), (a, b))
+        # the same session, the same minute: only the league name keeps the Academy's race out of Formula 1's
+        f1 = [session("espn", "1", "Miami Grand Prix Race", FP3)]
+        for title, league, n in (("Miami race", "Formula 1 Academy", 2), ("Miami race", "Formula 1", 1)):
+            self.assertEqual(len(built(f1, [session("justwatch", "2", title, FP3 + 600, league)])), n, league)
+            self.assertEqual(len(built([session("justwatch", "2", title, FP3 + 600, league)], f1)), n, league)
+
+    def test_a_fight_card_of_two_sources_is_one_game_by_its_title(self):
+        tsdb = sportsdb("sportsdb-eventsday-2026-12-12-fighting.json")
+        espn = dict(session("espn", "600", "UFC 335: Oliveira vs. Lopes", tsdb[2]["start"],
+                            "Ultimate Fighting Championship"), sport="Combat")
+        self.assertEqual([x for x in built([espn], tsdb) if "UFC" in x[1]],
+                         [("espn:600", "UFC 335: Oliveira vs. Lopes", ["espn", "thesportsdb"])])
+
+
+if __name__ == "__main__":
+    unittest.main()

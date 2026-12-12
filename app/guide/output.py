@@ -97,10 +97,8 @@ def find_lineup(config, lineup_id):
 
 def _entries(config, lineup_id):
     """(channel, position, name) for each channel m3u() lists for a lineup, in its order: [] when the lineup is
-    switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes event channels
-    hidden right now, so their neighbors keep their numbers. name is the slot label for a slot channel, else the
-    channel's own name. An event slot channel (events.slot_state) is left out while it has no event today; a team
-    channel (events.team_state) the same way while its team has no game today."""
+    switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes the channels
+    left out as sources only (source_only), so their neighbors keep their numbers. name is the channel's own."""
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
@@ -108,45 +106,28 @@ def _entries(config, lineup_id):
         return []
     out = []
     position = 0
-    now = events.clock()
-    failed = False     # the event code failed once already in this call (logged once)
-    memo = {}          # team schedules, asked once per league and day for this playlist
     for ch in listing(config, lineup):
-        position += 1    # a hidden event slot still takes its number, so its neighbors keep theirs
-        name = ch.get("name") or ""
-        try:
-            slot = events.slot_state(config, ch, now)
-            team = events.team_state(config, ch, now, memo) if slot is None else None
-        except Exception as exc:  # noqa: BLE001 - a bug in the event code must not empty the playlist
-            if not failed:
-                log.warning("event slot check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
-            failed, slot, team = True, None, None
-        if slot is not None:
-            if not slot["visible"]:
-                continue
-            name = slot.get("title") or slot["label"] or name
-        if team is not None and not team["visible"]:
-            continue     # a team channel keeps its own name; hidden with no game today
-        try:
-            game = events.slot_game(slot) or events.team_game(team)
-        except Exception as exc:  # noqa: BLE001 - listed as usual, never collapsed
-            if not failed:
-                log.warning("event game check failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
-            failed, game = True, None
-        out.append((ch, position, name, game))
-    # A game on several channels (a team channel, slots, other providers) is listed once, on the kind Settings
-    # prefers; the others keep their numbers and serve as its backups.
+        position += 1    # a source only channel still takes its number, so its neighbors keep theirs
+        if not source_only(config, ch):
+            out.append((ch, position, ch.get("name") or ""))
+    return out
+
+
+def source_only(config, ch):
+    """Whether a channel is in an event group (a slot channel or a team channel): never in any output (M3U, XMLTV,
+    HDHomeRun, Xtream Codes, collections, the DVR snapshot), whatever its event is doing. It stays in config and
+    on the Channels page, a tune of its uuid still plays, and its games are listed as game channels (app.sports).
+    A lookup that fails makes it an ordinary channel (logged)."""
     try:
-        hidden = events.collapse([(ch.get("id"), game) for ch, _p, _n, game in out], events.prefer(config))
-    except Exception as exc:  # noqa: BLE001 - a bug here must not empty the playlist
-        log.warning("event channel collapsing failed, channels listed as usual (%s: %s)", type(exc).__name__, exc)
-        hidden = set()
-    return [(ch, position, name) for ch, position, name, _game in out if ch.get("id") not in hidden]
+        return bool(events.event_group(config, ch))
+    except Exception:  # noqa: BLE001 - a bug in the event code must not empty the playlist: an ordinary channel
+        log.exception("event group lookup failed")
+        return False
 
 
 def listing(config, lineup):
-    """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid. The DVR
-    snapshot collapses games over the same list, so the two keep the same channel."""
+    """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid, the
+    source only channels (source_only) included."""
     channels = {}
     for ch in config.get("channels") or []:
         channels.setdefault(str(ch.get("id")), ch)
@@ -163,7 +144,7 @@ def listing(config, lineup):
 def listed_channels(config, lineup_id):
     """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
     if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
-    an event channel hidden right now is not in its collection either."""
+    a source only channel is not in its collection either."""
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
@@ -186,6 +167,16 @@ def unique_numbers(numbers, keep=bool, floor=0):
     return out
 
 
+def row_numbers(rows, keep=bool):
+    """unique_numbers over numbered() rows, the game channels' pool numbers claimed first, so a lineup channel on
+    one of them moves and the game channel never does."""
+    order = sorted(range(len(rows)), key=lambda i: not is_game(rows[i][0]))    # stable: the rest keep their order
+    out = [""] * len(rows)
+    for i, n in zip(order, unique_numbers([rows[i][1] for i in order], keep)):
+        out[i] = n
+    return out
+
+
 def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
@@ -193,11 +184,39 @@ def numbered(config, lineup_id):
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
-        return _real_numbers(config, lineup, entries)
+        return _real_numbers(config, lineup, entries) + games(config, lineup)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-            for ch, position, name in entries]
+            for ch, position, name in entries] + games(config, lineup)
+
+
+def carries_games(lineup):
+    """Whether a lineup lists the game channels: switched on and sending XMLTV (D3): a Gracenote-only lineup cannot
+    carry custom programs."""
+    return lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+
+
+def games(config, lineup):
+    """(channel, number, name) of the live game channels a lineup lists, after its own channels: their pool numbers
+    as they are (no start number, no TV lineup numbers). Never in channel collections (grouped), as they come and go."""
+    if not carries_games(lineup):
+        return []
+    try:
+        from app.sports import channels
+        return [(ch, str(ch["game_number"]), ch.get("name") or "") for ch in channels.channels(config)]
+    except Exception:  # noqa: BLE001 - a bug in the sports code must not empty the playlist
+        log.exception("game channels left out of lineup %s", lineup.get("id"))
+        return []
+
+
+def is_game(ch):
+    return "game_number" in ch
+
+
+def tvg_id(ch):
+    """The channel-id and tvg-id: coax-<id>, or a game channel's fixed coax-game-<n>."""
+    return "coax-game-%d" % ch["game_number"] if is_game(ch) else "coax-%s" % ch["id"]
 
 
 def _tuner_number(providers, ch):
@@ -241,14 +260,6 @@ def grouped(config, lineup_id):
                                     if g))) for ch, _p, _n in entries]
 
 
-def _is_event(config, ch):
-    try:
-        return bool(events.event_group(config, ch))
-    except Exception:  # noqa: BLE001 - a bug in the event code must not empty the playlist: an ordinary channel
-        log.exception("event group lookup failed")
-        return False
-
-
 def _real_numbers(config, lineup, entries, carried=None):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
 
@@ -260,8 +271,8 @@ def _real_numbers(config, lineup, entries, carried=None):
     4. every other channel (team and event channels, a channel like nothing in the TV lineup) is
        counted up from the lineup's block_start, or from block_start() of the TV lineup when none is set.
 
-    Every channel of the lineup is numbered, the event channels hidden right now too, so a game starting or ending
-    moves nobody. When the TV lineup's numbers cannot be read, every channel keeps its own. `carried`, a set, is
+    Every channel of the lineup is numbered, the source only channels (source_only) too, so tagging or untagging an
+    event group moves nobody else. When the TV lineup's numbers cannot be read, every channel keeps its own. `carried`, a set, is
     given the ids of the channels numbered in 2 and 3."""
     if not entries:
         return []   # switched off or empty: no reason to ask the DVR
@@ -280,6 +291,8 @@ def _real_numbers(config, lineup, entries, carried=None):
     block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
     channels = list(listing(config, lineup))
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
+    from app.sports import guide as sports
+    reserved |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}   # nor the game channel pool's (D5)
     taken, got, wanted, near = set(), {}, {}, {}
 
     def claim(i, n):
@@ -298,7 +311,7 @@ def _real_numbers(config, lineup, entries, carried=None):
                          or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or ""))
             if wanted[i]:
                 claim(i, wanted[i])
-            elif not _is_event(config, ch):   # the TV lineup does not carry it: beside the channel most like it
+            elif not source_only(config, ch):   # the TV lineup does not carry it: beside the channel most like it
                 near[i] = gracenote.number_near(numbers, matcher, g, ch.get("name") or "")
     for i in range(len(channels)):
         if i in got:
@@ -343,9 +356,8 @@ def m3u(config, lineup_id):
       {base_url}/stream/{uuid}.ts
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
-    An event slot channel (events.slot_state) is left out while it has no event today, keeping its number, and is
-    named by its slot label ("NFL Game Pass 01"). A team channel (events.team_state) is left out the same way
-    while its team has no game today, and keeps its own name.
+    An event slot channel or a team channel (source_only) is never listed and keeps its number reserved: its
+    games are listed as game channels (games).
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
@@ -354,7 +366,7 @@ def m3u(config, lineup_id):
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
-        coax_id = f"coax-{ch['id']}"
+        coax_id = tvg_id(ch)
         attrs = [
             ("channel-id", coax_id),
             ("tvg-id", coax_id),
@@ -377,7 +389,7 @@ def direct_url(config, ch):
 
     Channels DVR then plays the tuner directly and the video never passes through coax; the price is no failover
     to the channel's backups (they play only with transcoding on, where coax proxies the tuner)."""
-    if (config.get("transcode") or "off") != "off":
+    if (config.get("transcode") or "off") != "off" or is_game(ch):
         return ""
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)

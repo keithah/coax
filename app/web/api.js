@@ -71,6 +71,16 @@ export const routes = {
   guideAiring: (p) => `/api/guide/airing${qs(p)}`,
   guideAdd: (p) => `/api/guide/add${qs(p)}`,
   guideBackupTargets: (p) => `/api/guide/backup-targets${qs(p)}`,
+  // Sports page (read-only): the sport, country and league tree; a league's teams and games; a team's games, next 7 days.
+  sports: () => "/api/sports",
+  sportsLeague: (key) => `/api/sports/league${qs({ key })}`,
+  sportsTeam: (key) => `/api/sports/team${qs({ key })}`,
+  sportsSearch: (q) => `/api/sports/search${qs({ q })}`,
+  sportsDay: (date, sport) => `/api/sports/day${qs({ date, sport })}`,
+  sportsBrowse: (sport) => `/api/sports/browse${qs({ sport })}`,
+  sportsPin: () => "/api/sports/pin",
+  sportsGuide: () => "/api/sports/guide",
+  sportsRecord: () => "/api/sports/record",
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
@@ -259,6 +269,21 @@ export const api = {
   // {enabled, connected, region, stations, matched: [{id, name, station}], suggested: [...], different, none, waiting}
   guidePlex: () => get(routes.guidePlex()),
   guideGrid: (p) => get(routes.guideGrid(p)),
+  sports: () => get(routes.sports()),
+  sportsLeague: (key) => get(routes.sportsLeague(key)),
+  sportsTeam: (key) => get(routes.sportsTeam(key)),
+  // {leagues: [{key, name, sport, country, games}], teams: [{key, name, sport, country, league_names}]}, 50 of each at most
+  sportsSearch: (q) => get(routes.sportsSearch(q)),
+  // {date, sport, days: [{date, games}] x14, leagues: [{key, name, country, kind, logo, in_guide, games}], sports: [{sport, pinned, games}], counter: {used, limit}}
+  sportsDay: (date, sport) => get(routes.sportsDay(date, sport)),
+  // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}
+  sportsBrowse: (sport) => get(routes.sportsBrowse(sport)),
+  sportsPin: (sport, pinned) => post(routes.sportsPin(), { sport, pinned }),
+  // 200 {guide, counter}; 409 {error, window, count} when a 24-hour window would pass the limit
+  // sessions: for a motorsport league, those of practice, sprint, qualifying, race it is followed for
+  sportsGuide: (kind, key, on, sessions) => post(routes.sportsGuide(), sessions ? { kind, key, on, sessions } : { kind, key, on }),
+  // 200 {record: null | {state: held, scheduled or failed, error}, counter}; 409 like sportsGuide; 502 when a cancel cannot reach Channels DVR
+  sportsRecord: (key, on) => post(routes.sportsRecord(), { key, on }),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),

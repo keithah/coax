@@ -1,0 +1,288 @@
+"""Which games of the sports index are in the guide, and the game channel each one gets
+(docs/superpowers/specs/2026-12-11-sports-design.md, "Game channels", "Followed game overflow", D5).
+
+A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
+competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
+start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
+A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
+ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
+
+The 50 cap: at most LIMIT game channels at any moment, each counted from 24 hours before its start to its end (a card
+once), with or without a source (a game without one still holds its channel, showing it as upcoming). Said from any
+moment on: the games under way then plus those starting in the next 24 hours. The counter and the cap check count the
+same way. (Counting only the starts in 24 hours let 50 games under way sit beside 50 starting within a day: 100
+channels.) When the schedule changes and a moment goes over, the games placed last lose (over_limit, no channel): a game already in its 24-hour
+window keeps its place, then a team follow beats a league follow, then the earlier start, then provider priority.
+
+Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
+take the lowest number from FIRST not held by another placed game whose channel overlaps, in order of "from".
+
+Sessions (D6): a motorsport league may be followed for some of practice, sprint, qualifying and race only (its
+entry's "sessions"; all four by default). A game of a session not picked is not chosen: no channel, not in the cap
+or the counter, and a stored channel goes at the next plan like an unfollowed game's. A team follow is never filtered.
+
+One game (kind "game", app.sports.record): a game the user pressed Record on is chosen on its own, "by" "game",
+placed after team and league follows when the cap is tight; a game also followed by its team or league is by those.
+
+A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
+once in the cap; each part keeps its own key and program. cards() groups them.
+
+An untimed game (the index's "timed" False: a date, no clock, and no timed copy from another source) is never
+chosen: its start is only its date's noon, and a channel for the whole day is not wanted. plan() lists it with
+the state "no_time" and no channel, outside the cap and the counter, so the page can say why.
+
+Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config, but
+for one read: follows() and sessions() ask the index which league a stored league key is filed under now
+(index.canonical), since two sources' leagues can become one row after a follow was saved.
+"""
+
+import bisect
+import collections
+import datetime
+import re
+
+from app.guide import events
+
+from . import taxonomy
+
+LIMIT = 50
+FIRST, LAST = 6000, 6299         # the reserved pool (D5)
+AHEAD = 24 * 3600                # a game's channel appears this long before its start
+WINDOW = 24 * 3600               # the cap's window
+OVERTIME = int(events.OVERTIME.total_seconds())
+HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
+CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
+MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
+           "750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the "
+           "guide slow and unusable.")
+
+
+def hours(game):
+    """The expected length of a game of its sport, in hours. Cricket by format: a T20 4 h, else a day of 8 h."""
+    if game.get("sport") == "Cricket":
+        text = events._key("%s %s" % (game.get("title") or "", (game.get("league") or {}).get("name") or ""))
+        return 4 if CRICKET_SHORT.search(text) else 8
+    return HOURS.get(game.get("sport"), events.GENERIC_HOURS)
+
+
+def end(game):
+    """When the game's channel ends: its stop, else its start plus its sport's length, plus OVERTIME unless ESPN
+    has marked it final."""
+    return int(game.get("stop") or game["start"] + hours(game) * 3600) + (0 if game.get("final") else OVERTIME)
+
+
+# A motorsport game's session, from its title. TheSportsDB lists each session as its own event ("Spanish Grand Prix
+# Practice 3", "... Qualifying", "... Sprint Shootout"; the race has the weekend's bare name), ESPN's F1 sessions
+# are titled by app.sports.sources.SESSION, and ESPN's NASCAR and IndyCar list only the race. A sprint weekend's
+# own qualifying (sprint qualifying, sprint shootout) goes with the sprint. "Sprint cars" are a kind of car.
+_SESSION = (("sprint", re.compile(r"\bsprint\b(?! cars?\b)")),
+            ("practice", re.compile(r"\b(?:practice|fp ?\d|warm ?up)\b")),
+            ("qualifying", re.compile(r"\bqual(?:i|ifying|ification)?\b")))
+
+
+def session(game):
+    """'practice', 'sprint', 'qualifying' or 'race' for a Motorsport game with a title (a title that names no other
+    session is the race); None for any other game, which no session filter ever leaves out."""
+    text = events._key(game.get("title"))
+    if game.get("sport") != "Motorsport" or not text:
+        return None
+    return next((name for name, words in _SESSION if words.search(text)), "race")
+
+
+def _now(keys):
+    """{stored league key: the key the index files it under now} of those that moved (index.canonical)."""
+    from . import index     # here: the index imports this module
+    return index.canonical("league", keys)
+
+
+def follows(config):
+    """(league keys, team keys) in the guide: the keys as stored, and for a league whose key became another
+    league's (index.canonical) that league's key too, so its games are chosen and it reads as in the guide."""
+    entries = ((config or {}).get("sports") or {}).get("guide") or []
+    leagues = {e["key"] for e in entries if e.get("kind") == "league"}
+    return leagues | set(_now(leagues).values()), {e["key"] for e in entries if e.get("kind") == "team"}
+
+
+def picks(config):
+    """The game keys in the guide one by one (entries of kind "game", made by Record), and for a game a better
+    source's copy took over (index.renamed) its key now too."""
+    from . import index     # here: the index imports this module
+    keys = {e["key"] for e in ((config or {}).get("sports") or {}).get("guide") or [] if e.get("kind") == "game"}
+    return keys | set(index.renamed(keys).values()) if keys else keys
+
+
+def sessions(config):
+    """{league key: the sessions it is followed for} of every league in the guide (the same keys as follows): all
+    four unless its entry stores a list (app.config.sports_sessions). Only a motorsport game has a session, so only
+    its leagues are filtered. A league followed under its own key and an old one keeps its own entry's sessions."""
+    entries = ((config or {}).get("sports") or {}).get("guide") or []
+    out = {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
+           for e in entries if e.get("kind") == "league"}
+    return {**{new: out[old] for old, new in _now(out).items()}, **out}
+
+
+def by(game, leagues, teams, picks=()):
+    """'team' when one of the game's teams is followed, 'league' when its league is, 'game' when only the game
+    itself is in the guide (picks: picks()), else None."""
+    if any(t.get("key") in teams for t in game.get("teams") or []):
+        return "team"
+    if game.get("league_key") in leagues:
+        return "league"
+    return "game" if game.get("key") in picks else None
+
+
+def _followed(games, config):
+    """[(game, by)] of the followed games, without the sessions a league is not followed for."""
+    leagues, teams = follows(config)
+    picked, chosen_games = sessions(config), picks(config)
+    out = []
+    for g in games:
+        b = by(g, leagues, teams, chosen_games)
+        # a league followed for some sessions only (D6): its other sessions are not chosen; a team follow is whole
+        kind = session(g) if b == "league" else None
+        if b and (kind is None or kind in picked.get(g.get("league_key"), ())):
+            out.append((g, b))
+        elif g.get("key") in chosen_games:     # a session the league is not followed for, recorded on its own
+            out.append((g, "game"))
+    return out
+
+
+def chosen(games, config, now):
+    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for
+    and without the untimed games (no clock time: no channel)."""
+    return {g["key"]: (g, b) for g, b in _followed(games, config) if g.get("timed", True) and end(g) > now}
+
+
+def _stem(game):
+    """A combat game's title without its card part words: "UFC 334: Prelims" and "UFC 334 Main Card" agree."""
+    return events._key(events._CARD_PART.sub(" ", game.get("title") or ""))
+
+
+def cards(games):
+    """{game key: card key} of the combat games that are parts of one card: one league, starting within 12 hours of
+    the card's first part, sharing its event name, or, when both name a card part (prelims, main card), running into
+    the part before. Two events of one league that only overlap stay apart. The card key is its first part's. Other
+    games are left out."""
+    out, card = {}, None
+    for g in sorted((g for g in games if g.get("sport") == "Combat"),
+                    key=lambda g: (g.get("league_key") or "", g["start"], g["key"])):
+        if (card and card["league"] == g.get("league_key") and g["start"] - card["start"] < WINDOW // 2
+                and (_stem(g) and _stem(g) in card["stems"] or g["start"] < card["end"] and card["parts"]
+                     and events._CARD_PART.search(g.get("title") or ""))):
+            card["end"], card["stems"] = max(card["end"], end(g)), card["stems"] | {_stem(g)}
+        else:
+            card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": end(g),
+                    "stems": {_stem(g)}, "parts": bool(events._CARD_PART.search(g.get("title") or ""))}
+        out[g["key"]] = card["key"]
+    size = collections.Counter(out.values())
+    return {k: c for k, c in out.items() if size[c] > 1}
+
+
+def _units(picked):
+    """[(game, by, part keys)]: each chosen game, and each card as one game running from its first part's start to
+    its last part's end, with every part's sources, followed by team when any part is."""
+    lead = cards([g for g, _ in picked.values()])
+    groups = {}
+    for g, b in picked.values():
+        groups.setdefault(lead.get(g["key"], g["key"]), []).append((g, b))
+    out = []
+    for k, members in groups.items():
+        if len(members) == 1:
+            out.append((members[0][0], members[0][1], [k]))
+            continue
+        parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
+        over = all(g.get("final") for g in parts)       # a card is final when its last part is
+        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - (0 if over else OVERTIME), final=over,
+                    sources=[s for g in parts for s in g.get("sources") or []])
+        out.append((unit, "team" if any(b == "team" for _, b in members) else "league", [g["key"] for g in parts]))
+    return out
+
+
+def _count(starts, ends, t):
+    """How many game channels there are at t, from the games' sorted starts and sorted ends: a channel is there from
+    AHEAD before its start to its end."""
+    return bisect.bisect_right(starts, t + AHEAD) - bisect.bisect_right(ends, t)
+
+
+def _worst(starts, ends, start, stop):
+    """The fullest moment of the life of a game channel listed in starts and ends, as (moment, count). Only a moment
+    a channel appears at can be the fullest: until the next one, channels only end."""
+    return max(((s - AHEAD, _count(starts, ends, s - AHEAD))
+                for s in starts[bisect.bisect_left(starts, start):bisect.bisect_left(starts, stop + AHEAD)]),
+               key=lambda x: x[1], default=(start - AHEAD, 0))
+
+
+def plan(games, config, now, held=None):
+    """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
+    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
+    of the stored game channels (a card is held when any of its parts is). A followed untimed game is
+    {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
+    held = held or {}
+    order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
+
+    def mine(parts):
+        return next((held[k] for k in parts if k in held), None)
+
+    def priority(item):
+        g, b, parts = item
+        first = (g.get("sources") or [{}])[0].get("provider")
+        return (mine(parts) is None, g["start"] - AHEAD > now, ("team", "league", "game").index(b), g["start"], order.get(str(first), len(order)),
+                g["key"])
+
+    placed, starts, ends, out = [], [], [], {}
+
+    def put(g, b, parts, state, number):
+        for k in parts:
+            out[k] = {"state": state, "channel": number, "from": g["start"] - AHEAD, "by": b}
+            if len(parts) > 1:
+                out[k]["card"] = g["key"]
+
+    for g, b, parts in sorted(_units(chosen(games, config, now)), key=priority):
+        bisect.insort(starts, g["start"])
+        bisect.insort(ends, end(g))
+        if mine(parts) is None and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
+            starts.remove(g["start"])
+            ends.remove(end(g))
+            put(g, b, parts, "over_limit", None)
+            continue
+        placed.append((g, b, parts))
+    taken = []      # (from, end, number)
+    for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
+        lo, hi = g["start"] - AHEAD, end(g)
+        number = mine(parts)
+        if number is None:
+            busy = {n for f, e, n in taken if f <= hi and lo <= e}
+            number = next((n for n in range(FIRST, LAST + 1) if n not in busy), None)
+        taken.append((lo, hi, number))
+        put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
+            number)
+    for g, b in _followed(games, config):
+        if not g.get("timed", True) and g["start"] + AHEAD > now:      # its start is 12:00 UTC of its date
+            out[g["key"]] = {"state": "no_time", "channel": None, "from": None, "by": b}
+    return out
+
+
+def counter(games, planned, now):
+    """{"used": the game channels there are in the next 24 hours, a card once: those of games under way (planned
+    holds no game that is over) and of games starting within 24 hours, "limit": LIMIT}. games must hold the stored
+    game channels' games too (channels.with_stored), or a game the index dropped mid-game is not counted."""
+    return {"used": len({p.get("card") or g["key"] for g in games for p in [planned.get(g["key"]) or {}]
+                         if p.get("channel") and g["start"] - AHEAD <= now}), "limit": LIMIT}
+
+
+def check(games, old_config, new_config, now):
+    """The fullest moment of a game channel the new follows add, as (moment, 24 hours later, count: the games under
+    way then plus those starting in between) when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
+    without a source; a change that adds no game is never refused."""
+    old, new = chosen(games, old_config, now), _units(chosen(games, new_config, now))
+    starts, ends = sorted(g["start"] for g, _, _ in new), sorted(end(g) for g, _, _ in new)
+    worst = max((_worst(starts, ends, g["start"], end(g)) for g, _, parts in new if set(parts) - old.keys()),
+                key=lambda x: x[1], default=None)
+    return (worst[0], worst[0] + WINDOW, worst[1]) if worst and worst[1] > LIMIT else None
+
+
+def message(window, zone):
+    """The refusal in plain words, the window in coax's zone ("Saturday 12:00 to Sunday 12:00")."""
+    start, stop, count = window
+    when = [datetime.datetime.fromtimestamp(t, zone).strftime("%A %H:%M") for t in (start, stop)]
+    return MESSAGE % (when[0], when[1], count, LIMIT)

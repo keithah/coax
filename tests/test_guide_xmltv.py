@@ -514,18 +514,20 @@ class EventChannelTests(XmltvTestBase):
         self.assertTrue(summary["lineups"]["main"]["ok"], summary)
         root = ET.fromstring(self.read())
         titles = [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")]
-        self.assertNotIn("Nobody wants this", titles)
-        self.assertIn("UFC", titles)
-        self.assertEqual([c.findtext("display-name") for c in root.findall("channel[@id='coax-9']")],
-                         ["LIVE EVENT 04"])
+        self.assertEqual(titles, [])          # a slot channel is a source only: no programs, coax's or the provider's
+        self.assertEqual(root.findall("channel[@id='coax-9']"), [])
+        self.assertIsNotNone(root.find("channel[@id='coax-1']"))
 
-    def test_hidden_slot_still_in_xmltv(self):
+    def test_slot_never_in_xmltv(self):
+        # The slot's own guide entries are still built (events.entries); the lineup's file gets none of them.
         config = self.config("PPV 03: Boxing Night @ Dec 4 8:00 PM")
-        self.assertFalse(self.events.visible(config, config["channels"][-1]))
+        chans, progs = self.events.entries(config, "main")
+        self.assertIn("coax-9", {c.get("id") for c in chans})
+        self.assertIn("Boxing Night", [p.findtext("title") for p in progs])
         self.run_refresh(self.default_mapping(), config)
         root = ET.fromstring(self.read())
-        self.assertEqual(len(root.findall("channel[@id='coax-9']")), 1)
-        self.assertIn("Boxing Night", [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")])
+        self.assertEqual(root.findall("channel[@id='coax-9']"), [])
+        self.assertEqual(root.findall("programme[@channel='coax-9']"), [])
 
     def test_refresh_events_replaces_only_event_elements(self):
         config = self.config()
@@ -538,30 +540,17 @@ class EventChannelTests(XmltvTestBase):
         self.assertEqual(drop_channel(after, 9), drop_channel(before, 9))     # everything else byte for byte
         self.assertIn("<channel id=\"coax-1\">", after)
         root = ET.fromstring(after)
-        titles = [p.findtext("title") for p in root.findall("programme[@channel='coax-9']")]
-        self.assertIn("Boxing Night", titles)
-        self.assertNotIn("UFC", titles)
-        self.assertEqual(len(root.findall("channel[@id='coax-9']")), 1)
+        self.assertEqual(root.findall("programme[@channel='coax-9']"), [])    # a slot channel gets no elements
+        self.assertEqual(root.findall("channel[@id='coax-9']"), [])
         self.assertEqual(summary["lineups"]["main"], {"ok": True, "programmes": len(root.findall("programme"))})
         self.assertEqual(summary["lineups"]["uk"], {"ok": True, "programmes": 1})   # no event channels: kept as is
         self.assertEqual(self.leftovers(), [])
-
-    def test_refresh_events_never_asks_espn(self):
-        # A slot with no league and two sides is looked up on ESPN's scoreboards by a full rebuild; the events-only
-        # rebuild (run from the DVR sync) uses the full rebuild's copies and never asks.
-        config = self.config("LIVE EVENT 04 - 8pm Cat Courtroom vs Raccoon Network")
-        self.run_refresh(self.default_mapping(), config)
-        asked = mock.Mock(side_effect=OSError("no network in tests"))
-        with mock.patch.object(self.events, "_espn_json", asked):
-            summary = xmltv.refresh_events(config)
-        self.assertTrue(summary["lineups"]["main"]["ok"], summary)
-        asked.assert_not_called()
 
     def test_refresh_events_failure_keeps_old_file(self):
         config = self.config()
         self.run_refresh(self.default_mapping(), config)
         before = self.read()
-        with mock.patch.object(self.events, "entries", side_effect=RuntimeError("boom")), \
+        with mock.patch.object(xmltv, "_add_games", side_effect=RuntimeError("boom")), \
                 self.assertLogs("coax.guide.xmltv", "WARNING"):
             summary = xmltv.refresh_events(config)
         self.assertFalse(summary["lineups"]["main"]["ok"])

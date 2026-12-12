@@ -1,0 +1,282 @@
+"""app.sports.guide: which followed games get a game channel, their numbers, the 50 cap and its overflow."""
+
+import unittest
+import zoneinfo
+
+from app.sports import guide
+
+NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
+H = 3600
+SOCCER = "Unamerican Football"
+
+
+def game(key, start, league="l/epl", teams=("t/a", "t/b"), sport=SOCCER, sources=True, stop=None, provider="p1"):
+    return {"key": key, "sport": sport, "league_key": league, "league": {"key": league, "name": "League"},
+            "start": start, "stop": stop, "title": key, "teams": [{"key": t, "name": t} for t in teams],
+            "sources": [{"provider": provider}] if sources else []}
+
+
+def cfg(*entries, providers=("p1", "p2")):
+    return {"sports": {"guide": [{"kind": k, "key": v} for k, v in entries]},
+            "providers": [{"id": p} for p in providers]}
+
+
+class SessionTest(unittest.TestCase):
+    def test_session_from_real_titles(self):
+        for title, want in (
+                ("FP1", "practice"), ("Free Practice 2", "practice"), ("Practice 3", "practice"),
+                ("Spanish Grand Prix Practice 3", "practice"), ("Crypto.com Miami Grand Prix Practice 1", "practice"),
+                ("Indianapolis 500 Warm-up", "practice"), ("Warm Up", "practice"),
+                ("Sprint Shootout", "sprint"), ("Sprint Qualifying", "sprint"), ("Sprint", "sprint"),
+                ("Abu Dhabi Sprint Race", "sprint"), ("Crypto.com Miami Grand Prix Sprint Shootout", "sprint"),
+                ("Qualifying", "qualifying"), ("Spanish Grand Prix Qualifying", "qualifying"),
+                ("Cup Series Qualifying", "qualifying"), ("Daytona 500 Qual", "qualifying"),
+                ("Race", "race"), ("Grand Prix", "race"), ("Abu Dhabi Grand Prix", "race"),
+                ("Etihad Airways Abu Dhabi Grand Prix Race", "race"), ("Daytona 500", "race"),
+                ("Motul Hungarian Round Race 1", "race"), ("Quality Stores 200", "race"),
+                ("Knoxville Nationals Sprint Cars", "race")):
+            self.assertEqual(guide.session(dict(game("g", 0, sport="Motorsport", teams=()), title=title)), want, title)
+
+    def test_none_for_another_sport_or_no_title(self):
+        self.assertIsNone(guide.session(dict(game("g", 0), title="Sprint Qualifying")))
+        self.assertIsNone(guide.session(dict(game("g", 0, sport="Motorsport"), title="")))
+        self.assertIsNone(guide.session({"sport": "Motorsport"}))
+
+
+class GuideTest(unittest.TestCase):
+    def test_league_and_team_follows(self):
+        games = [game("g1", NOW + 2 * H), game("g2", NOW + 3 * H, league="l/cup", teams=("t/a", "t/c")),
+                 game("g3", NOW + 4 * H, league="l/other", teams=("t/x", "t/y"))]
+        plan = guide.plan(games, cfg(("league", "l/epl"), ("team", "t/a")), NOW)
+        self.assertEqual(set(plan), {"g1", "g2"})
+        self.assertEqual(plan["g1"], {"state": "in_guide", "channel": 6000, "from": NOW - 22 * H, "by": "team"})
+        self.assertEqual(plan["g2"]["by"], "team")
+        self.assertEqual(guide.plan(games, cfg(("league", "l/epl")), NOW)["g1"]["by"], "league")
+
+    def test_a_motorsport_league_is_followed_for_its_picked_sessions_only(self):
+        def f1(key, start, title, **more):
+            return dict(game(key, start, league="l/f1", teams=(), sport="Motorsport", **more), title=title)
+
+        games = [f1("fp1", NOW + 2 * H, "Miami Grand Prix Practice 1"),
+                 f1("ss", NOW + 6 * H, "Miami Grand Prix Sprint Shootout"),
+                 f1("quali", NOW + 26 * H, "Miami Grand Prix Qualifying"), f1("race", NOW + 47 * H, "Miami Grand Prix"),
+                 game("g1", NOW + 2 * H)]
+
+        def follow(picked=None):
+            c = cfg(("league", "l/f1"), ("league", "l/epl"))
+            if picked is not None:
+                c["sports"]["guide"][0]["sessions"] = picked
+            return c
+
+        self.assertEqual(set(guide.plan(games, follow(), NOW)), {"fp1", "ss", "quali", "race", "g1"})
+        plan = guide.plan(games, follow(["qualifying", "race"]), NOW)
+        self.assertEqual(set(plan), {"quali", "race", "g1"})          # the soccer league is not filtered
+        self.assertEqual(plan["g1"]["channel"], 6000)                 # practice holds no number
+        self.assertEqual(guide.counter(games, plan, NOW), {"used": 1, "limit": 50})
+        self.assertEqual(guide.counter(games, guide.plan(games, follow(), NOW), NOW), {"used": 3, "limit": 50})
+        self.assertEqual(set(guide.plan(games, follow([]), NOW)), {"g1"})
+        # a team follow is whole, whatever the league's filter
+        teams = [dict(f1("fp1", NOW + 2 * H, "Practice 1"), teams=[{"key": "t/a", "name": "A"}])]
+        c = follow(["race"])
+        c["sports"]["guide"].append({"kind": "team", "key": "t/a"})
+        self.assertEqual(guide.plan(teams, c, NOW)["fp1"]["by"], "team")
+
+    def test_the_cap_counts_only_the_sessions_picked(self):
+        f1 = [dict(game("p%d" % i, NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice %d" % i)
+              for i in range(30)]
+        f1 += [dict(game("r%d" % i, NOW + 3 * H, league="l/f1", teams=(), sport="Motorsport"), title="Race %d" % i)
+               for i in range(30)]
+        every, races = cfg(("league", "l/f1")), cfg(("league", "l/f1"))
+        races["sports"]["guide"][0]["sessions"] = ["race"]
+        self.assertEqual(guide.check(f1, cfg(), every, NOW)[2], 60)
+        self.assertIsNone(guide.check(f1, cfg(), races, NOW))
+        self.assertEqual(guide.check(f1, races, every, NOW)[2], 60)      # picking practice again is a change that adds
+        self.assertIsNone(guide.check(f1, every, races, NOW))
+
+    def test_an_untimed_game_gets_no_channel_and_says_why(self):
+        noon = NOW + 18 * H     # Dec 12, 12:00 UTC: a date without a time
+        f2 = dict(game("f2", noon, league="l/f2", teams=(), sport="Motorsport"), title="Sprint Race", timed=False)
+        race = dict(game("race", noon + 26 * H, league="l/f2", teams=(), sport="Motorsport"), title="Feature Race",
+                    timed=True)
+        c = cfg(("league", "l/f2"))
+        plan = guide.plan([f2, race], c, NOW)
+        self.assertEqual(plan["f2"], {"state": "no_time", "channel": None, "from": None, "by": "league"})
+        self.assertEqual(plan["race"]["channel"], 6000)
+        self.assertEqual(guide.counter([f2, race], plan, noon), {"used": 0, "limit": 50})
+        self.assertEqual(guide.counter([f2, race], plan, noon + 3 * H), {"used": 1, "limit": 50})   # the race alone
+        self.assertNotIn("f2", guide.chosen([f2, race], c, NOW))
+        self.assertIn("f2", guide.plan([f2], c, noon + 24 * H - 1))
+        self.assertEqual(guide.plan([f2], c, noon + 24 * H), {})
+        c["sports"]["guide"][0]["sessions"] = ["race"]      # a session not picked is not listed at all
+        self.assertEqual(set(guide.plan([f2, race], c, NOW)), {"race"})
+
+    def test_one_game_in_the_guide_on_its_own(self):
+        from unittest import mock
+        from app.sports import index
+        games = [game("g1", NOW + 2 * H, league="l/other", teams=("t/x", "t/y")), game("g2", NOW + 3 * H),
+                 dict(game("fp", NOW + 4 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice 1")]
+        c = cfg(("game", "g1"), ("league", "l/epl"), ("game", "g2"), ("game", "fp"), ("league", "l/f1"))
+        c["sports"]["guide"][4]["sessions"] = ["race"]
+        plan = guide.plan(games, c, NOW)
+        # a pick alone is by "game"; a game its league also follows is by the league; a session left out still records
+        self.assertEqual({k: p["by"] for k, p in plan.items()}, {"g1": "game", "g2": "league", "fp": "game"})
+        # the 409 check counts a pick like any other game
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(50)]
+        late = game("late", NOW + 31 * H, league="l/other", teams=("t/p", "t/q"))
+        self.assertEqual(guide.check(many + [late], cfg(("league", "l/epl")),
+                                     cfg(("league", "l/epl"), ("game", "late")), NOW)[2], 51)
+        # a game a better source's copy took over is followed under its new key
+        with mock.patch.object(index, "renamed", lambda keys: {"justwatch:9": "espn:9"}):
+            self.assertEqual(guide.picks(cfg(("game", "justwatch:9"))), {"justwatch:9", "espn:9"})
+
+    def test_a_league_followed_under_a_key_that_merged_away(self):
+        from unittest import mock
+        from app.sports import index
+        c = cfg(("league", "l/old"), ("league", "l/gone"))
+        c["sports"]["guide"][0]["sessions"] = ["race"]
+        with mock.patch.object(index, "canonical", lambda kind, keys: {"l/old": "l/f1"} if kind == "league" else {}):
+            self.assertEqual(guide.follows(c), ({"l/old", "l/gone", "l/f1"}, set()))
+            self.assertEqual(guide.sessions(c)["l/f1"], ["race"])
+            games = [dict(game("fp", NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice 1"),
+                     dict(game("race", NOW + 3 * H, league="l/f1", teams=(), sport="Motorsport"), title="Grand Prix")]
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"race"})
+            c["sports"]["guide"].append({"kind": "league", "key": "l/f1"})     # its own entry: every session
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"fp", "race"})
+
+    def test_lengths(self):
+        self.assertEqual(guide.end(game("g", 0)), 3 * H)                                   # 2 h + overtime
+        self.assertEqual(guide.end(game("g", 0, sport="American Football")), int(4.5 * H))
+        self.assertEqual(guide.end(game("g", 0, sport="Hockey")), 4 * H)                   # GENERIC_HOURS
+        self.assertEqual(guide.end(game("g", 0, sport="Tennis")), 13 * H)
+        self.assertEqual(guide.end(game("g", 0, stop=5 * H)), 6 * H)
+        t20 = dict(game("g", 0, sport="Cricket"), title="India v Australia, 1st T20I")
+        self.assertEqual(guide.end(t20), 5 * H)
+        self.assertEqual(guide.end(game("g", 0, sport="Cricket")), 9 * H)
+
+    def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
+        g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
+        self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))
+        c = cfg(("league", "l/epl"))
+        self.assertIn("g", guide.plan([g], c, NOW + H - 1))         # final early: kept to the expected end
+        self.assertEqual(guide.plan([g], c, NOW + H), {})           # then gone at the next plan
+        self.assertIn("g", guide.plan([game("g", NOW - H)], c, NOW + 2 * H - 1))    # no status: unchanged
+        self.assertEqual(guide.end(dict(game("g", 0, stop=5 * H), final=True)), 5 * H)
+        # a card ends early only when every part is final
+        ufc = [dict(game(k, s, league="l/ufc", teams=(), sport="Combat"), title=t, final=f) for k, s, t, f in (
+            ("pre", NOW, "UFC 334: Prelims", True), ("main", NOW + 2 * H, "UFC 334: Main Card", False))]
+        self.assertIn("main", guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1))
+        ufc[1]["final"] = True
+        self.assertEqual(guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1), {})
+
+    def test_numbers_lowest_free_and_no_source(self):
+        games = [game("g1", NOW + 2 * H), game("g2", NOW + 2 * H, sources=False),
+                 game("g3", NOW + 28 * H),      # from NOW + 4 h: g1 and g2 still hold theirs
+                 game("g4", NOW + 50 * H),      # from NOW + 26 h: g1 and g2 are over, 6000 is free again
+                 game("ended", NOW - 4 * H)]
+        plan = guide.plan(games, cfg(("league", "l/epl")), NOW)
+        self.assertEqual({k: (v["state"], v["channel"]) for k, v in plan.items()},
+                         {"g1": ("in_guide", 6000), "g2": ("no_source", 6001), "g3": ("in_guide", 6002),
+                          "g4": ("in_guide", 6000)})
+        self.assertEqual(guide.counter(games, plan, NOW), {"used": 2, "limit": 50})
+
+    def test_counter_counts_games_under_way_and_starting_within_24_hours(self):
+        games = [game("live", NOW - H), game("soon", NOW + 23 * H), game("later", NOW + 25 * H),
+                 game("ended", NOW - 4 * H)]
+        plan = guide.plan(games, cfg(("league", "l/epl")), NOW)
+        self.assertEqual(guide.counter(games, plan, NOW), {"used": 2, "limit": 50})
+
+    def test_overflow_team_then_start_then_provider(self):
+        # 51 games tomorrow: 50 fit. A held game (in its window) keeps its place, then team before league.
+        games = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i),
+                      provider="p2" if i == 1 else "p1") for i in range(49)]
+        games += [game("team", NOW + 40 * H, league="l/cup", teams=("t/a", "t/z")),
+                  game("held", NOW + 20 * H, league="l/cup2", teams=("t/m", "t/n"))]
+        games[0], games[1] = dict(games[0], start=NOW + 31 * H), dict(games[1], start=NOW + 31 * H)
+        plan = guide.plan(games, cfg(("league", "l/epl"), ("team", "t/a"), ("league", "l/cup2")), NOW)
+        lost = sorted(k for k, v in plan.items() if v["state"] == "over_limit")
+        # l00 and l01 start together, last of the league games; l01's provider comes second
+        self.assertEqual(lost, ["l01"])
+        self.assertIsNone(plan["l01"]["channel"])
+        self.assertEqual(plan["team"]["state"], "in_guide")
+        self.assertEqual(plan["held"]["state"], "in_guide")
+        self.assertEqual(len({v["channel"] for v in plan.values() if v["channel"]}), 50)
+
+    def test_check_refuses_only_what_adds_over_the_cap(self):
+        sat = NOW + 7 * 24 * H + 18 * H    # Sat Dec 19, 2026 12:00 UTC
+        games = [game("l%02d" % i, sat + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(48)]
+        games += [game("c1", sat + 3 * H, league="l/cup", teams=("t/a", "t/x1")),
+                  game("c2", sat + 5 * H, league="l/cup", teams=("t/b", "t/c")),
+                  game("c3", sat + 6 * H, league="l/cup", teams=("t/d", "t/e")),
+                  game("far", sat + 60 * H, league="l/far", teams=("t/f", "t/g"))]
+        old = cfg(("league", "l/epl"))
+        self.assertIsNone(guide.check(games, old, cfg(("league", "l/epl"), ("team", "t/b")), NOW))
+        window = guide.check(games, old, cfg(("league", "l/epl"), ("league", "l/cup")), NOW)
+        # the 51st channel appears 24 h before c3 starts, with every league game still to play
+        self.assertEqual(window, (sat - 18 * H, sat + 6 * H, 51))
+        self.assertEqual(guide.message(window, zoneinfo.ZoneInfo("UTC"))[:59],
+                         "Friday 18:00 to Saturday 18:00 would have 51 game channels.")
+        # a window already over (a reschedule) never blocks a follow elsewhere, or one that adds nothing
+        over = cfg(("league", "l/epl"), ("league", "l/cup"))
+        self.assertIsNone(guide.check(games, over, cfg(("league", "l/epl"), ("league", "l/cup"),
+                                                        ("league", "l/far")), NOW))
+        self.assertIsNone(guide.check(games, over, cfg(("league", "l/epl"), ("league", "l/cup"),
+                                                        ("team", "t/a")), NOW))
+        # no source counts too
+        bare = [dict(g, sources=[]) for g in games]
+        self.assertEqual(guide.check(bare, old, cfg(("league", "l/epl"), ("league", "l/cup")), NOW)[2], 51)
+
+    def test_the_cap_counts_games_under_way_beside_those_about_to_start(self):
+        # 30 games under way and 30 starting in 23 h: no 24 hours hold more than 30 starts, but 60 channels at once
+        live = [game("a%02d" % i, NOW - H + i, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(30)]
+        soon = [game("b%02d" % i, NOW + 23 * H + i, league="l/cup", teams=("t/p%d" % i, "t/q%d" % i)) for i in range(30)]
+        both = cfg(("league", "l/epl"), ("league", "l/cup"))
+        self.assertEqual(guide.check(live + soon, cfg(("league", "l/epl")), both, NOW),
+                         (NOW - H + 29, NOW + 23 * H + 29, 60))
+        plan = guide.plan(live + soon, both, NOW)
+        self.assertEqual(sorted(k for k, v in plan.items() if v["state"] == "over_limit"), ["b%02d" % i for i in range(20, 30)])
+        self.assertEqual(guide.counter(live + soon, plan, NOW), {"used": 50, "limit": 50})
+        # once the games under way are over, the same 30 are no trouble
+        self.assertIsNone(guide.check(live + soon, cfg(("league", "l/epl")), both, NOW + 2 * H + 30))
+
+    def test_held_numbers_never_move(self):
+        # late holds 6000 (stored); a team follow brings in an earlier game already in its window: it takes 6001
+        games = [game("late", NOW + 10 * H), game("early", NOW + 2 * H, league="l/cup", teams=("t/a", "t/z"))]
+        follows = cfg(("league", "l/epl"), ("team", "t/a"))
+        self.assertEqual(guide.plan(games, follows, NOW)["early"]["channel"], 6000)     # unheld: by start
+        plan = guide.plan(games, follows, NOW, held={"late": 6000})
+        self.assertEqual((plan["late"]["channel"], plan["early"]["channel"]), (6000, 6001))
+
+    def test_held_game_is_never_over_the_cap(self):
+        games = [game("l%02d" % i, NOW + 2 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        plan = guide.plan(games, cfg(("league", "l/epl")), NOW, held={"l50": 6123})
+        self.assertEqual(plan["l50"], {"state": "in_guide", "channel": 6123, "from": NOW - 22 * H + 50 * 60,
+                                       "by": "league"})
+        self.assertEqual([k for k, v in plan.items() if v["state"] == "over_limit"], ["l49"])
+
+    def test_fight_card_is_one_channel_counted_once(self):
+        card = [dict(game(k, NOW + h * H, league="l/ufc", teams=(), sport="Combat", sources=(k == "main")),
+                     title="UFC 334: %s" % part)
+                for k, h, part in (("early", 2, "Early Prelims"), ("prelims", 4, "Prelims"), ("main", 6, "Main Card"))]
+        other = dict(game("other", NOW + 30 * H, league="l/ufc", teams=(), sport="Combat"), title="UFC 335")
+        self.assertEqual(guide.cards(card + [other]), {"early": "early", "prelims": "early", "main": "early"})
+        plan = guide.plan(card + [other], cfg(("league", "l/ufc")), NOW)
+        self.assertEqual({k: (v["state"], v["channel"], v.get("card")) for k, v in plan.items()},
+                         {"early": ("in_guide", 6000, "early"), "prelims": ("in_guide", 6000, "early"),
+                          "main": ("in_guide", 6000, "early"), "other": ("in_guide", 6001, None)})
+        self.assertEqual(guide.counter(card + [other], plan, NOW)["used"], 1)
+        # two boxing nights of one league, 2 h apart, are two channels: overlap alone never makes a card
+        nights = [dict(game(k, NOW + h * H, league="l/box", teams=(), sport="Combat"), title=t)
+                  for k, h, t in (("b1", 2, "Canelo vs Crawford"), ("b2", 4, "Joshua vs Fury"))]
+        self.assertEqual(guide.cards(nights), {})
+        self.assertEqual({v["channel"] for v in guide.plan(nights, cfg(("league", "l/box")), NOW).values()},
+                         {6000, 6001})
+        # held by any part: the card keeps that number
+        self.assertEqual(guide.plan(card, cfg(("league", "l/ufc")), NOW, held={"main": 6007})["early"]["channel"], 6007)
+        # 49 games and the card's three parts are 50 game channels: not over the cap
+        many = [game("l%02d" % i, NOW + 3 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(49)]
+        self.assertIsNone(guide.check(many + card, cfg(("league", "l/epl")),
+                                      cfg(("league", "l/epl"), ("league", "l/ufc")), NOW))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,11 +17,13 @@ const P = {
   providers: '<path d="M4 7.5h16M4 12h16M4 16.5h10"/><circle cx="18" cy="16.5" r="2"/>',
   channels: '<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8 21h8M12 17v4M9 2.5l3 2.5 3-2.5"/>',
   guide: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M9 9v11M14 13h4M14 16.5h2.5"/>',
+  sports: '<circle cx="12" cy="12" r="9"/><path d="M3.5 9.5c3 1 5 3.5 5.5 8M20.5 9.5c-3 1-5 3.5-5.5 8M8 4c1.5 2 6.5 2 8 0"/>',
   lineups: '<path d="M4 6h10M4 12h10M4 18h10"/><path d="M18 5v14M15.5 16.5 18 19l2.5-2.5"/>',
   settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
   status: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
   play: '<path d="M7 5l12 7-12 7z"/>',
+  record: '<circle cx="12" cy="12" r="6"/>',
   logs: '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
@@ -52,6 +54,7 @@ const P = {
   download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   filter: '<path d="M4 5h16l-6 8v6l-4-2v-4z"/>',
   power: '<path d="M12 3.5v8M7.2 6.8a7.5 7.5 0 1 0 9.6 0"/>',
+  pin: '<path d="M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
 };
 export function icon(name, extra = "") {

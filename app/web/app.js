@@ -6,6 +6,7 @@ import { $, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
 const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
   { id: "guide", label: "Guide", icon: "guide", load: () => import("./pages/guide.js") },
+  { id: "sports", label: "Sports", icon: "sports", load: () => import("./pages/sports.js") },
   { id: "ondemand", label: "On demand", icon: "film", load: () => import("./pages/ondemand.js") },
   { id: "providers", label: "Providers", icon: "providers", load: () => import("./pages/providers.js") },
   { id: "lineups", label: "Lineups", icon: "lineups", load: () => import("./pages/lineups.js") },
@@ -110,7 +111,7 @@ async function pollNotes() {
   $("#bell").classList.toggle("has", !!notes.unread);
 }
 const NOTE_KIND = { blocked: "Stream blocked", promoted: "New main stream", reordered: "Streams reordered",
-  removed: "Stream removed", flagged: "Bad stream seen", desync: "Out of sync" };
+  removed: "Stream removed", flagged: "Bad stream seen", desync: "Out of sync", overflow: "Over the 50 limit" };
 function notesHtml() {
   if (!notes.items?.length) return `<p class="faint">Nothing yet. When coax removes a bad stream from a channel or makes a more reliable backup the main stream, it shows up here.</p>`;
   return `<ol class="notes">${notes.items.map((x) => `<li class="note ${x.read ? "" : "unread"} ${x.undone ? "undone" : ""}">

@@ -1,0 +1,247 @@
+"""app.sports.channels: the stored game channel pool, its identity, the channel dicts, fight cards, the overflow bell."""
+
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import config as configmod
+from app.sports import channels, guide
+
+NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
+H = 3600
+SOCCER = "Unamerican Football"
+
+
+def game(key, start, league="l/epl", teams=("t/a", "t/b"), sport=SOCCER, sources=(), stop=None, title=None):
+    return {"key": key, "sport": sport, "league_key": league, "league": {"key": league, "name": "League"},
+            "start": start, "stop": stop, "title": title or key,
+            "teams": [{"key": t, "name": t.split("/")[-1].title(), "logo": "http://logo/%s" % t} for t in teams],
+            "sources": [{"provider": p, "stream_id": s, "name": n, "provider_kind": "iptv"} for p, s, n in sources]}
+
+
+def cfg(*entries):
+    return {"sports": {"guide": [{"kind": k, "key": v} for k, v in entries]},
+            "providers": [{"id": "p1"}, {"id": "p2"}]}
+
+
+class Bell:
+    def __init__(self):
+        self.notes = []
+
+    def note(self, kind, name, text, now=None):
+        self.notes.append((kind, name, text))
+
+
+class ChannelsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(configmod, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def stored(self):
+        with open(channels.path(), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_due_game_is_stored_with_its_streams_ranked(self):
+        g = game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K"), ("p1", "12", "US: FOX"),
+                                             ("p2", "21", "Arsenal v Bournemouth"), ("p2", "22", "UHD Arsenal"),
+                                             ("p1", "12", "US: FOX")])
+        later = game("g2", NOW + 30 * H)        # from NOW + 6 h: not due yet
+        out = channels.plan(cfg(("league", "l/epl")), NOW, games=[g, later])
+        self.assertEqual(list(out), ["6000"])
+        a = self.stored()["channels"]["6000"]
+        self.assertEqual(a["game_key"], "g1")
+        self.assertEqual((a["from"], a["end"], a["by"]), (NOW - 22 * H, NOW + 5 * H, "league"))
+        self.assertEqual(a["name"], "B v A")      # [away, home]: home first
+        # every 4K stream after every other one, then provider order; each stream once
+        self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
+                                        {"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "22"}])
+        self.assertEqual(channels.held(), {"g1": 6000})
+
+    def test_channel_dict_has_every_key_the_readers_use(self):
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "12", "FOX")])])
+        [ch] = channels.channels({}, NOW)
+        # read by hub.tune/_candidates (id, uuid, name, enabled, streams), server.h_stream (uuid), output.m3u and
+        # xmltv (id, uuid, number, name, logo, group, enabled, streams, guide.mode/station_id/xmltv_id/
+        # xmltv_provider), hdhr (uuid), xcapi (id, logo, group)
+        for k in ("id", "uuid", "number", "name", "group", "logo", "enabled", "streams", "guide"):
+            self.assertIn(k, ch)
+        self.assertEqual(set(ch) - set(configmod.default_channel()), {"game", "game_number"})
+        self.assertEqual((ch["id"], ch["uuid"], ch["number"], ch["group"], ch["enabled"], ch["game_number"]),
+                         ("900000000", "game-6000", "6000", "Sports", True, 6000))
+        self.assertEqual(ch["guide"], {"mode": "xmltv", "station_id": "", "xmltv_id": "coax-game-6000",
+                                       "xmltv_provider": "", "reviewed": False})
+        self.assertEqual(ch["streams"], [{"provider": "p1", "stream_id": "12"}])
+        self.assertEqual(ch["logo"], "http://logo/t/b")
+        self.assertEqual(set(ch["game"]), {"key", "start", "end", "sport", "league", "teams", "parts"})
+        self.assertEqual(ch["game"]["league"], {"key": "l/epl", "name": "League"})
+        self.assertEqual(channels.find({}, uuid="game-6000", now=NOW)["id"], "900000000")
+        self.assertEqual(channels.find({}, id=900000000, now=NOW)["uuid"], "game-6000")
+        self.assertIsNone(channels.find({}, uuid="game-6001", now=NOW))
+        self.assertIsNone(channels.find({}, uuid="game-6000", now=NOW + 6 * H))     # past its end
+
+    def test_guide_rebuilt_only_when_the_stored_channels_change(self):
+        g1 = game("g1", NOW + 2 * H)
+        follows = cfg(("league", "l/epl"))
+        with mock.patch("app.guide.xmltv.refresh_events") as refresh:
+            channels.plan(follows, NOW - 23 * H, games=[g1])        # not due yet: nothing stored
+            self.assertEqual(refresh.call_count, 0)
+            channels.plan(follows, NOW, games=[g1])                 # due: a new game channel
+            self.assertEqual(refresh.call_count, 1)
+            self.assertIs(refresh.call_args[0][0], follows)
+            channels.plan(follows, NOW + 60, games=[g1])            # nothing changed
+            self.assertEqual(refresh.call_count, 1)
+            channels.plan(follows, NOW + 5 * H, games=[g1])         # ended: dropped
+            self.assertEqual(refresh.call_count, 2)
+            refresh.side_effect = OSError("disk")
+            channels.plan(follows, NOW + 6 * H, games=[game("g2", NOW + 7 * H)])   # a failure never raises
+            self.assertEqual(refresh.call_count, 3)
+
+    def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
+        late = game("late", NOW + 10 * H)
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[late])
+        early = game("early", NOW + 2 * H, league="l/cup", teams=("t/a", "t/z"))
+        follows = cfg(("league", "l/epl"), ("team", "t/a"))
+        out = channels.plan(follows, NOW + 60, games=[late, early])
+        self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6000": "late", "6001": "early"})
+        # the Sports page plans from the stored numbers too, so it says the same
+        page = guide.plan([late, early], follows, NOW + 60, held=channels.held())
+        self.assertEqual((page["late"]["channel"], page["early"]["channel"]), (6000, 6001))
+
+    def test_dropped_after_its_end_or_when_no_longer_followed_and_next_game_is_another_channel(self):
+        g1 = game("g1", NOW + 2 * H)
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[g1])
+        self.assertEqual(list(channels.plan(cfg(("league", "l/epl")), NOW + 5 * H - 1, games=[g1])), ["6000"])
+        self.assertEqual(self.stored()["channels"]["6000"]["channel_id"], 900000000)    # a game keeps its id
+        self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW + 5 * H, games=[g1]), {})
+        g2 = game("g2", NOW + 20 * H)
+        channels.plan(cfg(("league", "l/epl")), NOW + 5 * H, games=[g2])
+        [ch] = channels.channels({}, NOW + 5 * H)
+        self.assertEqual((ch["number"], ch["id"]), ("6000", "900000001"))   # same number, another hub channel
+        self.assertEqual(channels.plan(cfg(), NOW + 5 * H, games=[g2]), {})
+        self.assertEqual(self.stored()["channels"], {})
+        self.assertEqual(self.stored()["next_id"], 900000002)     # ids are never handed out again
+
+    def test_dropped_when_its_session_is_no_longer_picked(self):
+        fp1 = game("fp1", NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport", title="Miami Grand Prix Practice 1")
+        race = game("race", NOW + 20 * H, league="l/f1", teams=(), sport="Motorsport", title="Miami Grand Prix")
+        c = cfg(("league", "l/f1"))
+        self.assertEqual(set(channels.plan(c, NOW, games=[fp1, race])), {"6000", "6001"})
+        c["sports"]["guide"][0]["sessions"] = ["race"]
+        # even when the index no longer lists it: the stored game is judged by its own stored sport and title
+        for games in ([fp1, race], [race]):
+            out = channels.plan(c, NOW + 60, games=games)
+            self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6001": "race"})
+
+    def test_an_untimed_game_never_gets_a_channel_or_a_bell_note(self):
+        f2 = dict(game("f2", NOW + 2 * H, league="l/f2", teams=(), sport="Motorsport", title="Sprint Race"),
+                  timed=False)
+        bell = Bell()
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW, bell, games=[f2]), {})
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW + 2 * H, bell, games=[f2]), {})
+        self.assertEqual(bell.notes, [])
+
+    def test_a_game_espn_marks_final_ends_at_the_next_plan_never_before_its_expected_end(self):
+        c = cfg(("league", "l/epl"))
+        g1 = game("g1", NOW)                                        # football: expected end NOW + 2 h
+        channels.plan(c, NOW, games=[g1])
+        over = dict(g1, final=True)
+        out = channels.plan(c, NOW + 1.8 * H, games=[over])         # final early: the post-game stays
+        self.assertEqual(out["6000"]["end"], NOW + 2 * H)
+        self.assertEqual(len(channels.channels({}, NOW + 2 * H - 1)), 1)
+        self.assertEqual(channels.channels({}, NOW + 2 * H), [])
+        # the index no longer lists it: still final, never back for the overtime
+        self.assertEqual(channels.plan(c, NOW + 2 * H, games=[]), {})
+        channels.plan(c, NOW, games=[g1])                           # without a status: start + 2 h + overtime
+        self.assertEqual(list(channels.plan(c, NOW + 3 * H - 1, games=[g1])), ["6000"])
+        self.assertEqual(channels.plan(c, NOW + 2.5 * H, games=[over]), {})     # final after the expected end
+
+    def test_kept_when_the_index_drops_the_game_mid_window(self):
+        nfl = game("nfl", NOW - 3.5 * H, sport="American Football", sources=[("p1", "7", "NFL")])
+        channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])
+        # the index forgets a game 3 h after its start, and an unreadable index reads as no games
+        self.assertEqual(channels.plan(cfg(("team", "t/a")), NOW, games=[])["6000"]["streams"],
+                         [{"provider": "p1", "stream_id": "7"}])
+        self.assertEqual(channels.plan(cfg(("team", "t/a")), NOW + H - 1, games=[])["6000"]["game_key"], "nfl")
+        self.assertEqual(channels.plan(cfg(("team", "t/a")), NOW + H, games=[]), {})      # 3.5 h + 1 h overtime
+        channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])
+        self.assertEqual(channels.plan(cfg(("team", "t/other")), NOW, games=[]), {})   # its team no longer followed
+
+    def test_with_stored_adds_the_games_the_index_dropped(self):
+        nfl = game("nfl", NOW - 3.5 * H, sport="American Football")
+        channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])
+        self.assertEqual([g["key"] for g in channels.with_stored([])], ["nfl"])
+        self.assertEqual([g["key"] for g in channels.with_stored([nfl])], ["nfl"])          # never twice
+        # the page's plan then keeps 6000 for it, and a new game takes 6001
+        new = game("new", NOW + 2 * H, teams=("t/a", "t/c"))
+        page = guide.plan(channels.with_stored([new]), cfg(("team", "t/a")), NOW, held=channels.held())
+        self.assertEqual((page["nfl"]["channel"], page["new"]["channel"]), (6000, 6001))
+
+    def test_a_source_found_later_joins_and_no_source_keeps_the_channel(self):
+        g = game("g1", NOW + 2 * H)
+        self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW, games=[g])["6000"]["streams"], [])
+        found = dict(g, sources=[{"provider": "p2", "stream_id": 9, "name": "A v B"}])
+        self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW + 60, games=[found])["6000"]["streams"],
+                         [{"provider": "p2", "stream_id": "9"}])
+
+    def test_a_fight_card_is_one_channel_and_keeps_its_key(self):
+        def part(key, h, name, **kw):
+            return game(key, NOW + h * H, league="l/ufc", teams=(), sport="Combat", title="UFC 334: " + name, **kw)
+        prelims = part("prelims", 4, "Prelims", sources=[("p1", "1", "UFC Prelims")])
+        main = part("main", 6, "Main Card", sources=[("p2", "2", "UFC Main Card")])
+        out = channels.plan(cfg(("league", "l/ufc")), NOW, games=[prelims, main])
+        self.assertEqual(list(out), ["6000"])
+        a = out["6000"]
+        self.assertEqual((a["game_key"], a["name"], a["end"]), ("prelims", "UFC 334", NOW + 10 * H))
+        self.assertEqual([p["key"] for p in a["parts"]], ["prelims", "main"])
+        self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "1"}, {"provider": "p2", "stream_id": "2"}])
+        # the early prelims show up later: they join the card, which keeps its key and so its hub channel
+        early = part("early", 2, "Early Prelims")
+        out = channels.plan(cfg(("league", "l/ufc")), NOW + 60, games=[early, prelims, main])
+        self.assertEqual(list(out), ["6000"])
+        self.assertEqual(out["6000"]["game_key"], "prelims")
+        self.assertEqual([p["key"] for p in out["6000"]["parts"]], ["early", "prelims", "main"])
+
+    def test_overflow_rings_the_bell_once_per_game(self):
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        bell = Bell()
+        channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
+        self.assertEqual(len(bell.notes), 1)
+        kind, name, text = bell.notes[0]
+        self.assertEqual((kind, name), ("overflow", "Y50 v X50"))
+        self.assertIn("Y50 v X50 (", text)
+        self.assertIn("there would be more than 50 game channels in 24 hours", text)
+        channels.plan(cfg(("league", "l/epl")), NOW + 60, bell, games=many)
+        self.assertEqual(len(bell.notes), 1)                       # never again for the same game
+        self.assertIn("l50", self.stored()["notified"])
+        # without a bell nothing is marked as told
+        os.unlink(channels.path())
+        channels.plan(cfg(("league", "l/epl")), NOW, games=many)
+        self.assertEqual(channels._load()["notified"], {})
+
+    def test_overflow_note_reaches_the_real_bell(self):
+        from app.feedhealth import FeedHealth
+        bell = FeedHealth(None, configmod.DATA_DIR)
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
+        [note] = bell.list()["items"]
+        self.assertEqual((note["kind"], note["channel"], note["undo"], note["read"]), ("overflow", "Y50 v X50", None,
+                                                                                      False))
+        self.assertEqual(FeedHealth(None, configmod.DATA_DIR).list()["unread"], 1)     # saved
+
+    def test_unchanged_plan_does_not_write(self):
+        g = game("g1", NOW + 2 * H)
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[g])
+        before = os.stat(channels.path()).st_mtime_ns
+        with mock.patch.object(configmod, "atomic_write") as write:
+            channels.plan(cfg(("league", "l/epl")), NOW + 60, games=[g])
+        write.assert_not_called()
+        self.assertEqual(os.stat(channels.path()).st_mtime_ns, before)
+
+
+if __name__ == "__main__":
+    unittest.main()

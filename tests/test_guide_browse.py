@@ -2227,6 +2227,19 @@ class WatchFeedsTest(GuideCase):
         self.assertIsNone(self.browser.watch_target("c:7", 0, {"provider": "p1", "stream_id": "1"}))
         self.assertEqual(self.browser.watch_target("c:7", 0)["kind"], "dvr")      # no pick: the default
 
+    def test_watch_a_catalog_stream_that_is_on_no_channel(self):
+        # The Sports page's Watch: an event row in a group the user never picked, on no channel, plays as itself.
+        self.catalog("p1", stream("1", "Raccoon News"), stream("5", "Peacock 01: Leeds v Sunderland", group="Events"))
+        pick = {"provider": "p1", "stream_id": "5"}
+        self.assertEqual(self.feeds("s:p1/5"), [{**self.BLANK, "index": 0, "label": "One",
+                                                  "detail": "Peacock 01: Leeds v Sunderland", "kind": "stream",
+                                                  "provider": "p1", "stream_id": "5"}])
+        target = self.browser.watch_target("s:p1/5", 0, pick)
+        self.assertEqual((target["kind"], target["provider"], target["stream_id"]), ("stream", "p1", "5"))
+        self.assertIsNone(self.browser.watch_target("s:p1/5", 0, {"provider": "p1", "stream_id": "1"}))
+        self.config = {**self.config, "providers": [{**self.config["providers"][0], "enabled": False}]}
+        self.assertIsNone(self.browser.watch_target("s:p1/5", 0, pick))        # a provider switched off: none
+
     def test_watch_coax_row_through_the_first_enabled_lineup(self):
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", guide={
             "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"})]

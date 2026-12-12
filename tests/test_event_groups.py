@@ -250,6 +250,12 @@ def finder(streams):
     return mock.patch.object(catalog, "find_stream", lambda pid, sid: streams.get(str(sid)) if pid == "p1" else None)
 
 
+def listed(cfg, ch):
+    """Whether an event channel's state says it has something on now ("visible"); True for an ordinary channel."""
+    state = events.slot_state(cfg, ch) or events.team_state(cfg, ch)
+    return state["visible"] if state else True
+
+
 def by_id(cfg, cid):
     return next(c for c in cfg["channels"] if c["id"] == cid)
 
@@ -268,7 +274,7 @@ class SlotStateTests(unittest.TestCase):
                 with at_ny(seen, seen_hour):
                     events.seen_day("p1", "1", name, "America/New_York")
             with at_ny(day, hour):
-                return events.visible(cfg, by_id(cfg, 1))
+                return listed(cfg, by_id(cfg, 1))
 
     def test_idle_hidden(self):
         self.assertFalse(self.visible("NFL Game Pass 01: NO EVENT"))
@@ -324,14 +330,14 @@ class SlotStateTests(unittest.TestCase):
         cfg, streams = slot_config(["NFL Game Pass 01: NO EVENT"])
         with finder(streams), at_ny(3):
             self.assertIsNone(events.slot_state(cfg, by_id(cfg, 99)))
-            self.assertTrue(events.visible(cfg, by_id(cfg, 99)))
+            self.assertTrue(listed(cfg, by_id(cfg, 99)))
 
     def test_team_channel_not_a_slot(self):
         cfg, streams = slot_config(["Arsenal"])
         cfg["providers"][0]["event_groups"] = {"PPV": {"kind": "teams", "league": "eng.1"}}
         with finder(streams), at_ny(3):
             self.assertIsNone(events.slot_state(cfg, by_id(cfg, 1)))
-            self.assertTrue(events.visible(cfg, by_id(cfg, 1)))
+            self.assertTrue(listed(cfg, by_id(cfg, 1)))
 
     def test_state_fields(self):
         cfg, streams = slot_config(["NFL 02: 8am Ravens at Bills"])
@@ -353,15 +359,14 @@ class SlotM3uTests(unittest.TestCase):
         with finder(streams), at_ny(3, hour):
             return output.m3u(cfg, "L")
 
-    def test_m3u_name_is_slot_label(self):
+    def test_slot_channels_are_never_listed(self):
+        # An event today, a timed event, an unreadable name: a slot channel is a source only, whatever its state.
         cfg, streams = slot_config(["NFL Game Pass 01: MNF Field Pass", "LIVE EVENT 03 - 8pm UFC",
                                     "Some random stream"])
         text = self.m3u(cfg, streams)
-        self.assertIn('tvg-name="NFL Game Pass 01"', text)
-        self.assertIn(',NFL Game Pass 01\n', text)
-        self.assertIn('tvg-name="LIVE EVENT 03"', text)
-        self.assertIn(',LIVE EVENT 03\n', text)
-        self.assertIn('tvg-name="Slot 3"', text)        # no label: the channel name
+        for cid in (1, 2, 3):
+            self.assertNotIn('channel-id="coax-%d"' % cid, text)
+        self.assertNotIn("NFL Game Pass 01", text)
         self.assertIn('tvg-name="Wildlife"', text)       # a regular channel keeps its name
         self.assertIn(",Wildlife\n", text)
 
@@ -373,17 +378,15 @@ class SlotM3uTests(unittest.TestCase):
                 for line in text.splitlines() if line.startswith("#EXTINF")}
 
     def test_numbers_stable_with_hidden_neighbors(self):
+        # The four slots ahead of it are left out and keep their places: Wildlife is 8304, as when they were listed.
         for sort in ("manual", "provider", "alpha"):
             with self.subTest(sort=sort):
-                numbers = self.numbers(sort)
-                self.assertNotIn("2", numbers)
-                self.assertEqual((numbers["1"], numbers["3"], numbers["4"]), ("8300", "8302", "8303"))
+                self.assertEqual(self.numbers(sort), {"99": "8304"})
 
     def test_nameless_slot_hidden_and_unreadable_catalog_does_not_raise(self):
-        # The stream is still in its tagged group but has no name: hidden.
         cfg, streams = slot_config(["PPV 01: 8pm Fight A", ""])
         text = self.m3u(cfg, streams)
-        self.assertIn('channel-id="coax-1"', text)
+        self.assertNotIn('channel-id="coax-1"', text)
         self.assertNotIn('channel-id="coax-2"', text)
         # A catalog that cannot be read: no exception escapes, the channel cannot be told from a regular one.
         from app.guide import output
@@ -393,22 +396,21 @@ class SlotM3uTests(unittest.TestCase):
         self.assertIn('channel-id="coax-2"', text)
 
     def test_event_code_failure_lists_every_channel(self):
-        # A bug in the event code must not take the playlist down: every channel gets its normal line, one warning.
+        # A bug in the event code must not take the playlist down: every channel gets its normal line.
         cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
-        with mock.patch.object(events, "parse", side_effect=RuntimeError("boom")), \
-                self.assertLogs("coax.guide.output", "WARNING") as logs:
+        with mock.patch.object(events, "event_group", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "ERROR"):
             text = self.m3u(cfg, streams)
         for cid, name in ((1, "Slot 1"), (2, "Slot 2"), (99, "Wildlife")):
             self.assertIn('channel-id="coax-%d" tvg-id="coax-%d" tvg-name="%s"' % (cid, cid, name), text)
-        self.assertEqual(len(logs.records), 1)
 
-    def test_game_check_failure_lists_every_channel(self):
+    def test_slot_reading_failure_does_not_reach_the_playlist(self):
+        # The playlist no longer reads a slot's name or game: a failure there changes nothing in it.
         cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
-        with mock.patch.object(events, "slot_game", side_effect=RuntimeError("boom")), \
-                self.assertLogs("coax.guide.output", "WARNING") as logs:
+        with mock.patch.object(events, "parse", side_effect=RuntimeError("boom")):
             text = self.m3u(cfg, streams)
         self.assertIn('tvg-id="coax-99"', text)
-        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn('tvg-id="coax-2"', text)
 
     def test_catalog_gone_lists_channel(self):
         # No catalog file at all (fresh install, failed first refresh): the group is unknown, so the channel is
@@ -475,8 +477,8 @@ class SlotGuideTests(unittest.TestCase):
         names = ["PPV 03: Boxing Night @ Dec 4 8:00 PM", "NFL Game Pass 01: NO EVENT"]
         cfg, streams = slot_config(names)
         with finder(streams), at_ny(3):
-            self.assertFalse(events.visible(cfg, by_id(cfg, 1)))
-            self.assertFalse(events.visible(cfg, by_id(cfg, 2)))
+            self.assertFalse(listed(cfg, by_id(cfg, 1)))
+            self.assertFalse(listed(cfg, by_id(cfg, 2)))
         chans, progs = self.entries(names)
         self.assertEqual({c.get("id") for c in chans}, {"coax-1", "coax-2"})
         self.assertIn("Boxing Night", [p.findtext("title") for p in self.of(progs, 1)])
@@ -504,24 +506,14 @@ class SlotGuideTests(unittest.TestCase):
         self.assertEqual(parsed["start"], datetime.datetime(2026, 12, 2, 23, tzinfo=NY))
         self.assertEqual(parsed, state["parsed"])
 
-    def test_fingerprint_follows_visibility(self):
+    def test_fingerprint_has_no_slot_or_team_channel(self):
+        # In no output (output.source_only), so nothing of theirs is in what the DVR sync compares.
         cfg, streams = slot_config(["NFL 02: 8am Ravens at Bills"])
-        with finder(streams):
-            with at_ny(3, 9):
-                on = events.fingerprint(cfg, "L")
-            with at_ny(3, 13):
-                off = events.fingerprint(cfg, "L")
-        self.assertNotEqual(on, off)
-        self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
-
-    def test_fingerprint_follows_untimed_title(self):
-        # Same slot, no time either way: only the text the guide shows changes.
-        prints = []
-        for name in ("NFL Game Pass 03: MNF Field Pass", "NFL Game Pass 03: College GameDay"):
-            cfg, streams = slot_config([name])
-            with finder(streams), at_ny(3, 9):
-                prints.append(events.fingerprint(cfg, "L"))
-        self.assertNotEqual(prints[0], prints[1])
+        with finder(streams), at_ny(3, 9):
+            self.assertEqual(events.fingerprint(cfg, "L"), [])
+        cfg, streams = team_config(["Arsenal"])
+        with finder(streams), boards(), at_ny(3, 12):
+            self.assertEqual(events.fingerprint(cfg, "L"), [])
 
 
 UTC = datetime.timezone.utc
@@ -611,9 +603,7 @@ class TeamTests(unittest.TestCase):
     def test_team_plays_today_shown(self):
         state = self.state("Arsenal")
         self.assertEqual((state["visible"], state["status"], state["game"]["id"]), (True, "game", "g1"))
-        text = self.m3u(["Arsenal"])
-        self.assertIn('channel-id="coax-1" tvg-id="coax-1" tvg-name="Arsenal"', text)
-        self.assertIn(",Arsenal\n", text)
+        self.assertNotIn('channel-id="coax-1"', self.m3u(["Arsenal"]))    # a team channel is a source only
         _chans, progs = self.entries(["Arsenal"])
         [airing] = [p for p in self.of(progs, 1) if p.find("episode-num") is not None]
         self.assertEqual(airing.findtext("title"), "Premier League")
@@ -669,7 +659,7 @@ class TeamTests(unittest.TestCase):
     def test_unknown_team_shown_no_guide(self):
         state = self.state("Wrexham")
         self.assertEqual((state["visible"], state["status"], state["game"]), (True, "unknown_team", None))
-        self.assertIn('tvg-name="Wrexham"', self.m3u(["Wrexham"]))
+        self.assertNotIn('tvg-name="Wrexham"', self.m3u(["Wrexham"]))     # never listed, known team or not
         with self.assertLogs("coax.guide.events", "WARNING") as logs:
             _chans, progs = self.entries(["Wrexham", "Wrexham"])
         self.assertEqual(len([r for r in logs.records if "Wrexham" in r.getMessage()]), 1)   # once per rebuild
@@ -770,10 +760,13 @@ class TeamTests(unittest.TestCase):
     def test_team_check_failure_lists_channel(self):
         from app.guide import output
         cfg, streams = team_config(["Liverpool"])
-        with finder(streams), at_ny(3), mock.patch.object(events, "_team", side_effect=RuntimeError("boom")), \
-                self.assertLogs("coax.guide.output", "WARNING"):
+        with finder(streams), at_ny(3), mock.patch.object(events, "event_group", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.output", "ERROR"):
             text = output.m3u(cfg, "L")
         self.assertIn('tvg-name="Liverpool"', text)
+        # The team reading itself is no part of the playlist any more.
+        with finder(streams), at_ny(3), mock.patch.object(events, "_team", side_effect=RuntimeError("boom")):
+            self.assertNotIn('tvg-name="Liverpool"', output.m3u(cfg, "L"))
 
     def test_request_paths_read_cache_only(self):
         # The full refresh fetched the boards and team list; two hours later (boards stale) the M3U, visibility,
@@ -798,30 +791,23 @@ class TeamTests(unittest.TestCase):
         with finder(streams), at_ny(3, 14), mock.patch.object(events, "_espn_json", network):
             text = output.m3u(cfg, "L")
             state = events.team_state(cfg, by_id(cfg, 1))
-            events.visible(cfg, by_id(cfg, 2))
+            listed(cfg, by_id(cfg, 2))
             events.fingerprint(cfg, "L")
             events.entries(cfg, "L")
         network.assert_not_called()
         self.assertEqual(state["status"], "game")     # Arsenal at Chelsea, 19:30 UTC
-        self.assertIn('tvg-name="Arsenal"', text)
+        self.assertNotIn('tvg-name="Arsenal"', text)
 
     def test_one_schedule_read_per_league_and_day(self):
         from app.guide import output
         cfg, streams = team_config(["Arsenal", "Chelsea", "Liverpool"])
         with finder(streams), at_ny(3), boards() as fake:
             output.m3u(cfg, "L")
+            self.assertEqual(fake.call_count, 0)    # the playlist lists no team channel and reads no schedule
+            memo = {}
+            for c in cfg["channels"]:
+                events.team_state(cfg, c, memo=memo)
         self.assertEqual(fake.call_count, 3)    # yesterday, today and tomorrow, once each
-
-    def test_fingerprint_follows_team_visibility(self):
-        cfg, streams = team_config(["Arsenal"])
-        with finder(streams), boards():
-            with at_ny(3, 12):
-                on = events.fingerprint(cfg, "L")
-            with at_ny(3, 18):
-                off = events.fingerprint(cfg, "L")
-        self.assertNotEqual(on, off)
-        self.assertIn("g1", on[0])
-        self.assertTrue(on[0][5])
 
 
 if __name__ == "__main__":
