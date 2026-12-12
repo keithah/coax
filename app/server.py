@@ -3443,6 +3443,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(on, bool):
             raise bad_request("on must be true or false")
         key, now = key.strip(), time.time()
+        key = index.renamed([key]).get(key, key)    # a page opened before a better source's copy took the game
         if on:
             game = next((g for g in index.followed((), (), [key]) if g["key"] == key), None)
             if game is None:
