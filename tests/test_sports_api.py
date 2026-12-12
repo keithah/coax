@@ -472,6 +472,11 @@ class SportsRecordApiTest(SportsGuideApiTest):
         with mock.patch("time.time", return_value=self.now + 3 * H):
             self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 400)
         self.assertEqual(self.post("/api/sports/record", {"key": "espn:nope", "on": False})[0], 200)
+        # an untimed game (its start is 12:00 UTC of its date) can be recorded all that day
+        untimed = [dict(g, timed=False) for g in index.followed((), (), [key])]
+        with mock.patch.object(index, "followed", return_value=untimed), \
+                mock.patch("time.time", return_value=self.now + 3 * H):
+            self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 200)
 
     def test_over_the_cap_is_409_and_nothing_is_held(self):
         from app.sports import record

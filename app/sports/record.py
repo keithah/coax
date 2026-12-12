@@ -79,7 +79,7 @@ def hold(game, added):
     with _lock:
         data = _current()
         if game["key"] not in data:
-            data[game["key"]] = {"state": "held", "start": int(game["start"]), "end": guide.end(game),
+            data[game["key"]] = {"state": "held", "start": int(game["start"]), "end": _until(game),
                                  "added": bool(added), "job_id": "", "error": ""}
             _save(data)
         return data[game["key"]]
@@ -122,16 +122,31 @@ def failed(key, error):
         return new
 
 
+def _until(game):
+    """When a request for this index game ends: its expected end (guide.end), or for an untimed game (start: 12:00
+    UTC of its date) the end of that date everywhere, as guide.plan keeps it."""
+    return guide.end(game) if game.get("timed", True) else int(game["start"]) + guide.AHEAD
+
+
 def expire(store, now=None):
-    """Drop the requests whose game is over, and the guide entries Record added for them. Never raises."""
+    """Drop the requests whose game is over, and the guide entries Record added for them. A request past its stored
+    end whose game the index still lists later (postponed, or an untimed game given a time) is kept with the new
+    start and end. Never raises."""
     now = time.time() if now is None else now
     try:
+        from . import index
         with _lock:
             data = _current()
             over = {k: v for k, v in data.items() if v.get("end", 0) <= now}
             if not over:
                 return []
+            for g in index.followed((), (), list(over)):
+                if g["key"] in over and _until(g) > now:
+                    data[g["key"]].update(start=int(g["start"]), end=_until(g))
+                    del over[g["key"]]
             _save({k: v for k, v in data.items() if k not in over})
+            if not over:
+                return []
         unpick(store, [k for k, v in over.items() if v.get("added")])
         return list(over)
     except Exception:  # noqa: BLE001 - the next pass tries again

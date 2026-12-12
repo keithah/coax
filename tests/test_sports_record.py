@@ -67,3 +67,13 @@ class RecordStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get()["sports"]["guide"], [
             {"kind": "game", "key": "espn:2"}, {"kind": "game", "key": "espn:3"}, {"kind": "league", "key": "l/epl"}])
         self.assertEqual(record.expire(self.store, NOW + 6 * H), [])
+
+    def test_a_postponed_or_untimed_game_is_kept_past_its_stored_end(self):
+        record.hold(game("espn:1"), added=True)                                   # ends NOW + 5 h as stored
+        record.hold(dict(game("espn:2", start=NOW), timed=False), added=True)     # untimed: kept 24 h past its noon
+        self.assertEqual(record.requests(NOW)["espn:2"]["end"], NOW + 24 * H)
+        moved = [game("espn:1", start=NOW + 48 * H), dict(game("espn:2", start=NOW), timed=False)]
+        with mock.patch.object(index, "followed", lambda leagues, teams, games=(): [g for g in moved if g["key"] in games]):
+            self.assertEqual(record.expire(self.store, NOW + 6 * H), [])
+            self.assertEqual(record.requests(NOW + 6 * H)["espn:1"]["end"], NOW + 51 * H)
+            self.assertEqual(record.expire(self.store, NOW + 25 * H), ["espn:2"])
