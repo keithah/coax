@@ -2342,6 +2342,11 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
+**Motorsport sessions.** A race weekend is several sessions, and each one is a game of its own: Formula 1 with
+every practice is about six channels a weekend. Under a motorsport league that is in the guide, four boxes pick
+which sessions get a channel: *Practice*, *Sprint* (with its own qualifying), *Qualifying* and *Race*. All four are
+on to start with. Only the sessions you pick count toward the 50 below.
+
 **Why at most 50 game channels a day.** coax keeps the game channels to 50 in any 24 hours; the counter at the top
 right shows how many the next 24 hours already have. Channels DVR lists only the first 750 channels of a source and
 takes time to sync each change, so a playlist of hundreds of channels that each live for a few hours would make the
