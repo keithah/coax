@@ -78,7 +78,7 @@ SOCCER_COUNTRY = {
 SOCCER_INTERNATIONAL = {"fifa", "uefa", "conmebol", "concacaf", "afc", "caf", "ofc", "aff", "global", "club",
                         "friendly", "nonfifa", "campeones"}
 
-# Competitions only JustWatch lists, which names no country (events._key of the name -> country).
+# Competitions only JustWatch lists, which names no country (common._key of the name -> country).
 NAMED_COUNTRY = {
     "k league 1": "South Korea", "k league 2": "South Korea", "laliga 2": "Spain", "primera federacion": "Spain",
     "2nd bundesliga": "Germany", "3 liga": "Germany", "women bundesliga": "Germany", "bbl pokal": "Germany",
@@ -86,7 +86,7 @@ NAMED_COUNTRY = {
 }
 
 # Cricket: ESPN's cricket league ids are numbers that carry no country, and the header names none. A league whose
-# name holds one of these (as whole words of events._key, so a sponsor or a season around it does not matter;
+# name holds one of these (as whole words of common._key, so a sponsor or a season around it does not matter;
 # the longest first) is that country's, even when its name reads as international ("International League T20").
 CRICKET_COUNTRY = {
     "big bash league": "Australia", "wbbl": "Australia", "bbl": "Australia", "sheffield shield": "Australia",
@@ -107,7 +107,7 @@ CRICKET_COUNTRY = {
     "international league t20": "United Arab Emirates", "ilt20": "United Arab Emirates",
 }
 
-# A country as a league name starts with it: its name or its adjective (events._key form -> country).
+# A country as a league name starts with it: its name or its adjective (common._key form -> country).
 _ADJECTIVE = {
     "english": "England", "scottish": "Scotland", "welsh": "Wales", "irish": "Ireland", "french": "France",
     "german": "Germany", "spanish": "Spain", "italian": "Italy", "portuguese": "Portugal", "dutch": "Netherlands",
@@ -134,7 +134,7 @@ _NATIONAL_TEAMS = re.compile(r"\b(?:tour of|v|vs|tri)\b")
 
 
 def cricket_country(key):
-    """The country of a cricket league from CRICKET_COUNTRY (key: events._key of its name), else ""."""
+    """The country of a cricket league from CRICKET_COUNTRY (key: common._key of its name), else ""."""
     text = " %s " % key
     return next((CRICKET_COUNTRY[k] for k in sorted(CRICKET_COUNTRY, key=len, reverse=True)
                  if " %s " % k in text), "")
@@ -147,7 +147,7 @@ def _lead(words):
 
 def leading_country(key):
     """The country a league name starts with, by name or adjective ("New Zealand Cricket Women's One Day
-    Competition", "Indian Street Premier League", "Hong Kong ..."; key: events._key of the name), in any sport.
+    Competition", "Indian Street Premier League", "Hong Kong ..."; key: common._key of the name), in any sport.
     "" for a competition of national teams: one that names a second country ("New Zealand in Australia"), a tour
     or a "v". The caller leaves out the names league_kind calls international."""
     words = key.split()

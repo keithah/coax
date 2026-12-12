@@ -30,9 +30,8 @@ import threading
 import time
 
 from app import config as configmod
-from app.guide import events
 
-from . import guide
+from . import common, guide
 from .match import UHD
 
 log = logging.getLogger("coax.sports.channels")
@@ -122,13 +121,13 @@ def _name(g, parts):
         return "%s v %s" % (teams[1], teams[0])     # teams are [away, home]: the home side first
     title = parts[0].get("title") or ""
     if len(parts) > 1:    # a card is named for the event, not its first part
-        title = re.sub(r"[\s:|-]+$", "", events._CARD_PART.sub("", title)).strip() or title
+        title = re.sub(r"[\s:|-]+$", "", common._CARD_PART.sub("", title)).strip() or title
     return title
 
 
 def _when(epoch, config):
     try:
-        return datetime.datetime.fromtimestamp(epoch, events._zone(config)).strftime("%a %b %-d %H:%M")
+        return datetime.datetime.fromtimestamp(epoch, common._zone(config)).strftime("%a %b %-d %H:%M")
     except Exception:  # noqa: BLE001 - the time is only for the message
         return time.strftime("%b %d %H:%M", time.localtime(epoch))
 

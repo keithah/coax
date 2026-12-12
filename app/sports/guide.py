@@ -3,7 +3,7 @@
 
 A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
-start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
+start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus common.OVERTIME.
 A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
 ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
@@ -41,15 +41,14 @@ import collections
 import datetime
 import re
 
-from app.guide import events
 
-from . import taxonomy
+from . import common, taxonomy
 
 LIMIT = 50
 FIRST, LAST = 6000, 6299         # the reserved pool (D5)
 AHEAD = 24 * 3600                # a game's channel appears this long before its start
 WINDOW = 24 * 3600               # the cap's window
-OVERTIME = int(events.OVERTIME.total_seconds())
+OVERTIME = int(common.OVERTIME.total_seconds())
 HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
 CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
 MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
@@ -60,9 +59,9 @@ MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time
 def hours(game):
     """The expected length of a game of its sport, in hours. Cricket by format: a T20 4 h, else a day of 8 h."""
     if game.get("sport") == "Cricket":
-        text = events._key("%s %s" % (game.get("title") or "", (game.get("league") or {}).get("name") or ""))
+        text = common._key("%s %s" % (game.get("title") or "", (game.get("league") or {}).get("name") or ""))
         return 4 if CRICKET_SHORT.search(text) else 8
-    return HOURS.get(game.get("sport"), events.GENERIC_HOURS)
+    return HOURS.get(game.get("sport"), common.GENERIC_HOURS)
 
 
 def end(game):
@@ -83,7 +82,7 @@ _SESSION = (("sprint", re.compile(r"\bsprint\b(?! cars?\b)")),
 def session(game):
     """'practice', 'sprint', 'qualifying' or 'race' for a Motorsport game with a title (a title that names no other
     session is the race); None for any other game, which no session filter ever leaves out."""
-    text = events._key(game.get("title"))
+    text = common._key(game.get("title"))
     if game.get("sport") != "Motorsport" or not text:
         return None
     return next((name for name, words in _SESSION if words.search(text)), "race")
@@ -155,7 +154,7 @@ def chosen(games, config, now):
 
 def _stem(game):
     """A combat game's title without its card part words: "UFC 334: Prelims" and "UFC 334 Main Card" agree."""
-    return events._key(events._CARD_PART.sub(" ", game.get("title") or ""))
+    return common._key(common._CARD_PART.sub(" ", game.get("title") or ""))
 
 
 def cards(games):
@@ -168,11 +167,11 @@ def cards(games):
                     key=lambda g: (g.get("league_key") or "", g["start"], g["key"])):
         if (card and card["league"] == g.get("league_key") and g["start"] - card["start"] < WINDOW // 2
                 and (_stem(g) and _stem(g) in card["stems"] or g["start"] < card["end"] and card["parts"]
-                     and events._CARD_PART.search(g.get("title") or ""))):
+                     and common._CARD_PART.search(g.get("title") or ""))):
             card["end"], card["stems"] = max(card["end"], end(g)), card["stems"] | {_stem(g)}
         else:
             card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": end(g),
-                    "stems": {_stem(g)}, "parts": bool(events._CARD_PART.search(g.get("title") or ""))}
+                    "stems": {_stem(g)}, "parts": bool(common._CARD_PART.search(g.get("title") or ""))}
         out[g["key"]] = card["key"]
     size = collections.Counter(out.values())
     return {k: c for k, c in out.items() if size[c] > 1}

@@ -50,7 +50,6 @@ Credits list them all):
 
 import collections
 import datetime
-import difflib
 import hashlib
 import html
 import json
@@ -64,14 +63,15 @@ import urllib.error
 import xml.etree.ElementTree as ET
 import zoneinfo
 
+from app.sports.common import (CARD_PART, CLOCK_NEAR, GENERIC_HOURS, OVERTIME, ZONES, _CARD_PART, _SIDES,  # noqa: F401
+                             _STOP, _key, _same_team, _zone)
+
 log = logging.getLogger("coax.guide.events")
 
-GENERIC_HOURS = 3.0          # an event of no known league
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
 ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
-OVERTIME = datetime.timedelta(hours=1)   # a game stays listed this long past its expected end (overtime, delays)
 
 # League words in slot labels, with what Gracenote calls their airings, the genre, and how long a game runs.
 LEAGUES = {
@@ -135,16 +135,6 @@ ESPN_BOARDS = (
 )
 SPORTS = {"mma": "Mixed martial arts", "field-hockey": "Field hockey"}
 
-# Zone abbreviations as providers write them. "EST" all year means New York, not a fixed offset: providers never
-# switch to "EDT".
-ZONES = {
-    "ET": "America/New_York", "EST": "America/New_York", "EDT": "America/New_York",
-    "CT": "America/Chicago", "CST": "America/Chicago", "CDT": "America/Chicago",
-    "MT": "America/Denver", "MST": "America/Denver", "MDT": "America/Denver",
-    "PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles",
-    "GMT": "UTC", "UTC": "UTC", "UK": "Europe/London", "BST": "Europe/London",
-    "CET": "Europe/Berlin", "CEST": "Europe/Berlin",
-}
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
                                       "nov", "dec"), 1)}
 
@@ -192,13 +182,9 @@ _TRAIL_DASH = re.compile(r"\s+[-|]\s+([^-|()@]+?)\s*$")   # "... 08:15 PM ET - S
 # Broadcast", "In-Arena", "FOX") name a feed, and every feed shares one listing.
 LANGUAGE = (r"espa[nñ]ol|spanish|french|fran[cç]ais|portugu[eê]se?|portugu[eê]s|deutsch|german|italiano|italian|"
             r"arabic")
-# A fight card's parts are separate programs too: early prelims, prelims, main card, and a multiview of the card.
-CARD_PART = (r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view|weigh[\s-]?ins?"
-             r"|press\s+conference|countdown|embedded")
 DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s|%s)\b" % (CARD_PART, LANGUAGE),
                       re.I)
 _LANGUAGE = re.compile(r"\b(?:%s)\b" % LANGUAGE, re.I)
-_CARD_PART = re.compile(r"\b(?:%s)\b" % CARD_PART, re.I)
 
 
 def _distinct_notes(notes):
@@ -227,7 +213,6 @@ CLOCK24_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK24, re.I)
 _CLOCK_ONLY = (re.compile(r"^%s$" % _CLOCK, re.I), re.compile(r"^%s$" % _CLOCK24, re.I))
 _ALT_CAST = re.compile(r"\b(?:alt(?:ernate)?\s*cast|simulcast|megacast|manningcast|prime vision)\b", re.I)
 _LEAD_DATE = re.compile(r"^(?:%s\s+)?\d{1,2}/\d{1,2}\s+-\s+" % _WDAY, re.I)
-_SIDES = re.compile(r"\s+(?:vs\.?|v\.?|versus|x|at|@)\s+", re.I)
 
 
 def _clean(name):
@@ -236,10 +221,6 @@ def _clean(name):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _key(text):
-    """Lower case letters and digits only, for comparing names."""
-    text = unicodedata.normalize("NFKD", text or "")
-    return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in text if not unicodedata.combining(c)).lower()).strip()
 
 
 def _year(month, day, today):
@@ -504,39 +485,16 @@ def _undated(base, rest, notes):
 # Channels DVR's Gracenote guide
 # ----------------------------------------------------------------------
 
-_STOP = {"the", "fc", "sc", "cf", "afc", "club", "university", "of"}
 
 
 def _tokens(text):
     return set(_key(text).split()) - _STOP
 
 
-FUZZY = 0.9     # how alike two words of 5 letters or more must be to count as one misspelled ("Clevland")
 
 
-def _word_in(word, words, loose):
-    """A word is in a name when it is one of its words, the initials of words next to each other ("NY" in "New
-    York Jets", "KC"), or, loose, the same word misspelled."""
-    if word in words:
-        return True
-    if 2 <= len(word) <= 3 and word.isalpha() and word in "".join(w[0] for w in words):
-        return True
-    return loose and len(word) >= 5 and any(
-        len(w) >= 5 and difflib.SequenceMatcher(None, word, w).ratio() >= FUZZY for w in words)
 
 
-def _same_team(ours, theirs, level=1):
-    """Level 0: the same words. Level 1: every word of one name is in the other ("Devils" is "New Jersey Devils",
-    "NY Jets" is "New York Jets"). Level 2: a word may also be misspelled ("Clevland"). Callers try the levels in
-    turn (_hits), so "Kansas State" is Kansas State and not Kansas, and "Kansas" never becomes "Arkansas"."""
-    a, b = _key(ours).split(), _key(theirs).split()
-    a, b = [w for w in a if w not in _STOP], [w for w in b if w not in _STOP]
-    if not a or not b:
-        return False
-    if level == 0:
-        return set(a) == set(b)
-    loose = level == 2
-    return all(_word_in(w, b, loose) for w in a) or all(_word_in(w, a, loose) for w in b)
 
 
 def _same_game(sides, teams, level=1):
@@ -1559,12 +1517,6 @@ def guide_source(lineup_guide, g):
     return "xmltv" if mode == "xmltv" and xmltv_id else ""
 
 
-def _zone(config):
-    from app import tz
-    try:
-        return zoneinfo.ZoneInfo(tz.effective(config)[0])
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        return datetime.timezone.utc
 
 
 def _stream_name(ref):
@@ -2004,7 +1956,6 @@ def record_names(config, provider_id, loaded=None):
 RESOLVE_BACK = datetime.timedelta(hours=6)     # a slot game that started this long ago is still looked up
 RESOLVE_AHEAD = datetime.timedelta(hours=48)   # and one starting this far ahead
 RESOLVE_RETRY = datetime.timedelta(hours=2)    # a name no schedule had is asked again after this
-CLOCK_NEAR = datetime.timedelta(minutes=30)    # a name with one team matches a game starting this close to its time
 _RESOLVED_LOCK = threading.Lock()
 _RESOLVED_MEMO_LOCK = threading.Lock()   # short: a read never puts older games back over a write's
 _resolved_memo = {"stamp": None, "data": {}}

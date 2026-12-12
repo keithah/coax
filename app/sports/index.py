@@ -20,10 +20,10 @@ or when nothing it was asked in this refresh was answered. A refresh that asks a
 
 Canonical keys: league '<sport>/<country or intl>/<slug>', team '<sport>/<country or intl>/<slug>', game
 '<source>:<id>' of its first source in SOURCES order. Teams of different sources are one team when their names
-are (events._same_team) in the same sport and country with the same squad words (a women's league's
+are (common._same_team) in the same sport and country with the same squad words (a women's league's
 clubs get " Women"); a game in an international competition finds its clubs in
 any country. Games are one game when they have the same teams (or, without teams, the same title) and start
-within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a club follows itself into a cup.
+within common.CLOCK_NEAR. A team has no league: its games carry theirs, so a club follows itself into a cup.
 
 Motorsport sessions carry each source's own title ("Crypto.com Miami Grand Prix Sprint" on ESPN, "Miami Grand Prix
 2026 Sprint" on JustWatch, the race as the bare "Abu Dhabi Grand Prix" on TheSportsDB), so two sources' teamless
@@ -61,9 +61,8 @@ import time
 import urllib.parse
 
 from app import guide
-from app.guide import events
 
-from . import plugins, taxonomy
+from . import common, plugins, taxonomy
 from .guide import end, session
 from .match import SQUAD, _words
 
@@ -80,7 +79,7 @@ PAUSE = 2                   # seconds between two source reads, so a low-power h
 JW_FIRST, JW_LATER = plugins.JW_FIRST, plugins.JW_LATER
 GIVE_UP = 2                 # reads of one source refused in a row: it is left alone until the next refresh
 SOURCES = tuple(p.NAME for p in plugins.SOURCES)   # rank order, and the status keys
-NEAR = int(events.CLOCK_NEAR.total_seconds())
+NEAR = int(common.CLOCK_NEAR.total_seconds())
 WOMEN = {"women", "womens", "ladies"}
 
 _SCHEMA = """
@@ -122,7 +121,7 @@ def _base(name):
 
 
 def _slug(text):
-    return events._key(text).replace(" ", "-")
+    return common._key(text).replace(" ", "-")
 
 
 def _espn_country(g):
@@ -134,10 +133,10 @@ def _espn_country(g):
 
 
 def _bucket_keys(name):
-    """Every key under which a team that events._same_team (levels 0 and 1) could match this name is filed: its
+    """Every key under which a team that common._same_team (levels 0 and 1) could match this name is filed: its
     words, and each run of 2 or 3 initials of words next to each other ("KC" in Kansas City). Two names that match
     share a key, so a merge compares a team only with the teams of its keys, never with every team of the sport."""
-    words = [w for w in events._key(name).split() if w not in events._STOP]
+    words = [w for w in common._key(name).split() if w not in common._STOP]
     initials = "".join(w[0] for w in words)
     return set(words) | {initials[i:i + n] for n in (2, 3) for i in range(len(initials) - n + 1)} | {
         "~" + _skeleton("".join(words))}
@@ -169,7 +168,7 @@ def _close(a, b):
     return jb[i] in VOWELS and ja[i:] == jb[i + 1:]
 
 
-SESSION_NUMBER = re.compile(r"\b(?:practice|fp|qualifying|sprint|shootout|race) ?(\d)\b")     # of events._key
+SESSION_NUMBER = re.compile(r"\b(?:practice|fp|qualifying|sprint|shootout|race) ?(\d)\b")     # of common._key
 
 
 # Words that name another series when one league name has them and the other does not: "Formula 1 Academy" is not
@@ -187,7 +186,7 @@ def _series(a, b):
     """Two league names of one racing series: one's words are all in the other's and the extra words name no other
     series (ESPN "NASCAR Truck Series", JustWatch "NASCAR Craftsman Truck Series"; never "Formula 1" and "Formula 1
     Academy")."""
-    a, b = set(events._key(a).split()), set(events._key(b).split())
+    a, b = set(common._key(a).split()), set(common._key(b).split())
     return bool(a and b) and (a <= b or b <= a) and not (a ^ b) & OTHER_SERIES
 
 
@@ -441,11 +440,11 @@ def _build(raw, now):
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
-    countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
+    countries = {(g["sport"], common._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
     # and a league no source gives a country takes the one its name says (taxonomy): a cricket league by the table,
     # which wins even over a name that reads as international, any other by the country its name starts with
     def named(g):
-        key = events._key(g.get("league"))
+        key = common._key(g.get("league"))
         cricket = taxonomy.cricket_country(key) if g["sport"] == "Cricket" else ""
         if cricket:
             return dict(g, country=cricket, kind=taxonomy.league_kind(g.get("league"), True), unfiled=True)
@@ -484,15 +483,15 @@ def _build(raw, now):
         # source team ids are per sport and, for US sports, per league: the id must also name the team
         sid = "%s|%s" % (sport, t["id"]) if t.get("id") else ""
         found = aliases.get((g["source"], sid, "team")) if sid else None
-        if found and (not events._same_team(_base(name), _base(teams[found]["name"]), 1)
+        if found and (not common._same_team(_base(name), _base(teams[found]["name"]), 1)
                       or squad(name) != squad(teams[found]["name"])):
             found = None
         if not found:
             near = {id(x): x for k in _bucket_keys(_base(name)) for x in buckets_of.get((sport, k), ())}
             cands = [x for x in near.values() if (not country or x["country"] == country)
                      and squad(x["name"]) == squad(name)]
-            hits = [x for x in cands if events._same_team(_base(name), _base(x["name"]), 0)] or [
-                x for x in cands if events._same_team(_base(name), _base(x["name"]), 1)]
+            hits = [x for x in cands if common._same_team(_base(name), _base(x["name"]), 0)] or [
+                x for x in cands if common._same_team(_base(name), _base(x["name"]), 1)]
             if not hits and country:    # looser, so only within one country
                 hits = [x for x in cands if x["country"] == country and _close(_base(name), _base(x["name"]))]
             if len(hits) == 1:      # "Kansas" is never Kansas State, Barcelona SC never one of two Barcelonas
@@ -518,11 +517,11 @@ def _build(raw, now):
     for g in source_games:
         lkey = league_of(g)
         tkeys = [team_of(g, t) for t in g.get("teams") or [] if t.get("name")]
-        bucket = (g["sport"], frozenset(tkeys)) if len(set(tkeys)) == 2 else (g["sport"], events._key(g["title"]))
+        bucket = (g["sport"], frozenset(tkeys)) if len(set(tkeys)) == 2 else (g["sport"], common._key(g["title"]))
         group = next((x for x in buckets.get(bucket, []) if abs(x["start"] - g["start"]) <= NEAR), None)
         kind = session(g) if len(set(tkeys)) != 2 else None
         if kind:    # a motorsport session under another source's title (see the module note)
-            number = SESSION_NUMBER.search(events._key(g["title"]))
+            number = SESSION_NUMBER.search(common._key(g["title"]))
             heat = ("session", g["sport"], kind, number.group(1) if number else "")
             group = group or next((x for x in buckets.get(heat, []) if abs(x["start"] - g["start"]) <= NEAR
                                    and all(m[0]["source"] != g["source"] for m in x["members"])
@@ -834,7 +833,7 @@ def browse(sport):
 def search(text, limit=50):
     """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
     league_names, games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
-    needle = events._key(text)
+    needle = common._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
 
@@ -843,7 +842,7 @@ def search(text, limit=50):
                    for k, n, s, c, kd, lg, g in con.execute(
                        "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(*) FROM league l "
                        "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
-                   if needle in events._key(n)][:limit]
+                   if needle in common._key(n)][:limit]
         teams = [{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
                   "games": g}
                  for k, n, s, c, lg, ls, g in con.execute(
@@ -851,6 +850,6 @@ def search(text, limit=50):
                      "COUNT(DISTINCT g.key) FROM team t "
                      "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
                      "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
-                 if needle in events._key(n)][:limit]
+                 if needle in common._key(n)][:limit]
         return {"leagues": leagues, "teams": teams}
     return _read(q, {"leagues": [], "teams": []})

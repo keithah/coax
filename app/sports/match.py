@@ -23,6 +23,8 @@ from app import names
 from app.guide import events
 from app.providers import is_enabled
 
+from . import common
+
 KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun"}
 NETWORK, EVENT, GUIDE = 0, 1, 2
 GUIDE_AHEAD = 24 * 3600
@@ -59,21 +61,21 @@ LEADING = {"us", "usa", "uk", "gb", "au", "aus", "nz", "ie", "ca"}   # codes a g
 
 
 def _canon(text):
-    words = [WORDS.get(w, w) for w in events._key(text.replace("+", " plus ")).split()]
+    words = [WORDS.get(w, w) for w in common._key(text.replace("+", " plus ")).split()]
     key = " ".join(words).replace(" +", "+")
     return ALIASES.get(key, key)
 
 
 def _country(text):
     """The country code a name or broadcast names, or None."""
-    return COUNTRIES.get(events._key(text)) if text else None
+    return COUNTRIES.get(common._key(text)) if text else None
 
 
 def _group_country(group):
     m = PREFIX.match(group or "")
     if m and m.group(1).lower() in COUNTRIES:
         return COUNTRIES[m.group(1).lower()]
-    key = " " + events._key(group) + " "
+    key = " " + common._key(group) + " "
     first = key.split()[:1]
     if first and first[0] in LEADING:
         return COUNTRIES[first[0]]
@@ -88,7 +90,7 @@ def _channel_key(name):
 def _sides(name):
     """Two team names from 'Arsenal v. Bournemouth' or 'Peacock 03: Arsenal vs Bournemouth', else None."""
     text = re.split(r"[:|]", names.clean_name(_women(name)))[-1]
-    parts = [p.strip() for p in events._SIDES.split(BRACKETS.sub(" ", text))]
+    parts = [p.strip() for p in common._SIDES.split(BRACKETS.sub(" ", text))]
     return parts if len(parts) == 2 and all(parts) else None
 
 
@@ -105,17 +107,17 @@ def _women(text):
 
 @functools.lru_cache(maxsize=65536)
 def _words(text):
-    return tuple(w for w in events._key(_women(text)).split() if w not in events._STOP)
+    return tuple(w for w in common._key(_women(text)).split() if w not in common._STOP)
 
 
 @functools.lru_cache(maxsize=262144)
 def _same_team(side, team):
-    """events._same_team, but a squad word (Women, U21, B, Reserves) must be on both or neither, and a name that is
+    """common._same_team, but a squad word (Women, U21, B, Reserves) must be on both or neither, and a name that is
     only 'United' or 'City' never matches."""
     a, b = _words(side), _words(team)
     if SQUAD.intersection(a) != SQUAD.intersection(b) or not set(a) - VAGUE - SQUAD or not set(b) - VAGUE - SQUAD:
         return False
-    return events._same_team(" ".join(a), " ".join(b))
+    return common._same_team(" ".join(a), " ".join(b))
 
 
 def _same(sides, teams):
@@ -126,11 +128,11 @@ def _same(sides, teams):
 def _when_agrees(row, start):
     """True when an event row's time is within CLOCK_NEAR of start (an aware datetime); None when it states none."""
     if row.get("kind") == "event" and row.get("start"):
-        return abs(row["start"] - start) <= events.CLOCK_NEAR
-    if row.get("kind") == "undated" and row.get("clock") and row.get("tz") in events.ZONES:
-        local = start.astimezone(zoneinfo.ZoneInfo(events.ZONES[row["tz"]]))
+        return abs(row["start"] - start) <= common.CLOCK_NEAR
+    if row.get("kind") == "undated" and row.get("clock") and row.get("tz") in common.ZONES:
+        local = start.astimezone(zoneinfo.ZoneInfo(common.ZONES[row["tz"]]))
         at = local.replace(hour=row["clock"][0], minute=row["clock"][1], second=0, microsecond=0)
-        return min(abs(at + datetime.timedelta(days=d) - local) for d in (-1, 0, 1)) <= events.CLOCK_NEAR
+        return min(abs(at + datetime.timedelta(days=d) - local) for d in (-1, 0, 1)) <= common.CLOCK_NEAR
     return None
 
 
@@ -169,16 +171,16 @@ class _Streams:
                 country = COUNTRIES.get(m.group(1).lower()) if m else None
                 rec["country"] = country or _group_country(s.get("group"))
                 self.by_channel.setdefault(_channel_key(name), []).append(rec)
-                group = events._key(s.get("group") or "")
+                group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
                 tvg = str(s.get("tvg_id") or "").strip().casefold()
                 if tvg:
                     self.by_tvg.setdefault((pid, tvg), []).append(rec)
-                parsed = events.parse(_women(name), zone, now) if events._SIDES.search(name) else None
+                parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
                 if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
                     rec["sides"], rec["parsed"] = _both_women(name, parsed["sides"]), parsed
                     self._row(rec, rec["sides"], parsed)
-                elif events._SIDES.search(name):
+                elif common._SIDES.search(name):
                     rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
         self.tvgs = {}
         for pid, tvg in self.by_tvg:
@@ -219,7 +221,7 @@ def find(config, games, guide=None, catalogs=None, now=None):
     Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
     carries the game)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    streams = _Streams(config, catalogs, events._zone(config), now)
+    streams = _Streams(config, catalogs, common._zone(config), now)
     packages = {}
     out = {}
     for game in games:
@@ -267,7 +269,7 @@ def _guide(guide, streams, game, teams):
     words = [max(set(_words(t)) - SQUAD, key=len, default="") for t in teams]
     if not all(words):
         return []
-    near = int(events.CLOCK_NEAR.total_seconds())
+    near = int(common.CLOCK_NEAR.total_seconds())
     hits = []
     for pid, reader in guide.items():
         for prog in reader.search(" ".join(words), streams.tvgs.get(pid, []), game["start"] - near,

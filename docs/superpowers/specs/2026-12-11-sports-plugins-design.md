@@ -158,8 +158,12 @@ One change at a time; each phase ships on its own with its tests.
 
 1. **Source registry, no behavior change.** Built. `plugins.SOURCES`, the source interface, ESPN/JustWatch/TheSportsDB
    ported; `_refresh` loops over the list. Existing sports tests pass unchanged.
-2. **Move the helpers.** Everything `app/sports` imports from `events.py` moves to `app/sports` (`names.py`,
-   `parse.py`); `events.py` imports them back so the old code keeps working.
+2. **Move the helpers.** Built. `app/sports/common.py` (standard library only) holds `_key`, `_same_team`,
+   `CLOCK_NEAR`, `OVERTIME`, `GENERIC_HOURS`, `CARD_PART`/`_CARD_PART`, `_SIDES`, `_STOP`, `ZONES` and `_zone`;
+   `events.py` imports them back (a test checks they are the same objects). Left in `events.py` on purpose:
+   `clock` and `_espn_json` (tests patch them on `events`; moved code would stop being patched), `_time_ok` (calls
+   `clock`), and `parse`, whose closure is the slot-name machinery: it moves, or is rewritten, with the slot and
+   teamless matcher in phase 4.
 3. **Enrichment seam.** `plugins.ENRICHERS`, the cache, the snapshot fields, `game_entries` output, the
    plan-changed check, the background pass after a follow. First enricher: TheSportsDB (it already has a key).
 4. **Combat.** Stronger teamless merge; Sherdog, WhoFights, TrillerTV as sources and enrichers; ESPN card bouts;
