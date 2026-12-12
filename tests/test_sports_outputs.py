@@ -63,7 +63,7 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(len(lines), 1 + 2 * 3)
         self.assertIn('channel-id="coax-game-6000" tvg-id="coax-game-6000"', lines[5])
         self.assertIn('channel-number="6000"', lines[5])          # not 102: no start number
-        self.assertIn('group-title="Sports"', lines[5])
+        self.assertIn('group-title="Sports Events"', lines[5])
         self.assertNotIn("tvc-guide-stationid", lines[5])
         self.assertTrue(lines[5].endswith(",Home v Away"))
         self.assertEqual(lines[6], "http://coax:7780/stream/game-6000.ts")

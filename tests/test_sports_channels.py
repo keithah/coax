@@ -72,7 +72,7 @@ class ChannelsTest(unittest.TestCase):
             self.assertIn(k, ch)
         self.assertEqual(set(ch) - set(configmod.default_channel()), {"game", "game_number"})
         self.assertEqual((ch["id"], ch["uuid"], ch["number"], ch["group"], ch["enabled"], ch["game_number"]),
-                         ("900000000", "game-6000", "6000", "Sports", True, 6000))
+                         ("900000000", "game-6000", "6000", "Sports Events", True, 6000))
         self.assertEqual(ch["guide"], {"mode": "xmltv", "station_id": "", "xmltv_id": "coax-game-6000",
                                        "xmltv_provider": "", "reviewed": False})
         self.assertEqual(ch["streams"], [{"provider": "p1", "stream_id": "12"}])
