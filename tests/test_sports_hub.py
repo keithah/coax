@@ -1,0 +1,115 @@
+"""Game channels in the hub: tuned by their uuid, played and failed over in their stored order, nothing borrowed,
+never in config, and a game that ends never cuts a stream that is playing."""
+
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from app import config as configmod
+from app import hub as hubmod
+from app.sports import channels as games
+from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
+
+H = 3600
+GAME = "game:espn:401"
+
+
+def make(cfg):
+    return hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+
+
+class GameChannelHubTest(unittest.TestCase):
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(configmod, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.cfg = config([provider("p1", 0), provider("p2", 1)], [channel(1, [("p1", "x")])])
+
+    def store(self, streams=(("p1", "a"), ("p2", "b")), end=None):
+        now = time.time()
+        a = {"game_key": "espn:401", "from": now - H, "end": now + H if end is None else end, "by": "league",
+             "name": "Wrexham v Bolton", "logo": "", "league": {"key": "l/efl", "name": "EFL Championship"},
+             "sport": "Soccer", "teams": [{"key": "t/b", "name": "Bolton"}, {"key": "t/w", "name": "Wrexham"}],
+             "start": now - 600, "stop": None, "parts": [{"key": "espn:401", "title": "", "start": now - 600}],
+             "streams": [{"provider": p, "stream_id": s} for p, s in streams]}
+        with open(os.path.join(configmod.DATA_DIR, games.FILE), "w", encoding="utf-8") as f:
+            json.dump({"channels": {"6000": a}, "notified": {}}, f)
+
+    def test_game_channel_tunes_and_fails_over_in_its_stored_order(self):
+        self.store()
+        h = make(self.cfg)
+        s, full = h.tune("game-6000", "ip", "ua")
+        self.assertFalse(full)
+        self.addCleanup(s.close)
+        self.assertEqual((s.channel_id, s.provider_id, s.stream_id), (GAME, "p1", "a"))
+        self.assertEqual(h.backup_urls(GAME), ["fake://p1/l1/a", "fake://p2/l1/b"])
+        st = h.status()[0]
+        self.assertEqual(st["game"]["league"]["name"], "EFL Championship")
+        self.assertEqual([f["stream_id"] for f in st["feeds"]], ["a", "b"])
+        self.assertEqual(st["stream_no"], 1)
+
+    def test_game_channel_borrows_nothing(self):
+        self.store()
+        h = make(self.cfg)
+        with mock.patch("app.guide.events.borrowed", side_effect=AssertionError("asked")):
+            s, _ = h.tune("game-6000", "ip", "ua")
+            self.addCleanup(s.close)
+            self.assertEqual(len(h.backup_urls(GAME)), 2)
+            h.status()
+            h.check_lent(s)
+
+    def test_switch_moves_a_game_channel_to_another_of_its_streams(self):
+        self.store()
+        h = make(self.cfg)
+        s, _ = h.tune("game-6000", "ip", "ua")
+        self.addCleanup(s.close)
+        h.switch(GAME, 0, "p2", "b")
+        self.assertEqual((s.provider_id, s.stream_id), ("p2", "b"))
+        with self.assertRaises(LookupError):
+            h.switch(GAME, 0, "p1", "x")      # channel 1's stream, not this game's
+
+    def test_ended_or_unknown_game_fails_at_once(self):
+        self.store(end=time.time() - 1)
+        h = make(self.cfg)
+        self.assertEqual(h.tune("game-6000", "ip", "ua"), (None, False))
+        self.assertEqual(h.tune("game-6001", "ip", "ua"), (None, False))
+
+    def test_game_without_streams_is_a_channel_with_nothing_to_play(self):
+        self.store(streams=())
+        self.assertEqual(make(self.cfg).tune("game-6000", "ip", "ua"), (None, False))
+
+    def test_a_game_that_ends_mid_stream_keeps_playing_until_the_viewer_leaves(self):
+        self.store()
+        h = make(self.cfg)
+        s, _ = h.tune("game-6000", "ip", "ua")
+        self.addCleanup(s.close)
+        self.store(end=time.time() - 1)
+        st = h.status()
+        self.assertEqual(len(st), 1)
+        self.assertFalse(s.closed)
+        self.assertEqual(st[0]["game"]["league"]["name"], "EFL Championship")
+        self.assertEqual(st[0]["feeds"], [])
+        self.assertEqual(h.backup_urls(GAME), [])
+        h.check_lent(s)
+        self.assertFalse(s.closed)
+        self.assertEqual(h.tune("game-6000", "ip", "ua"), (None, False))   # the next tune fails
+
+    def test_config_channel_never_reads_the_game_pool(self):
+        self.store()
+        h = make(self.cfg)
+        with mock.patch.object(games, "find", side_effect=AssertionError("read")):
+            s = h.open("uuid-1", "ip", "ua")
+            self.addCleanup(s.close)
+            h.status()
+            self.assertIsNone(hubmod.channel_of(self.cfg, uuid="uuid-9"))
+            self.assertIsNone(hubmod.channel_of(self.cfg, id=7))
+
+
+if __name__ == "__main__":
+    unittest.main()
