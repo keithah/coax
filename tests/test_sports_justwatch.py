@@ -86,6 +86,16 @@ class DayTest(Base):
             got = justwatch._game(e, dict(comp, content=dict(comp["content"], name=name)), "ES")
             self.assertEqual(got["country"], country, name)
 
+    def test_every_sport_type_has_a_label(self):
+        # JustWatch's SportType enum: the site's own bundle (Dec 12, 2026), every other name refused by the server
+        for sport in ("AMERICAN_FOOTBALL", "BASEBALL", "BASKETBALL", "CRICKET", "ESPORTS_CSGO", "ESPORTS_DOTA2",
+                      "ESPORTS_LOL", "FOOTBALL", "FORMULA_RACING", "ICE_HOCKEY", "NASCAR", "RUGBY", "TENNIS"):
+            self.assertIn(sport, justwatch.SPORTS)
+        page = load("justwatch-es-20261212.json")
+        comp = page["data"]["sportEventBucketsV2"]["edges"][0]["key"]["competition"]
+        e = page["data"]["sportEventBucketsV2"]["edges"][0]["node"]["edges"][0]["node"]
+        self.assertEqual(justwatch._game(dict(e, sport="ESPORTS_LOL"), comp, "ES")["sport"], "Esports")
+
     def test_tv_and_skipped(self):
         page = load("justwatch-es-20261212.json")
         edges = page["data"]["sportEventBucketsV2"]["edges"]

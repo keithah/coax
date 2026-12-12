@@ -1,0 +1,72 @@
+{
+ "leagues": [
+  {
+   "id": "501",
+   "uid": "s:500~l:501",
+   "name": "National Lacrosse League",
+   "abbreviation": "NLL",
+   "slug": "nll"
+  }
+ ],
+ "events": [
+  {
+   "id": "401931361",
+   "uid": "s:500~l:501~e:401931361",
+   "date": "2026-12-19T00:30Z",
+   "name": "Saskatchewan Rush at Toronto Rock",
+   "shortName": "SAS @ TOR",
+   "competitions": [
+    {
+     "id": "401931361",
+     "date": "2026-12-19T00:30Z",
+     "status": {
+      "clock": 0.0,
+      "displayClock": "0:00",
+      "period": 0,
+      "type": {
+       "id": "1",
+       "name": "STATUS_SCHEDULED",
+       "state": "pre",
+       "completed": false,
+       "description": "Scheduled",
+       "detail": "Fri, December 18th at 7:30 PM EST",
+       "shortDetail": "12/18 - 7:30 PM EST"
+      }
+     },
+     "competitors": [
+      {
+       "id": "125433",
+       "homeAway": "home",
+       "type": "team",
+       "team": {
+        "id": "125433",
+        "location": "Toronto",
+        "name": "Rock",
+        "abbreviation": "TOR",
+        "displayName": "Toronto Rock",
+        "shortDisplayName": "Rock",
+        "logo": "https://a.espncdn.com/i/teamlogos/nll/500/125433.png"
+       }
+      },
+      {
+       "id": "125431",
+       "homeAway": "away",
+       "type": "team",
+       "team": {
+        "id": "125431",
+        "location": "Saskatchewan",
+        "name": "Rush",
+        "abbreviation": "SAS",
+        "displayName": "Saskatchewan Rush",
+        "shortDisplayName": "Rush",
+        "logo": "https://a.espncdn.com/i/teamlogos/nll/500/125431.png"
+       }
+      }
+     ],
+     "broadcasts": [],
+     "geoBroadcasts": []
+    }
+   ]
+  }
+ ]
+}

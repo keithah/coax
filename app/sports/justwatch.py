@@ -31,6 +31,12 @@ What was measured:
   ("Würth 400 presented by LIQUI MOLY"): one at the race's start, one hours or a day before it (Saturday 17:40 to
   18:55 UTC on Prime Video for a Sunday race). That earlier step is taken as the qualifying broadcast (an inference
   from the times and the service in 5 weekends; JustWatch does not name it). Steps have no children and no teams.
+- The sport types (SportType) are 13, read on Dec 12, 2026 with introspection off: the site's own JS bundle
+  (sports.justwatch.com/appassets) declares AMERICAN_FOOTBALL, BASEBALL, BASKETBALL, CRICKET, ESPORTS_CSGO,
+  ESPORTS_DOTA2, ESPORTS_LOL, FOOTBALL, FORMULA_RACING, ICE_HOCKEY, NASCAR, RUGBY and TENNIS, and the server refuses
+  any other name as a filter ("Value \"GOLF\" does not exist in \"SportType!\" enum"; MMA, BOXING, HORSE_RACING,
+  CYCLING, VOLLEYBALL, DARTS, SNOOKER, HOCKEY and more were tried). No esports event was listed in the US, Germany
+  or Britain between Jan 2025 and Dec 2027; they are mapped all the same.
 """
 
 import datetime
@@ -57,10 +63,11 @@ BUCKETS, BUCKET_SIZE, MAX_EVENTS = 25, 20, 500     # 25 x 20 x 680 and 500 x 680
 PAGES = 10          # pages of competitions per day, a bound in case the cursor never ends
 TV = ("LINEAR_FLATRATE", "LINEAR_FREE")
 SKIP = ("CANCELLED", "POSTPONED")
-SPORTS = {      # JustWatch sport type -> label; esports have none
+SPORTS = {      # JustWatch sport type (the whole SportType enum, see the module note) -> label
     "AMERICAN_FOOTBALL": "American Football", "BASEBALL": "Baseball", "BASKETBALL": "Basketball",
     "CRICKET": "Cricket", "FOOTBALL": "Unamerican Football", "FORMULA_RACING": "Motorsport",
     "ICE_HOCKEY": "Hockey", "NASCAR": "Motorsport", "RUGBY": "Rugby Union", "TENNIS": "Tennis",
+    "ESPORTS_CSGO": "Esports", "ESPORTS_DOTA2": "Esports", "ESPORTS_LOL": "Esports",
 }
 assert set(SPORTS.values()) <= set(taxonomy.SPORTS)
 # JustWatch names no country, and an NCAA competition ("NCAA Regular Season", "FBS Post Season") shares its name with

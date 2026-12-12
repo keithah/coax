@@ -740,3 +740,19 @@ class SourcePluginTest(unittest.TestCase):
             self.assertEqual(index.status()["sources"]["cards"], "ok")
             self.assertEqual(index.status()["sources"]["off"], "off")
         self.assertIn("BKFC 97", [g["title"] for g in index.games(NOW, NOW + D)])
+
+
+class CrossBorderLeagueTest(unittest.TestCase):
+    def test_an_nll_game_in_canada_is_the_one_espn_files_in_the_united_states(self):
+        # ESPN's NLL board and TheSportsDB's row of the same game (Dec 18, 2026): TheSportsDB says "Canada", the venue
+        with open(os.path.join(FIX, "lacrosse-nll-20261218.json"), encoding="utf-8") as f:
+            event = json.load(f)["events"][0]
+        nll = sources._league("lacrosse", {"slug": "nll", "id": "501", "name": "National Lacrosse League"})
+        espn = sources._espn_games(event, "lacrosse", nll)
+        rock = [g for g in sportsdb("sportsdb-eventsday-new-sports.json") if g["title"] == "Toronto Rock vs Saskatchewan Rush"]
+        raw = {("espn", "lacrosse/nll", "20261218"): (NOW, espn), ("thesportsdb", "", "20261219"): (NOW, rock)}
+        built = index._build(raw, NOW)
+        self.assertEqual([(g["league_key"], len(g["sources_of"])) for g in built["games"]],
+                         [("lacrosse/united-states/national-lacrosse-league", 2)])
+        self.assertEqual(sorted(built["teams"]), ["lacrosse/united-states/saskatchewan-rush",
+                                                  "lacrosse/united-states/toronto-rock"])

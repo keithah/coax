@@ -1,8 +1,8 @@
 """The fixed sport labels of the Sports page, and how each source's sport names and league names map onto them.
 
 Labels are fixed (docs/superpowers/specs/2026-12-11-sports-design.md): association football is "Unamerican
-Football" and "Soccer" is never a sport title. A source sport with no label here (ESPN's field-hockey, lacrosse,
-water-polo) maps to None and its games are left out.
+Football" and "Soccer" is never a sport title. Every sport a source carries has a label; a source sport with no
+label here (TheSportsDB's Gambling) maps to None and its games are left out.
 """
 
 import re
@@ -10,7 +10,9 @@ import re
 SPORTS = (
     "American Football", "Unamerican Football", "Basketball", "Hockey", "Baseball", "Cricket", "Rugby League",
     "Rugby Union", "Australian Rules", "Tennis", "Golf", "Motorsport", "Combat", "Cycling", "Darts", "Snooker",
-    "Handball", "Volleyball", "Kabaddi", "Multi-sport",
+    "Handball", "Volleyball", "Kabaddi", "Lacrosse", "Field Hockey", "Water Polo", "Netball", "Gaelic Games",
+    "Athletics", "Badminton", "Table Tennis", "Winter Sports", "Equestrian", "Gymnastics", "Shooting", "Climbing",
+    "Water Sports", "Weightlifting", "Extreme Sports", "Esports", "Multi-sport",
 )
 
 SESSIONS = ("practice", "sprint", "qualifying", "race")     # a motorsport league follow's session filter (D6)
@@ -21,6 +23,7 @@ _ESPN = {   # ESPN sport slug (sports.core.api.espn.com/v2/sports) -> label
     "rugby": "Rugby Union", "australian-football": "Australian Rules", "tennis": "Tennis", "golf": "Golf",
     "racing": "Motorsport", "mma": "Combat", "boxing": "Combat", "cycling": "Cycling", "volleyball": "Volleyball",
     "handball": "Handball", "darts": "Darts", "snooker": "Snooker", "olympics": "Multi-sport",
+    "lacrosse": "Lacrosse", "field-hockey": "Field Hockey", "water-polo": "Water Polo",
 }
 
 _SPORTSDB = {   # TheSportsDB strSport -> label
@@ -29,7 +32,12 @@ _SPORTSDB = {   # TheSportsDB strSport -> label
     "Rugby League": "Rugby League", "Rugby Union": "Rugby Union", "Australian Football": "Australian Rules",
     "Tennis": "Tennis", "Golf": "Golf", "Motorsport": "Motorsport", "Fighting": "Combat", "Cycling": "Cycling",
     "Darts": "Darts", "Snooker": "Snooker", "Handball": "Handball", "Volleyball": "Volleyball",
-    "Kabaddi": "Kabaddi", "Multi Sports": "Multi-sport",
+    "Kabaddi": "Kabaddi", "Multi Sports": "Multi-sport", "Lacrosse": "Lacrosse", "Field Hockey": "Field Hockey",
+    "Netball": "Netball", "Gaelic": "Gaelic Games", "Athletics": "Athletics", "Badminton": "Badminton",
+    "Table Tennis": "Table Tennis", "Skiing": "Winter Sports", "Skating": "Winter Sports",
+    "Wintersports": "Winter Sports", "Equestrian": "Equestrian", "Gymnastics": "Gymnastics", "Shooting": "Shooting",
+    "Climbing": "Climbing", "Watersports": "Water Sports", "Weightlifting": "Weightlifting",
+    "Extreme Sports": "Extreme Sports", "ESports": "Esports",
 }
 
 # ESPN's league detail names a country only for national football leagues; these are the other national ones.
@@ -44,8 +52,14 @@ ESPN_COUNTRY = {
     "nba-summer-orlando": US, "nba-summer-sacramento": US, "nba-summer-utah": US, "champions-tour": US, "ntw": US,
     "pga": US, "tgl": US, "wtgl": US, "mexican-winter-league": "Mexico",
     "dominican-winter-league": "Dominican Republic", "puerto-rican-winter-league": "Puerto Rico",
-    "venezuelan-winter-league": "Venezuela",
+    "venezuelan-winter-league": "Venezuela", "nll": US, "pll": US, "mens-college-lacrosse": US,
+    "womens-college-lacrosse": US, "womens-college-field-hockey": US, "mens-college-water-polo": US,
+    "womens-college-water-polo": US,
 }
+
+# TheSportsDB's strCountry is where a game is played: a league of two countries takes its own (idLeague -> country),
+# so its games in Canada meet ESPN's copies, filed in the United States. 5338: the NLL.
+SPORTSDB_COUNTRY = {"5338": US}
 
 # An ESPN soccer slug starts with its country's code ("kor.1", "eng.fa", "usa.nwsl"): FIFA's trigram, or ESPN's own.
 # The table wins over the country ESPN's league detail names, so one country has one spelling ("USA" there).
@@ -176,7 +190,7 @@ def sport_of(source, key):
 _INTERNATIONAL = re.compile(
     r"\b(uefa|fifa|concacaf|conmebol|afc|caf|ofc|world cup|international|nations|olympic|commonwealth games|"
     r"euro \d{4}|euros|copa am[eé]rica|asian cup|africa cup|gold cup|ashes|tour of|t20i|odi|test series|"
-    r"davis cup|billie jean king cup|ryder cup|solheim cup)\b", re.I)
+    r"davis cup|billie jean king cup|ryder cup|solheim cup|world athletics)\b", re.I)
 _CUP = re.compile(r"\b(cup|copa|coppa|coupe|pokal|ta[cç]a|trophy|troph[eé]e|shield|super ?cup|supercopa|"
                   r"supercoppa|supercup)\b", re.I)
 
