@@ -8,7 +8,7 @@ Gracenote station of every other channel when FastChannels carries a channel wit
 Gracenote is not used). Channel ids are rewritten to coax-<channel id> in both <channel id> and
 <programme channel>. Channels in an event group never take the provider's programs: slot channels get
 airings read from the stream's name (app.guide.events), as do other channels with no guide of their own whose
-name is an event. refresh_events(config) redoes only the event channels' part of the existing files, with no
+name is an event. refresh_events(config) redoes only the game channels' part of the existing files, with no
 download.
 
 It also caches every channel id and display name each provider offers, in
@@ -629,17 +629,15 @@ def _add_plex(config, writers):
         log.warning("Plex guide not added: %s", type(e).__name__)
 
 
-def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=False):
+def _add_events(config, lineup_id, writer, event_guide=None):
     """Airings read from event channels' stream names (app.guide.events): channels outside an event group with
-    no guide of their own or whose XMLTV id got no programs (slot and team channels are left out). only limits it to those channel ids. A failure leaves
-    them out and keeps the rest of the guide, or with strict raises (the caller then keeps the old file)."""
+    no guide of their own or whose XMLTV id got no programs (slot and team channels are left out). A failure
+    leaves them out and keeps the rest of the guide."""
     from app.guide import events
     try:
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
-                                            guide=event_guide, only=only)
+                                            guide=event_guide)
     except Exception:  # noqa: BLE001
-        if strict:
-            raise
         log.exception("event guide entries for lineup %s failed", lineup_id)
         return
     # A slot or team channel is in no output (output.source_only): no <channel> and no programs for it.
@@ -726,20 +724,16 @@ def _add_games(config, lineup_id, writer, strict=False):
 
 
 def refresh_events(config):
-    """Rebuild the event channels' part of every lineup's XMLTV file without downloading anything: each existing
-    file is read back, the <channel> and <programme> elements of the lineup's event channels (coax-<id>) are
-    dropped, fresh entries from app.guide.events are added, and everything else is kept as written. A lineup with
-    no file yet waits for the next full refresh. The game channels' elements (game_entries) are rewritten the same
-    way. ESPN is not asked (Espn offline): slot airings use the scoreboards
-    and team lists the last full refresh kept. Channels untagged or removed since the last full refresh keep their
-    old elements until the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
+    """Rebuild the game channels' part of every lineup's XMLTV file without downloading anything: each existing
+    file is read back, the game channels' <channel> and <programme> elements (coax-game-<n>) are dropped, fresh
+    ones (game_entries) are added, and everything else is kept as written. Elements a file written before slot and
+    team channels left the outputs still has for one (output.source_only) are dropped too. A lineup with no file
+    yet waits for the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
 
     Returns {"lineups": {lineup_id: {"ok": bool, "programmes": n}}} (n counts every programme in the file;
     "error" is added on failure)."""
     with _refresh_lock:
-        from app.guide import events
         summary = {"lineups": {}}
-        event_guide = None
         for lineup in config.get("lineups") or []:
             lineup_id = str(lineup.get("id"))
             try:
@@ -749,29 +743,23 @@ def refresh_events(config):
             if not os.path.exists(path):
                 continue
             try:
-                if event_guide is None:
-                    # Channels DVR's guide, read at most once for every lineup; ESPN is never asked here (this runs
-                    # from the DVR sync): its scoreboards and team lists come from the last full rebuild's copies.
-                    event_guide = events.Guide(config, espn=events.Espn(offline=True))
-                summary["lineups"][lineup_id] = {"ok": True,
-                                                 "programmes": _rewrite_events(config, lineup_id, path, event_guide)}
+                summary["lineups"][lineup_id] = {"ok": True, "programmes": _rewrite_events(config, lineup_id, path)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
                 log.warning("XMLTV events for lineup %s not rebuilt; kept the previous guide: %s", lineup_id, e)
                 summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": str(e)}
         return summary
 
 
-def _rewrite_events(config, lineup_id, path, event_guide):
-    """Copy the lineup's file without its event channels' elements, add fresh event entries, replace it
-    atomically. Returns the number of programmes written."""
+def _rewrite_events(config, lineup_id, path):
+    """Copy the lineup's file without its game channels' elements (and a slot or team channel's, from an older
+    file), add the game channels' fresh ones, replace it atomically. Returns the number of programmes written."""
     lineup = next((lu for lu in config.get("lineups") or [] if str(lu.get("id")) == lineup_id), {})
     by_id = {str(ch.get("id")): ch for ch in config.get("channels") or []}
-    event_ids = set()
+    drop = set()
     for cid in lineup.get("channels") or []:
         ch = by_id.get(str(cid))
         if ch is not None and _is_event_channel(config, ch):
-            event_ids.add(ch.get("id"))
-    drop = {f"coax-{cid}" for cid in event_ids}
+            drop.add(f"coax-{ch.get('id')}")
     writer = _LineupWriter(os.path.dirname(path), lineup_id)
     try:
         depth, root = 0, None
@@ -789,9 +777,6 @@ def _rewrite_events(config, lineup_id, path, event_guide):
                     elem.tail = "\n"
                     writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.channel_count += 1
-                    kept = _coax_id(elem.get("id"))
-                    if kept is not None:
-                        writer.listed.add(kept)
                 elif elem.tag == "programme" and elem.get("channel") not in drop and not _game(elem.get("channel")):
                     elem.tail = "\n"
                     writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
@@ -800,8 +785,6 @@ def _rewrite_events(config, lineup_id, path, event_guide):
                 root.clear()
         if root is None or root.tag != "tv":
             raise ValueError("not an XMLTV document (root element is not <tv>)")
-        if event_ids:
-            _add_events(config, lineup_id, writer, event_guide, only=event_ids, strict=True)
         _add_games(config, lineup_id, writer, strict=True)
         writer.finish(path)
         return writer.programme_count
@@ -811,13 +794,6 @@ def _rewrite_events(config, lineup_id, path, event_guide):
 
 def _game(xid):
     return (xid or "").startswith("coax-game-")
-
-
-def _coax_id(xid):
-    try:
-        return int((xid or "").removeprefix("coax-"))
-    except ValueError:
-        return None
 
 
 def _fetch_and_parse(url, provider, wanted, route, folder, sinks):

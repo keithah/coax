@@ -605,7 +605,7 @@ class EnrichTest(PlexGuideTestBase):
 
     def test_a_channel_with_an_airing_read_from_its_stream_name_keeps_it(self):
         # event airings came first before the Plex fill existed: it does not take those channels over
-        def entries(config, lineup_id, covered=None, listed=(), guide=None, only=None):
+        def entries(config, lineup_id, covered=None, listed=(), guide=None):
             program = ET.Element("programme", {"channel": "coax-7", "start": "20261208170000 +0000",
                                                "stop": "20261208180000 +0000"})
             ET.SubElement(program, "title").text = "Otters v Raccoons"

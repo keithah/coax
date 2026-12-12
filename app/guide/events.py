@@ -2384,9 +2384,9 @@ def lineup_events(config, lineup_id, now=None, covered=None):
     return [(ch, parsed) for ch, parsed, _state, _team in _lineup_events(config, lineup_id, now, covered)]
 
 
-def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
+def _lineup_events(config, lineup_id, now=None, covered=None):
     """lineup_events as (channel, parsed, slot_state, team_state) tuples (a state is None for a channel not in a
-    group of that kind; a team channel has parsed None); only, when given, limits it to those channel ids. Every
+    group of that kind; a team channel has parsed None). Every
     team channel is in, like a slot channel."""
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id)
@@ -2400,8 +2400,6 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
     for cid in lineup.get("channels") or []:
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
-            continue
-        if only is not None and ch.get("id") not in only:
             continue
         seen.add(str(cid))
         tag, stream = _event_stream(config, ch)
@@ -2458,10 +2456,10 @@ def _program(cid, start, stop, title, desc="", logo=""):
     return elem
 
 
-def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, only=None):
+def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
-    rebuild's Guide (one for every lineup, so Channels DVR is asked once); only limits it to those channel ids.
+    rebuild's Guide (one for every lineup, so Channels DVR is asked once).
     A slot channel's display name is its slot label. A listed slot whose name cannot be read is shown like an
     untimed one, titled with the stream's name; a hidden one (no name) gets its channel element only. A team
     channel keeps its own name: its game today, else "No game today"; with an unknown team or no schedule, its
@@ -2473,7 +2471,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
     warned, aired = set(), {}
-    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
+    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered):
         nothing = "No game today"   # team channels only: a slot with nothing on says nothing (it is hidden)
         if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
             warned.add(team["name"])
