@@ -1826,7 +1826,7 @@ section. Everything is saved in `data/config.json`.
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. *Games on team and event channels* (Team channel, the default; Event channel; Both): when the same game is on a team channel and an event slot, it is listed once on this kind, the first in lineup order, and its other channels become its backups. See [Event channels](#event-channels). |
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
@@ -3248,6 +3248,7 @@ data/
   config.json.bak        the previous config.json, one rolling backup
   backups/               daily and manual backups (.tar.gz)
   notifications.json     the bell's list
+  dvr-history.jsonl      a year of what Channels DVR played, for the DVR page
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
