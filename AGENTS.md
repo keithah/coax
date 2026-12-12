@@ -436,7 +436,7 @@ Ported from epg3r (Jon Maddox, https://github.com/maddox/epg3r; credited in the 
 its own in a lineup (`guide_source` is "", or "xmltv" and the provider's XMLTV wrote no program for it this
 refresh: `_LineupWriter.covered`; a new channel's tvg-id hint is the guide in a both or xmltv lineup; a
 gracenote-only lineup takes no XMLTV) whose first enabled stream's current catalog name parses (`parse`) gets
-entries in the lineup XMLTV (`xmltv._add_events` -> `entries`): *Up next* filler from the hour it was built, the
+entries in the lineup XMLTV (`xmltv._add_events` -> `entries`): hourly "start on both coasts" rows with a countdown (`_NOT_A_PROGRAM` knows their titles) from the hour it was built, the
 airing, then nothing (no filler after an event or on an idle slot; a team channel reads *No game today*). Names read: a slot label first (`NHL 01:`, `NFL | 02 -`, `US (Peacock 002) |`)
 or last (`... | US: ESPN+ PPV 13`), then a date, a time and a zone at the end. Not read: a time with no day, a time
 with no zone, a `start: ... stop:` window, a date more than 30 days away; anything else is not an event channel and

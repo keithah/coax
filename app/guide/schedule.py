@@ -74,6 +74,7 @@ ESPN_LEAGUES = {
     "soccer/usa.usl.1": "USL Championship",
     "soccer/eng.1": "Premier League",
     "soccer/eng.2": "EFL Championship",
+    "soccer/eng.w.1": "Women's Super League",
     "soccer/esp.1": "La Liga",
     "soccer/ger.1": "Bundesliga",
     "soccer/ger.2": "2. Bundesliga",
