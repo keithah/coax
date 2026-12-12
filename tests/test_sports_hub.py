@@ -21,7 +21,9 @@ def make(cfg):
     return hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
 
 
-class GameChannelHubTest(unittest.TestCase):
+class Pool(unittest.TestCase):
+    """A temporary data folder with one stored game channel, 6000."""
+
     def setUp(self):
         hubmod.RESTART_DELAY = 0.05
         tmp = tempfile.TemporaryDirectory()
@@ -40,6 +42,9 @@ class GameChannelHubTest(unittest.TestCase):
              "streams": [{"provider": p, "stream_id": s} for p, s in streams]}
         with open(os.path.join(configmod.DATA_DIR, games.FILE), "w", encoding="utf-8") as f:
             json.dump({"channels": {"6000": a}, "notified": {}}, f)
+
+
+class GameChannelHubTest(Pool):
 
     def test_game_channel_tunes_and_fails_over_in_its_stored_order(self):
         self.store()
@@ -109,6 +114,57 @@ class GameChannelHubTest(unittest.TestCase):
             h.status()
             self.assertIsNone(hubmod.channel_of(self.cfg, uuid="uuid-9"))
             self.assertIsNone(hubmod.channel_of(self.cfg, id=7))
+
+
+class Writes:
+    """A config store that counts writes: a game channel never causes one."""
+
+    def __init__(self, cfg):
+        self.cfg, self.writes = cfg, 0
+
+    def get(self):
+        return self.cfg
+
+    def update(self, mutate):
+        self.writes += 1
+        return mutate(self.cfg)
+
+
+class GameChannelStandbyTest(Pool):
+    def health(self):
+        from app import feedhealth
+        st = Writes(self.cfg)
+        return st, feedhealth.FeedHealth(st, configmod.DATA_DIR)
+
+    def test_block_applies_under_the_game_id_with_no_config_write(self):
+        self.store()
+        st, health = self.health()
+        now = time.time()
+        health.problem(GAME, ("p1", "a"), "placeholder", now=now)
+        self.assertTrue(health.is_blocked(GAME, ("p1", "a"), now))
+        self.assertFalse(health.is_blocked("game:espn:402", ("p1", "a"), now))
+        note = health.list()["items"][0]
+        self.assertEqual((note["channel_id"], note["kind"], note["undo"]), (GAME, "blocked", None))
+        self.assertEqual(note["channel"], "Wrexham v Bolton")
+        self.assertEqual(st.writes, 0)
+
+    def test_one_stream_game_is_never_blocked(self):
+        self.store(streams=(("p1", "a"),))
+        _st, health = self.health()
+        now = time.time()
+        health.problem(GAME, ("p1", "a"), "placeholder", now=now)
+        self.assertFalse(health.is_blocked(GAME, ("p1", "a"), now))
+
+    def test_never_promoted(self):
+        self.store()
+        st, health = self.health()
+        now = time.time()
+        health.problem(GAME, ("p1", "a"), "dead", now=now)
+        health.switched(GAME, ("p1", "a"), ("p2", "b"), now=now + 1)
+        health.good(GAME, ("p2", "b"), 15, now=now + 900)
+        health.verified(GAME, ("p2", "b"), now=now + 901)
+        self.assertEqual(st.writes, 0)
+        self.assertEqual(health.list()["items"], [])
 
 
 if __name__ == "__main__":
