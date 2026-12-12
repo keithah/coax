@@ -269,6 +269,22 @@ class EspnDayTest(Base):
         self.assertIn("Kansas City Chiefs at Cincinnati Bengals", [g["title"] for g in some])
 
 
+    def test_a_429_beside_answered_boards_marks_espn_busy(self):
+        sources.espn_leagues(Fake())
+        busy = Fake()
+        url = sources.SCOREBOARD % ("soccer/all", "20261212")
+
+        def fetch(u):
+            if u == url:
+                raise urllib.error.HTTPError(u, 429, "too many", None, None)
+            return busy(u)
+        some = sources.espn_day("20261212", fetch)
+        self.assertIn("Kansas City Chiefs at Cincinnati Bengals", [g["title"] for g in some])
+        self.assertTrue(sources.busy("espn"))
+        self.assertEqual(sources.why["espn"], "HTTP 429")
+        self.assertIsNone(sources.espn_day("20261213", busy))       # not asked while busy
+        self.assertFalse([u for u in busy.asked if "dates=20261213" in u])
+
 class SportsDbTest(unittest.TestCase):
     def test_day(self):
         asked = []

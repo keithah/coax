@@ -326,6 +326,9 @@ def _refresh(config, now, fns, sleep):
             streak[name], answered[name] = 0, answered[name] + 1
             failed.pop((source, scope, day), None)
             fetched[(source, scope, day)] = now
+            if told.busy(name):     # answered in part, and said 429 too
+                stopped[name] = told.why.get(name) or ""
+                log.warning("%s left alone until the next refresh (%s)", name, stopped[name])
             return answer
         failed[(source, scope, day)] = error
         streak[name] = streak.get(name, 0) + 1

@@ -7,6 +7,7 @@ import random
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from app import guide
 from app.guide import events
@@ -359,6 +360,21 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(sorted(a for a in asked if a[1] >= "20261223"),
                          [(c, d) for c in ("DE", "ES", "US") for d in ("20261223", "20261224")])
         self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
+
+    def test_espn_busy_after_an_answered_day_is_not_asked_again(self):
+        from app.guide import schedule
+        from app.sports import sources as told
+        asked = []
+
+        def espn(day):
+            asked.append(day)
+            told.why["espn"] = "HTTP 429"
+            schedule._failed[("sports", "espn")] = events.clock()    # one scoreboard said 429, the others answered
+            return []
+        with mock.patch.dict(schedule._failed, clear=True):
+            index.refresh({}, now=NOW + 6 * H, sources={"espn": espn}, sleep=lambda s: None)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(index.status()["sources"]["espn"], "not answered (HTTP 429)")
 
     def cold(self, countries, espn=None):
         """A first build in an empty folder with every source stubbed: the JustWatch reads, and the fakes."""

@@ -274,6 +274,8 @@ def espn_day(day, get_json=None):
     """ESPN's games of an Eastern day (`YYYYMMDD`) in every league. None when the league list or every scoreboard
     did not answer; a day where only some scoreboards answered gives their games (the failures are logged)."""
     fetch = get_json or events._espn_json
+    if busy("espn"):
+        return None
     leagues = espn_leagues(get_json)
     if leagues is None:
         return None
@@ -302,6 +304,9 @@ def espn_day(day, get_json=None):
 
     results = _pool(jobs, run)
     failed = [job for job, r in results if isinstance(r, Exception)]
+    limited = next((r for _, r in results if getattr(r, "code", None) == 429), None)
+    if limited is not None:     # busy even beside boards that answered: the index stops ESPN this refresh
+        _failed("espn", limited)
     if failed:
         log.warning("ESPN day %s: %d of %d scoreboards not read (%s)", day, len(failed), len(jobs),
                     type(next(r for _, r in results if isinstance(r, Exception))).__name__)
