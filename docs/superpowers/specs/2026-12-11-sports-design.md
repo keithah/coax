@@ -97,10 +97,10 @@ count in the next 14 days. Sport rows only offer *Pin*.
 
 **The counter.** At the top right of both views: *12 of 50 game channels in the next 24 h*.
 
-**The 50 cap.** At most 50 game channels in any 24-hour period. A switch that would push any 24-hour window of the
-known schedule over 50 is refused with the reason, shown next to the switch: Channels DVR lists only the first 750
+**The 50 cap.** At most 50 game channels at any one time (under way or starting in the next 24 hours). A switch
+that would take the known schedule over 50 at any moment is refused with the reason, shown next to the switch: Channels DVR lists only the first 750
 channels of a source and takes time to sync each change, and a playlist of hundreds of short-lived channels makes
-the guide slow and unusable. The message names the window and the count (for example "Saturday 12:00 to Sunday
+the guide slow and unusable. The message names the fullest moment's 24 hours and the count (for example "Saturday 12:00 to Sunday
 12:00 would have 63 game channels").
 
 ## Game channels
@@ -224,7 +224,7 @@ Every reader of a channel list, and what it does with game channels:
 
 ## Followed game overflow
 
-The schedule can change after a follow (a cup tie drawn, a rescheduled match), so a window can go over 50 even
+The schedule can change after a follow (a cup tie drawn, a rescheduled match), so the count at some moment can go over 50 even
 though the follow was allowed. Then the games that came in last lose: a game holds its number once it has one,
 and among games without one, a team follow beats a league or cup follow, then earlier start, then provider
 priority. Games left out are shown on the Sports page as *Over the 50 limit*, and a bell notification says which.
@@ -250,7 +250,7 @@ Each phase ships and is tested offline on its own.
    production catalogs over the API.
 2. **Schedule and Browse views, Pin and Add to guide, the cap.** The page above, as in the approved mockup,
    replaces phase 1's tree page; pins and guide choices saved in config; the index widened to 14 days; game
-   sources never default to 4K (HD or lower first); the 24-hour cap check and its message; overflow ranking.
+   sources never default to 4K (HD or lower first); the 50 cap check and its message; overflow ranking.
    Every game opens a panel; *Watch* for a live game with a source. Still no channels.
 3. **Game channels.** The pool, the outputs, the hub's candidate list, DVR sync, Status. Offline end to end:
    real hub, real engine, local feeds standing in for a FastChannels event row and an IPTV country channel.
@@ -302,7 +302,8 @@ replay words and other squads. What is left, by phase:
 ## Decisions (Dec 11, 2026)
 
 - **D1.** Slot channels and team channels leave the playlists once game channels exist. They stay in config as
-  sources.
+  sources. **D1 = always hidden (maintainer, Dec 11):** a slot or team channel is in no output, whatever its event
+  is doing; a game appears only as a game channel from the Sports page.
 - **D2.** Game channels draw from every group of every provider switched on; a stream counts only on a full match
   (both teams and the start time).
 - **D3.** Game channels go into every lineup that is switched on and sends XMLTV.
@@ -312,6 +313,8 @@ replay words and other squads. What is left, by phase:
 - **D6.** A motorsport league follow has a session filter (practice, sprint, qualifying, race). A deliberate
   exception to the no-knobs rule, asked for by the maintainer. The rest of "From Sportarr" is approved.
 - **D7.** A fight card is one game channel, counted once in the 50 cap; its parts are separate programs on it.
+- **The 50 cap** is at most 50 game channels at any one time (under way or starting in the next 24 hours), not 50
+  starts in a day: counting only starts let 50 games under way sit beside 50 starting within a day.
 - **Page (Dec 11, after mockups).** The approved mockup: two views, Schedule and Browse; *Pin* for sports (page
   only), *Add to guide* for leagues, cups, clubs and teams; search across the top. Pins and guide choices saved on
   the server. The day strip covers 14 days. The page opens on today with the pinned sports. Games without a source
