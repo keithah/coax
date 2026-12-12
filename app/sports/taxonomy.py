@@ -186,7 +186,7 @@ def sport_of(source, key):
 _INTERNATIONAL = re.compile(
     r"\b(uefa|fifa|concacaf|conmebol|afc|caf|ofc|world cup|international|nations|olympic|commonwealth games|"
     r"euro \d{4}|euros|copa am[eé]rica|asian cup|africa cup|gold cup|ashes|tour of|t20i|odi|test series|"
-    r"davis cup|billie jean king cup|ryder cup|solheim cup)\b", re.I)
+    r"davis cup|billie jean king cup|ryder cup|solheim cup|world athletics)\b", re.I)
 _CUP = re.compile(r"\b(cup|copa|coppa|coupe|pokal|ta[cç]a|trophy|troph[eé]e|shield|super ?cup|supercopa|"
                   r"supercoppa|supercup)\b", re.I)
 

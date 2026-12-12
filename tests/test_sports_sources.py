@@ -345,7 +345,9 @@ class SportsDbTest(unittest.TestCase):
         sprint = games["Mens Sprint Free"]
         self.assertIs(sprint["timed"], False)     # 00:00:00 without sides: a date alone
         self.assertEqual(sprint["league"], "FIS Cross-Country Ski World Cup")    # answered " FIS Cross-Country ..."
-        self.assertEqual(games["Mens Sharqiyah International 5km"]["sport"], "Athletics")
+        road = games["Mens Sharqiyah International 5km"]
+        # a World Athletics tour stop is international, not a league of each host (Saudi Arabia, Thailand)
+        self.assertEqual((road["sport"], road["kind"], road["country"]), ("Athletics", "international", ""))
         rock = games["Toronto Rock vs Saskatchewan Rush"]
         self.assertEqual((rock["sport"], [t["name"] for t in rock["teams"]]),
                          ("Lacrosse", ["Saskatchewan Rush", "Toronto Rock"]))
