@@ -2,6 +2,7 @@
 // Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
 // sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
 // A motorsport league in the guide also has its sessions (practice, sprint, qualifying, race): only those picked get channels.
+// Record (a game not started) asks coax to schedule that one game in Channels DVR once its channel is in the guide.
 import { api } from "../api.js";
 import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
@@ -331,8 +332,12 @@ export function gameHtml(g, withDay = false) {
     : esc(g.title);
   // a day's games sit under their league; a team's games name their competition
   const comp = withDay ? `<span class="sp-comp faint small">${esc(g.league?.name || "")}</span>` : "";
-  return `<li class="sp-game" data-game="${esc(g.key)}" tabindex="0" aria-label="${esc(gameName(g))}"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
+  return `<li class="sp-game" data-game="${esc(g.key)}" tabindex="0" aria-label="${esc(gameName(g))}"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${recDot(g.record)}${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
 }
+
+// A small dot before the teams of a game with a Record request, red when it could not be scheduled.
+const REC = { held: "Record requested", scheduled: "Recording scheduled", failed: "Could not schedule the recording" };
+const recDot = (r) => r ? `<span class="sp-rec${r.state === "failed" ? " bad" : r.state === "scheduled" ? " on" : ""}" role="img" aria-label="${REC[r.state] || REC.held}" title="${REC[r.state] || REC.held}"></span>` : "";
 
 const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) => t.name).join(" v ") : g.title || "Game";
 
@@ -354,11 +359,38 @@ export function openGame(key) {
   const m = panel = openModal({ title: gameName(g), body: panelHtml(g), onClose: () => { if (panel === m) panel = null; } });
   m.el.classList.add("sp-modal");
   // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
+  const redraw = () => { const fresh = findGame(key); if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh); };
   m.el.addEventListener("change", async (e) => {
-    if (!await onChange(e)) return;   // not a switch, or refused: the switch flipped back
-    const fresh = findGame(key);
-    if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh);
+    if (await onChange(e)) redraw();   // not a switch, or refused: the switch flipped back
   });
+  m.el.addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-record]");
+    if (b && await setRecord(b.dataset.record, b.dataset.on === "1", b)) redraw();
+  });
+}
+
+// Record or cancel one game. A refusal (the 50 limit, Channels DVR out of reach) pops up beside the button. True when saved.
+export async function setRecord(key, on, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api.sportsRecord(key, on);
+    if (r?.counter) st.counter = r.counter;
+    await reload();
+    return true;
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showRefused(btn, e.message);
+    return false;
+  }
+}
+
+// The panel's Record part for a game not started: Record, or where the request stands and Cancel recording.
+export function recordHtml(g) {
+  const r = g.record;
+  if (!r) return `<button type="button" class="btn btn-primary" data-record="${esc(g.key)}" data-on="1">${icon("record")}Record</button>`;
+  const text = r.state === "failed" ? `<span class="sp-note bad small">${REC.failed}${r.error ? `: ${esc(r.error)}` : ""}</span>`
+    : `<span class="sp-note small${r.state === "scheduled" ? " ok" : ""}">${recDot(r)}${r.state === "scheduled" ? "Recording scheduled in Channels DVR" : "Recording: scheduled in Channels DVR once its channel is in the guide"}</span>`;
+  return `${text}<button type="button" class="btn" data-record="${esc(g.key)}" data-on="0">Cancel recording</button>`;
 }
 
 const longWhen = (ts) => `${new Date(ts * 1000).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })}, ${clock(ts)}`;
@@ -374,8 +406,8 @@ export function panelHtml(g) {
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
     ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}`;
   else if (isOver(g)) now = `<span>Ended</span><span class="faint small">started ${esc(longWhen(g.start))}</span>`;
-  else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}`;
-  else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}`;
+  else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
+  else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   const srcs = (g.sources || []).length
     ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
     : '<p class="faint small">None of your sources carries this game yet.</p>';

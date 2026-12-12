@@ -1304,6 +1304,9 @@ body.watch-only .shell { padding-left: 0; }
 .sp-note.bad { color: var(--bad); }
 .sp-note.ok { color: var(--ok); display: inline-flex; align-items: center; gap: 5px; }
 .sp-note svg { width: 13px; height: 13px; flex: none; }
+.sp-rec { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; border: 1.5px solid var(--bad); }
+.sp-rec.on { background: var(--bad); }
+.sp-rec.bad { border-style: dashed; }
 .sp-comp { flex: 0 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .sp-src { position: relative; flex: none; }
 .sp-src > button { cursor: pointer; font-family: inherit; }
