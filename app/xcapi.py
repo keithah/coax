@@ -11,6 +11,13 @@ import zlib
 
 from app.guide import output, xmltv
 
+GAME_IDS = 2_000_000_000   # a game channel's id here is this plus its number: above every config channel id (10**9)
+
+
+def stream_id(ch):
+    """The channel's id in this output: apps want a whole number, and /live/ takes digits only."""
+    return GAME_IDS + ch["game_number"] if output.is_game(ch) else ch["id"]
+
 
 def entries(config):
     """(channel, channel number, name) of every channel the lineups switched on list, first lineup first, each
@@ -18,8 +25,8 @@ def entries(config):
     seen, out = set(), []
     for lineup in config.get("lineups") or []:
         for ch, number, name in output.numbered(config, lineup.get("id")):
-            if ch["id"] not in seen:
-                seen.add(ch["id"])
+            if stream_id(ch) not in seen:
+                seen.add(stream_id(ch))
                 out.append((ch, number, name))
     return out
 
@@ -40,15 +47,15 @@ def categories(config):
 
 def live_streams(config, category=None):
     rows, out = entries(config), []
-    numbers = output.unique_numbers([number for _ch, number, _name in rows], str.isdigit)   # num is a whole number
+    numbers = output.row_numbers(rows, str.isdigit)   # num is a whole number
     for (ch, _n, name), number in zip(rows, numbers):
         cat = category_id(_group(ch))
         if category and category != cat:
             continue
         out.append({
             "num": int(number),
-            "name": name, "stream_type": "live", "stream_id": ch["id"],
-            "stream_icon": ch.get("logo") or "", "epg_channel_id": "coax-%s" % ch["id"],
+            "name": name, "stream_type": "live", "stream_id": stream_id(ch),
+            "stream_icon": ch.get("logo") or "", "epg_channel_id": output.tvg_id(ch),
             "added": "0", "is_adult": 0, "category_id": cat, "category_ids": [int(cat)],
             "custom_sid": "", "tv_archive": 0, "direct_source": "", "tv_archive_duration": 0,
         })
@@ -56,7 +63,13 @@ def live_streams(config, category=None):
 
 
 def find(config, channel_id):
-    """The listed channel with this id, else None."""
+    """The listed channel with this id (stream_id), else None. A game channel is found by its number, so one that
+    ended since the app read the list is gone."""
+    if str(channel_id).isdigit() and int(channel_id) > GAME_IDS:
+        from app.sports import channels
+        ch = channels.find(config, uuid="game-%d" % (int(channel_id) - GAME_IDS))
+        listed = ch is not None and any(output.carries_games(lu) for lu in config.get("lineups") or [])
+        return ch if listed else None
     for ch, _number, _name in entries(config):
         if str(ch["id"]) == str(channel_id):
             return ch
@@ -93,13 +106,13 @@ def m3u_plus(config, base, username, password):
     """get.php: the same channels as an M3U, with stream addresses that carry the login."""
     from urllib.parse import quote
     lines, rows = ["#EXTM3U"], entries(config)
-    numbers = output.unique_numbers([number for _ch, number, _name in rows])
+    numbers = output.row_numbers(rows)
     for (ch, _n, name), number in zip(rows, numbers):
-        attrs = [("tvg-id", "coax-%s" % ch["id"]), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
+        attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
         lines.append("#EXTINF:-1 %s,%s" % (text, output._title(name)))
-        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(username, safe=""), quote(password, safe=""), ch["id"]))
+        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(username, safe=""), quote(password, safe=""), stream_id(ch)))
     return "\n".join(lines) + "\n"
 
 

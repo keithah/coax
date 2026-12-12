@@ -115,6 +115,27 @@ class GameOutputs(unittest.TestCase):
             rows = output.numbered(cfg, "main")
         self.assertEqual([n for _ch, n, _name in rows], ["6300", "6301", "6000"])
 
+    def test_xtream_codes_lists_and_finds_game_channels(self):
+        from app import xcapi
+        self.store(n6000=assignment())
+        cfg = config()
+        cfg["lineups"].append({"id": "two", "name": "Two", "guide": "xmltv", "channels": [1]})   # listed once
+        streams = xcapi.live_streams(cfg)
+        game = streams[-1]
+        self.assertEqual(len(streams), 3)
+        self.assertEqual((game["num"], game["stream_id"], game["epg_channel_id"], game["name"]),
+                         (6000, 2_000_006_000, "coax-game-6000", "Home v Away"))
+        self.assertEqual(streams[1]["num"], 6001)      # the lineup channel on 6000 moves, the game channel never
+        self.assertEqual(xcapi.find(cfg, "2000006000")["uuid"], "game-6000")
+        self.assertIsNone(xcapi.find(cfg, "2000006001"))
+        self.assertEqual(xcapi.find(cfg, "1")["uuid"], "u1")
+        text = xcapi.m3u_plus(cfg, "http://coax:7780", "u", "p")
+        self.assertIn('tvg-id="coax-game-6000"', text)
+        self.assertIn('tvg-chno="6000"', text)
+        self.assertTrue(text.rstrip().endswith("/live/u/p/2000006000.ts"))
+        cfg["lineups"] = [dict(lu, guide="gracenote") for lu in cfg["lineups"]]
+        self.assertIsNone(xcapi.find(cfg, "2000006000"))       # in no lineup's playlist
+
 
 if __name__ == "__main__":
     unittest.main()
