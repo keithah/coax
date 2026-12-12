@@ -633,6 +633,19 @@ def find_channel(cfg, channel_id):
     raise not_found("unknown channel %s" % channel_id)
 
 
+def find_playable(cfg, channel_id):
+    """find_channel, else the live game channel with this id (app/sports/channels.py; never in config): what an
+    engine asks about."""
+    try:
+        return find_channel(cfg, channel_id)
+    except ApiError:
+        from app.sports import channels as games
+        channel = games.find(cfg, id=channel_id)
+        if channel is None:
+            raise
+        return channel
+
+
 def default_lineup(cfg):
     """Where new channels go: the first lineup that is switched on. When every lineup is switched off, a new one
     is made for them (they have to go somewhere); with no lineups at all, none."""
@@ -1612,7 +1625,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_internal_streams(self, channel_id):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
-        channel = find_channel(cfg, channel_id)
+        channel = find_playable(cfg, channel_id)
         pairs = None
         hub = self.app.hub
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
@@ -1639,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def h_internal_channel(self, channel_id):
-        channel = find_channel(self.app.store.get(), int(channel_id))
+        channel = find_playable(self.app.store.get(), int(channel_id))
         return {"id": channel["id"], "uuid": channel["uuid"], "name": channel["name"],
                 "number": channel["number"]}
 

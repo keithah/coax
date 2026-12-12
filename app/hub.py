@@ -209,6 +209,21 @@ def _int(value, default=0):
         return default
 
 
+def channel_of(cfg, uuid=None, id=None):
+    """The channel with this uuid or id: from config, else the live game channel (app/sports/channels.py; never in
+    config). Only a uuid or id config does not have reads the game channel file. None when neither has it."""
+    field, value = ("uuid", uuid) if uuid is not None else ("id", id)
+    value = str(value)
+    ch = next((c for c in cfg.get("channels") or [] if str(c.get(field)) == value), None)
+    if ch is None:
+        try:
+            from app.sports import channels as games
+            ch = games.find(cfg, **{field: value})
+        except Exception:  # noqa: BLE001 - an unreadable pool reads as no game channel
+            log.exception("hub: could not read the game channels")
+    return ch
+
+
 class Session:
     """One DVR connection: one engine process holding one line slot."""
 
@@ -217,6 +232,7 @@ class Session:
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
         self.name = channel_cfg.get("name") or str(self.channel_id)
+        self.game = channel_cfg.get("game")     # a game channel's game, kept for the Status card after it ends
         self.provider_id = provider.get("id")
         self.provider_name = provider.get("name") or provider.get("id")
         self.line_id = line.get("id")
@@ -760,7 +776,7 @@ class Hub:
         streams of the other channels carrying the same game right now (events.borrowed), as backups. A lookup that
         fails is logged and appended to failed (a list) when given."""
         streams = list(channel_cfg.get("streams") or [])
-        if cfg is not None:
+        if cfg is not None and not channel_cfg.get("game"):     # a game channel's streams are already the game's
             try:
                 from app.guide import events
                 streams += events.borrowed(cfg, channel_cfg)
@@ -1064,8 +1080,7 @@ class Hub:
                 egressmod.yield_to(pid, session.egress_socks)
             except Exception:  # noqa: BLE001 - a probe that is not stopped only costs one request
                 pass
-        channel = next((c for c in self._config().get("channels") or []
-                        if str(c.get("id")) == str(session.channel_id)), None)
+        channel = channel_of(self._config(), id=session.channel_id)
         for i, st in enumerate((channel or {}).get("streams") or []):
             if st.get("provider") == pid and str(st.get("stream_id")) == sid:
                 session.stream_no = i + 1
@@ -1200,7 +1215,7 @@ class Hub:
         With every line busy, a browser watch, then a VOD play, on one of the channel's providers gives its line up:
         a tune or a recording always wins over a watch or a movie."""
         cfg = self._config()
-        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
+        channel_cfg = channel_of(cfg, uuid=uuid)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
             return None, False
         providers = self._providers(cfg)
@@ -1581,7 +1596,7 @@ class Hub:
         race for the same last line, the provider answers busy and the engine moves on. Disabled providers and
         lines are skipped."""
         cfg = self._config()
-        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
+        channel_cfg = channel_of(cfg, id=channel_id)
         if channel_cfg is None:
             return None, cfg, []
         providers = self._providers(cfg)
@@ -1668,6 +1683,8 @@ class Hub:
     @staticmethod
     def _lent(cfg, ch, memo):
         """events.borrowed for the channel, asked once per Status poll and session (memo: a dict)."""
+        if "refs" not in memo and ch.get("game"):
+            memo["refs"] = []       # a game channel borrows nothing
         if "refs" not in memo:
             from app.guide import events
             try:
@@ -1681,7 +1698,7 @@ class Hub:
         """Which enabled stream plays, in the channel's current order (1 = main), for the card's badge. Worked out
         from the stream playing now, so a tune that skipped a blocked main, a drag or a promotion cannot leave
         the badge stale."""
-        ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None) or {}
+        ch = channel_of(cfg, id=s.channel_id) or {}
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         enabled = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
                    if not r.get("disabled")]
@@ -1700,7 +1717,7 @@ class Hub:
     def _feeds_view(self, cfg, s, memo=None):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""
         try:
-            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None) or {}
+            ch = channel_of(cfg, id=s.channel_id) or {}
             providers = self._providers(cfg)
             try:
                 from app.providers import catalog as cat
@@ -1776,11 +1793,11 @@ class Hub:
         session: move only this session (a new DVR connection can take a closed one's instance number)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
-        ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(channel_id)), None)
+        ch = channel_of(cfg, id=channel_id)
         if ch is None:
             raise LookupError("unknown channel")
         refs = ch.get("streams") or []
-        if borrowed:
+        if borrowed and not ch.get("game"):     # a game channel borrows nothing: its streams are the game's
             try:
                 from app.guide import events
                 refs = list(refs) + events.borrowed(cfg, ch)
@@ -1984,8 +2001,8 @@ class Hub:
             if not s.cur_key or getattr(s, "returning", False):
                 return
             cfg = self._config()
-            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
-            if ch is None or (str(s.cur_key[0]), str(s.cur_key[1])) in {
+            ch = channel_of(cfg, id=s.channel_id)
+            if ch is None or ch.get("game") or (str(s.cur_key[0]), str(s.cur_key[1])) in {
                     (str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}:
                 return      # on its own stream (nearly always): no game lookup on the stream's thread
             from app.guide import events
@@ -2007,7 +2024,7 @@ class Hub:
         channel's own first, but an unblocked stream still carrying the game before a blocked own one."""
         try:
             cfg = self._config()
-            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(s.channel_id)), None)
+            ch = channel_of(cfg, id=s.channel_id)
             mine = {(str(r.get("provider")), str(r.get("stream_id"))) for r in (ch or {}).get("streams") or []}
             if ch is None or not s.cur_key or (str(s.cur_key[0]), str(s.cur_key[1])) in mine:
                 return      # an engine handoff already put it on its own stream
@@ -2064,6 +2081,8 @@ class Hub:
                 "clients": [{"ip": s.client_ip, "user_agent": s.user_agent,
                              "connected": round(now - s.started_at, 1), "bytes": s.bytes_out}],
             })
+            if getattr(s, "game", None):
+                out[-1]["game"] = s.game
             if isinstance(s, WatchSession):
                 out[-1]["kind"] = "watch"
         out.sort(key=lambda item: str(item["channel"]))

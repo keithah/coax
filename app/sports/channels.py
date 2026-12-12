@@ -10,11 +10,13 @@ never goes away mid-game. Streams are read again from the index at each plan: a 
 channel with no streams.
 
 Stored in <data>/sports-channels.json (data, never config): {"channels": {number: assignment}, "notified": {game
-key: end}}, the second the games already reported to the bell as left out (each once).
+key: end}, "next_id": int}, the second the games already reported to the bell as left out (each once), the third
+the next hub channel id to hand out.
 
 Identity: each number has the uuid game-<n> and the tvg-id coax-game-<n>, so its playlist address never changes;
-each game has the channel id game:<game key>, so Smart Standby blocks, failure clocks and resume state never pass
-from one game to the next on the same number.
+each game has its own numeric channel id (channel_id, from FIRST_ID up, never reused, kept for the game's life),
+so Smart Standby blocks, failure clocks and resume state never pass from one game to the next on the same number,
+and the engines, which take only numeric channel ids, treat a game channel like any other.
 """
 
 import copy
@@ -36,6 +38,7 @@ log = logging.getLogger("coax.sports.channels")
 
 FILE = "sports-channels.json"
 GROUP = "Sports"
+FIRST_ID = 900000000    # far above any config channel id
 OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change more than %d game channels would start "
             "in 24 hours, and the games placed first keep theirs.")
 _lock = threading.Lock()
@@ -56,8 +59,10 @@ def _load():
         data = {}
     if not isinstance(data, dict):
         data = {}
+    next_id = data.get("next_id")
     return {"channels": data.get("channels") if isinstance(data.get("channels"), dict) else {},
-            "notified": data.get("notified") if isinstance(data.get("notified"), dict) else {}}
+            "notified": data.get("notified") if isinstance(data.get("notified"), dict) else {},
+            "next_id": next_id if isinstance(next_id, int) and next_id > FIRST_ID else FIRST_ID}
 
 
 def held():
@@ -117,14 +122,25 @@ def _when(epoch, config):
 
 def plan(config, now=None, health=None, games=None):
     """Store the game channels due now, and return {number: assignment}. health (a FeedHealth) gets one bell note
-    per chosen game left out; games (index games) default to the index's followed games. Never raises."""
+    per chosen game left out; games (index games) default to the index's followed games. When the stored channels
+    change, the lineups' XMLTV files are rebuilt from their last full refresh (xmltv.refresh_events), so a game
+    channel added since is in the guide that Xtream and HDHomeRun clients read, not only in the playlist.
+    Never raises."""
     now = time.time() if now is None else now
     with _lock:
+        before = _load()["channels"]
         try:
-            return _plan(config or {}, now, health, games)
+            out = _plan(config or {}, now, health, games)
         except Exception:  # noqa: BLE001 - the stored channels stay as they were
             log.exception("game channel plan failed")
-            return _load()["channels"]
+            return before
+    if out != before:
+        try:
+            from app.guide import xmltv
+            xmltv.refresh_events(config or {})
+        except Exception:  # noqa: BLE001 - the next full guide refresh lists them
+            log.exception("could not add the game channels to the guide")
+    return out
 
 
 def _plan(config, now, health, games):
@@ -137,6 +153,8 @@ def _plan(config, now, health, games):
     games = with_stored(games, stored)
     hold = {p["key"]: int(n) for n, a in stored.items() for p in a.get("parts") or []}
     owner = {p["key"]: a["game_key"] for a in stored.values() for p in a.get("parts") or []}
+    ids = {a["game_key"]: a["channel_id"] for a in stored.values() if isinstance(a.get("channel_id"), int)}
+    next_id = state["next_id"]
     planned = guide.plan(games, config, now, held=hold)
 
     units = {}
@@ -161,8 +179,11 @@ def _plan(config, now, health, games):
         if p["from"] > now and not any(g["key"] in owner for g in parts):
             continue    # not due yet
         logo = next((t.get("logo") for t in reversed(lead.get("teams") or []) if t.get("logo")), "") or ""
+        cid = ids.get(game_key)
+        if cid is None:
+            cid, next_id = next_id, next_id + 1
         channels[str(number)] = {
-            "game_key": game_key, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
+            "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
             "logo": logo, "league": {"key": lead.get("league_key"), "name": (lead.get("league") or {}).get("name")},
             "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
                                                   for t in lead.get("teams") or []],
@@ -170,7 +191,7 @@ def _plan(config, now, health, games):
             "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop")}
                       for g in parts],
             "streams": _streams(parts, config)}
-    state = {"channels": channels, "notified": notified}
+    state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:
         try:
             configmod.atomic_write(path(), json.dumps(state, sort_keys=True).encode("utf-8"))
@@ -183,7 +204,7 @@ def channel(number, a):
     """The channel dict of one stored game channel, shaped like a config channel."""
     n = int(number)
     ch = configmod.default_channel()
-    ch.update({"id": "game:%s" % a["game_key"], "uuid": "game-%d" % n, "number": str(n), "name": a.get("name") or "",
+    ch.update({"id": str(a["channel_id"]), "uuid": "game-%d" % n, "number": str(n), "name": a.get("name") or "",
                "logo": a.get("logo") or "", "group": GROUP, "enabled": True,
                "streams": [dict(s) for s in a.get("streams") or []]})
     ch["guide"].update({"mode": "xmltv", "xmltv_id": "coax-game-%d" % n})
@@ -198,10 +219,10 @@ def channels(config=None, now=None):
     stored plan already reflects it."""
     now = time.time() if now is None else now
     return [channel(n, a) for n, a in sorted(_load()["channels"].items(), key=lambda kv: int(kv[0]))
-            if a.get("from", 0) <= now < a.get("end", 0)]
+            if a.get("from", 0) <= now < a.get("end", 0) and isinstance(a.get("channel_id"), int)]
 
 
 def find(config=None, uuid=None, id=None, now=None):
-    """The live game channel with this uuid (game-<n>) or channel id (game:<game key>), else None."""
+    """The live game channel with this uuid (game-<n>) or channel id (its channel_id), else None."""
     return next((c for c in channels(config, now) if (uuid is not None and c["uuid"] == str(uuid))
                  or (id is not None and c["id"] == str(id))), None)

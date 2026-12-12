@@ -72,17 +72,34 @@ class ChannelsTest(unittest.TestCase):
             self.assertIn(k, ch)
         self.assertEqual(set(ch) - set(configmod.default_channel()), {"game", "game_number"})
         self.assertEqual((ch["id"], ch["uuid"], ch["number"], ch["group"], ch["enabled"], ch["game_number"]),
-                         ("game:g1", "game-6000", "6000", "Sports", True, 6000))
+                         ("900000000", "game-6000", "6000", "Sports", True, 6000))
         self.assertEqual(ch["guide"], {"mode": "xmltv", "station_id": "", "xmltv_id": "coax-game-6000",
                                        "xmltv_provider": "", "reviewed": False})
         self.assertEqual(ch["streams"], [{"provider": "p1", "stream_id": "12"}])
         self.assertEqual(ch["logo"], "http://logo/t/b")
         self.assertEqual(set(ch["game"]), {"key", "start", "end", "sport", "league", "teams", "parts"})
         self.assertEqual(ch["game"]["league"], {"key": "l/epl", "name": "League"})
-        self.assertEqual(channels.find({}, uuid="game-6000", now=NOW)["id"], "game:g1")
-        self.assertEqual(channels.find({}, id="game:g1", now=NOW)["uuid"], "game-6000")
+        self.assertEqual(channels.find({}, uuid="game-6000", now=NOW)["id"], "900000000")
+        self.assertEqual(channels.find({}, id=900000000, now=NOW)["uuid"], "game-6000")
         self.assertIsNone(channels.find({}, uuid="game-6001", now=NOW))
         self.assertIsNone(channels.find({}, uuid="game-6000", now=NOW + 6 * H))     # past its end
+
+    def test_guide_rebuilt_only_when_the_stored_channels_change(self):
+        g1 = game("g1", NOW + 2 * H)
+        follows = cfg(("league", "l/epl"))
+        with mock.patch("app.guide.xmltv.refresh_events") as refresh:
+            channels.plan(follows, NOW - 23 * H, games=[g1])        # not due yet: nothing stored
+            self.assertEqual(refresh.call_count, 0)
+            channels.plan(follows, NOW, games=[g1])                 # due: a new game channel
+            self.assertEqual(refresh.call_count, 1)
+            self.assertIs(refresh.call_args[0][0], follows)
+            channels.plan(follows, NOW + 60, games=[g1])            # nothing changed
+            self.assertEqual(refresh.call_count, 1)
+            channels.plan(follows, NOW + 5 * H, games=[g1])         # ended: dropped
+            self.assertEqual(refresh.call_count, 2)
+            refresh.side_effect = OSError("disk")
+            channels.plan(follows, NOW + 6 * H, games=[game("g2", NOW + 7 * H)])   # a failure never raises
+            self.assertEqual(refresh.call_count, 3)
 
     def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
         late = game("late", NOW + 10 * H)
@@ -99,13 +116,15 @@ class ChannelsTest(unittest.TestCase):
         g1 = game("g1", NOW + 2 * H)
         channels.plan(cfg(("league", "l/epl")), NOW, games=[g1])
         self.assertEqual(list(channels.plan(cfg(("league", "l/epl")), NOW + 5 * H - 1, games=[g1])), ["6000"])
+        self.assertEqual(self.stored()["channels"]["6000"]["channel_id"], 900000000)    # a game keeps its id
         self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW + 5 * H, games=[g1]), {})
         g2 = game("g2", NOW + 20 * H)
         channels.plan(cfg(("league", "l/epl")), NOW + 5 * H, games=[g2])
         [ch] = channels.channels({}, NOW + 5 * H)
-        self.assertEqual((ch["number"], ch["id"]), ("6000", "game:g2"))     # same number, another hub channel
+        self.assertEqual((ch["number"], ch["id"]), ("6000", "900000001"))   # same number, another hub channel
         self.assertEqual(channels.plan(cfg(), NOW + 5 * H, games=[g2]), {})
         self.assertEqual(self.stored()["channels"], {})
+        self.assertEqual(self.stored()["next_id"], 900000002)     # ids are never handed out again
 
     def test_kept_when_the_index_drops_the_game_mid_window(self):
         nfl = game("nfl", NOW - 3.5 * H, sport="American Football", sources=[("p1", "7", "NFL")])
