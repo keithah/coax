@@ -288,7 +288,11 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('aria-selected="true">Browse<', opened)
         self.assertIn('data-id="c:England" open', opened)
         self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
-        self.assertIn('<span class="sp-name">EFL Championship</span><span class="sp-kind">league</span>', opened)
+        # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
+        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship">EFL Championship</span><span class="sp-end">'
+                                 r'<span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
+        self.assertRegex(opened, r'<span class="sp-name" title="Leeds">Leeds</span><span class="sp-end"><span[^>]*>3 games</span>'
+                                 r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
         self.assertIn('data-id="t:t:lee" data-fill="t:lee"', opened)
