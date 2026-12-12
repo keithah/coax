@@ -309,7 +309,8 @@ export function scheduleHtml(d) {
 
 // an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
 const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
-const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + LIVE_FOR);
+// an untimed game's start is 12:00 UTC of its date: it is not over until that date is over everywhere (as Record allows)
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + (g.timed === false ? 86400 : LIVE_FOR));
 const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
 
 // The watch page in its own tab, on the game's best stream (the server picks HD before 4K).

@@ -171,6 +171,15 @@ Date.now = () => %d;
         self.assertNotIn("Watch", ended)
         self.assertNotIn("Record", ended)
 
+    def test_an_untimed_game_can_be_recorded_all_its_date(self):
+        untimed = {**GAME_NONE, "timed": False, "start": NOW - 8 * 3600, "stop": None}    # 12:00 UTC of its date
+        html = self.run_js("return panelHtml(%s);" % json.dumps(untimed))
+        self.assertIn("time not announced", html)
+        self.assertIn('data-record="g2" data-on="1">', html)
+        self.assertNotIn("Ended", html)
+        final = self.run_js("return panelHtml(%s);" % json.dumps({**untimed, "final": True}))
+        self.assertIn("<span>Ended</span>", final)
+
     def test_games_live_first_then_by_start(self):
         ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_FC, GAME_NONE, ended, GAME_LIVE]))
