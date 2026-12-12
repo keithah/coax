@@ -288,22 +288,27 @@ console.log(JSON.stringify(body));""")
         grab = lambda pat: re.search(pat, src, re.S | re.M).group(0)
         pieces = "".join([grab(r"^const leftAsIs = .*?;$"), grab(r"^function guideNeed\(.*?^}\n"),
                           grab(r"^const hasGuide = .*?^};\n"), grab(r"^const unmatched = .*?;$"),
-                          grab(r"^function currentGuide\(.*?^}\n"), grab(r"^const sourceOnly = .*?;$")])
+                          grab(r"^function currentGuide\(.*?^}\n"), grab(r"^const SOURCE_ONLY = .*?;$"),
+                          grab(r"^const sourceOnly = .*?;$"), grab(r"^const sourceNote = .*?;$")])
         script = """
 const S = { lineups: [], pending: new Map() };
 const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
 %s
 const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };
 const plain = { id: 2, name: "CNN", guide: { mode: "xmltv", xmltv_id: "" } };
-console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), sourceOnly(ev), sourceOnly(plain)]));""" % pieces
+console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), sourceOnly(ev), sourceOnly(plain),
+                            sourceNote(ev), sourceNote(plain)]));""" % pieces
         got = run(script)
         self.assertEqual(got[:2], [False, True])
         self.assertIn("XMLTV · event", got[2])
-        self.assertIn(">Source only</span>", got[3])      # in no output: its games are game channels
-        self.assertIn("Not sent to Channels DVR.", got[3])
-        self.assertIn("Its games appear as game channels from the Sports page.", got[3])
-        self.assertEqual(got[4], "")
-        self.assertIn("${lineupCell(c)}${sourceOnly(c)}", src)
+        self.assertIn(">Source only</button>", got[3])      # in no output: its games are game channels
+        text = "Not sent to Channels DVR. Its games appear as game channels from the Sports page."
+        self.assertIn('data-pop="Not sent to Channels DVR."', got[3])      # a pointer: the popover
+        self.assertIn(">%s</div>" % text, got[5])                           # a tap: the same text under the name
+        self.assertIn(" hidden>", got[5])
+        self.assertEqual((got[4], got[6]), ("", ""))
+        self.assertIn('<div class="name">${esc(c.name)}</div>${sourceOnly(c)}', src)      # right after the name
+        self.assertIn('case "source-note":', src)
 
     GROUPS_HARNESS = """
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
