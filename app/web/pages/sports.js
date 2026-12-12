@@ -14,7 +14,7 @@ const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying",
 
 // view: schedule, browse or team; back: the view a team was opened from
 export const st = {};
-let root, asks = 0;
+let root, asks = 0, dayAsks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
@@ -24,6 +24,7 @@ reset();
 
 export async function mount(el) {
   root = el;
+  dayAsks++;      // a day asked by an earlier mount never lands here
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
   <label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams and leagues" autocomplete="off"></label>
@@ -78,13 +79,17 @@ function draw() {
 // ---------- loading ----------
 
 async function loadDay(date, sport) {
-  try {
-    st.day = await api.sportsDay(date, sport);
-    st.sport = st.day.sport;
-    st.counter = st.day.counter;
-    st.status = st.day.status || st.status;   // the index's last refresh and any source that failed
-    st.error = null;
-  } catch (e) { st.error = e.message; }
+  const n = ++dayAsks;
+  let day, error = null;
+  try { day = await api.sportsDay(date, sport); } catch (e) { error = e.message; }
+  if (n !== dayAsks) return;      // a later day (or another mount) owns the view
+  if (day) {
+    st.day = day;
+    st.sport = day.sport;
+    st.counter = day.counter;
+    st.status = day.status || st.status;   // the index's last refresh and any source that failed
+  }
+  st.error = error;
   draw();
 }
 

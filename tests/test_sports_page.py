@@ -193,6 +193,14 @@ await setRecord("g2", true); const on = findGame("g2").record;
 await setRecord("g2", false); return [on, findGame("g2").record];""")
         self.assertEqual(got, [{"state": "held", "error": ""}, None])
 
+    def test_the_last_day_picked_wins_when_answers_come_out_of_order(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch; let release;
+globalThis.fetch = async (url, opts) => { if (url.includes("2026-12-09")) await new Promise((r) => { release = r; }); return real(url, opts); };
+const wed = pickDay("2026-12-09"), today = pickDay("2026-12-06");
+await today; release(); await wed; return st.day.date;""")
+        self.assertEqual(got, "2026-12-06")
+
     def test_games_live_first_then_by_start(self):
         ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_FC, GAME_NONE, ended, GAME_LIVE]))
