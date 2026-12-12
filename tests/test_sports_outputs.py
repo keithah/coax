@@ -50,7 +50,9 @@ class GameOutputs(unittest.TestCase):
 
     def store(self, **numbers):
         with open(os.path.join(configmod.DATA_DIR, "sports-channels.json"), "w", encoding="utf-8") as f:
-            json.dump({"channels": {n.removeprefix("n"): a for n, a in numbers.items()}, "notified": {}}, f)
+            # each stored game carries its own numeric channel id (channels.FIRST_ID up), as plan() writes it
+            json.dump({"channels": {n.removeprefix("n"): {"channel_id": 900000000 + i, **a}
+                                    for i, (n, a) in enumerate(numbers.items())}, "notified": {}}, f)
 
     def test_m3u_lists_game_channels_after_the_lineup_with_fixed_ids_and_numbers(self):
         self.store(n6000=assignment(), n6001=assignment("espn:2", start=NOW + 30 * H))   # 6001 not due yet
