@@ -33,11 +33,13 @@ ESPN, probed live on Dec 11, 2026 (public API, no credentials):
 Broadcasts are ESPN's US listings: competitions[].geoBroadcasts (type STREAMING or TV), then
 competitions[].broadcasts[].names not already listed.
 
-TheSportsDB: eventsday.php?d=<date> without a league answers every sport of a day (the free key "123" answers
-3 games). Its TV listings are the v2 route /api/v2/json/filter/tv/day/<date> with the key in the X-API-KEY header
-(premium only; the response shape is TheSportsDB's published example, filter_tv_events_by_date.json, not checked
-against a live answer; each filter answers at most 100 rows). Keys are never logged: a failure is logged as its
-HTTP status or exception type, never its URL (the v1 URL holds the key). The free key answered every day asked on
+TheSportsDB (https://www.thesportsdb.com/documentation): eventsday.php?d=<date> without a league answers every
+sport of a day, at most 3 games with the free key "123" and 1500 with a premium key (measured with the premium key
+on Dec 12, 2026: 1229 games on Dec 12, 1212 on Dec 13, in 13 sports). Its TV listings are eventstv.php?d=<date>
+(rows "tvevents": idEvent, strChannel, strCountry; free 1 row, premium 1500). The v2 route filter/tv/day answered
+the same 99 rows for Dec 12 but stops at 100, so v1 is used, through the same gate as every other request. Keys
+are never logged: a failure is logged as its HTTP status or exception type, never its URL (the v1 URL holds the
+key). The free key answered every day asked on
 Dec 11, 2026 (Dec 12 and Dec 25, HTTP 200): there is no horizon on the date. TheSportsDB limits requests per minute
 (HTTP 429); after one, it is not asked again for schedule.FAIL_SECONDS.
 """
@@ -64,8 +66,7 @@ ALL_BOARDS = ("soccer", "mma")
 HEADER_SPORTS = ("cricket",)
 LEAGUES_DAYS = 7
 WORKERS = 8
-SPORTSDB_V2 = "https://www.thesportsdb.com/api/v2/json/"
-SPORTSDB_FREE = ("123", "3")    # free keys: no v2, so no TV listings
+SPORTSDB_FREE = schedule.SPORTSDB_FREE    # free keys: one TV listing a day, so none are asked
 ZONE = zoneinfo.ZoneInfo(schedule.SCHEDULE_ZONE)
 
 
@@ -360,24 +361,17 @@ def sportsdb_day(key, day, get_json=None):
         return None
 
 
-def _v2_json(url, headers):
-    import urllib.request
-    request = urllib.request.Request(url, headers=dict(headers, Accept="application/json"))
-    with urllib.request.urlopen(request, timeout=schedule.SPORTSDB_TIMEOUT) as response:
-        return json.loads(response.read().decode("utf-8", "replace"))
-
-
 def sportsdb_tv(key, day, get_json=None):
     """TheSportsDB's TV listings of a day (`YYYYMMDD`) as {event id: [broadcast]}, the country a name ("United
-    Kingdom"). {} without a key or with a free key (no v2); None when it does not answer. get_json(url, headers)."""
+    Kingdom"). {} without a key or with a free key (one row a day); None when it does not answer."""
     key = str(key or "").strip()
     if not key or key in SPORTSDB_FREE:
         return {}
     if busy("thesportsdb"):
         return None
     try:
-        data = (get_json or _v2_json)(SPORTSDB_V2 + "filter/tv/day/%s" % _date(day), {"X-API-KEY": key}) or {}
-        rows = data.get("filter") or []
+        data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, "eventstv.php?d=%s" % _date(day))) or {}
+        rows = data.get("tvevents") or []
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB TV listings %s not read (%s)", day, _failed("thesportsdb", exc))
         return None
