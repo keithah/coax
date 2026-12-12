@@ -289,7 +289,7 @@ def avlead(d, k):
     return 0.0
 
 def ffcmd():
-    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"] + (["-probesize", "5000000", "-analyzeduration", "3000000"] if TRANSCODE else [])
+    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"]
     if not TRANSCODE:
         return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
@@ -868,8 +868,18 @@ def killall():
             p.kill()
         except Exception:
             pass
+def stop(*a):
+    # Stopped by the hub (a hand switch, a retune, the viewer leaving): stop the remuxer first so nothing more is fed,
+    # then record the output end, as hlsloop does. The writer saves at most 5 times a second, so without this a hand
+    # switch read an output end up to 0.2 s old and the successor stepped back in time at the splice. The handler runs
+    # in the main thread, which may already hold the state lock: never wait for it.
+    killall()
+    if sl.acquire(timeout=0.5):
+        sl.release()
+        save()
+    os._exit(0)
 for g in (15, 2, 1):
-    signal.signal(g, lambda *a: (killall(), os._exit(0)))
+    signal.signal(g, stop)
 Q = collections.deque()
 Qs = [0.0]
 ql = threading.Lock()

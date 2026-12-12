@@ -171,6 +171,7 @@ RBT = 45.0
 skf = False
 rstk = False
 DEADT = 60.0
+QMAX = 60.0
 PM = 45.0
 LG = threading.Lock()
 CNT = collections.Counter()
@@ -802,11 +803,9 @@ def fetch(q):
             warned.add(k[0])
         return d
     if k[1] not in keys:
-        kr = s.get(k[1], timeout=(3, 5))
-        kr.raise_for_status()
         if len(keys) > 50:   # providers that rotate the key every segment
             keys.clear()
-        keys[k[1]] = kr.content
+        keys[k[1]] = grab(s.get(k[1], timeout=(3, 5), stream=True), 30)
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     iv = int(k[2], 16).to_bytes(16, "big") if k[2] else q["s"].to_bytes(16, "big")
     c = Cipher(algorithms.AES(keys[k[1]]), modes.CBC(iv)).decryptor()
@@ -1888,6 +1887,16 @@ while not gone():
         if not new and mono() - fresh > 0.8 * tgt:
             w = min(w, max(tgt / 10, 0.5))
         bat = sum((q["d"] or tgt) for q in new)
+        if Qs[0] > QMAX:
+            # The writer is not keeping up (a wedged encoder or a stalled DVR socket): stop fetching more segments
+            # instead of growing the queue without bound at stream bitrate. Playback speed resumes as the queue drains.
+            if QMAX not in warned:
+                warned.add(QMAX)
+                log("input stream is arriving faster than real time (more than %.0fs queued); reading it at playback speed" % QMAX)
+            while Qs[0] > QMAX - 5 and (not gone()):
+                time.sleep(0.2)
+            if gone():
+                continue
         if last is not None and len(new) > 1 and bat > since + 2 * tgt:
             # Two or three segments at a refresh are normal with short segments, and a stall's backlog is logged
             # as the stall. Only video arriving well ahead of the time since the last new segment is a burst.
@@ -1921,15 +1930,15 @@ while not gone():
             if q["m"] != cmap:
                 # Fetch the new init first: only once it is in hand (and stored, in store
                 # mode) does the old timeline go — a failed fetch keeps the last good window.
-                i = s.get(q["m"], timeout=(3, 5))
-                i.raise_for_status()
+                # Through grab() (overall deadline, always closed), as for key downloads.
+                i_content = grab(s.get(q["m"], timeout=(3, 5), stream=True), 30)
                 if cmap is not None:
                     enq(["remux", "new init segment", 0, None])
                     sig = None
-                    store_reinit(i.content)   # store the new init, then retire the old window
+                    store_reinit(i_content)   # store the new init, then retire the old window
                 else:
-                    store_init_put(i.content)
-                enq(["init", i.content, 0])
+                    store_init_put(i_content)
+                enq(["init", i_content, 0])
                 cmap = q["m"]
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:

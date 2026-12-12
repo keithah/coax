@@ -404,6 +404,11 @@ class FfmpegArgsTest(unittest.TestCase):
             i = src.index("def ffcmd():")
             body = src[i:src.index("\ndef ", i + 10)]
             self.assertNotIn('"-muxpreload"', body, name)
+            # The settled probe is 1 MB / 1 s on both paths (Dec 2026 review: tsloop transcoding appended a
+            # second pair at 5 MB / 3 s, which every encoder restart then paid before output resumed).
+            self.assertIn('"-probesize", "1000000", "-analyzeduration", "1000000"', body, name)
+            self.assertNotIn('"5000000"', body, name)
+            self.assertNotIn('"3000000"', body, name)
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
@@ -631,36 +636,39 @@ class HandSwitchOutputEndTest(unittest.TestCase):
         self.assertEqual([round(m, 3) for _, m in ix], [0.0, 0.033, 0.067])
 
     def test_stop_saves_the_output_end_after_the_remuxer_is_gone(self):
-        ns = extract("hlsloop", ["stop"], {})
-        calls = []
+        # Both engines: tsloop's handler saved no state at all until the Dec 2026 review gave it the same stop.
+        for name in ("hlsloop", "tsloop"):
+            ns = extract(name, ["stop"], {})
+            calls = []
 
-        class Exit(Exception):
-            pass
+            class Exit(Exception):
+                pass
 
-        def _exit(code):
-            raise Exit(code)
-        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
-                  sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
-        with self.assertRaises(Exit):
-            ns["stop"](15, None)
-        self.assertEqual(calls, ["killall", "save"])
-
-    def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
-        ns = extract("hlsloop", ["stop"], {})
-        calls = []
-
-        class Exit(Exception):
-            pass
-
-        def _exit(code):
-            raise Exit(code)
-        sl = threading.Lock()
-        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
-                  sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
-        with sl:   # the signal arrived while the main thread was saving (a handoff)
+            def _exit(code):
+                raise Exit(code)
+            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                      sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
             with self.assertRaises(Exit):
                 ns["stop"](15, None)
-        self.assertEqual(calls, ["killall"])
+            self.assertEqual(calls, ["killall", "save"], name)
+
+    def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
+        for name in ("hlsloop", "tsloop"):
+            ns = extract(name, ["stop"], {})
+            calls = []
+
+            class Exit(Exception):
+                pass
+
+            def _exit(code):
+                raise Exit(code)
+            sl = threading.Lock()
+            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                      sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
+            with sl:   # the signal arrived while the main thread was saving (a handoff)
+                with self.assertRaises(Exit):
+                    ns["stop"](15, None)
+            self.assertEqual(calls, ["killall"], name)
 
     def test_killall_never_waits_on_a_remuxer_lock_its_own_thread_holds(self):
         killed = []
