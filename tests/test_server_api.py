@@ -192,6 +192,20 @@ class ApiTestCase(unittest.TestCase):
         payload = json.loads(raw) if ctype.startswith("application/json") else raw
         return response.status, payload, response
 
+    def automatch(self, ids):
+        """Auto-match through the background job endpoints (the synchronous route was removed in the Dec 2026
+        review: it bypassed the job's single-flight guard). Returns (status, result) like request()."""
+        status, job, _ = self.request("POST", "/api/automatch/start", {"ids": ids})
+        if status != 200:
+            return status, job
+        for _ in range(200):
+            status, job, _ = self.request("GET", "/api/automatch/job?result=1")
+            if job["state"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["state"], "done", job)
+        return 200, job["result"]
+
     def add_provider(self, **extra):
         body = {"name": "Provider A", "type": "xtream", "server": "http://host:80/",
                 "lines": [{"username": "u", "password": "secret", "max_streams": 2}]}
@@ -799,12 +813,19 @@ class OneScreenSetup(ApiTestCase):
 
     def test_automatch_without_backups_module(self):
         sys.modules["app.backups"] = None   # import raises ImportError
-        status, result, _ = self.request("POST", "/api/automatch", {"ids": [1, 2]})
+        status, result = self.automatch([1, 2])
         self.assertEqual(status, 200, result)
         self.assertEqual(result["1"]["guide"][0]["station_id"], "10149")
         self.assertEqual(result["2"]["backups"], [])
-        status, _, _ = self.request("POST", "/api/automatch", {"ids": [99]})
-        self.assertEqual(status, 404)
+        # An unknown channel id fails the job (the synchronous route answered 404; the job reports it as its error)
+        status, job, _ = self.request("POST", "/api/automatch/start", {"ids": [99]})
+        self.assertEqual(status, 200, job)
+        for _ in range(200):
+            status, job, _ = self.request("GET", "/api/automatch/job")
+            if job["state"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual((job["state"], job["error"]), ("error", "unknown channel 99"))
 
     def test_automatch_with_backups_module(self):
         backups = types.ModuleType("app.backups")
@@ -815,7 +836,7 @@ class OneScreenSetup(ApiTestCase):
             return [{"provider": "p1", "stream_id": "3", "name": "ESPN", "score": 0.5, "reason": "test"}]
         backups.suggest = suggest
         sys.modules["app.backups"] = backups
-        status, result, _ = self.request("POST", "/api/automatch", {"ids": [1]})
+        status, result = self.automatch([1])
         self.assertEqual(result["1"]["backups"][0]["stream_id"], "3")
         self.assertEqual(seen["providers"], ["p1"])
 
@@ -839,7 +860,7 @@ class OneScreenSetup(ApiTestCase):
             sent.extend(c["id"] for c in channels)
             return real(channels, cdvr_url=cdvr_url, countries=countries)
         with self._event_one(), mock.patch.object(gracenote, "bulk_suggest", spy):
-            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1, 2]})
+            status, result = self.automatch([1, 2])
         self.assertEqual(status, 200, result)
         self.assertEqual(sent, [2])
         self.assertEqual(suggested, [2])
@@ -862,7 +883,7 @@ class OneScreenSetup(ApiTestCase):
         from unittest import mock
         from app.guide import events
         with mock.patch.object(events, "event_group", side_effect=RuntimeError("boom")):
-            status, result, _ = self.request("POST", "/api/automatch", {"ids": [1]})
+            status, result = self.automatch([1])
         self.assertEqual(status, 200, result)
         self.assertEqual(result["1"]["guide"][0]["station_id"], "10149")
 

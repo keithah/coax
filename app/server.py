@@ -51,6 +51,10 @@ ART_CACHE_BYTES = 32 * 1024 * 1024
 ART_CHANNEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
+# Socket timeout for ordinary requests, so a client trickling a body (or stalling mid-headers) cannot hold a
+# handler thread forever: ThreadingHTTPServer spawns a thread per connection. Streaming handlers raise it via
+# _stream_socket(); long jobs (Auto-match, provider Test) run in the background instead of holding the socket.
+REQUEST_TIMEOUT = 30
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
 # minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
 # movie is in Channels DVR's one "movies" group); episodes a steady 145 a minute. For the Add all time estimate.
@@ -290,6 +294,8 @@ class App:
         self.health = None          # app.feedhealth.FeedHealth, set by main
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
+        self.testing = set()        # provider ids with a Test already running (Test is synchronous)
+        self.testing_lock = threading.Lock()
         self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
@@ -645,14 +651,18 @@ def find_channel(cfg, channel_id):
 
 def find_playable(cfg, channel_id):
     """find_channel, else the live game channel with this id (app/sports/channels.py; never in config): what an
-    engine asks about."""
+    engine asks about. A sports lookup that fails (its module not importable, its store unreadable) must never
+    mask the unknown-channel answer: the original ApiError stands."""
     try:
         return find_channel(cfg, channel_id)
-    except ApiError:
-        from app.sports import channels as games
-        channel = games.find(cfg, id=channel_id)
+    except ApiError as exc:
+        try:
+            from app.sports import channels as games
+            channel = games.find(cfg, id=channel_id)
+        except Exception:  # noqa: BLE001 - no game channel is better than a 500 for an unknown channel
+            channel = None
         if channel is None:
-            raise
+            raise exc
         return channel
 
 
@@ -816,6 +826,15 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.0"
 
+    def handle_one_request(self):
+        # Before the request line and headers are read: a client stalling there must not hold this thread (and
+        # its socket) forever. Streaming handlers raise the timeout through _stream_socket().
+        try:
+            self.connection.settimeout(REQUEST_TIMEOUT)
+        except OSError:
+            pass
+        return super().handle_one_request()
+
     # Routes: (method, regex, handler name). Groups become string arguments.
     ROUTES = [
         ("GET", r"/healthz", "h_healthz"),
@@ -934,7 +953,6 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/xmltv/sources", "h_xmltv_sources_create"),
         ("PUT", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_update"),
         ("DELETE", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_delete"),
-        ("POST", r"/api/automatch", "h_automatch"),
         ("POST", r"/api/automatch/start", "h_automatch_start"),
         ("GET", r"/api/automatch/job", "h_automatch_job"),
         ("GET", r"/api/suggestions", "h_suggestions_get"),
@@ -1061,6 +1079,10 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith("/api/")
         self.user, self.via, self.status_sent, routed = None, "local", None, False
+        try:
+            self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
+        except OSError:
+            pass
         try:
             self._identify()
             # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
@@ -1323,6 +1345,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_delete(self, name):
         name = urllib.parse.unquote(name)
+        cfg = self.app.store.get()
+        if len(self.app.users.list()) <= 1 and ((cfg.get("tunnel") or {}).get("mode") or "off") != "off":
+            # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
+            raise bad_request("this is the only account and remote access (the tunnel) is on: "
+                              "turn the tunnel off first, or add another account")
         self.app.sessions.end_user(self._users_call(self.app.users.delete, name))
         return {"users": self.app.users.list()}
 
@@ -1426,19 +1453,28 @@ class Handler(BaseHTTPRequestHandler):
     def h_output_xmltv(self, lineup_id):
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)
-        path = lazy("app.guide.output").xmltv_path(lineup_id)
-        if not path or not os.path.isfile(path):
+        try:
+            path = lazy("app.guide.output").xmltv_path(lineup_id)
+        except ValueError:
+            path = None   # a legacy id guide.check_id rejects: answer an empty guide, never a 500
+        handle = None
+        if path:
+            try:
+                handle = open(path, "rb")   # open first: a refresh swapping the file mid-read serves the old file whole
+            except OSError:
+                handle = None
+        if handle is None:
             body = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
             return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
-        size = os.path.getsize(path)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/xml; charset=utf-8")
-        self.send_header("Content-Length", str(size))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        if self.command == "HEAD":
-            return
-        with open(path, "rb") as handle:
+        with handle:
+            self._stream_socket()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(os.fstat(handle.fileno()).st_size))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
             while True:
                 chunk = handle.read(256 * 1024)
                 if not chunk:
@@ -2200,10 +2236,28 @@ class Handler(BaseHTTPRequestHandler):
             except ApiError:
                 existing = None
         provider = self._normalize_provider(body, existing)
+        try:
+            self.connection.settimeout(330)   # past the M3U download deadline; the request timeout would cut it
+        except OSError:
+            pass
         return test_provider(provider)
 
     def h_provider_test(self, provider_id):
-        return test_provider(copy.deepcopy(find_provider(self.app.store.get(), provider_id)))
+        # Test runs in this thread (an M3U test downloads the whole playlist), so one at a time per provider:
+        # repeated clicks must not park handler threads on the same slow download.
+        with self.app.testing_lock:
+            if provider_id in self.app.testing:
+                return {"ok": False, "message": "a test is already running for this provider"}
+            self.app.testing.add(provider_id)
+        try:
+            self.connection.settimeout(330)   # past the M3U download deadline; the request timeout would cut it
+        except OSError:
+            pass
+        try:
+            return test_provider(copy.deepcopy(find_provider(self.app.store.get(), provider_id)))
+        finally:
+            with self.app.testing_lock:
+                self.app.testing.discard(provider_id)
 
     def h_provider_refresh(self, provider_id):
         body = self._body() or {}
@@ -4405,10 +4459,6 @@ class Handler(BaseHTTPRequestHandler):
     def _job_view(job):
         return {k: job[k] for k in JOB_KEYS}
 
-    def h_automatch(self):
-        body = self._body_object()
-        return self._automatch_compute(body, self._ids(body), None)
-
     def _event_ids(self, cfg, channels):
         """Ids of the channels in an event group, each looked up once. A lookup that raises makes that channel an
         ordinary one (logged once)."""
@@ -4698,6 +4748,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or not name.strip():
             raise bad_request("name is required")
         lineup_id = body.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or "lineup"
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(lineup_id)):
+            # guide.check_id requires a leading alphanumeric (the id names the lineup's XMLTV file); an id
+            # starting with - or _ passed config validation but 500'd every XMLTV read.
+            raise bad_request("lineup id must start with a letter or digit and use only letters, digits, - and _")
         number_lineup = self._number_lineup(body)   # reads the DVR: never inside the store lock
 
         def mutate(cfg):

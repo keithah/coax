@@ -138,9 +138,9 @@ class AuditFixes(ApiTestCase):
         self.addCleanup(setattr, backups, "suggest", saved)
         self.refreshed_provider()   # picks US| NEWS
         self.request("POST", "/api/channels", {"name": "CNN", "streams": [{"provider": "p1", "stream_id": "1"}]})
-        self.request("POST", "/api/automatch", {"ids": [1]})
+        self.automatch([1])
         self.request("PUT", "/api/providers/p1/groups", {"groups": []})
-        self.request("POST", "/api/automatch", {"ids": [1]})
+        self.automatch([1])
         self.assertEqual(seen, [["1", "2"], []])
 
 
