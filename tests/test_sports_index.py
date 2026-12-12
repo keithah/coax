@@ -216,6 +216,18 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(sorted(g["key"] for g in index.followed(leagues, teams)), ["espn:50", "espn:60"])
         self.assertEqual(index.canonical("team", [ajax]), {ajax: "unamerican-football/netherlands/ajax"})
 
+    def test_a_merged_league_key_leads_to_its_league_after_the_shared_game_is_over(self):
+        later = game("espn", "9", "English League One", "soccer/eng.3", NOW + 2 * D, ("Wrexham", "12"),
+                     ("Leyton Orient", "11"))
+        self.fakes.espn = {"20261211": [ONE, PREM], "20261213": [CUP, later]}
+        self.fakes.sdb = {"20261211": [dict(SDB, league="EFL League One")]}
+        self.refresh(NOW + H)
+        old, new = "unamerican-football/england/efl-league-one", "unamerican-football/england/english-league-one"
+        self.assertEqual(index.canonical("league", [old]), {old: new})
+        self.refresh(NOW + 8 * H)       # the one game the two sources shared is over
+        self.assertEqual(index.canonical("league", [old]), {old: new})
+        self.assertEqual(index.canonical("league", [new]), {})
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
