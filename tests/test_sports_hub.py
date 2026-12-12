@@ -170,7 +170,7 @@ class GameChannelStandbyTest(Pool):
 
 
 class GameChannelRoutesTest(Pool):
-    """Switch and Unblock on a game channel's Status card reach the hub with its id; Disable is refused."""
+    """Switch and Unblock reach the hub with a game channel's id, Disable is refused, the engine routes find it."""
 
     def setUp(self):
         super().setUp()
@@ -192,18 +192,27 @@ class GameChannelRoutesTest(Pool):
 
     def test_switch_and_unblock_take_a_game_id(self):
         body = {"instance": 0, "provider": "p1", "stream_id": "a"}
-        for path in ("/api/channels/game:espn:401/switch", "/api/channels/game%3Aespn%3A401/unblock"):
+        for path in ("/api/channels/%s/switch" % GAME, "/api/channels/%s/unblock" % GAME):
             status, data, _ = self.api.request("POST", path, body)
             self.assertEqual(status, 200, data)
-        self.assertEqual(self.calls, [("switch", "game:espn:401", 0, "p1", "a"), ("unblock", "game:espn:401", "p1", "a")])
-        status, _, _ = self.api.request("POST", "/api/channels/7/switch", body)
-        self.assertEqual((status, self.calls[-1][1]), (200, 7))
+        self.assertEqual(self.calls, [("switch", int(GAME), 0, "p1", "a"), ("unblock", int(GAME), "p1", "a")])
 
     def test_disable_is_refused_for_a_game_channel(self):
-        status, _, _ = self.api.request("POST", "/api/channels/game%3Aespn%3A401/feed",
+        self.store()
+        status, _, _ = self.api.request("POST", "/api/channels/%s/feed" % GAME,
                                         {"provider": "p1", "stream_id": "a", "disabled": True})
         self.assertEqual(status, 404)
 
+    def test_engine_routes_resolve_a_game_channel(self):
+        # What hlsloop/tsloop ask by channel id: its backups, and its uuid (resume state, recording extension).
+        self.store()
+        status, data, _ = self.api.request("GET", "/internal/channels/%s" % GAME)
+        self.assertEqual((status, data["uuid"], data["number"]), (200, "game-6000", "6000"))
+        status, data, _ = self.api.request("GET", "/internal/channels/%s/streams" % GAME)
+        self.assertEqual((status, data), (200, [{"url": "http://backup/%s" % GAME}]))
+        self.store(end=time.time() - 1)
+        status, _, _ = self.api.request("GET", "/internal/channels/%s" % GAME)
+        self.assertEqual(status, 404)
 
 class GameChannelCardTest(unittest.TestCase):
     """The Status card of a game channel: its game, the source playing, the count; no drag, no Disable."""

@@ -633,6 +633,19 @@ def find_channel(cfg, channel_id):
     raise not_found("unknown channel %s" % channel_id)
 
 
+def find_playable(cfg, channel_id):
+    """find_channel, else the live game channel with this id (app/sports/channels.py; never in config): what an
+    engine asks about."""
+    try:
+        return find_channel(cfg, channel_id)
+    except ApiError:
+        from app.sports import channels as games
+        channel = games.find(cfg, id=channel_id)
+        if channel is None:
+            raise
+        return channel
+
+
 def default_lineup(cfg):
     """Where new channels go: the first lineup that is switched on. When every lineup is switched off, a new one
     is made for them (they have to go somewhere); with no lineups at all, none."""
@@ -853,9 +866,8 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/api/channels/(\d+)", "h_channel_delete"),
         ("POST", r"/api/channels/(\d+)/streams", "h_channel_attach"),
         ("POST", r"/api/channels/(\d+)/feed", "h_channel_feed"),
-        # A game channel's id (game:<key>, app/sports/channels.py) too: Switch and Unblock on its Status card.
-        ("POST", r"/api/channels/(\d+|game(?::|%3[Aa])[^/]+)/switch", "h_channel_switch"),
-        ("POST", r"/api/channels/(\d+|game(?::|%3[Aa])[^/]+)/unblock", "h_channel_unblock"),
+        ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
+        ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
         ("POST", r"/api/status/stop", "h_status_stop"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
@@ -1613,7 +1625,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_internal_streams(self, channel_id):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
-        channel = find_channel(cfg, channel_id)
+        channel = find_playable(cfg, channel_id)
         pairs = None
         hub = self.app.hub
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
@@ -1640,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def h_internal_channel(self, channel_id):
-        channel = find_channel(self.app.store.get(), int(channel_id))
+        channel = find_playable(self.app.store.get(), int(channel_id))
         return {"id": channel["id"], "uuid": channel["uuid"], "name": channel["name"],
                 "number": channel["number"]}
 
@@ -3012,7 +3024,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("nothing is playing")
         try:
             inst = int(body.get("instance") or 0)
-            text = hub.switch(_channel_key(channel_id), inst, str(body.get("provider") or ""), str(body.get("stream_id") or ""))
+            text = hub.switch(int(channel_id), inst, str(body.get("provider") or ""), str(body.get("stream_id") or ""))
         except (LookupError, ValueError, TypeError) as exc:
             raise bad_request(str(exc))
         return {"ok": True, "text": text}
@@ -3171,7 +3183,7 @@ class Handler(BaseHTTPRequestHandler):
         if hub is None or not hasattr(hub, "unblock"):
             raise bad_request("feed health is not running")
         try:
-            hub.unblock(_channel_key(channel_id), str(body.get("provider") or ""), str(body.get("stream_id") or ""))
+            hub.unblock(int(channel_id), str(body.get("provider") or ""), str(body.get("stream_id") or ""))
         except LookupError as exc:
             raise bad_request(str(exc))
         return {"ok": True}
@@ -4834,11 +4846,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ---------------------------------------------------------------- helpers outside the handler
-
-def _channel_key(channel_id):
-    """A channel id from a route: a config channel's number, or a game channel's id as text (game:<key>)."""
-    return int(channel_id) if channel_id.isdigit() else urllib.parse.unquote(channel_id)
-
 
 def next_free_number(cfg):
     numbers = [number_value(c["number"]) for c in cfg["channels"] if c.get("number")]
