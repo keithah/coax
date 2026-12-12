@@ -202,6 +202,22 @@ EVENT_RULES = [
 ]
 
 
+# Logged once at the tune of a game channel whose game has not started: its source may not exist yet (a FastChannels
+# event stream answers 503 until the start). The hub's own line, and worded to match nothing in PROBLEMS or
+# EVENT_RULES (tests/test_sports_hub.py checks).
+GAME_EARLY = "game starts at %s; its stream may not be up yet"
+
+
+def _clock(cfg, epoch):
+    """HH:MM in coax's zone."""
+    try:
+        import datetime
+        from app.guide import events
+        return datetime.datetime.fromtimestamp(epoch, events._zone(cfg)).strftime("%H:%M")
+    except Exception:  # noqa: BLE001 - the time is only for the log line
+        return time.strftime("%H:%M", time.localtime(epoch))
+
+
 def _int(value, default=0):
     try:
         return int(value)
@@ -1218,6 +1234,9 @@ class Hub:
         channel_cfg = channel_of(cfg, uuid=uuid)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
             return None, False
+        start = (channel_cfg.get("game") or {}).get("start")
+        if isinstance(start, (int, float)) and time.time() < start:
+            log.info("[%s] %s", channel_cfg.get("name"), GAME_EARLY % _clock(cfg, start))
         providers = self._providers(cfg)
         cands = sorted(self._candidates(channel_cfg, providers, cfg),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp), bool(sp[0].get("borrowed_from")),

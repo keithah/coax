@@ -59,6 +59,28 @@ class GameChannelHubTest(Pool):
         self.assertEqual([f["stream_id"] for f in st["feeds"]], ["a", "b"])
         self.assertEqual(st["stream_no"], 1)
 
+    def test_a_tune_before_the_start_says_so_once_in_words_no_rule_matches(self):
+        self.store()
+        h = make(self.cfg)
+        with self.assertNoLogs("coax.hub", "WARNING"), self.assertLogs("coax.hub", "INFO") as logs:
+            s, _ = h.tune("game-6000", "ip", "ua")      # started 10 minutes ago: nothing said
+            s.close()
+        self.assertFalse([m for m in logs.output if "game starts at" in m])
+        start = time.time() + 600
+        with open(games.path(), encoding="utf-8") as f:
+            data = json.load(f)
+        data["channels"]["6000"]["start"] = start
+        with open(games.path(), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        with self.assertLogs("coax.hub", "INFO") as logs:
+            s, _ = h.tune("game-6000", "ip", "ua")
+            s.close()
+        line = "[Wrexham v Bolton] game starts at %s; its stream may not be up yet" % hubmod._clock(self.cfg, start)
+        self.assertEqual([r.getMessage() for r in logs.records if "game starts at" in r.getMessage()], [line])
+        self.assertRegex(line, r"game starts at \d\d:\d\d; ")
+        self.assertFalse([p.pattern for p, _ in hubmod.PROBLEMS if p.search(line)]
+                         + [r[0].pattern for r in hubmod.EVENT_RULES if r[0].search(line)])
+
     def test_game_channel_borrows_nothing(self):
         self.store()
         h = make(self.cfg)
