@@ -1789,6 +1789,26 @@ detect that: no check tells a feed whose sound is off from a good one reliably e
 out of sync is almost always built that way by the provider, so it plays the same in any player (try it in VLC)
 and tends to stay that way. Disable it and coax will not use it again.
 
+### Channels DVR monitoring
+
+With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
+the channels coax serves. Under *Now playing*, a *Channels DVR* section has a card for everything Channels DVR
+is playing: live channels, recordings and videos, on any device, with the program's artwork, the channel, the
+device's name and kind, and how far along it is. A *DVR* card beside it lists what is recording now, what is
+coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
+
+- **Position, pause and Stop** come from the Channels app on the device itself (port 57000). coax can only
+  reach devices on your local network, so a device away from home shows what it plays but has no position and
+  no Stop. The web player in a browser cannot be stopped from coax either.
+- **Stop** on a recording ends it now. The part already recorded is kept.
+- **Skip** on an upcoming recording from a series pass skips that one airing; the series pass stays, and
+  **Unskip** brings the airing back. **Cancel** removes a one-time recording.
+
+The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
+last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
+searchable and filtered by device. coax reads Channels DVR every 10 seconds to build it and keeps one year of
+history in `dvr-history.jsonl` in the data folder.
+
 ## Settings reference
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
