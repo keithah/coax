@@ -306,8 +306,10 @@ export function scheduleHtml(d) {
   return `<div class="sp-days">${strip}</div>${body}`;
 }
 
-const isLive = (g, now = Date.now() / 1000) => g.start <= now && now < (g.stop || g.start + LIVE_FOR);
-const isOver = (g, now = Date.now() / 1000) => now >= (g.stop || g.start + LIVE_FOR);
+// an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
+const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + LIVE_FOR);
+const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
 
 // The watch page in its own tab, on the game's best stream (the server picks HD before 4K).
 export const watchHref = (w) => `#/watch/${encodeURIComponent(w.row)}?provider=${encodeURIComponent(w.provider)}&stream_id=${encodeURIComponent(w.stream_id)}`;
@@ -321,6 +323,7 @@ export function gamesHtml(games, withDay = false) {
 
 export function gameHtml(g, withDay = false) {
   const time = isLive(g) ? `<span class="sp-live">LIVE</span>${g.watch ? watchLink(g.watch, "sp-play", icon("play"), "Watch") : ""}`
+    : g.timed === false ? `${withDay ? esc(dateOnly(g.start, { weekday: "short" })) + " " : ""}<span class="faint">TBA</span>`
     : esc(withDay ? when(g.start) : clock(g.start));
   // teams come as [away, home]; shown home first
   const teams = (g.teams || []).length
@@ -371,6 +374,7 @@ export function panelHtml(g) {
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
     ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}`;
   else if (isOver(g)) now = `<span>Ended</span><span class="faint small">started ${esc(longWhen(g.start))}</span>`;
+  else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}`;
   const srcs = (g.sources || []).length
     ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
@@ -385,6 +389,7 @@ export function panelHtml(g) {
 export function noteHtml(x) {
   if (!x) return "";
   if (x.state === "no_source") return '<span class="sp-note bad small">In guide when a source is found</span>';
+  if (x.state === "no_time") return '<span class="sp-note small">In guide once a start time is announced</span>';
   if (x.state === "over_limit") return `<span class="sp-note bad small">Over the ${fmtInt(st.counter?.limit || 50)} limit</span>`;
   const from = x.from > Date.now() / 1000 ? ` from ${when(x.from)}` : "";
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
