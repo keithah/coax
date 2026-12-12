@@ -106,7 +106,8 @@ def default_config():
         # {"kind": "league", "team" or "game", "key": the sports index key}. A whole sport is never followed. A motorsport
         # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
         # A "game" entry is one game, added by Record on the Sports page (app/sports/record.py) and removed with it.
-        "sports": {"pinned": [], "guide": []},
+        # "favorites": leagues and teams pinned on the Sports page (page only), each {"kind": "league" or "team", "key"}.
+        "sports": {"pinned": [], "guide": [], "favorites": []},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -153,8 +154,8 @@ SPORTS_GUIDE_KINDS = ("league", "team", "game")
 
 
 def normalize_sports(value):
-    """The sports block with only what can be used: pins that are sport labels, guide entries of a league, a team or a
-    game with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
+    """The sports block with only what can be used: pins that are sport labels, favorites of a league or a team with a
+    key, guide entries of a league, a team or a game with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
     from app.sports import taxonomy
     value = value if isinstance(value, dict) else {}
     pinned = [p for p in value.get("pinned") or [] if isinstance(p, str) and p in taxonomy.SPORTS] \
@@ -169,7 +170,12 @@ def normalize_sports(value):
                 entry["sessions"] = picked
             if not any((x["kind"], x["key"]) == (entry["kind"], entry["key"]) for x in guide):
                 guide.append(entry)
-    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide}
+    favorites = []
+    for e in value.get("favorites") if isinstance(value.get("favorites"), list) else []:
+        if isinstance(e, dict) and e.get("kind") in ("league", "team") and isinstance(e.get("key"), str) \
+                and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
+            favorites.append({"kind": e["kind"], "key": e["key"].strip()})
+    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites}
 
 
 def sports_sessions(value):

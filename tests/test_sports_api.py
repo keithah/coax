@@ -189,7 +189,7 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(data["sports"], [{"sport": SOCCER, "pinned": False, "games": sum(
             len(lg["games"]) for lg in data["leagues"])}])
         self.assertTrue(all(g["guide"] is None for lg in data["leagues"] for g in lg["games"]))
-        self.assertEqual(set(data["leagues"][0]), {"key", "name", "country", "kind", "logo", "in_guide", "games"})
+        self.assertEqual(set(data["leagues"][0]), {"key", "name", "country", "kind", "logo", "in_guide", "pinned", "games"})
 
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
         self.assertEqual(status, 200, out)
@@ -286,6 +286,28 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.get("/api/sports/league", key=key)["games"], [])      # a deep link always answers
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": key, "on": True})
         self.assertEqual(status, 200, out)          # followed now, it waits for its games
+
+    def test_pin_a_league_and_a_club(self):
+        status, out = self.post("/api/sports/pin", {"kind": "team", "key": self.ARSENAL, "pinned": True})
+        self.assertEqual((status, out), (200, {"favorites": [{"kind": "team", "key": self.ARSENAL}]}))
+        self.post("/api/sports/pin", {"kind": "league", "key": self.EPL, "pinned": True})
+        self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})       # sport pins are kept beside them
+        self.assertEqual(self.store.get()["sports"]["pinned"], ["Hockey"])
+        data = self.get("/api/sports/day", date=self.date)
+        self.assertEqual([(lg["key"], lg["pinned"]) for lg in data["leagues"]][0], (self.EPL, True))
+        self.assertEqual([(c["key"], len(c["games"])) for c in data["clubs"]], [(self.ARSENAL, 2)])   # league and cup
+        browse = self.get("/api/sports/browse", sport=SOCCER)["countries"][0]["leagues"]
+        self.assertEqual({lg["key"]: lg["pinned"] for lg in browse}[self.EPL], True)
+        self.assertTrue(all(t["pinned"] == (t["key"] == self.ARSENAL) for lg in browse for t in lg["teams"]))
+        self.assertTrue(self.get("/api/sports/league", key=self.EPL)["pinned"])
+        self.assertTrue(self.get("/api/sports/team", key=self.ARSENAL)["pinned"])
+        self.assertEqual(self.post("/api/sports/pin", {"kind": "team", "key": "nope/x", "pinned": True})[0], 400)
+        self.assertEqual(self.post("/api/sports/pin", {"kind": "sport", "key": SOCCER, "pinned": True})[0], 400)
+        # a key that became another's is unpinned with it
+        self.store.update(lambda cfg: cfg["sports"]["favorites"].append({"kind": "team", "key": "old/arsenal"}))
+        with mock.patch.object(index, "canonical", return_value={"old/arsenal": self.ARSENAL}):
+            out = self.post("/api/sports/pin", {"kind": "team", "key": self.ARSENAL, "pinned": False})[1]
+        self.assertEqual(out, {"favorites": [{"kind": "league", "key": self.EPL}]})
 
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})
