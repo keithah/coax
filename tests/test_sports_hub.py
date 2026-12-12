@@ -167,5 +167,41 @@ class GameChannelStandbyTest(Pool):
         self.assertEqual(health.list()["items"], [])
 
 
+class GameChannelRoutesTest(Pool):
+    """Switch and Unblock on a game channel's Status card reach the hub with its id; Disable is refused."""
+
+    def setUp(self):
+        super().setUp()
+        from tests import test_server_api as api
+        harness = api.ApiTestCase("run")
+        harness.setUp()
+        self.addCleanup(harness.tearDown)
+        self.api = harness
+        calls = self.calls = []
+
+        class Hub(api.StubHub):
+            def switch(self, cid, inst, pid, sid):
+                calls.append(("switch", cid, inst, pid, sid))
+                return "ok"
+
+            def unblock(self, cid, pid, sid):
+                calls.append(("unblock", cid, pid, sid))
+        harness.app.hub = Hub(harness.store.get)
+
+    def test_switch_and_unblock_take_a_game_id(self):
+        body = {"instance": 0, "provider": "p1", "stream_id": "a"}
+        for path in ("/api/channels/game:espn:401/switch", "/api/channels/game%3Aespn%3A401/unblock"):
+            status, data, _ = self.api.request("POST", path, body)
+            self.assertEqual(status, 200, data)
+        self.assertEqual(self.calls, [("switch", GAME, 0, "p1", "a"), ("unblock", GAME, "p1", "a")])
+        status, _, _ = self.api.request("POST", "/api/channels/7/switch", body)
+        self.assertEqual((status, self.calls[-1][1]), (200, 7))
+
+    def test_disable_is_refused_for_a_game_channel(self):
+        status, _, _ = self.api.request("POST", "/api/channels/game%3Aespn%3A401/feed",
+                                        {"provider": "p1", "stream_id": "a", "disabled": True})
+        self.assertEqual(status, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

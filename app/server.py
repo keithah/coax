@@ -853,8 +853,9 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/api/channels/(\d+)", "h_channel_delete"),
         ("POST", r"/api/channels/(\d+)/streams", "h_channel_attach"),
         ("POST", r"/api/channels/(\d+)/feed", "h_channel_feed"),
-        ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
-        ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
+        # A game channel's id (game:<key>, app/sports/channels.py) too: Switch and Unblock on its Status card.
+        ("POST", r"/api/channels/(\d+|game(?::|%3[Aa])[^/]+)/switch", "h_channel_switch"),
+        ("POST", r"/api/channels/(\d+|game(?::|%3[Aa])[^/]+)/unblock", "h_channel_unblock"),
         ("POST", r"/api/status/stop", "h_status_stop"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
@@ -3011,7 +3012,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("nothing is playing")
         try:
             inst = int(body.get("instance") or 0)
-            text = hub.switch(int(channel_id), inst, str(body.get("provider") or ""), str(body.get("stream_id") or ""))
+            text = hub.switch(_channel_key(channel_id), inst, str(body.get("provider") or ""), str(body.get("stream_id") or ""))
         except (LookupError, ValueError, TypeError) as exc:
             raise bad_request(str(exc))
         return {"ok": True, "text": text}
@@ -3170,7 +3171,7 @@ class Handler(BaseHTTPRequestHandler):
         if hub is None or not hasattr(hub, "unblock"):
             raise bad_request("feed health is not running")
         try:
-            hub.unblock(int(channel_id), str(body.get("provider") or ""), str(body.get("stream_id") or ""))
+            hub.unblock(_channel_key(channel_id), str(body.get("provider") or ""), str(body.get("stream_id") or ""))
         except LookupError as exc:
             raise bad_request(str(exc))
         return {"ok": True}
@@ -4833,6 +4834,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ---------------------------------------------------------------- helpers outside the handler
+
+def _channel_key(channel_id):
+    """A channel id from a route: a config channel's number, or a game channel's id as text (game:<key>)."""
+    return int(channel_id) if channel_id.isdigit() else urllib.parse.unquote(channel_id)
+
 
 def next_free_number(cfg):
     numbers = [number_value(c["number"]) for c in cfg["channels"] if c.get("number")]
