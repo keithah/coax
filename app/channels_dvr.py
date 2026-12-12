@@ -27,6 +27,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 import requests
 
@@ -237,6 +238,55 @@ def without_programs(cfg, lineup_id, ids, now=None):
             if isinstance(r, dict) and any(isinstance(a, dict) and a.get("Source") != "placeholder"
                                            for a in r.get("Airings") or [])}
     return set(ids) - have
+
+
+def _padding(cfg):
+    """Channels DVR's default padding (GET /dvr "padding", seconds) as (start, end); 0 when it has none."""
+    found = _call(cfg, "GET", "/dvr")
+    pad = found.get("padding") if isinstance(found, dict) else None
+    pad = pad if isinstance(pad, dict) else {}
+
+    def secs(v):
+        try:
+            return max(0, int(float(v)))
+        except (TypeError, ValueError):
+            return 0
+    return secs(pad.get("start")), secs(pad.get("end"))
+
+
+def schedule(cfg, lineup_id, number, start):
+    """Record the program starting at start on game channel number (coax-game-<n>) of this lineup's source, as
+    Channels DVR's own web UI records one airing: POST /dvr/jobs/new with {Name, Time, Duration, Channels, Airing},
+    the airing as the guide gives it, Time and Duration widened by the DVR's default padding. A job the DVR already
+    has for that airing (same start, same channel) is kept, never made twice. Returns {"id", "made", "end"}, or None
+    while the DVR's guide has no such program yet. Raises DvrError."""
+    rows = _call(cfg, "GET", "/devices/%s/guide?time=%d&duration=%d" % (device_id(lineup_id), int(start) - 60, 7200))
+    row = next((r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)
+                and str((r.get("Channel") or {}).get("ChannelID")) == "coax-game-%d" % int(number)), None)
+    airing = next((a for a in (row or {}).get("Airings") or [] if isinstance(a, dict)
+                   and a.get("Time") == int(start) and a.get("Source") != "placeholder"), None)
+    if airing is None:
+        return None
+    channel = str((row.get("Channel") or {}).get("Number") or airing.get("Channel") or number)  # the DVR's number
+    end = int(airing["Time"]) + int(airing.get("Duration") or 0)
+    for job in _call(cfg, "GET", "/dvr/jobs") or []:
+        if isinstance(job, dict) and (job.get("Airing") or {}).get("Time") == airing["Time"] and channel in (
+                [str(c) for c in job.get("Channels") or []] + [str(job.get("Channel") or "")]):
+            return {"id": str(job.get("ID") or ""), "made": False, "end": end}
+    before, after = _padding(cfg)
+    airing = {k: v for k, v in airing.items() if k != "SearchScore"}
+    job = _call(cfg, "POST", "/dvr/jobs/new", {
+        "Name": airing.get("Title") or "", "Time": int(airing["Time"]) - before,
+        "Duration": int(airing.get("Duration") or 0) + before + after, "Channels": [channel], "Airing": airing})
+    if not isinstance(job, dict) or not job.get("ID"):
+        raise DvrError("Channels DVR did not return the new recording: %s" % str(job)[:200])
+    return {"id": str(job["ID"]), "made": True, "end": end + after}
+
+
+def unschedule(cfg, job_id):
+    """Delete a Channels DVR recording job (DELETE /dvr/jobs/<id>, the call of Channels DVR's own web UI, which also
+    takes a 404 as done)."""
+    _call(cfg, "DELETE", "/dvr/jobs/%s" % quote(str(job_id), safe=""), missing_ok=True)
 
 
 def _game_ids(games):
@@ -558,6 +608,7 @@ class Syncer:
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
+        self._record(cfg)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
         # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
@@ -600,6 +651,7 @@ class Syncer:
                     self._check_games(self.store.get(), lineup_id, came)
                 except Exception:  # noqa: BLE001 - a timer thread must never die silently
                     log.exception("the new game channels' programs could not be checked")
+            self._record(self.store.get())
         timer = threading.Timer(GAME_CHECK_DELAY, check)
         timer.daemon = True
         timer.start()
@@ -616,6 +668,43 @@ class Syncer:
                              "once more", len(missing), source_key(lineup_id))
             except DvrError as exc:
                 log.warning("could not check the new game channels' programs in Channels DVR: %s", exc.message)
+
+    def _record(self, cfg):
+        """Schedule the held Record requests (app.sports.record) whose game channel is live: in the first lineup whose
+        Channels DVR guide has the game's program. Run after each pass (the tick included) and after the new game
+        channels' guide check, until Channels DVR has the recording. A failure is stored on the request and logged
+        once per reason. Never raises."""
+        if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+            return
+        try:
+            from app.sports import channels as games, record
+            record.expire(self.store)
+            waiting = {k: r for k, r in record.requests().items() if r.get("state") != "scheduled"}
+            if not waiting:
+                return
+            live = {p["key"]: (ch["game_number"], p["start"]) for ch in games.channels(cfg)
+                    for p in ch["game"].get("parts") or []}
+            with self.lock:
+                for key in waiting:
+                    if key not in live:
+                        continue
+                    number, start = live[key]
+                    lineups = [l for l, snap in self.baseline.items() if any(g[0] == number for g in snap.get("games") or ())]
+                    try:
+                        found = next((f for f in (schedule(cfg, l, number, start) for l in lineups) if f), None)
+                    except DvrError as exc:
+                        (log.warning if record.failed(key, exc.message) else log.debug)(
+                            "could not schedule the recording of %s in Channels DVR, tried again next pass: %s",
+                            key, exc.message)
+                        continue
+                    if found is None:
+                        continue      # its program is not in Channels DVR's guide yet
+                    if record.scheduled(key, found["id"] if found["made"] else "", found["end"]):
+                        log.info("recording of %s scheduled in Channels DVR on channel %d", key, number)
+                    elif found["made"]:
+                        unschedule(cfg, found["id"])     # cancelled while it was being scheduled
+        except Exception:  # noqa: BLE001 - the syncer must never raise
+            log.exception("held recordings could not be scheduled")
 
     def _guide_state(self):
         return {"owed": sorted(self._owed), "freed": dict(self._freed)}

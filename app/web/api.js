@@ -80,6 +80,7 @@ export const routes = {
   sportsBrowse: (sport) => `/api/sports/browse${qs({ sport })}`,
   sportsPin: () => "/api/sports/pin",
   sportsGuide: () => "/api/sports/guide",
+  sportsRecord: () => "/api/sports/record",
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
@@ -281,6 +282,8 @@ export const api = {
   // 200 {guide, counter}; 409 {error, window, count} when a 24-hour window would pass the limit
   // sessions: for a motorsport league, those of practice, sprint, qualifying, race it is followed for
   sportsGuide: (kind, key, on, sessions) => post(routes.sportsGuide(), sessions ? { kind, key, on, sessions } : { kind, key, on }),
+  // 200 {record: null | {state: held, scheduled or failed, error}, counter}; 409 like sportsGuide; 502 when a cancel cannot reach Channels DVR
+  sportsRecord: (key, on) => post(routes.sportsRecord(), { key, on }),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),

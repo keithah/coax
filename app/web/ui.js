@@ -23,6 +23,7 @@ const P = {
   status: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
   play: '<path d="M7 5l12 7-12 7z"/>',
+  record: '<circle cx="12" cy="12" r="6"/>',
   logs: '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',

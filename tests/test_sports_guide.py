@@ -110,6 +110,25 @@ class GuideTest(unittest.TestCase):
         c["sports"]["guide"][0]["sessions"] = ["race"]      # a session not picked is not listed at all
         self.assertEqual(set(guide.plan([f2, race], c, NOW)), {"race"})
 
+    def test_one_game_in_the_guide_on_its_own(self):
+        from unittest import mock
+        from app.sports import index
+        games = [game("g1", NOW + 2 * H, league="l/other", teams=("t/x", "t/y")), game("g2", NOW + 3 * H),
+                 dict(game("fp", NOW + 4 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice 1")]
+        c = cfg(("game", "g1"), ("league", "l/epl"), ("game", "g2"), ("game", "fp"), ("league", "l/f1"))
+        c["sports"]["guide"][4]["sessions"] = ["race"]
+        plan = guide.plan(games, c, NOW)
+        # a pick alone is by "game"; a game its league also follows is by the league; a session left out still records
+        self.assertEqual({k: p["by"] for k, p in plan.items()}, {"g1": "game", "g2": "league", "fp": "game"})
+        # the 409 check counts a pick like any other game
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(50)]
+        late = game("late", NOW + 31 * H, league="l/other", teams=("t/p", "t/q"))
+        self.assertEqual(guide.check(many + [late], cfg(("league", "l/epl")),
+                                     cfg(("league", "l/epl"), ("game", "late")), NOW)[2], 51)
+        # a game a better source's copy took over is followed under its new key
+        with mock.patch.object(index, "renamed", lambda keys: {"justwatch:9": "espn:9"}):
+            self.assertEqual(guide.picks(cfg(("game", "justwatch:9"))), {"justwatch:9", "espn:9"})
+
     def test_a_league_followed_under_a_key_that_merged_away(self):
         from unittest import mock
         from app.sports import index

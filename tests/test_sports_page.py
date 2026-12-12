@@ -164,7 +164,7 @@ Date.now = () => %d;
         self.assertIn("Starts Monday, Dec 7, 16:00", soon)
         self.assertIn("Channel 6003 from Sun 16:00", soon)              # its guide note
         self.assertNotIn("Watch", soon)
-        self.assertNotIn("Record", soon)
+        self.assertIn('data-record="g1" data-on="1">', soon)             # not started: Record
         self.assertIn("<b>Arsenal v. Bournemouth</b>", soon)            # no teams: the title
         ended = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE, "start": NOW - 20000, "stop": NOW - 10000}))
         self.assertIn("<span>Ended</span><span class=\"faint small\">started Sunday, Dec 6, 09:26</span>", ended)
@@ -238,11 +238,19 @@ globalThis.document = { createElement: el, body: { appendChild: (x) => added.pus
 let modal = null;
 openModal = ({ title, body, onClose }) => { const h = {};
   modal = { title, closed: false, el: { classList: { add() {} }, addEventListener: (k, f) => { h[k] = f; } }, body: { innerHTML: body },
-            change: (t) => h.change({ target: { closest: () => t } }), close() { this.closed = true; onClose(); } };
+            change: (t) => h.change({ target: { closest: () => t } }), click: (t) => h.click({ target: { closest: () => t } }),
+            close() { this.closed = true; onClose(); } };
   return modal; };
 const real = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => {
   const r = await real(url, opts);
+  if (url === "/api/sports/record" && !globalThis.full) {
+    const b = JSON.parse(opts.body);
+    for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
+      for (const g of d.leagues.flatMap((l) => l.games)) if (g.key === b.key) g.record = b.on ? { state: "held", error: "" } : null;
+    return answer(200, { record: b.on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } });
+  }
+  if (url === "/api/sports/record") return answer(409, { error: REFUSED, window: { start: 0, stop: 0 }, count: 63 });
   if (url === "/api/sports/guide" && r.ok) {
     const b = JSON.parse(opts.body);
     for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
@@ -293,6 +301,43 @@ on.click(); return { shown, same: after === before, checked, open, left: added.l
         self.assertTrue(got["same"])                               # the panel is not drawn again
         self.assertTrue(got["open"])                               # and stays open
         self.assertEqual(got["left"], 0)                           # the next click closes the message
+
+    def test_record_then_cancel_in_the_panel(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
+const btn = (on) => ({ dataset: { record: "g2", on: on ? "1" : "0" }, ...sw });
+await modal.click(btn(true)); const held = modal.body.innerHTML, row = bodyHtml();
+await modal.click(btn(false));
+return { before, held, row, off: modal.body.innerHTML, posts: asked.slice(n).filter((a) => a.startsWith("POST")) };""")
+        self.assertIn('<button type="button" class="btn btn-primary" data-record="g2" data-on="1">', got["before"])
+        self.assertEqual(got["posts"], ['POST /api/sports/record {"key":"g2","on":true}',
+                                        'POST /api/sports/record {"key":"g2","on":false}'])
+        self.assertIn("Record requested: scheduled in Channels DVR once its channel is in the guide", got["held"])
+        self.assertIn('data-record="g2" data-on="0">Cancel recording</button>', got["held"])
+        self.assertIn('<span class="sp-teams"><span class="sp-rec" role="img" aria-label="Record requested"', got["row"])
+        self.assertIn('data-record="g2" data-on="1">', got["off"])
+
+    def test_refused_record_pops_the_servers_message_by_the_button(self):
+        got = self.run_js(self.PANEL + """globalThis.full = true; const before = modal.body.innerHTML;
+const b = { dataset: { record: "g2", on: "1" }, disabled: false, ...sw };
+await modal.click(b);
+return { shown: added.map((x) => x.innerHTML), same: modal.body.innerHTML === before, disabled: b.disabled };""")
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0])
+        self.assertTrue(got["same"])
+        self.assertFalse(got["disabled"])
+
+    def test_record_states(self):
+        got = self.run_js("""const g = (record) => ({ key: "g9", record });
+return [recordHtml(g({ state: "scheduled", error: "" })), recordHtml(g({ state: "failed", error: "Channels DVR answered 500" })),
+        gameHtml({ ...%s, record: { state: "scheduled", error: "" } }), gameHtml({ ...%s, record: { state: "failed", error: "x" } }),
+        gameHtml(%s)];""" % (json.dumps(GAME_FC), json.dumps(GAME_FC), json.dumps(GAME_FC)))
+        self.assertIn('<span class="sp-note small ok"><span class="sp-rec on"', got[0])
+        self.assertIn("Recording scheduled in Channels DVR", got[0])
+        self.assertIn('<span class="sp-note bad small">Could not schedule the recording: Channels DVR answered 500</span>', got[1])
+        self.assertIn("Cancel recording", got[1])
+        self.assertIn('class="sp-rec on" role="img" aria-label="Recording scheduled"', got[2])
+        self.assertIn('class="sp-rec bad" role="img" aria-label="Could not schedule the recording"', got[3])
+        self.assertNotIn("sp-rec", got[4])
 
     # A motorsport league in the guide shows its four session boxes: Schedule, Browse and the game panel.
     F1 = """const game = { key: "f1", start: %d, stop: null, title: "Miami Grand Prix Qualifying", session: "qualifying", teams: [], badge: null, sources: [],

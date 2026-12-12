@@ -103,8 +103,9 @@ def default_config():
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
         # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
-        # {"kind": "league" or "team", "key": the sports index key}. A whole sport is never followed. A motorsport
+        # {"kind": "league", "team" or "game", "key": the sports index key}. A whole sport is never followed. A motorsport
         # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
+        # A "game" entry is one game, added by Record on the Sports page (app/sports/record.py) and removed with it.
         "sports": {"pinned": [], "guide": []},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
@@ -148,12 +149,12 @@ def default_provider():
     }
 
 
-SPORTS_GUIDE_KINDS = ("league", "team")
+SPORTS_GUIDE_KINDS = ("league", "team", "game")
 
 
 def normalize_sports(value):
-    """The sports block with only what can be used: pins that are sport labels, guide entries of a league or a team
-    with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
+    """The sports block with only what can be used: pins that are sport labels, guide entries of a league, a team or a
+    game with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
     from app.sports import taxonomy
     value = value if isinstance(value, dict) else {}
     pinned = [p for p in value.get("pinned") or [] if isinstance(p, str) and p in taxonomy.SPORTS] \

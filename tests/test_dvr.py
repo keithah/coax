@@ -34,6 +34,8 @@ class FakeDvr:
         self.collections_fail = None
         self.device_channels = {}  # device id -> [answer, ...] of /devices/<id>/channels, the last one repeated
         self.device_guide = {}     # device id -> rows of /devices/<id>/guide
+        self.jobs = []             # recording jobs: POST /dvr/jobs/new adds one with an ID, DELETE removes it
+        self.padding = {"start": "10", "end": "30"}   # GET /dvr's default padding, strings as Channels DVR sends
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -120,6 +122,20 @@ class FakeDvr:
                 return 200, answers.pop(0) if len(answers) > 1 else answers[0]
             if what.startswith("guide?") and device in self.device_guide:
                 return 200, self.device_guide[device]
+        if path == "/dvr" and method == "GET":
+            return 200, {"padding": self.padding}
+        if path == "/dvr/jobs" and method == "GET":
+            return 200, self.jobs
+        if path == "/dvr/jobs/new" and method == "POST":
+            job = dict(body, ID="%d-%s" % (body["Time"], body["Channels"][0]))
+            self.jobs.append(job)
+            return 200, job
+        if path.startswith("/dvr/jobs/") and method == "DELETE":
+            gone = [j for j in self.jobs if j["ID"] == path.rsplit("/", 1)[1]]
+            if not gone:
+                return 404, {"error": "not found"}
+            self.jobs.remove(gone[0])
+            return 200, True
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
         if path.startswith("/dvr/lineups/") and method == "PUT":
