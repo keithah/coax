@@ -183,6 +183,16 @@ Date.now = () => %d;
         final = self.run_js("return panelHtml(%s);" % json.dumps({**untimed, "final": True}))
         self.assertIn("<span>Ended</span>", final)
 
+    def test_record_shows_the_answer_when_the_refresh_fails(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => url === "/api/sports/record"
+  ? answer(200, { record: JSON.parse(opts.body).on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } })
+  : url.startsWith("/api/sports/day") ? answer(500, { error: "busy" }) : real(url, opts);
+await setRecord("g2", true); const on = findGame("g2").record;
+await setRecord("g2", false); return [on, findGame("g2").record];""")
+        self.assertEqual(got, [{"state": "held", "error": ""}, None])
+
     def test_games_live_first_then_by_start(self):
         ended = {**GAME_NONE, "key": "g0", "start": NOW - 20000, "stop": NOW - 10000}
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_FC, GAME_NONE, ended, GAME_LIVE]))

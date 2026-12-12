@@ -347,9 +347,10 @@ const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) 
 let panel = null;
 
 // A game on screen by its key: the day's, the team's, or a team's opened in Browse.
+const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
+
 export function findGame(key) {
-  const lists = [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
-  for (const games of lists) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
+  for (const games of gameLists()) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
   return null;
 }
 
@@ -376,6 +377,8 @@ export async function setRecord(key, on, btn) {
   try {
     const r = await api.sportsRecord(key, on);
     if (r?.counter) st.counter = r.counter;
+    // the answer first, so a refresh that fails cannot show the old state
+    for (const games of gameLists()) (games || []).forEach((g) => { if (g.key === key) g.record = r?.record ?? null; });
     await reload();
     return true;
   } catch (e) {
