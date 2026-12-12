@@ -320,5 +320,97 @@ class GameDvrSync(unittest.TestCase):
         self.assertNotIn(self.DOWNLOAD, self.fake.calls())
 
 
+class GameRecord(unittest.TestCase):
+    """A held Record request is scheduled in Channels DVR once its game channel has the game's program in the DVR's
+    guide, the way Channels DVR's web UI schedules one airing, and retried each pass until it is."""
+
+    NEW = ("POST", "/dvr/jobs/new")
+    come = GameDvrSync.come
+    LISTED, REFRESH, DOWNLOAD = GameDvrSync.LISTED, GameDvrSync.REFRESH, GameDvrSync.DOWNLOAD
+
+    def setUp(self):
+        GameDvrSync.setUp(self)
+        from app.sports import record
+        self.record = record
+        self.start = int(NOW + H)
+        # stored as plan() stores it: the part's start is the program's start
+        GameOutputs.store(self, n6000=assignment("espn:1", start=self.start),
+                          n6001=assignment("espn:2", start=NOW + 2 * H))
+        self.fake.requests.clear()
+        record.hold({"key": "espn:1", "sport": "Unamerican Football", "start": self.start, "stop": None,
+                     "title": ""}, added=True)
+        self.guide()
+
+    def airing(self, **more):
+        return dict({"Source": "xmltv:coax", "Channel": "6000", "Time": self.start, "Duration": 3 * H,
+                     "Title": "Premier League", "ProgramID": "x/1", "SearchScore": 0.1, "Raw": {"xmltv": "<tv/>"}},
+                    **more)
+
+    def guide(self, *airings):
+        self.fake.device_guide["M3U-coaxcable"] = [
+            {"Channel": {"ChannelID": "coax-game-6000", "Number": "6000"}, "Airings": list(airings)}]
+
+    def test_held_until_the_program_is_in_the_guide_then_scheduled_once(self):
+        self.syncer.sync_all(tick=True)                 # no program yet: held, nothing scheduled
+        self.assertNotIn(self.NEW, self.fake.calls())
+        self.assertEqual(self.record.requests()["espn:1"]["state"], "held")
+        # the Upcoming program before the game is never the one recorded
+        self.guide(self.airing(Time=self.start - 24 * H, Duration=24 * H, Title="Up next"), self.airing())
+        self.syncer.sync_all(tick=True)
+        body = [b for m, p, b, _ in self.fake.requests if (m, p) == self.NEW]
+        self.assertEqual(body, [{"Name": "Premier League", "Time": self.start - 10, "Duration": 3 * H + 40,
+                                 "Channels": ["6000"], "Airing": {k: v for k, v in self.airing().items()
+                                                                  if k != "SearchScore"}}])
+        held = self.record.requests()["espn:1"]
+        self.assertEqual((held["state"], held["job_id"]), ("scheduled", "%d-6000" % (self.start - 10)))
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)                 # scheduled: never asked again
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_a_job_the_dvr_already_has_is_kept_and_never_deleted(self):
+        self.guide(self.airing())
+        self.fake.jobs.append({"ID": "pass-1", "Channels": ["6000"], "Airing": {"Time": self.start}})
+        self.syncer.sync_all(tick=True)
+        self.assertNotIn(self.NEW, self.fake.calls())
+        self.assertEqual(self.record.requests()["espn:1"]["state"], "scheduled")
+        self.assertEqual(self.record.requests()["espn:1"]["job_id"], "")
+
+    def test_a_failure_is_stored_logged_once_and_tried_again(self):
+        self.guide(self.airing())
+        real = self.fake.answer
+        self.fake.answer = lambda m, p, b: (500, {"error": "invalid job"}) if p == "/dvr/jobs/new" else real(m, p, b)
+        with self.assertLogs("coax.dvr", "DEBUG") as logs:
+            self.syncer.sync_all(tick=True)
+            self.syncer.sync_all(tick=True)
+        self.assertEqual(sum("WARNING" in line and "could not schedule" in line for line in logs.output), 1)
+        held = self.record.requests()["espn:1"]
+        self.assertEqual(held["state"], "failed")
+        self.assertIn("invalid job", held["error"])
+        self.fake.answer = real
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.record.requests()["espn:1"]["state"], "scheduled")
+
+    def test_the_minute_check_after_a_new_game_channel_schedules_too(self):
+        self.come()
+        self.guide(self.airing())
+        self.timers[0][1]()
+        self.assertIn(self.NEW, self.fake.calls())
+
+    def test_cancelled_while_scheduling_deletes_the_job_it_made(self):
+        from app import channels_dvr as dvr
+        self.guide(self.airing())
+        with mock.patch.object(self.record, "scheduled", return_value=False):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.jobs, [])
+        self.assertIn(("DELETE", "/dvr/jobs/%d-6000" % (self.start - 10)), self.fake.calls())
+        dvr.unschedule(self.store.get(), "gone")        # a job already gone is done, not an error
+
+    def test_switched_off_channels_dvr_schedules_nothing(self):
+        self.guide(self.airing())
+        self.store.update(lambda c: c["channels_dvr"].update(enabled=False))
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
