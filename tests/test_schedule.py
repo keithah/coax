@@ -406,3 +406,45 @@ class ScheduleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SportsdbGateTest(unittest.TestCase):
+    """Every TheSportsDB request shares one gate: spaced SPORTSDB_GAP apart, and refused by every caller for
+    SPORTSDB_COOL after a 429 (the free key's lock-out after a burst made each caller's reads fail in turn)."""
+
+    def setUp(self):
+        self.t, self.slept, self.urls = 1000.0, [], []
+        schedule._sportsdb_next = schedule._sportsdb_cool = 0.0
+
+    def tearDown(self):
+        schedule._sportsdb_next = schedule._sportsdb_cool = 0.0
+
+    def _sleep(self, s):
+        self.slept.append(round(s, 2))
+        self.t += s
+
+    def _get(self, url):
+        return schedule._sportsdb_get(url, sleep=self._sleep, now=lambda: self.t)
+
+    def test_spaced_then_cooled_after_429(self):
+        import urllib.error
+
+        def answer(url, timeout):
+            self.urls.append(url)
+            if url == "busy":
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+            return {"ok": url}
+        with mock.patch.object(events, "_espn_json", side_effect=answer):
+            self.assertEqual(self._get("a"), {"ok": "a"})
+            self.assertEqual(self._get("b"), {"ok": "b"})
+            self.assertEqual(self.slept, [schedule.SPORTSDB_GAP])    # the second waited its turn
+            with self.assertRaises(urllib.error.HTTPError):
+                self._get("busy")
+            with self.assertRaises(schedule.SportsdbBusy):
+                self._get("c")                                       # refused without a request
+            self.assertEqual(self.urls, ["a", "b", "busy"])
+            self.t += schedule.SPORTSDB_COOL
+            self.assertEqual(self._get("d"), {"ok": "d"})
+
+    def test_default_fetch_uses_the_gate(self):
+        self.assertIs(schedule._sportsdb_fetch(None), schedule._sportsdb_get)
