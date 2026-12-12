@@ -9,7 +9,6 @@ from app.guide import events, xmltv
 log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
-GAME_FIRST, GAME_LAST = 6000, 6299    # the game channel pool (app.sports.channels): reserved, never handed out here
 
 
 def _attr(value):
@@ -319,7 +318,8 @@ def _real_numbers(config, lineup, entries, carried=None):
     block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
     channels = list(listing(config, lineup))
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
-    reserved |= {(n, "") for n in range(GAME_FIRST, GAME_LAST + 1)}   # nor the game channels'
+    from app.sports import guide as sports
+    reserved |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}   # nor the game channel pool's (D5)
     taken, got, wanted, near = set(), {}, {}, {}
 
     def claim(i, n):

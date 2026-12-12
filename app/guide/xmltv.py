@@ -653,7 +653,7 @@ def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=F
             writer.covered.add(int(cid[5:]))
 
 
-SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label for it is a joke a guide should not show
+SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label, as guides name the genre
 
 
 def game_entries(config, lineup_id, now=None):
@@ -681,7 +681,7 @@ def game_entries(config, lineup_id, now=None):
         kickoff = when(start).astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
         teams = " v ".join(t.get("name") or "" for t in reversed(g.get("teams") or []))   # [away, home]: home first
         about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
-        soon = events._program(cid, when(start - sports.AHEAD), when(start), "Upcoming: " + league,
+        soon = events._program(cid, when(start - sports.AHEAD), when(start), league,
                                "Starts %s. %s" % (kickoff, about), logo)
         events._text(soon, "sub-title", ch.get("name") or "", lang="en")
         programs.append(events._order(soon))

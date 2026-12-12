@@ -145,7 +145,7 @@ class GameOutputs(unittest.TestCase):
                          [("coax-game-6000", "Home v Away", "http://logo/home.png")])
         soon, match = programs
         self.assertEqual({p.get("channel") for p in programs}, {"coax-game-6000"})
-        self.assertEqual((soon.findtext("title"), soon.findtext("sub-title")), ("Upcoming: Premier League", "Home v Away"))
+        self.assertEqual((soon.findtext("title"), soon.findtext("sub-title")), ("Premier League", "Home v Away"))
         self.assertTrue(soon.findtext("desc").startswith("Starts "))
         self.assertIn("Home v Away, Premier League.", soon.findtext("desc"))
         self.assertEqual(soon.get("stop"), match.get("start"))
@@ -156,6 +156,19 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual((soon.get("start"), match.get("start"), match.get("stop")),
                          (stamp(start - 24 * H), stamp(start), stamp(start + 3 * H)))
         self.assertEqual(xmltv.game_entries(config(guide="gracenote"), "main"), ([], []))
+
+    def test_full_refresh_writes_the_game_channels(self):
+        from tests.test_guide_xmltv import XmltvTestBase, make_config
+        from app.guide import xmltv
+        self.store(n6000=assignment())
+        base = XmltvTestBase("run")
+        base.setUp()
+        self.addCleanup(base.doCleanups)
+        base.run_refresh(base.default_mapping(), make_config())
+        with open(xmltv.guide_path("main"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('<channel id="coax-game-6000">', text)
+        self.assertEqual(text.count('channel="coax-game-6000"'), 2)
 
     def test_xmltv_fight_card_parts_are_programs(self):
         from app.guide import xmltv
