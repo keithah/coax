@@ -2344,6 +2344,25 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
+**Every game opens.** Tap a game to see its teams, its sources, best first, and the *Add to guide* switches of its
+league and teams. A game on now with a source has *Watch*, which plays it in the browser.
+
+**Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
+
+- It puts that one game in the guide, if no league or team switch already does. It gets a game channel like any
+  other and counts toward the 50 below.
+- It holds the request until the game's channel is in Channels DVR's guide (from 24 hours before the start). Then it
+  schedules that one game in Channels DVR, the same way Channels DVR's own web page records a program, with your
+  default padding. If Channels DVR already has a recording of that program (from a pass, for example), coax leaves
+  that one as it is. If scheduling fails, coax tries again every few minutes.
+
+The panel and the game's row show where the request stands: a ring while it waits, a filled dot once it is scheduled,
+or a dashed ring and, in the panel, the reason in red when Channels DVR refused it. *Cancel recording* takes the
+request back. It also removes the recording coax made in Channels DVR, and the game's channel when *Record* added
+it. A request ends with its game. Held requests are kept in coax's data folder and survive a restart. coax schedules
+a recording only when you press *Record*: *Add to guide* never records, but a Channels DVR pass can catch game
+channels.
+
 **Motorsport sessions.** A race weekend is several sessions, and each one is a game of its own: Formula 1 with
 every practice is about six channels a weekend. Under a motorsport league that is in the guide, four boxes pick
 which sessions get a channel: *Practice*, *Sprint* (with its own qualifying), *Qualifying* and *Race*. All four are

@@ -241,6 +241,32 @@ promised:
 3. If team passes need Gracenote, test whether a Gracenote program id on the XMLTV program (coax already pairs
    Gracenote airings with ESPN games, `AIRING_NEAR`) makes Channels DVR treat it as the real airing.
 
+### Record (built Dec 12, phase 4)
+
+- **One game in the guide.** *Record* on a game no league or team follow covers adds a guide entry of kind `game`
+  (`config.sports.guide`, `app.sports.guide.picks`): chosen like any follow, "by" `game`, counted in the 50 cap
+  and refused with the 409 like a switch, ranked after team and league follows in an overflow, followed under a
+  better source's key (`index.renamed`). A motorsport session a league is not followed for still records.
+- **Held requests** live in `<data>/sports-record.json` (never config): per game key `state` (`held`,
+  `scheduled`, `failed`), `start`, `end`, `added` (Record made the guide entry), `job_id` (the Channels DVR job
+  coax made; empty for one the DVR already had, which coax never deletes) and `error`. Dropped after the game's
+  end, with the guide entry Record added (the DVR syncer's passes and the hourly sports pass).
+- **Scheduling** (`channels_dvr.schedule`, run by `Syncer._record` after every pass, the tick included, and after
+  the new game channels' one-minute guide check): the program starting at the game's (part's) start on
+  `coax-game-<n>` in the lineup's `GET /devices/M3U-<source>/guide`; a job already there for that time and channel
+  (`GET /dvr/jobs`) is kept; else `POST /dvr/jobs/new` with `{Name: airing.Title, Time: airing.Time - padding.start,
+  Duration: airing.Duration + padding.start + padding.end, Channels: [the DVR's channel number], Airing: the guide's
+  airing}`, padding from `GET /dvr`. That is the body Channels DVR's own web UI sends for one airing (read from its
+  admin bundle, `airing-*.js` and `PassEditor-*.js`, Dec 12). A failure is stored on the request, logged once per
+  reason, and tried again at the next pass.
+- **Cancel** deletes the job coax made (`DELETE /dvr/jobs/<id>`, a 404 counting as done, as the web UI does), then
+  the request and the guide entry Record added. Channels DVR out of reach: 502, the request stays.
+- **API.** `POST /api/sports/record {key, on}`; every game payload carries `record`: `null` or
+  `{state, error}`.
+- **Not yet checked live:** the POST and DELETE have not been sent to a real Channels DVR (a write; it waits for
+  the maintainer's go). Whether a Channels DVR pass on a team or league catches game channel listings is still the
+  open check above.
+
 ## Phases
 
 Each phase ships and is tested offline on its own.
