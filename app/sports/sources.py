@@ -175,6 +175,8 @@ def espn_leagues(get_json=None):
         return leagues
     if partial:     # stamped stale, so it is asked again once the backoff is over
         schedule._failed[key] = now
+        got = {(l["sport"], l["slug"]) for l in found}     # and the leagues not answered keep their old copy
+        found += [l for l in leagues or [] if (l.get("sport"), l.get("slug")) not in got]
         stamp = now - datetime.timedelta(days=LEAGUES_DAYS)
     else:
         schedule._failed.pop(key, None)

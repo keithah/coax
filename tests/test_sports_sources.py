@@ -202,6 +202,12 @@ class EspnLeaguesTest(Base):
         self.assertIn("nfl", {l["slug"] for l in sources.espn_leagues(Fake())})
 
 
+    def test_a_partial_list_keeps_the_old_copy_of_a_league_not_answered(self):
+        sources.espn_leagues(Fake())
+        failing = Fake(fail=("https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2",))
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)}, {"eng.2", "uefa.champions", "nfl"})
+
 class EspnDayTest(Base):
     def test_day(self):
         games = {g["title"]: g for g in sources.espn_day("20261212", Fake())}
