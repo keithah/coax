@@ -479,6 +479,11 @@ class FeedHealth:
         del self.notes[MAX_NOTES:]
         _save(self.npath, self.notes)
 
+    def note(self, kind, name, text, now=None):
+        """A bell note that is not about one stream (no Undo): the sports game channels' overflow."""
+        with self.lock:
+            self._note(kind, "", name, ("", ""), text, None, time.time() if now is None else now)
+
     def list(self):
         with self.lock:
             return {"items": copy.deepcopy(self.notes), "unread": sum(1 for n in self.notes if not n.get("read"))}
