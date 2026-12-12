@@ -358,10 +358,39 @@ def _build(raw, now):
             groups.append(group)
         group["members"].append((g, lkey, tkeys))
 
+    # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post
+    # Season", TheSportsDB "NCAA Division 1 Football"): a league is the better source's league when two thirds of
+    # the games it shares with better sources are that league's. Men's and women's share no game (team_of).
+    def best(key):
+        return min(rank.get(r["source"], 9) for r in leagues[key]["sources"])
+
+    votes = {}
+    for group in groups:
+        group["members"].sort(key=lambda m: rank.get(m[0]["source"], 9))
+        top = group["members"][0][1]
+        for other in {m[1] for m in group["members"][1:]} - {top}:
+            if best(other) > best(top):
+                votes.setdefault(other, {})[top] = votes.get(other, {}).get(top, 0) + 1
+    same = {}
+    for other, found in votes.items():
+        top = max(found, key=lambda k: (found[k], k))
+        if found[top] * 3 >= sum(found.values()) * 2:
+            same[other] = top
+
+    def merged(key):
+        while key in same:      # ends: each step is a better source's league
+            key = same[key]
+        return key
+
+    for other in same:
+        gone = leagues.pop(other)
+        leagues[merged(other)]["sources"] += [r for r in gone["sources"] if r not in leagues[merged(other)]["sources"]]
+    aliases.update({k: merged(v) for k, v in aliases.items() if k[2] == "league"})
+
     games = []
     for group in groups:
-        members = sorted(group["members"], key=lambda m: rank.get(m[0]["source"], 9))
-        g, lkey, tkeys = members[0]
+        members = group["members"]
+        g, lkey, tkeys = members[0][0], merged(members[0][1]), members[0][2]
         key = "%s:%s" % (g["source"], g["id"])
         casts = []
         for m, _, _ in members:
