@@ -18,6 +18,7 @@ Failures are contained: a provider that fails to download or parse keeps its old
 id cache, and any lineup that needs that provider keeps its old guide file.
 """
 
+import datetime
 import gzip
 import json
 import logging
@@ -546,6 +547,7 @@ def _refresh(config, sinks):
                     "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
                 continue
             _add_events(config, lineup_id, writer, event_guide)
+            _add_games(config, lineup_id, writer)
             written[lineup_id] = writer
         # Plex's fill comes last, for what is still empty, and only for the lineups that are being written.
         _add_plex(config, written)
@@ -651,11 +653,78 @@ def _add_events(config, lineup_id, writer, event_guide=None, only=None, strict=F
             writer.covered.add(int(cid[5:]))
 
 
+SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label for it is a joke a guide should not show
+
+
+def game_entries(config, lineup_id, now=None):
+    """XMLTV channel and program elements of the live game channels a lineup lists (output.games): (channels,
+    programs). From the channel's start, 24 hours ahead, to the game an Upcoming program, then the game itself, or
+    each part of a fight card as its own program (D7), to the channel's end."""
+    from app.guide import events, output
+    from app.sports import channels as games, guide as sports
+    lineup = output.find_lineup(config, lineup_id)
+    if lineup is None or not output.carries_games(lineup):
+        return [], []
+    zone = events._zone(config)
+    when = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc)  # noqa: E731
+    chans, programs = [], []
+    for ch in games.channels(config, now):
+        g, cid, logo = ch["game"], "game-%d" % ch["game_number"], ch.get("logo") or ""
+        elem = ET.Element("channel", {"id": "coax-" + cid})
+        events._text(elem, "display-name", ch.get("name") or "")
+        if logo:
+            events._text(elem, "icon", None, src=logo)
+        chans.append(elem)
+        league = (g.get("league") or {}).get("name") or ch.get("name") or ""
+        cats = [c for c in ("Sports event", SPORT_CATEGORY.get(g.get("sport"), g.get("sport"))) if c]
+        start = g.get("start") or 0
+        kickoff = when(start).astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
+        teams = " v ".join(t.get("name") or "" for t in reversed(g.get("teams") or []))   # [away, home]: home first
+        about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
+        soon = events._program(cid, when(start - sports.AHEAD), when(start), "Upcoming: " + league,
+                               "Starts %s. %s" % (kickoff, about), logo)
+        events._text(soon, "sub-title", ch.get("name") or "", lang="en")
+        programs.append(events._order(soon))
+        parts = sorted(g.get("parts") or [{"key": g.get("key"), "start": start}], key=lambda p: p["start"])
+        for i, part in enumerate(parts):
+            stop = parts[i + 1]["start"] if i + 1 < len(parts) else g.get("end") or start
+            if stop <= part["start"]:
+                continue
+            name = (part.get("title") or ch.get("name") or "") if len(parts) > 1 else ch.get("name") or ""
+            elem = events._program(cid, when(part["start"]), when(stop), league, about, logo)
+            events._text(elem, "sub-title", name, lang="en")
+            for cat in cats:
+                events._text(elem, "category", cat, lang="en")
+            events._text(elem, "episode-num", "episode/" + str(part.get("key") or g.get("key")), system="coax")
+            events._text(elem, "live", None)
+            events._text(elem, "new", None)
+            programs.append(events._order(elem))
+    return chans, programs
+
+
+def _add_games(config, lineup_id, writer, strict=False):
+    """The game channels' elements (game_entries) into a lineup's writer. A failure leaves them out and keeps the
+    rest of the guide, or with strict raises (the caller then keeps the old file)."""
+    try:
+        chans, programs = game_entries(config, lineup_id)
+    except Exception:  # noqa: BLE001
+        if strict:
+            raise
+        log.exception("game channel guide entries for lineup %s failed", lineup_id)
+        return
+    for elem, out in [(c, writer.channels) for c in chans] + [(p, writer.programmes) for p in programs]:
+        elem.tail = "\n"
+        out.write("  " + ET.tostring(elem, encoding="unicode"))
+    writer.channel_count += len(chans)
+    writer.programme_count += len(programs)
+
+
 def refresh_events(config):
     """Rebuild the event channels' part of every lineup's XMLTV file without downloading anything: each existing
     file is read back, the <channel> and <programme> elements of the lineup's event channels (coax-<id>) are
     dropped, fresh entries from app.guide.events are added, and everything else is kept as written. A lineup with
-    no file yet waits for the next full refresh. ESPN is not asked (Espn offline): slot airings use the scoreboards
+    no file yet waits for the next full refresh. The game channels' elements (game_entries) are rewritten the same
+    way. ESPN is not asked (Espn offline): slot airings use the scoreboards
     and team lists the last full refresh kept. Channels untagged or removed since the last full refresh keep their
     old elements until the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
 
@@ -710,14 +779,14 @@ def _rewrite_events(config, lineup_id, path, event_guide):
                 depth -= 1
                 if depth != 1:
                     continue
-                if elem.tag == "channel" and elem.get("id") not in drop:
+                if elem.tag == "channel" and elem.get("id") not in drop and not _game(elem.get("id")):
                     elem.tail = "\n"
                     writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.channel_count += 1
                     kept = _coax_id(elem.get("id"))
                     if kept is not None:
                         writer.listed.add(kept)
-                elif elem.tag == "programme" and elem.get("channel") not in drop:
+                elif elem.tag == "programme" and elem.get("channel") not in drop and not _game(elem.get("channel")):
                     elem.tail = "\n"
                     writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.programme_count += 1
@@ -727,10 +796,15 @@ def _rewrite_events(config, lineup_id, path, event_guide):
             raise ValueError("not an XMLTV document (root element is not <tv>)")
         if event_ids:
             _add_events(config, lineup_id, writer, event_guide, only=event_ids, strict=True)
+        _add_games(config, lineup_id, writer, strict=True)
         writer.finish(path)
         return writer.programme_count
     finally:
         writer.discard()
+
+
+def _game(xid):
+    return (xid or "").startswith("coax-game-")
 
 
 def _coax_id(xid):

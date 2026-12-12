@@ -136,6 +136,55 @@ class GameOutputs(unittest.TestCase):
         cfg["lineups"] = [dict(lu, guide="gracenote") for lu in cfg["lineups"]]
         self.assertIsNone(xcapi.find(cfg, "2000006000"))       # in no lineup's playlist
 
+    def test_xmltv_upcoming_then_the_game(self):
+        from app.guide import xmltv
+        start = int(NOW // 60 * 60) + H
+        self.store(n6000=assignment(start=start))
+        chans, programs = xmltv.game_entries(config(), "main")
+        self.assertEqual([(c.get("id"), c.findtext("display-name"), c.find("icon").get("src")) for c in chans],
+                         [("coax-game-6000", "Home v Away", "http://logo/home.png")])
+        soon, match = programs
+        self.assertEqual({p.get("channel") for p in programs}, {"coax-game-6000"})
+        self.assertEqual((soon.findtext("title"), soon.findtext("sub-title")), ("Upcoming: Premier League", "Home v Away"))
+        self.assertTrue(soon.findtext("desc").startswith("Starts "))
+        self.assertIn("Home v Away, Premier League.", soon.findtext("desc"))
+        self.assertEqual(soon.get("stop"), match.get("start"))
+        self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Premier League", "Home v Away"))
+        self.assertEqual([c.text for c in match.findall("category")], ["Sports event", "Soccer"])
+        self.assertEqual(match.find("icon").get("src"), "http://logo/home.png")
+        stamp = lambda t: time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(t))  # noqa: E731
+        self.assertEqual((soon.get("start"), match.get("start"), match.get("stop")),
+                         (stamp(start - 24 * H), stamp(start), stamp(start + 3 * H)))
+        self.assertEqual(xmltv.game_entries(config(guide="gracenote"), "main"), ([], []))
+
+    def test_xmltv_fight_card_parts_are_programs(self):
+        from app.guide import xmltv
+        start = int(NOW // 60 * 60) + H
+        parts = [{"key": "c:1", "title": "UFC 300: Prelims", "start": start, "stop": None},
+                 {"key": "c:2", "title": "UFC 300: Main Card", "start": start + 2 * H, "stop": None}]
+        self.store(n6000=assignment("c:1", start=start, teams=(), parts=parts))
+        _chans, programs = xmltv.game_entries(config(), "main")
+        self.assertEqual([(p.findtext("sub-title"), p.findtext("episode-num")) for p in programs[1:]],
+                         [("UFC 300: Prelims", "episode/c:1"), ("UFC 300: Main Card", "episode/c:2")])
+        self.assertEqual(programs[1].get("stop"), programs[2].get("start"))
+
+    def test_events_rewrite_replaces_the_game_channels(self):
+        from app import guide
+        from app.guide import xmltv
+        with tempfile.TemporaryDirectory() as cache, mock.patch.object(guide, "CACHE_DIR", cache):
+            path = xmltv.guide_path("main")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv><channel id="coax-1"/>'
+                        '<channel id="coax-game-6001"/><programme channel="coax-game-6001" start="x" stop="y"/>'
+                        '<programme channel="coax-1" start="x" stop="y"/></tv>\n')
+            self.store(n6000=assignment())
+            self.assertTrue(xmltv.refresh_events(config())["lineups"]["main"]["ok"])
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        self.assertNotIn("coax-game-6001", text)
+        self.assertIn('<channel id="coax-1" />', text)
+        self.assertEqual(text.count('channel="coax-game-6000"'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
