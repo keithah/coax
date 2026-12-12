@@ -260,11 +260,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
   airing now, hiding never edits config (the one config edit is the channels switching to XMLTV when a group is tagged), and a
   channel is always Gracenote or XMLTV.
-- **A game is listed once, on the kind Settings picks** (Dec 8). When a team channel and event slots carry the same game,
-  Settings > Sports schedules > *Games on team and event channels* (Team, the default; Event; Both) picks which is listed,
-  the first in lineup order; the others keep their numbers and lend their streams as backups after the channel's own,
-  never written into it. Asked for by the maintainer: a deliberate exception to the no-knobs rule. Slot names are looked
-  up against real schedules after each refresh (never the 5-minute tick), 6 h back to 48 h ahead.
+- **Slot and team channels are never listed; a game is a game channel** (Dec 11, replacing Dec 8's "A game is
+  listed once, on the kind Settings picks"). A channel in an event group is a source only: it is in no output (M3U,
+  XMLTV, HDHomeRun, Xtream Codes, channel collections, the DVR sync), whatever its event is doing, and keeps its
+  number reserved so no other channel moves. It stays in config and on the Channels page (*Source only*), and a tune
+  of its address still plays. A game appears only as a game channel (6000 to 6299) when its league or team is in the
+  guide. Settings > Sports schedules > *Games on team and event channels* no longer applies; the collapse and the
+  lending of streams between slot and team channels are dead code until removed.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s

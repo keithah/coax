@@ -479,6 +479,19 @@ pass record every one of them).
 
 ### Event groups, slots (app/guide/events.py, server.h_provider_groups_save)
 
+**Never listed (Dec 11).** A channel in an event group, slot or team, is a source only: its games reach the outputs
+as game channels (app/sports, 6000 to 6299). `output.source_only(config, ch)` (`events.event_group`, a failed lookup
+means an ordinary channel) is the one check: `output._entries` leaves the channel out (M3U, `numbered`, `grouped`,
+`listed_channels`, so HDHomeRun, Xtream Codes, channel collections and the Settings Guide counts), `xmltv._add_events`
+drops its `<channel>` and programs, and `channels_dvr._snapshot` leaves it out of its members and drops its
+`fingerprint` entries. Its place is still counted (`_entries` position, `_real_numbers` over `listing`), so a lineup
+with a start number or a TV lineup gives every other channel the number it had. A tune of its uuid still plays
+(`hub.channel_of` reads config) and so does an Xtream play of its id (`xcapi.find`). The Channels page tags it
+*Source only*. What this file says below about a slot or team channel being listed or hidden, the one listing per
+game (`events.collapse`, `prefer`), borrowed streams (`events.borrowed`, `check_lent`) and the events-only XMLTV
+rebuild describes code the outputs no longer reach; it stays until a separate change removes it. The slot and team
+readings themselves (`slot_state`, `team_state`, `entries`, `resolve`, fight cards) still run and are tested.
+
 A provider's `event_groups` tag makes the group's channels slot channels (`events.event_group`: main stream's catalog
 group is tagged and selected; no catalog, or a renamed group, means an ordinary channel). Saving the Groups dialog
 (`PUT .../groups`; `event_groups` is a change set, a tag per changed group and `null` to remove one, merged into the
