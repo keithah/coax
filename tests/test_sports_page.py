@@ -388,7 +388,7 @@ return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(
   off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
         day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
         panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
-  lhead: /class="sp-row sp-lhead">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><ul class="sp-games">/s.test(day(on)),
+  lhead: /<summary>.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/summary><div class="sp-kids"><ul class="sp-games">/s.test(day(on)),
   summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
         picked = ["practice", "sprint", "qualifying+", "race+"]
         self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
@@ -453,6 +453,14 @@ await pin("Unamerican Football", false); return { pinned, unpinned: sportsListHt
         head, rest = got["unpinned"].split("All sports")
         self.assertNotIn("Unamerican Football", head)
         self.assertIn('aria-label="Pin Unamerican Football"', rest)
+
+    def test_day_leagues_start_closed_and_stay_as_left(self):
+        got = self.run_js("""await pickDay(undefined); const closed = bodyHtml();
+st.open.add("s:l:efl"); await setGuide("league", "l:efl", true); return { closed, opened: bodyHtml() };""")
+        self.assertIn('<details class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><summary>', got["closed"])
+        self.assertIn('<button type="button" class="sp-link" data-league="l:efl"><b>EFL Championship</b></button>', got["closed"])
+        self.assertIn(">2 games<", got["closed"])                    # the count shows while closed
+        self.assertIn('data-id="s:l:efl" open data-row="l:efl"', got["opened"])    # kept through the refresh
 
     def test_day_change(self):
         got = self.run_js("await pickDay(undefined); await pickDay('2026-12-09'); return { asked, html: bodyHtml() };")

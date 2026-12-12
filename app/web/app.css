@@ -1258,6 +1258,9 @@ body.watch-only .shell { padding-left: 0; }
 .sp-league { margin-bottom: 6px; }
 .sp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 9px 14px; border-bottom: 1px solid var(--border); min-width: 0; }
 .sp-lhead { padding: 12px 0 8px; font-size: 15px; }
+.sp-league > summary { font-size: 15px; padding: 12px 0 10px; }
+.sp-league > .sp-kids { padding-left: 22px; }
+.sp-league .sp-games { padding-left: 0; }
 .sp-lhead .faint { font-size: 13.5px; margin-left: 4px; }
 .sp-name { min-width: 0; flex: 1 1 140px; overflow: hidden; text-overflow: ellipsis; }
 .sp-sport-name .sp-name { white-space: nowrap; }

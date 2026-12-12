@@ -81,6 +81,7 @@ function onClick(e) {
     return;
   }
   const d = t.dataset;
+  if (t.closest("summary") && (d.league || d.team || d.pin || d.fav)) e.preventDefault();
   if (d.src !== undefined) toggleSources(t);
   else if (d.tab) go(d.tab === "browse" ? "#/sports/browse" : "#/sports");
   else if (d.date) pickDay(d.date);
@@ -325,7 +326,9 @@ export function scheduleHtml(d) {
   const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
     return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
-  const body = ls.length ? ls.map((l) => `<section class="sp-league" data-row="${esc(l.key)}"><div class="sp-row sp-lhead"><span class="sp-name"><b>${esc(l.name)}</b> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span>${guideSwitch("league", l.key, l.in_guide)}${sessionsHtml(l.key, l.sessions)}</div>${gamesHtml(l.games)}</section>`).join("")
+  // each league closed until opened (st.open keeps it across a redraw); its name opens it alone
+  const body = ls.length ? ls.map((l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+    gamesHtml(l.games), ` data-row="${esc(l.key)}"`, "sp-league")).join("")
     : `<p class="faint small sp-pad">No ${esc(d.sport || "")} games on this day.</p>`;
   return `<div class="sp-days">${strip}</div>${body}`;
 }
@@ -473,7 +476,7 @@ export function toggleSources(btn) {
 
 const kindMark = (k) => `<span class="sp-kind">${k === "cup" ? "cup" : "league"}</span>`;
 const count = (n) => `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`;
-const node = (id, summary, kids, attrs = "") => `<details class="sp-node" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
+const node = (id, summary, kids, attrs = "", cls = "") => `<details class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
 
 // Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
 // league or cup > team, each team opening in place to its games in every competition.
