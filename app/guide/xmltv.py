@@ -684,9 +684,13 @@ def game_entries(config, lineup_id, now=None):
         kickoff = when(start).astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
         teams = " v ".join(t.get("name") or "" for t in reversed(g.get("teams") or []))   # [away, home]: home first
         about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
+        info = g.get("info") or {}      # an enricher's (app.sports.plugins): Gracenote's description and picture
+        if info.get("desc"):
+            about = "%s %s" % (about, info["desc"])
+        picture = info.get("image") or logo
         soon = events._program(cid, when(start - sports.AHEAD), when(start), league,
                                "Starts %s. The stream opens at the start; until then this channel may show "
-                               "nothing. %s" % (kickoff, about), logo)
+                               "nothing. %s" % (kickoff, about), picture)
         events._text(soon, "sub-title", ch.get("name") or "", lang="en")
         programs.append(events._order(soon))
         parts = sorted(g.get("parts") or [{"key": g.get("key"), "start": start}], key=lambda p: p["start"])
@@ -695,7 +699,7 @@ def game_entries(config, lineup_id, now=None):
             if stop <= part["start"]:
                 continue
             name = (part.get("title") or ch.get("name") or "") if len(parts) > 1 else ch.get("name") or ""
-            elem = events._program(cid, when(part["start"]), when(stop), league, about, logo)
+            elem = events._program(cid, when(part["start"]), when(stop), league, about, picture)
             events._text(elem, "sub-title", name, lang="en")
             for cat in cats:
                 events._text(elem, "category", cat, lang="en")

@@ -77,7 +77,7 @@ class ChannelsTest(unittest.TestCase):
                                        "xmltv_provider": "", "reviewed": False})
         self.assertEqual(ch["streams"], [{"provider": "p1", "stream_id": "12"}])
         self.assertEqual(ch["logo"], "http://logo/t/b")
-        self.assertEqual(set(ch["game"]), {"key", "start", "end", "sport", "league", "teams", "parts"})
+        self.assertEqual(set(ch["game"]), {"key", "start", "end", "sport", "league", "teams", "parts", "info"})
         self.assertEqual(ch["game"]["league"], {"key": "l/epl", "name": "League"})
         self.assertEqual(channels.find({}, uuid="game-6000", now=NOW)["id"], "900000000")
         self.assertEqual(channels.find({}, id=900000000, now=NOW)["uuid"], "game-6000")

@@ -30,9 +30,8 @@ import threading
 import time
 
 from app import config as configmod
-from app.guide import events
 
-from . import guide
+from . import common, guide
 from .match import UHD
 
 log = logging.getLogger("coax.sports.channels")
@@ -123,13 +122,13 @@ def _name(g, parts):
         return "%s v %s" % (teams[1], teams[0])     # teams are [away, home]: the home side first
     title = parts[0].get("title") or ""
     if len(parts) > 1:    # a card is named for the event, not its first part
-        title = re.sub(r"[\s:|-]+$", "", events._CARD_PART.sub("", title)).strip() or title
+        title = re.sub(r"[\s:|-]+$", "", common._CARD_PART.sub("", title)).strip() or title
     return title
 
 
 def _when(epoch, config):
     try:
-        return datetime.datetime.fromtimestamp(epoch, events._zone(config)).strftime("%a %b %-d %H:%M")
+        return datetime.datetime.fromtimestamp(epoch, common._zone(config)).strftime("%a %b %-d %H:%M")
     except Exception:  # noqa: BLE001 - the time is only for the message
         return time.strftime("%b %d %H:%M", time.localtime(epoch))
 
@@ -160,6 +159,12 @@ def plan(config, now=None, health=None, games=None):
     return out
 
 
+def _lead(key, members):
+    """The game a unit (a game, or a fight card's parts) is named and enriched for: the one of its key, else the first."""
+    parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
+    return next((g for g in parts if g["key"] == key), parts[0])
+
+
 def _plan(config, now, health, games):
     state = _load()
     old = copy.deepcopy(state)
@@ -180,10 +185,12 @@ def _plan(config, now, health, games):
         if p and p["state"] != "no_time":       # an untimed game: no channel, and no bell (nothing was left out)
             units.setdefault(p.get("card") or g["key"], []).append((g, p))
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
+    from . import plugins
+    info = plugins.enrich(config, [_lead(key, m) for key, m in units.items()])   # local reads only, never a request
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
-        lead = next((g for g in parts if g["key"] == key), parts[0])
+        lead = _lead(key, members)
         end = max(guide.end(g) for g in parts)
         number = p["channel"]
         if number is None:
@@ -208,7 +215,7 @@ def _plan(config, now, health, games):
             # "final" is stored so the early end holds once the index no longer lists the game
             "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
                        **({"final": True} if g.get("final") else {})} for g in parts],
-            "streams": _streams(parts, config)}
+            "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
     state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:
         try:
@@ -227,7 +234,8 @@ def channel(number, a):
                "streams": [dict(s) for s in a.get("streams") or []]})
     ch["guide"].update({"mode": "xmltv", "xmltv_id": "coax-game-%d" % n})
     ch["game"] = {"key": a["game_key"], "start": a.get("start"), "end": a.get("end"), "sport": a.get("sport"),
-                  "league": a.get("league"), "teams": a.get("teams") or [], "parts": a.get("parts") or []}
+                  "league": a.get("league"), "teams": a.get("teams") or [], "parts": a.get("parts") or [],
+                  "info": a.get("info") or {}}
     ch["game_number"] = n
     return ch
 
