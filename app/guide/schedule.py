@@ -184,6 +184,8 @@ def _sportsdb_url(key, rest):
 class SportsdbBusy(Exception):
     """TheSportsDB answered 429 a moment ago: not asked again until the cool-down has passed."""
 
+    code = 429      # read as the 429 it stands for (sports.sources._failed)
+
 
 def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
     """One request through the gate: spaced SPORTSDB_GAP apart, refused during the cool-down after a 429."""
