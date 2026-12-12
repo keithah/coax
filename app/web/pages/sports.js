@@ -389,7 +389,7 @@ export function recordHtml(g) {
   const r = g.record;
   if (!r) return `<button type="button" class="btn btn-primary" data-record="${esc(g.key)}" data-on="1">${icon("record")}Record</button>`;
   const text = r.state === "failed" ? `<span class="sp-note bad small">${REC.failed}${r.error ? `: ${esc(r.error)}` : ""}</span>`
-    : `<span class="sp-note small${r.state === "scheduled" ? " ok" : ""}">${recDot(r)}${r.state === "scheduled" ? "Recording scheduled in Channels DVR" : "Recording: scheduled in Channels DVR once its channel is in the guide"}</span>`;
+    : `<span class="sp-note small${r.state === "scheduled" ? " ok" : ""}">${recDot(r)}${r.state === "scheduled" ? "Recording scheduled in Channels DVR" : "Record requested: scheduled in Channels DVR once its channel is in the guide"}</span>`;
   return `${text}<button type="button" class="btn" data-record="${esc(g.key)}" data-on="0">Cancel recording</button>`;
 }
 

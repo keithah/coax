@@ -311,7 +311,7 @@ return { before, held, row, off: modal.body.innerHTML, posts: asked.slice(n).fil
         self.assertIn('<button type="button" class="btn btn-primary" data-record="g2" data-on="1">', got["before"])
         self.assertEqual(got["posts"], ['POST /api/sports/record {"key":"g2","on":true}',
                                         'POST /api/sports/record {"key":"g2","on":false}'])
-        self.assertIn("Recording: scheduled in Channels DVR once its channel is in the guide", got["held"])
+        self.assertIn("Record requested: scheduled in Channels DVR once its channel is in the guide", got["held"])
         self.assertIn('data-record="g2" data-on="0">Cancel recording</button>', got["held"])
         self.assertIn('<span class="sp-teams"><span class="sp-rec" role="img" aria-label="Record requested"', got["row"])
         self.assertIn('data-record="g2" data-on="1">', got["off"])
