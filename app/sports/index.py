@@ -41,10 +41,11 @@ everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
 
 A league key can stop being a league: when leagues of two sources become one row the better source's key wins
 (the merge needs a shared game, so it can appear days after a follow was saved), and a league whose country was
-found from its name leaves '<sport>/intl/...'. The alias table keeps each such key (source "key", kind "league")
-with the key it is filed under now; canonical() reads it and app.sports.guide.follows resolves every stored follow
-through it, so config is never rewritten. Team keys never merge after the fact (a team is matched when it is first
-seen), so they have no such alias.
+found from its name leaves '<sport>/intl/...'. A team key can stop being a team too: a club seen only in an
+international competition is '<sport>/intl/<name>' until a game of its own country comes into the window, which
+files it under that country (national games are matched first). The alias table keeps each such key (source
+"key", kind "league" or "team") with the key it is filed under now; canonical() reads it and
+app.sports.guide.follows resolves every stored follow through it, so config is never rewritten.
 
 Stream URLs and credentials never enter the index.
 """
@@ -473,6 +474,7 @@ def _build(raw, now):
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
     leagues, teams, aliases, buckets_of, groups, buckets, moved = {}, {}, {}, {}, [], {}, {}
+    moved_teams = {}
 
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
@@ -527,6 +529,8 @@ def _build(raw, now):
             team["sources"].append(ref)
         if sid:
             aliases[(g["source"], sid, "team")] = found
+        if not country and team["country"]:     # a club met abroad: the key it had while only its cup was listed
+            moved_teams["%s/intl/%s" % (_slug(sport), _slug(name) or "team")] = found
         return found
 
     for g in source_games:
@@ -582,6 +586,7 @@ def _build(raw, now):
     # every key that is no longer a league, with the league it is now (see the module note)
     aliases.update({("key", old, "league"): merged(new)
                     for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
+    aliases.update({("key", old, "team"): new for old, new in moved_teams.items() if old not in teams})
 
     games = []
     for group in groups:
@@ -794,8 +799,9 @@ def leagues_of(keys):
 
 
 def canonical(kind, keys):
-    """{key: the key it is filed under now} of the league keys among these that became another league's (two
-    sources' leagues merged, or a country found from the name). Other keys are left out."""
+    """{key: the key it is filed under now} of the league (kind "league") or team ("team") keys among these that
+    became another's (two sources' leagues merged, a country found from the name, a club met abroad given its
+    country). Other keys are left out."""
     keys = list(keys)
     return _read(lambda con: dict(con.execute(
         "SELECT source_id, key FROM alias WHERE source = 'key' AND kind = ? AND source_id IN (%s)"

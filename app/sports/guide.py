@@ -89,18 +89,19 @@ def session(game):
     return next((name for name, words in _SESSION if words.search(text)), "race")
 
 
-def _now(keys):
-    """{stored league key: the key the index files it under now} of those that moved (index.canonical)."""
+def _now(keys, kind="league"):
+    """{stored league (or team) key: the key the index files it under now} of those that moved (index.canonical)."""
     from . import index     # here: the index imports this module
-    return index.canonical("league", keys)
+    return index.canonical(kind, keys)
 
 
 def follows(config):
-    """(league keys, team keys) in the guide: the keys as stored, and for a league whose key became another
-    league's (index.canonical) that league's key too, so its games are chosen and it reads as in the guide."""
+    """(league keys, team keys) in the guide: the keys as stored, and for a league or team whose key became another
+    (index.canonical) that key too, so its games are chosen and it reads as in the guide."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
     leagues = {e["key"] for e in entries if e.get("kind") == "league"}
-    return leagues | set(_now(leagues).values()), {e["key"] for e in entries if e.get("kind") == "team"}
+    teams = {e["key"] for e in entries if e.get("kind") == "team"}
+    return leagues | set(_now(leagues).values()), teams | set(_now(teams, "team").values())
 
 
 def picks(config):

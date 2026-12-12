@@ -198,6 +198,24 @@ class SportsIndexTest(unittest.TestCase):
         self.refresh(NOW + 11.5 * H)        # 00:30 Eastern on Dec 12: Dec 11 is no longer read
         self.assertIn("espn:8", [g["key"] for g in index.games(NOW + 8 * H, NOW + 12 * H)])
 
+    def test_a_team_followed_from_a_cup_keeps_its_games_once_it_has_a_country(self):
+        from app.sports import guide as sguide
+        ucl = game("espn", "50", "UEFA Champions League", "soccer/uefa.champions", NOW + 7 * H, ("Inter", "51"),
+                   ("Ajax", "52"), kind="international", country="")
+        self.fakes.espn = {"20261211": [ucl]}
+        self.refresh(NOW + H)
+        [ajax] = [t["key"] for g in index.games(NOW, NOW + D) for t in g["teams"] if t["name"] == "Ajax"]
+        self.assertEqual(ajax, "unamerican-football/intl/ajax")
+        follow = {"sports": {"guide": [{"kind": "team", "key": ajax}]}}
+        # a league game of Ajax comes into the window: the club is filed under its country from now on
+        ere = game("espn", "60", "Dutch Eredivisie", "soccer/ned.1", NOW + 26 * H, ("PSV", "61"), ("Ajax", "52"),
+                   country="Netherlands")
+        self.fakes.espn = {"20261211": [ucl], "20261212": [ere]}
+        self.refresh(NOW + 2 * H)
+        leagues, teams = sguide.follows(follow)
+        self.assertEqual(sorted(g["key"] for g in index.followed(leagues, teams)), ["espn:50", "espn:60"])
+        self.assertEqual(index.canonical("team", [ajax]), {ajax: "unamerican-football/netherlands/ajax"})
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,

@@ -3406,10 +3406,10 @@ class Handler(BaseHTTPRequestHandler):
             old = copy.deepcopy(cfg)
             entries = cfg["sports"]["guide"]
             was = next((e for e in entries if (e["kind"], e["key"]) == (kind, key)), None)
-            if not on and kind == "league":     # also the entries stored under a key that merged into this one
-                moved = index.canonical("league", [e["key"] for e in entries if e["kind"] == "league"])
+            if not on and kind in ("league", "team"):   # also the entries stored under a key that became this one
+                moved = index.canonical(kind, [e["key"] for e in entries if e["kind"] == kind])
                 entries = cfg["sports"]["guide"] = [e for e in entries if not (
-                    e["kind"] == "league" and moved.get(e["key"]) == key)]
+                    e["kind"] == kind and moved.get(e["key"]) == key)]
             entry = {"kind": kind, "key": key}
             picked = (was or {}).get("sessions") if sessions is None else lazy("app.config").sports_sessions(sessions)
             if picked is not None:
