@@ -73,7 +73,7 @@ class UiPageTests(unittest.TestCase):
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
                  "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
                  "const logo = () => ''; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
-                 "const fmtHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
+                 "const fmtHtml = () => ''; const gameHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
                  "const flag = (cc) => '[' + cc + ']';"
                  "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
                  ".filter(Boolean).join(', '); }")

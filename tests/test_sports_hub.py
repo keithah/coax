@@ -203,5 +203,36 @@ class GameChannelRoutesTest(Pool):
         self.assertEqual(status, 404)
 
 
+class GameChannelCardTest(unittest.TestCase):
+    """The Status card of a game channel: its game, the source playing, the count; no drag, no Disable."""
+
+    def test_card(self):
+        import re
+        from tests.test_ui_pages import NODE, run, source
+        if not NODE:
+            self.skipTest("node is not installed")
+        js = source("status.js")
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("gameHtml", "feedsHtml"))
+        stubs = "const esc = (s) => String(s); const icon = () => ''; const timeLeft = () => '';"
+        feeds = [{"provider": "p1", "provider_name": "Fast", "stream_id": "a", "name": "US: CBS", "playing": True},
+                 {"provider": "p2", "provider_name": "IPTV", "stream_id": "b", "name": "EVENT 07"}]
+        game = {"start": 1, "league": {"name": "NFL"}, "teams": []}
+        x = {"channel_id": GAME, "game": game, "feeds": feeds}
+        plain = {"channel_id": 1, "feeds": feeds}
+        ended = {"channel_id": GAME, "game": game, "feeds": []}
+        got = run(stubs + fns + "console.log(JSON.stringify([%s].map((x) => [gameHtml(x), feedsHtml(x)])))"
+                  % ", ".join(json.dumps(v) for v in (x, plain, ended)))
+        self.assertIn("NFL · Started ", got[0][0])
+        self.assertIn("2 sources", got[0][0])
+        self.assertIn("Playing US: CBS · Fast", got[0][0])
+        self.assertNotIn("data-feed-off", got[0][1])
+        self.assertNotIn("data-feed-drag", got[0][1])
+        self.assertIn("data-feed-switch", got[0][1])
+        self.assertEqual(got[1][0], "")
+        self.assertIn("data-feed-off", got[1][1])
+        self.assertIn("data-feed-drag", got[1][1])
+        self.assertIn("Game over", got[2][0])
+
+
 if __name__ == "__main__":
     unittest.main()
