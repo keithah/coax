@@ -45,11 +45,14 @@ TEAM = {"team": {"key": "t:lee", "name": "Leeds", "sport": "Unamerican Football"
 FOUND = {"leagues": [{"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "games": 10, "in_guide": False}],
          "teams": [{"key": "t:sun", "name": "Sunderland", "sport": "Unamerican Football", "country": "England",
                     "league_names": ["EFL Championship", "FA Cup"], "games": 4, "in_guide": False}]}
+LEAGUE = {"league": {"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "logo": ""},
+          "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "games": 3, "in_guide": True}], "in_guide": False, "games": [GAME_NONE]}
 REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
            "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
 ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
           "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
           "GET /api/sports/browse?sport=Unamerican%20Football": BROWSE, "GET /api/sports/team?key=t%3Alee": TEAM,
+          "GET /api/sports/league?key=l%3Aefl": LEAGUE,
           "GET /api/sports/search?q=sunder": FOUND, "GET /api/sports/search?q=zzz": {"leagues": [], "teams": []}}
 
 
@@ -465,7 +468,7 @@ const html = bodyHtml();
 await setGuide("team", "t:sun", true);
 return { html, asked, none: resultsHtml({ leagues: [], teams: [] }) };""")
         html = got["html"]
-        self.assertIn('data-league="l:efl" data-league-sport="Unamerican Football">EFL Championship<', html)
+        self.assertIn('data-league="l:efl">EFL Championship<', html)
         self.assertIn('data-team="t:sun">Sunderland<', html)
         self.assertIn("Unamerican Football · EFL Championship · FA Cup", html)
         self.assertIn('data-guide="team" data-key="t:sun"', html)
@@ -475,22 +478,33 @@ return { html, asked, none: resultsHtml({ leagues: [], teams: [] }) };""")
         self.assertEqual(got["asked"][-1], "GET /api/sports/search?q=sunder")   # the results are fetched again
         self.assertIn("No team or league matches", got["none"])
 
-    def test_team_schedule_and_back(self):
+    def test_a_club_or_a_league_alone_from_the_address(self):
         got = self.run_js("""await pickDay(undefined); await search("sunder");
-await openTeam("t:lee"); const team = bodyHtml(); const q = st.q;
-st.view = st.back; st.team = null; return { team, q, back: bodyHtml(), asked };""")
+openTeam("t:lee"); const hash = location.hash; await follow(); const team = bodyHtml(); const q = st.q;
+location.hash = "#/sports/browse?league=l%3Aefl"; await follow(); const league = bodyHtml();
+location.hash = "#/sports"; await follow();
+return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/sports/browse"), parseHash("#/sports")] };""")
+        self.assertEqual(got["hash"], "#/sports/browse?team=t%3Alee")    # a name sets the address, so Back works
         self.assertEqual(got["q"], "")                              # picking a team leaves the search
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])
         team = got["team"]
-        self.assertIn("data-back", team)
+        self.assertIn('aria-selected="true">Browse<', team)
+        self.assertIn('data-tab="browse"', team)                    # back to the sport's tree
         self.assertRegex(team, r'checked data-guide="team" data-key="t:lee"><span class="track"></span><span>In guide<')
         self.assertIn("Arsenal v. Bournemouth", team)               # every competition
         self.assertIn("Channel 6003 from Sun 16:00", team)
+        league = got["league"]
+        self.assertIn("GET /api/sports/league?key=l%3Aefl", got["asked"])
+        self.assertIn("<b>EFL Championship</b>", league)
+        self.assertIn('data-game="g2"', league)                     # its games
+        self.assertIn('data-team="t:lee">Leeds</button>', league)   # and its clubs, each opening alone
+        self.assertNotIn("sp-comp", league)                         # the header names the competition
         self.assertIn("sp-days", got["back"])
+        self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
 
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
-await openLeague("l:efl", "Unamerican Football"); const opened = bodyHtml();
+st.open.add("c:England"); st.open.add("l:l:efl"); draw(); const opened = bodyHtml();
 await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         closed = got["closed"]
         self.assertLess(closed.index("International"), closed.index("England"))

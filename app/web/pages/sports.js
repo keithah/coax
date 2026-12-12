@@ -12,12 +12,12 @@ const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB
 const LIVE_FOR = 3 * 3600;
 const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying", "Qualifying"], ["race", "Race"]];
 
-// view: schedule, browse or team; back: the view a team was opened from
+// view: schedule, browse or focus (one league or club alone, from the address); focus: {kind, key, data}
 export const st = {};
 let root, asks = 0, dayAsks = 0;
 
 function reset() {
-  Object.assign(st, { view: "schedule", back: "schedule", sport: null, day: null, browse: null, team: null,
+  Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
     q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, error: null });
 }
 reset();
@@ -44,6 +44,30 @@ export async function mount(el) {
   }, true);
   root.addEventListener("change", onChange);
   await loadDay();
+  const at = parseHash();
+  if (at.focus || at.view === "browse") await follow();
+}
+
+// The address: #/sports (Schedule), #/sports/browse, and one league or club alone, #/sports/browse?league=<key> or
+// ?team=<key>. Tabs and names set it, so the browser's Back goes back a view.
+export function parseHash(hash = location.hash) {
+  const [path, query = ""] = hash.replace(/^#\/?/, "").split("?");
+  const p = new URLSearchParams(query), kind = p.get("league") ? "league" : p.get("team") ? "team" : null;
+  return { view: path.split("/")[1] === "browse" ? "browse" : "schedule", focus: kind ? { kind, key: p.get(kind) } : null };
+}
+
+export const focusHash = (kind, key) => `#/sports/browse?${kind}=${encodeURIComponent(key)}`;
+const go = (hash) => { if (location.hash === hash) follow(); else location.hash = hash; };
+
+// The router calls this for a new address on this page: followed in place, nothing reloaded but the view.
+export function reroute() {
+  follow();
+  return true;
+}
+
+export function follow() {
+  const at = parseHash();
+  return at.focus ? openFocus(at.focus.kind, at.focus.key) : showView(at.view);
 }
 
 export function unmount() { hideRefused(); panel?.close(); root = null; }
@@ -58,13 +82,12 @@ function onClick(e) {
   }
   const d = t.dataset;
   if (d.src !== undefined) toggleSources(t);
-  else if (d.tab) showView(d.tab);
+  else if (d.tab) go(d.tab === "browse" ? "#/sports/browse" : "#/sports");
   else if (d.date) pickDay(d.date);
   else if (d.pin) pin(d.pin, t.getAttribute("aria-pressed") !== "true");
   else if (d.sport) pickSport(d.sport);
   else if (d.team) openTeam(d.team);
-  else if (d.league) openLeague(d.league, d.leagueSport);
-  else if (d.back !== undefined) { st.view = st.back; st.team = null; draw(); }
+  else if (d.league) openLeague(d.league);
 }
 
 function draw() {
@@ -103,14 +126,13 @@ export const pickDay = (date) => loadDay(date, st.sport);
 export async function pickSport(sport) {
   st.sport = sport;
   if (st.view === "browse") return loadBrowse(sport);
-  st.view = "schedule";
-  st.team = null;
+  if (st.view === "focus") return go("#/sports");
   return loadDay(st.day?.date, sport);
 }
 
 export async function showView(view) {
   st.view = view;
-  st.team = null;
+  st.focus = null;
   draw();
   if (view === "browse" && st.browse?.sport !== st.sport) return loadBrowse(st.sport);
   if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
@@ -123,27 +145,22 @@ function clearSearch() {
   if (root) $("#spQ", root).value = "";
 }
 
-export async function openTeam(key) {
-  clearSearch();
-  if (st.view !== "team") st.back = st.view;
-  st.view = "team";
-  st.team = null;
-  draw();
-  try { st.team = await api.sportsTeam(key); st.error = null; } catch (e) { st.error = e.message; }
-  draw();
-}
+export const openTeam = (key) => go(focusHash("team", key));
+export const openLeague = (key) => go(focusHash("league", key));
 
-// Browse at a league: its sport, its country and the league itself open, scrolled into view.
-export async function openLeague(key, sport) {
+// One league or club alone (the address names it): its games over the 14 days, and a league's clubs.
+export async function openFocus(kind, key) {
   clearSearch();
-  st.view = "browse";
-  st.team = null;
-  if (sport) st.sport = sport;
-  await loadBrowse(st.sport);
-  const c = (st.browse?.countries || []).find((x) => (x.leagues || []).some((l) => l.key === key));
-  if (c) { st.open.add(`c:${c.country}`); st.open.add(`l:${key}`); }
+  st.view = "focus";
+  st.focus = { kind, key, data: null };
   draw();
-  if (root) root.querySelector(`[data-row="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center" });
+  let data = null, error = null;
+  try { data = await (kind === "league" ? api.sportsLeague(key) : api.sportsTeam(key)); } catch (e) { error = e.message; }
+  if (st.focus?.key !== key || st.focus.kind !== kind) return;     // another address since
+  st.focus.data = data;
+  if (data) st.sport = (data.league || data.team).sport || st.sport;
+  st.error = error;
+  draw();
 }
 
 // Teams and leagues are searched on the server; only the newest answer is drawn.
@@ -231,16 +248,17 @@ function showRefused(anchor, text) {
 // After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
 async function reload() {
   const day = st.day, sport = st.sport;
+  const fx = st.focus;
   const [d, b, t, f] = await Promise.all([
     day ? api.sportsDay(day.date, day.sport).catch(() => day) : null,
     st.browse ? api.sportsBrowse(st.browse.sport).catch(() => st.browse) : null,
-    st.team ? api.sportsTeam(st.team.team.key).catch(() => st.team) : null,
+    fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q).catch(() => st.found) : null,
   ]);
   if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
   st.sport = sport;
   if (b) st.browse = b;
-  if (t) st.team = t;
+  if (t && st.focus === fx) fx.data = t;
   if (f) st.found = f;
   const open = Object.keys(st.teams);
   st.teams = {};
@@ -254,9 +272,9 @@ export function bodyHtml() {
   if (st.q) return resultsHtml(st.found);
   if (st.error && !st.day) return `<p class="faint small sp-pad">${esc(st.error)}</p>`;
   if (st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
-  const tab = st.view === "team" ? st.back : st.view;
+  const tab = st.view === "focus" ? "browse" : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
-  const view = st.view === "team" ? teamHtml(st.team) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
+  const view = st.view === "focus" ? focusHtml(st.focus) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
   return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
   <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
@@ -323,12 +341,13 @@ export const watchHref = (w) => `#/watch/${encodeURIComponent(w.row)}?provider=$
 const watchLink = (w, cls, inner, label = "") => `<a class="${cls}" href="${esc(watchHref(w))}" target="_blank" rel="noopener"${label ? ` aria-label="${label}" title="${label}"` : ""}>${inner}</a>`;
 
 // LIVE games first, then the rest, each by start time
-export function gamesHtml(games, withDay = false) {
+// withDay: each game's day before its time; comp: its competition (on by default with withDay)
+export function gamesHtml(games, withDay = false, comp = withDay) {
   const order = [...games || []].sort((a, b) => isLive(b) - isLive(a) || a.start - b.start);
-  return order.length ? `<ul class="sp-games">${order.map((g) => gameHtml(g, withDay)).join("")}</ul>` : '<p class="faint small sp-pad">No games in the next 14 days.</p>';
+  return order.length ? `<ul class="sp-games">${order.map((g) => gameHtml(g, withDay, comp)).join("")}</ul>` : '<p class="faint small sp-pad">No games in the next 14 days.</p>';
 }
 
-export function gameHtml(g, withDay = false) {
+export function gameHtml(g, withDay = false, withComp = withDay) {
   const time = isLive(g) ? `<span class="sp-live">LIVE</span>${g.watch ? watchLink(g.watch, "sp-play", icon("play"), "Watch") : ""}`
     : g.timed === false ? `${withDay ? esc(dateOnly(g.start, { weekday: "short" })) + " " : ""}<span class="faint">TBA</span>`
     : esc(withDay ? when(g.start) : clock(g.start));
@@ -337,7 +356,7 @@ export function gameHtml(g, withDay = false) {
     ? [...g.teams].reverse().map((t) => `<button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button>`).join(" v ")
     : esc(g.title);
   // a day's games sit under their league; a team's games name their competition
-  const comp = withDay ? `<span class="sp-comp faint small">${esc(g.league?.name || "")}</span>` : "";
+  const comp = withComp ? `<span class="sp-comp faint small">${esc(g.league?.name || "")}</span>` : "";
   return `<li class="sp-game" data-game="${esc(g.key)}" tabindex="0" aria-label="${esc(gameName(g))}"><span class="sp-when num">${time}</span><span class="sp-what"><span class="sp-teams">${recDot(g.record)}${teams}</span>${noteHtml(g.guide)}</span>${comp}${badgeHtml(g)}</li>`;
 }
 
@@ -352,7 +371,7 @@ const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) 
 let panel = null;
 
 // A game on screen by its key: the day's, the team's, or a team's opened in Browse.
-const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.team?.games, ...Object.values(st.teams).map((t) => t.games)];
+const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.focus?.data?.games, ...Object.values(st.teams).map((t) => t.games)];
 
 export function findGame(key) {
   for (const games of gameLists()) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
@@ -485,17 +504,22 @@ function teamRowHtml(t, where = "") {
   return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
 }
 
-export function teamHtml(t) {
-  if (!t) return '<p class="faint small sp-pad">Loading...</p>';
-  const x = t.team || {};
-  return `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-back>${icon("chevron", 'style="transform:rotate(90deg)"')}Back</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> <span class="faint small">${esc([x.sport, x.country || "International"].filter(Boolean).join(" · "))}</span></span>${guideSwitch("team", x.key, t.in_guide)}</div>${gamesHtml(t.games, true)}`;
+// One league or club alone: Browse (back to its sport's tree), its name, the switch, its games and a league's clubs.
+export function focusHtml(f) {
+  const x = f?.data?.league || f?.data?.team;
+  if (!x) return '<p class="faint small sp-pad">Loading...</p>';
+  const league = f.kind === "league", d = f.data;
+  const where = [x.sport, x.country || "International"].filter(Boolean).join(" · ");
+  const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
+  const clubs = league && (d.teams || []).length ? `<div class="sp-label">Clubs</div>${d.teams.map((t) => teamRowHtml(t)).join("")}` : "";
+  return `${head}${gamesHtml(d.games, true, !league)}${clubs}`;
 }
 
 // Search results under the box: leagues (open Browse at the league), then teams (open the team's games).
 export function resultsHtml(f) {
   if (!f) return '<p class="faint small sp-pad">Searching...</p>';
   if (f.error) return `<p class="faint small sp-pad">${esc(f.error)}</p>`;
-  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}" data-league-sport="${esc(l.sport)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
+  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
   const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "))).join("");
   if (!ls && !ts) return '<p class="faint small sp-pad">No team or league matches.</p>';
   return `<div class="card sp-results">${ls ? `<div class="sp-label">Leagues</div>${ls}` : ""}${ts ? `<div class="sp-label">Teams</div>${ts}` : ""}</div>`;
