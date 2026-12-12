@@ -8,8 +8,9 @@ this use, so every failure is soft (None, logged, backed off) and nothing else d
 What was measured:
 - The query is a trimmed copy of the site's GetSingleStepSportOverview (sportEventBucketsV2, grouped by
   COMPETITION). Introspection is off.
-- The server refuses an operation over complexity 350,000. Each event of this query costs 373 (first x bucketSize
-  x 373 + 100), so a page is BUCKETS competitions of up to BUCKET_SIZE events. A competition with more events than
+- The server refuses an operation over complexity 350,000. Each event of this query costs 680 (first x bucketSize
+  x 680 + 100; 373 before a racing step's parent was asked for), so a page is BUCKETS competitions of up to
+  BUCKET_SIZE events. A competition with more events than
   that on a day (NCAA basketball: 350 on Dec 12) is asked again on its own with a bucket of up to MAX_EVENTS.
   A normal day is 1 to 3 requests per country (Dec 12: 21 competitions, 454 events, 2 requests).
 - The events are the same in every country; only the offers differ (so the index reads each day's events with
@@ -21,6 +22,15 @@ What was measured:
   after about 600 requests in 14 minutes, which points to a limit on requests (an inference: it was not provoked
   again to read the status). A failure is logged with its HTTP status, and after HTTP 429 JustWatch is not asked
   again for schedule.FAIL_SECONDS.
+- Racing is MultiStepSportEvent, not SingleStepSportEvent (probed Dec 11, 2026: FORMULA_RACING and NASCAR only;
+  tennis is single step, and JustWatch lists no golf, cycling or combat). The list holds the steps themselves, each
+  with its own id, start, end and offers and a parent that names the weekend. An F1 step is named "practice 1",
+  "practice 2", "practice 3", "qualifying", "race", and on a sprint weekend "sprint" twice (the sprint qualifying,
+  then the sprint; Miami, May 1 and 2). The F1 weekend itself is not listed. A NASCAR weekend ("NASCAR Cup Series
+  at Texas") is listed, without offers, at the race's start, beside its two steps, both named after the race
+  ("Würth 400 presented by LIQUI MOLY"): one at the race's start, one hours or a day before it (Saturday 17:40 to
+  18:55 UTC on Prime Video for a Sunday race). That earlier step is taken as the qualifying broadcast (an inference
+  from the times and the service in 5 weekends; JustWatch does not name it). Steps have no children and no teams.
 """
 
 import datetime
@@ -34,6 +44,7 @@ from app.guide import events, schedule
 from app.providers.catalog import atomic_write_json
 
 from . import sources, taxonomy
+from .guide import session
 
 log = logging.getLogger("coax.sports.justwatch")
 
@@ -42,7 +53,7 @@ SITE = "https://sports.justwatch.com/us/soccer"
 AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
          "Chrome/131.0 Safari/537.36")
 TIMEOUT = 30
-BUCKETS, BUCKET_SIZE, MAX_EVENTS = 30, 30, 900     # 30 x 30 x 373 and 900 x 373 stay under 350,000
+BUCKETS, BUCKET_SIZE, MAX_EVENTS = 25, 20, 500     # 25 x 20 x 680 and 500 x 680 stay under 350,000
 PAGES = 10          # pages of competitions per day, a bound in case the cursor never ends
 TV = ("LINEAR_FLATRATE", "LINEAR_FREE")
 SKIP = ("CANCELLED", "POSTPONED")
@@ -67,6 +78,11 @@ QUERY = """query GetSportDay($country: Country!, $language: Language!, $platform
         id sport
         offers(country: $country, platform: $platform, filter: {bestOnly: false}) {
           monetizationType package { packageId clearName }
+        }
+        ... on MultiStepSportEvent {
+          content(country: $country, language: $language) { name status startAt endAt }
+          parent { id ... on MultiStepSportEvent { content(country: $country, language: $language) {
+            name startAt } } }
         }
         ... on SingleStepSportEvent {
           content(country: $country, language: $language) { name status startAt endAt }
@@ -110,6 +126,19 @@ def _side(team):
             "id": "/".join(c.get("id") or "" for c in people), "logo": _icon(people[0]["content"].get("iconUrl"))}
 
 
+def _title(e, start):
+    """A game's title: a single event's own name, a racing step's as "<weekend> <step>" ("Miami Grand Prix 2026
+    Practice 1"). A step that starts before its weekend does (NASCAR, see the module note) is the qualifying."""
+    name = ((e.get("content") or {}).get("name") or "").strip()
+    weekend = (e.get("parent") or {}).get("content") or {}
+    if not (weekend.get("name") or "").strip():
+        return name
+    title = "%s %s" % (weekend["name"].strip(), name.title() if name.islower() else name)
+    first = sources._unix(weekend.get("startAt"))
+    early = first is not None and start < first and session({"sport": "Motorsport", "title": title}) == "race"
+    return title + " Qualifying" if early else title
+
+
 def _game(e, comp, country):
     content = e.get("content") or {}
     label = SPORTS.get(e.get("sport"))
@@ -130,7 +159,7 @@ def _game(e, comp, country):
             "country": taxonomy.US if US_COLLEGE.search(league) else "", "league": league,
             "league_id": comp.get("id") or "", "kind": kind, "start": start,
             "stop": sources._unix(content["endAt"]) if content.get("endAt") else None,
-            "title": content.get("name") or "", "teams": teams if all(teams) else [], "broadcasts": casts}
+            "title": _title(e, start), "teams": teams if all(teams) else [], "broadcasts": casts}
 
 
 def _ask(post, country, lo, hi, first, size, after=None, competition=None):
@@ -178,7 +207,10 @@ def day(country, day, post_json=None):
                 whole = _ask(post, country, lo, hi, 1, min(node["totalCount"], MAX_EVENTS), competition=comp["id"])
                 rows = [x.get("node") or {} for b2 in whole.get("edges") or []
                         for x in (b2.get("node") or {}).get("edges") or []]
+            weekends = {(e.get("parent") or {}).get("id") for e in rows}
             for e in rows:
+                if e.get("id") in weekends:     # a weekend listed beside its own steps (NASCAR): the steps are the games
+                    continue
                 g = _game(e, comp, country)
                 if g and lo <= g["start"] < hi and g["id"] not in seen:
                     seen.add(g["id"])

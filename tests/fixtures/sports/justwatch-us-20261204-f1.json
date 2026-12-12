@@ -1,0 +1,204 @@
+{
+ "data": {
+  "sportEventBucketsV2": {
+   "pageInfo": {
+    "endCursor": "MQ==",
+    "hasNextPage": false
+   },
+   "edges": [
+    {
+     "key": {
+      "competition": {
+       "id": "scn-for-1422294",
+       "sport": "FORMULA_RACING",
+       "content": {
+        "name": "Formula 1",
+        "iconUrl": "/icon/301125868/{profile}/formula-1.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 5,
+      "edges": [
+       {
+        "node": {
+         "id": "se-for-56676805",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "practice 1",
+          "status": "CLOSED",
+          "startAt": "2026-12-04T09:30:00Z",
+          "endAt": "2026-12-04T10:30:00Z"
+         },
+         "parent": {
+          "id": "se-for-56676803",
+          "content": {
+           "name": "Abu Dhabi Grand Prix 2026",
+           "startAt": "2026-12-04T09:30:00Z"
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-for-56676804",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "practice 2",
+          "status": "CLOSED",
+          "startAt": "2026-12-04T13:00:00Z",
+          "endAt": "2026-12-04T14:00:00Z"
+         },
+         "parent": {
+          "id": "se-for-56676803",
+          "content": {
+           "name": "Abu Dhabi Grand Prix 2026",
+           "startAt": "2026-12-04T09:30:00Z"
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-for-56676809",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "practice 3",
+          "status": "CLOSED",
+          "startAt": "2026-12-05T10:30:00Z",
+          "endAt": "2026-12-05T11:30:00Z"
+         },
+         "parent": {
+          "id": "se-for-56676803",
+          "content": {
+           "name": "Abu Dhabi Grand Prix 2026",
+           "startAt": "2026-12-04T09:30:00Z"
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-for-56676812",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "qualifying",
+          "status": "CLOSED",
+          "startAt": "2026-12-05T14:00:00Z",
+          "endAt": "2026-12-05T15:00:00Z"
+         },
+         "parent": {
+          "id": "se-for-56676803",
+          "content": {
+           "name": "Abu Dhabi Grand Prix 2026",
+           "startAt": "2026-12-04T09:30:00Z"
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-for-56676807",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "race",
+          "status": "CLOSED",
+          "startAt": "2026-12-06T13:00:00Z",
+          "endAt": "2026-12-06T15:00:00Z"
+         },
+         "parent": {
+          "id": "se-for-56676803",
+          "content": {
+           "name": "Abu Dhabi Grand Prix 2026",
+           "startAt": "2026-12-04T09:30:00Z"
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
