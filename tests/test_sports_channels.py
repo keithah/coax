@@ -38,9 +38,9 @@ class ChannelsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        patch = mock.patch.object(configmod, "DATA_DIR", tmp.name)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(configmod, "DATA_DIR", tmp.name), mock.patch.object(channels, "_owed", False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def stored(self):
         with open(channels.path(), encoding="utf-8") as f:
@@ -100,6 +100,11 @@ class ChannelsTest(unittest.TestCase):
             refresh.side_effect = OSError("disk")
             channels.plan(follows, NOW + 6 * H, games=[game("g2", NOW + 7 * H)])   # a failure never raises
             self.assertEqual(refresh.call_count, 3)
+            refresh.side_effect = None
+            channels.plan(follows, NOW + 6 * H + 60, games=[game("g2", NOW + 7 * H)])   # unchanged: tried again
+            self.assertEqual(refresh.call_count, 4)
+            channels.plan(follows, NOW + 6 * H + 120, games=[game("g2", NOW + 7 * H)])  # done: no more
+            self.assertEqual(refresh.call_count, 4)
 
     def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
         late = game("late", NOW + 10 * H)
