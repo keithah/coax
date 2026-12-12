@@ -289,16 +289,61 @@ async function reload() {
 // ---------- drawing ----------
 
 export function bodyHtml() {
-  if (st.q) return resultsHtml(st.found);
   if (st.error && !st.day) return `<p class="faint small sp-pad">${esc(st.error)}</p>`;
   if (st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
   const tab = st.view === "focus" ? "browse" : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
-  const view = st.view === "focus" ? focusHtml(st.focus) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
+  const view = st.view === "focus" ? focusHtml(st.focus) : searchedHtml();
   return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
   <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport, a league or a club at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
   <div class="sp-view">${st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
+}
+
+// ---------- the search box ----------
+
+// A search filters the view in place: a name holds it as whole words or a word's start ("us" is in "US Open", never
+// in "Augsburg"), or it names the country (the server says which: found.countries). Below the view, what the server
+// found elsewhere (another sport, another day).
+const fold = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+export function matches(name, country) {
+  const q = fold(st.q);
+  return !!q && ((" " + fold(name)).includes(" " + q) || (country != null && (st.found?.countries || []).includes(country)));
+}
+
+let opened = new Set();     // nodes a search opens, beside those the user opened
+
+function filterDay(d) {
+  const hit = (g) => (g.teams || []).some((t) => matches(t.name)) || matches(g.title);
+  const v = { ...d, clubs: (d.clubs || []).filter((c) => matches(c.name)),
+    leagues: (d.leagues || []).map((l) => matches(l.name, l.country || "") ? l : { ...l, games: l.games.filter(hit) }).filter((l) => l.games.length) };
+  v.leagues.forEach((l) => opened.add(`s:${l.key}`));
+  v.clubs.forEach((c) => opened.add(`k:${c.key}`));
+  return v;
+}
+
+function filterBrowse(b) {
+  const countries = (b.countries || []).map((c) => {
+    if (matches(c.country, c.country)) return c;
+    return { ...c, leagues: (c.leagues || []).map((l) => matches(l.name) ? l : { ...l, teams: (l.teams || []).filter((t) => matches(t.name)) })
+      .filter((l) => matches(l.name) || l.teams.length) };
+  }).filter((c) => c.leagues.length);
+  countries.forEach((c) => { opened.add(`c:${c.country}`); c.leagues.forEach((l) => { if (!matches(l.name) && l.teams.length) opened.add(`l:${l.key}`); }); });
+  return { ...b, countries };
+}
+
+function searchedHtml() {
+  opened = new Set();
+  const browse = st.view === "browse";
+  if (!st.q) return browse ? browseHtml(st.browse) : scheduleHtml(st.day);
+  const v = browse ? (st.browse && filterBrowse(st.browse)) : (st.day && filterDay(st.day));
+  const shown = new Set(browse ? (v?.countries || []).flatMap((c) => c.leagues.flatMap((l) => [l.key, ...l.teams.map((t) => t.key)]))
+    : [...(v?.leagues || []).flatMap((l) => [l.key, ...l.games.flatMap((g) => (g.teams || []).map((t) => t.key))]), ...(v?.clubs || []).map((c) => c.key)]);
+  const f = st.found && !st.found.error ? { ...st.found, leagues: (st.found.leagues || []).filter((l) => !shown.has(l.key)),
+    teams: (st.found.teams || []).filter((t) => !shown.has(t.key)) } : st.found;
+  const more = f && !f.error && !(f.leagues.length || f.teams.length) ? (shown.size ? "" : '<p class="faint small sp-pad">No team or league matches.</p>')
+    : `<div class="sp-label">${browse ? "Elsewhere" : "Other days and sports"}</div>${resultsHtml(f)}`;
+  return (browse ? browseHtml(v) : scheduleHtml(v)) + more;
 }
 
 export function counterHtml(c) {
@@ -353,7 +398,7 @@ export function scheduleHtml(d) {
   // pinned clubs and leagues first, under Favorites
   const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
   const body = favs || rest ? (favs ? `<div class="sp-label">Favorites</div>${favs}${rest ? '<div class="sp-label">Leagues</div>' : ""}` : "") + rest
-    : `<p class="faint small sp-pad">No ${esc(d.sport || "")} games on this day.</p>`;
+    : `<p class="faint small sp-pad">${st.q ? `No ${esc(d.sport || "")} league or club on this day matches.` : `No ${esc(d.sport || "")} games on this day.`}</p>`;
   return `<div class="sp-days">${strip}</div>${body}`;
 }
 
@@ -503,7 +548,7 @@ const kindMark = (k) => `<span class="sp-kind">${k === "cup" ? "cup" : "league"}
 // a league with no games in the 14 days (listed only with Off-season on, or alone from the address) is marked
 const count = (n) => n ? `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`
   : '<span class="small sp-count sp-offmark" title="No games in the next 14 days">Off-season</span>';
-const node = (id, summary, kids, attrs = "", cls = "") => `<details class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
+const node = (id, summary, kids, attrs = "", cls = "") => `<details class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${st.open.has(id) || opened.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
 
 // Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
 // league or cup > its games, then its clubs (fetched when opened; an event with no teams, a WWE show or a golf
@@ -531,7 +576,7 @@ export function browseHtml(b) {
     + cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
       (c.leagues || []).map((l) => league(l)).join(""))).join("");
   return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
-    <div class="sp-kids">${countries || `<p class="faint small sp-pad">No ${esc(b.sport || "")} games in the next 14 days.</p>`}</div></details></div>`;
+    <div class="sp-kids">${countries || `<p class="faint small sp-pad">${st.q ? `No ${esc(b.sport || "")} league or club matches.` : `No ${esc(b.sport || "")} games in the next 14 days.`}</p>`}</div></details></div>`;
 }
 
 // The pin of a league or club: it shows first, under Favorites.

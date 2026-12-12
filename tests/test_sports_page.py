@@ -485,10 +485,31 @@ return { html, asked, none: resultsHtml({ leagues: [], teams: [] }) };""")
         self.assertIn("Unamerican Football · EFL Championship · FA Cup", html)
         self.assertIn('data-guide="team" data-key="t:sun"', html)
         self.assertIn('data-guide="league" data-key="l:efl"', html)
-        self.assertNotIn("sp-days", html)                           # results replace the views
         self.assertIn('POST /api/sports/guide {"kind":"team","key":"t:sun","on":true}', got["asked"])
         self.assertEqual(got["asked"][-1], "GET /api/sports/search?q=sunder")   # the results are fetched again
         self.assertIn("No team or league matches", got["none"])
+
+    def test_the_search_box_filters_the_view_in_place(self):
+        got = self.run_js("""Object.assign(ROUTES, { "GET /api/sports/search?q=england": { leagues: [], teams: [], countries: ["England"] },
+  "GET /api/sports/search?q=ngland": { leagues: [], teams: [] }, "GET /api/sports/search?q=leeds": { leagues: [], teams: [] } });
+await pickDay(undefined); await search("sunder"); const team = bodyHtml();
+await search("england"); const country = bodyHtml();
+await search("ngland"); const inside = bodyHtml();
+await showView("browse"); await search("leeds"); const browse = bodyHtml();
+return { team, country, inside, browse };""")
+        team = got["team"]
+        self.assertIn('data-id="s:l:efl" open', team)                # opened to the games that match
+        self.assertIn('data-game="g2"', team)                       # Sunderland v Leeds
+        self.assertNotIn('data-game="g3"', team)                    # a game of other clubs is left out
+        self.assertIn("sp-days", team)                              # the day stays
+        self.assertNotIn("sp-results", team)                        # what the view shows is not listed again
+        self.assertIn('data-game="g3"', got["country"])             # a country named: all of its leagues
+        self.assertIn("No Unamerican Football league or club on this day matches.", got["inside"])   # never inside a word
+        self.assertIn("No team or league matches.", got["inside"])
+        browse = got["browse"]
+        self.assertIn('data-id="c:England" open', browse)
+        self.assertIn('data-id="l:l:efl" open', browse)              # a league opened at its club
+        self.assertNotIn("Champions League", browse)
 
     def test_a_club_or_a_league_alone_from_the_address(self):
         got = self.run_js("""await pickDay(undefined); await search("sunder");
