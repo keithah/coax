@@ -3207,7 +3207,7 @@ class Handler(BaseHTTPRequestHandler):
         import requests
         body = b""
         try:
-            with requests.get(url, timeout=5, stream=True) as resp:
+            with requests.get(url, timeout=5, stream=True, allow_redirects=False) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 if resp.status_code != 200 or ctype not in ART_TYPES:
                     raise not_found("no such image")

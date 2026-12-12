@@ -235,14 +235,15 @@ def _device_match(s, st):
 
 def _http_get(ip, path, timeout):
     import requests
-    resp = requests.get("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout)
+    resp = requests.get("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout, allow_redirects=False)
     resp.raise_for_status()
     return resp.json()
 
 
 def _http_post(ip, path, timeout):
     import requests
-    requests.post("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout).raise_for_status()
+    requests.post("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout,
+                  allow_redirects=False).raise_for_status()
 
 
 class Monitor:
@@ -296,8 +297,10 @@ class Monitor:
             return
         now = self.clock()
         try:
-            dvr = self.dvr("GET", "/dvr") or {}
-            streams = {s.get("key"): s for s in (self.dvr("GET", "/dvr/activity") or {}).get("streams") or []}
+            dvr, activity = self.dvr("GET", "/dvr") or {}, self.dvr("GET", "/dvr/activity") or {}
+            if not (isinstance(dvr, dict) and isinstance(activity, dict)):   # a login page or another server
+                raise ValueError("the answer is not Channels DVR's")
+            streams = {s.get("key"): s for s in activity.get("streams") or [] if isinstance(s, dict)}
         except Exception as exc:  # noqa: BLE001 - the DVR may be down; Status keeps the last read
             msg = clean(exc)
             if not self._error:
@@ -484,7 +487,10 @@ class Monitor:
     # ------------------------------------------------------------ reads
     def _run(self):
         while True:
-            self.poll()
+            try:
+                self.poll()
+            except Exception:  # noqa: BLE001 - one bad pass (an odd answer, a full disk) must not end monitoring
+                log.exception("dvrmon: a pass failed")
             if self._halt.wait(POLL):
                 return
 
@@ -500,6 +506,8 @@ class Monitor:
             return hit[1]
         try:
             value = self.dvr("GET", PATHS[name])
+            if not isinstance(value, dict if name == "channels" else list):
+                raise ValueError("the answer is not Channels DVR's")
         except Exception as exc:  # noqa: BLE001 - logged; the card shows what it has
             if name not in self._failing:
                 self._failing.add(name)

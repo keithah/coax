@@ -229,6 +229,18 @@ class PollTests(Base):
         self.assertEqual(len(snap["now_playing"]), 4)
         self.assertEqual(snap["at"], NOW)
 
+    def test_answer_that_is_not_json_is_a_failed_read(self):
+        # channels_dvr._call returns the text of a non-JSON answer: a proxy login page must not crash the pass.
+        self.fake.data["/dvr"] = self.fake.data["/dvr/guide/channels"] = "<html>login</html>"
+        with self.assertLogs("coax.dvrmon", "INFO"):
+            self.mon.poll()
+        self.assertEqual(self.mon.snapshot()["error"], "the answer is not Channels DVR's")
+        self.fake.data["/dvr"] = fixture("dvr.json")
+        self.mon.poll()
+        snap = self.mon.snapshot()
+        self.assertEqual(snap["error"], "")
+        self.assertEqual(len(snap["now_playing"]), 4)
+
     def test_art_source(self):
         self.mon.touch()
         self.mon.poll()

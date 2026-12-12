@@ -542,7 +542,7 @@ function dvrWhen(t) {
 }
 function dvrJob(j, buttons, cls = "") {
   const ep = epLine(j), ch = j.channel ? `${esc(j.channel)}${j.channel_name ? ` · ${esc(j.channel_name)}` : ""}` : "";
-  const when = `${dvrWhen(j.start)}–${new Date(j.end * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  const when = j.end ? `${dvrWhen(j.start)}–${new Date(j.end * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : dvrWhen(j.start);
   return `<div class="dvr-job${cls}">${logo(art(j.logo), j.channel_name || j.title, "logo-sm")}
     <div style="min-width:0;flex:1"><div class="ellip" style="font-weight:600">${esc(j.title)}</div>
     <div class="faint small ellip">${[ep && esc(ep), ch].filter(Boolean).join(" · ")}</div><div class="faint small num">${esc(when)}</div></div>${buttons}</div>`;
