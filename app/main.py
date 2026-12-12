@@ -91,14 +91,17 @@ def start_sports(store, health=None, first=60, every=3600):
     """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request), and plan
     the game channels after each refresh."""
     def run():
-        index = importlib.import_module("app.sports.index")
-        channels = importlib.import_module("app.sports.channels")
-        record = importlib.import_module("app.sports.record")
         time.sleep(first)
         while True:
-            index.refresh(store.get())
-            record.expire(store)                          # never raises; the DVR syncer's passes do it too
-            channels.plan(store.get(), health=health)     # never raises
+            try:    # the imports too: a pass that fails is logged and the next one tries again
+                index = importlib.import_module("app.sports.index")
+                channels = importlib.import_module("app.sports.channels")
+                record = importlib.import_module("app.sports.record")
+                index.refresh(store.get())
+                record.expire(store)                          # never raises; the DVR syncer's passes do it too
+                channels.plan(store.get(), health=health)     # never raises
+            except Exception:  # noqa: BLE001 - every exception in a background thread is caught (AGENTS.md)
+                log.exception("sports pass failed")
             time.sleep(every)
     try:
         thread = threading.Thread(target=run, name="sports-index", daemon=True)

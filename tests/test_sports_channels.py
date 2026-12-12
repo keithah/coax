@@ -257,3 +257,21 @@ class ChannelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SportsWorkerTest(unittest.TestCase):
+    def test_a_failed_pass_never_ends_the_worker(self):
+        from app import main
+
+        class Stop(BaseException):
+            pass
+        fake = mock.Mock()
+        threads = []
+        with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
+            main.start_sports(mock.Mock(), first=0, every=1)
+        with mock.patch.object(main.importlib, "import_module", side_effect=[OSError("io")] + [fake] * 3), \
+                mock.patch.object(main.time, "sleep", side_effect=[None, None, Stop()]), \
+                self.assertLogs("coax", "ERROR"), self.assertRaises(Stop):
+            threads[0]["target"]()
+        self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran
+        self.assertEqual(fake.plan.call_count, 1)
