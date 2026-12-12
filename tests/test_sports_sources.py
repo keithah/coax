@@ -111,6 +111,45 @@ class TaxonomyTest(unittest.TestCase):
         self.assertEqual((kings["country"], kings["kind"]), ("Saudi Arabia", "cup"))
 
 
+class NamedCountryTest(unittest.TestCase):
+    """ESPN's cricket leagues still filed under International on Dec 11, 2026, and the rule for every sport."""
+
+    def test_cricket_leagues_by_name(self):
+        for name, country in (
+                ("Big Bash League", "Australia"), ("KFC Big Bash League 2026/27", "Australia"),
+                ("Women's Big Bash League", "Australia"), ("Sheffield Shield", "Australia"),
+                ("Marsh One-Day Cup", "Australia"), ("Metro Bank One-Day Cup", "England"),
+                ("CSA One-Day Cup", "South Africa"),
+                ("CSA 3-Day Series Division 2", "South Africa"), ("CSA 4-Day Series Division 1", "South Africa"),
+                ("CSA Women Pro50 Series", "South Africa"), ("SA20", "South Africa"), ("Logan Cup", "Zimbabwe"),
+                ("New Zealand Cricket Women's One Day Competition", "New Zealand"), ("Super Smash", "New Zealand"),
+                ("Plunket Shield", "New Zealand"), ("Hong Kong Women's All Stars T20 Series", "Hong Kong"),
+                ("Indian Street Premier League", "India"), ("Indian Premier League", "India"), ("IPL", "India"),
+                ("Women's Premier League", "India"), ("Ranji Trophy", "India"), ("Vijay Hazare Trophy", "India"),
+                ("Syed Mushtaq Ali Trophy", "India"), ("Duleep Trophy", "India"),
+                ("Prime Minister Cup Women's National Cricket Tournament", "Nepal"),
+                ("International League T20", "United Arab Emirates"), ("County Championship Division One", "England"),
+                ("The Hundred Men's Competition", "England"), ("Vitality Blast", "England"), ("T20 Blast", "England"),
+                ("Pakistan Super League", "Pakistan"), ("Bangladesh Premier League", "Bangladesh"),
+                ("Caribbean Premier League", "West Indies"),
+                ("India Women tour of South Africa 2026/27", ""), ("ICC Men's T20 World Cup", ""),
+                ("Diplomatic Cup", "")):
+            self.assertEqual(taxonomy.cricket_country(events._key(name)), country, name)
+
+    def test_a_name_that_starts_with_a_country_is_that_countrys(self):
+        for name, country in (
+                ("New Zealand Cricket Women's One Day Competition", "New Zealand"),
+                ("Indian Street Premier League", "India"), ("Hong Kong Women's All Stars T20 Series", "Hong Kong"),
+                ("Japan Rugby League One", "Japan"), ("French Top 14", "France"), ("Dutch Darts Masters", "Netherlands"),
+                ("South African Open", "South Africa"), ("Sri Lankan Premier League", "Sri Lanka"),
+                # national teams, or no country in front
+                ("New Zealand tour of Australia 2026/27", ""), ("India Women tour of South Africa 2026/27", ""),
+                ("New Zealand in Australia 2026-27", ""), ("England v Australia", ""),
+                ("Australia A vs India A", ""), ("Afghanistan Tri-Series", ""), ("Chinese Taipei League", "Taiwan"),
+                ("Premier League", ""), ("Asian Tour", ""), ("Georgia Open", ""), ("", "")):
+            self.assertEqual(taxonomy.leading_country(events._key(name)), country, name)
+
+
 class RacingTest(unittest.TestCase):
     F1 = {"sport": "racing", "slug": "f1", "id": "2030", "name": "Formula 1", "country": "", "kind": "league"}
 

@@ -85,6 +85,77 @@ NAMED_COUNTRY = {
     "serie a women": "Italy", "super lig": "Turkey", "lnb elite": "France",
 }
 
+# Cricket: ESPN's cricket league ids are numbers that carry no country, and the header names none. A league whose
+# name holds one of these (as whole words of events._key, so a sponsor or a season around it does not matter;
+# the longest first) is that country's, even when its name reads as international ("International League T20").
+CRICKET_COUNTRY = {
+    "big bash league": "Australia", "wbbl": "Australia", "bbl": "Australia", "sheffield shield": "Australia",
+    "marsh cup": "Australia", "marsh one day cup": "Australia", "metro bank one day cup": "England",
+    "royal london one day cup": "England",
+    "county championship": "England", "the hundred": "England", "t20 blast": "England", "vitality blast": "England",
+    "indian premier league": "India", "ipl": "India", "women s premier league": "India", "wpl": "India",
+    "ranji trophy": "India", "vijay hazare": "India", "syed mushtaq ali": "India", "duleep": "India",
+    "irani cup": "India", "indian street premier league": "India",
+    "pakistan super league": "Pakistan", "psl": "Pakistan", "bangladesh premier league": "Bangladesh",
+    "bpl": "Bangladesh", "caribbean premier league": "West Indies", "cpl": "West Indies",
+    "lanka premier league": "Sri Lanka", "sa20": "South Africa", "csa 3 day series": "South Africa",
+    "csa 4 day series": "South Africa", "csa women pro50 series": "South Africa", "csa": "South Africa",
+    "super smash": "New Zealand", "plunket shield": "New Zealand", "ford trophy": "New Zealand",
+    "new zealand cricket": "New Zealand", "logan cup": "Zimbabwe",
+    "hong kong women s all stars": "Hong Kong",
+    "prime minister cup women s national cricket tournament": "Nepal", "nepal premier league": "Nepal",
+    "international league t20": "United Arab Emirates", "ilt20": "United Arab Emirates",
+}
+
+# A country as a league name starts with it: its name or its adjective (events._key form -> country).
+_ADJECTIVE = {
+    "english": "England", "scottish": "Scotland", "welsh": "Wales", "irish": "Ireland", "french": "France",
+    "german": "Germany", "spanish": "Spain", "italian": "Italy", "portuguese": "Portugal", "dutch": "Netherlands",
+    "belgian": "Belgium", "swiss": "Switzerland", "austrian": "Austria", "danish": "Denmark", "swedish": "Sweden",
+    "norwegian": "Norway", "finnish": "Finland", "icelandic": "Iceland", "polish": "Poland", "czech": "Czech Republic",
+    "slovak": "Slovakia", "slovenian": "Slovenia", "hungarian": "Hungary", "romanian": "Romania",
+    "bulgarian": "Bulgaria", "croatian": "Croatia", "serbian": "Serbia", "greek": "Greece", "turkish": "Turkey",
+    "russian": "Russia", "ukrainian": "Ukraine", "israeli": "Israel", "saudi": "Saudi Arabia", "emirati": "United Arab Emirates",
+    "uae": "United Arab Emirates", "qatari": "Qatar", "iranian": "Iran", "egyptian": "Egypt", "moroccan": "Morocco",
+    "nigerian": "Nigeria", "kenyan": "Kenya", "south african": "South Africa", "zimbabwean": "Zimbabwe",
+    "indian": "India", "pakistani": "Pakistan", "bangladeshi": "Bangladesh", "sri lankan": "Sri Lanka",
+    "nepalese": "Nepal", "nepali": "Nepal", "afghan": "Afghanistan", "chinese": "China", "japanese": "Japan",
+    "korean": "South Korea", "korea": "South Korea", "thai": "Thailand", "malaysian": "Malaysia",
+    "indonesian": "Indonesia", "vietnamese": "Vietnam", "filipino": "Philippines", "australian": "Australia",
+    "canadian": "Canada", "mexican": "Mexico", "brazilian": "Brazil", "argentine": "Argentina",
+    "argentinian": "Argentina", "chilean": "Chile", "colombian": "Colombia", "peruvian": "Peru",
+    "uruguayan": "Uruguay", "chinese taipei": "Taiwan", "sri lanka": "Sri Lanka", "nepal": "Nepal",
+    "afghanistan": "Afghanistan", "namibia": "Namibia", "west indies": "West Indies", "taiwan": "Taiwan",
+    "fiji": "Fiji", "samoa": "Samoa", "tonga": "Tonga", "papua new guinea": "Papua New Guinea",
+}
+# Georgia is also a US state and Jordan a name: never read from a league name.
+_LEADING = {**{c.lower(): c for c in SOCCER_COUNTRY.values() if c not in ("Georgia", "Jordan")}, **_ADJECTIVE}
+_NATIONAL_TEAMS = re.compile(r"\b(?:tour of|v|vs|tri)\b")
+
+
+def cricket_country(key):
+    """The country of a cricket league from CRICKET_COUNTRY (key: events._key of its name), else ""."""
+    text = " %s " % key
+    return next((CRICKET_COUNTRY[k] for k in sorted(CRICKET_COUNTRY, key=len, reverse=True)
+                 if " %s " % k in text), "")
+
+
+def _lead(words):
+    """(country, how many words) a list of words starts with, the longest name first, else ("", 0)."""
+    return next(((_LEADING[" ".join(words[:n])], n) for n in (3, 2, 1) if " ".join(words[:n]) in _LEADING), ("", 0))
+
+
+def leading_country(key):
+    """The country a league name starts with, by name or adjective ("New Zealand Cricket Women's One Day
+    Competition", "Indian Street Premier League", "Hong Kong ..."; key: events._key of the name), in any sport.
+    "" for a competition of national teams: one that names a second country ("New Zealand in Australia"), a tour
+    or a "v". The caller leaves out the names league_kind calls international."""
+    words = key.split()
+    country, n = _lead(words)
+    if not country or _NATIONAL_TEAMS.search(key) or any(_lead(words[i:])[0] for i in range(n, len(words))):
+        return ""
+    return country
+
 
 def espn_country(league_id):
     """The country of an ESPN league id ('soccer/kor.1', 'basketball/nba-summer-utah'): a name, "" for an

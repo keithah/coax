@@ -147,6 +147,26 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(where["K-League 1"], ("South Korea", "league"))
         self.assertEqual(where["UEFA Champions League"], ("International", "international"))
 
+    def test_a_league_without_a_country_takes_the_one_its_name_says(self):
+        def g(gid, sport, league, kind="league", source="espn"):
+            return dict(game(source, gid, league, "", NOW + 6 * H, ("Side A " + gid, ""), ("Side B " + gid, ""),
+                             kind=kind, country=""), sport=sport)
+        self.fakes.espn["20261211"] = [
+            g("c1", "Cricket", "Big Bash League"), g("c2", "Cricket", "International League T20", "international"),
+            g("c3", "Cricket", "New Zealand Cricket Women's One Day Competition"),
+            g("c4", "Cricket", "India Women tour of South Africa 2026/27", "international"),
+            g("c5", "Cricket", "Logan Cup", "cup"), g("r1", "Rugby Union", "Japan Rugby League One"),
+            g("r2", "Rugby Union", "Indian Premier League")]      # the cricket table is cricket's
+        self.refresh(NOW + H)
+        rows = {lg["name"]: (c["country"], lg["kind"]) for s in index.tree() for c in s["countries"]
+                for lg in c["leagues"] if s["sport"] != SOCCER}
+        self.assertEqual(rows, {
+            "Big Bash League": ("Australia", "league"), "International League T20": ("United Arab Emirates", "league"),
+            "New Zealand Cricket Women's One Day Competition": ("New Zealand", "league"),
+            "India Women tour of South Africa 2026/27": ("International", "international"),
+            "Logan Cup": ("Zimbabwe", "cup"), "Japan Rugby League One": ("Japan", "league"),
+            "Indian Premier League": ("India", "league")})
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,

@@ -441,9 +441,18 @@ def _build(raw, now):
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
-    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))))
-                         or taxonomy.NAMED_COUNTRY.get(events._key(g.get("league")), ""))
-                    if not g.get("country") and g.get("kind") != "international" else g for g in source_games]
+    # and a league no source gives a country takes the one its name says (taxonomy): a cricket league by the table,
+    # which wins even over a name that reads as international, any other by the country its name starts with
+    def named(g):
+        key = events._key(g.get("league"))
+        cricket = taxonomy.cricket_country(key) if g["sport"] == "Cricket" else ""
+        if cricket:
+            return dict(g, country=cricket, kind=taxonomy.league_kind(g.get("league"), True))
+        if g.get("kind") == "international":
+            return g
+        return dict(g, country=countries.get((g["sport"], key)) or taxonomy.NAMED_COUNTRY.get(key)
+                    or taxonomy.leading_country(key))
+    source_games = [g if g.get("country") else named(g) for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
