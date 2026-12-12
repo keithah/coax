@@ -124,7 +124,9 @@ Channel names, providers and logos below are made up for the demo.
 - **Channel collections**: switch on any of a lineup's groups and coax keeps a Channels DVR Channel collection with
   its channels, adding and removing them as the group changes. coax never removes a channel you put in a
   collection yourself; switching a group off deletes a collection coax made, unless you added channels of your own
-  to it.
+  to it. The Sports page's game channels (group *Sports Events*) get their collection without a switch: coax makes
+  it while anything is in the sports guide, keeps it current as games come and go, and adds to yours if you already
+  have one by that name.
 - **IPTV apps and Plex**: an Xtream Codes login for TiviMate and similar apps, and each lineup as an HDHomeRun
   tuner for Plex Live TV. See [Settings reference](#settings-reference).
 - **Gracenote guide data** through Channels DVR's own station search, with one-click suggestions and a

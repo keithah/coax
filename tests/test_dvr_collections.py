@@ -265,6 +265,33 @@ class SyncTest(unittest.TestCase):
         self.store.load()
         return self.store.get()
 
+    def test_game_channels_get_their_own_collection_without_a_switch(self):
+        from unittest import mock
+        cfg = base_config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "unamerican-football/england/english-premier-league"}]
+        self.save(cfg)
+        call = FakeCall([{"slug": "5", "name": "News", "items": []}])
+        posted = call.__call__
+
+        def dvr(cfg, method, path, body=None, **kw):      # a made collection is listed from then on
+            got = posted(cfg, method, path, body, **kw)
+            if method == "POST":
+                call.cols.append(dict(got, items=list(body.get("items") or [])))
+            return got
+        game = {"id": "900000000", "game_number": 6000, "name": "Arsenal v Chelsea"}
+        with mock.patch.object(output, "games", return_value=[(game, "6000", "Arsenal v Chelsea")]):
+            result = dc.sync(self.store, self.state_path, call=dvr)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(self.store.get()["dvr_collections"]["Sports Events"]["mode"], "mine")
+            self.assertIn(("PUT", dc.PATH + "/77", {"items": ["coax-game-6000"]}), call.calls)
+            next(c for c in call.cols if c["slug"] == "77")["items"] = ["coax-game-6000"]
+            dc.sync(self.store, self.state_path, call=dvr)      # one collection, never a second
+            self.assertEqual(len([c for c in call.cols if c["name"] == "Sports Events"]), 1)
+        # nothing followed any more: coax's own collection goes
+        self.store.update(lambda c: c["sports"].update(guide=[]))
+        dc.sync(self.store, self.state_path, call=dvr)
+        self.assertIn(("DELETE", dc.PATH + "/77", None), call.calls)
+
     def test_sync_writes_slug_from_create(self):
         self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": ""}}))
         call = FakeCall([])

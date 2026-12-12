@@ -65,7 +65,24 @@ def desired(cfg):
                 e = entry(ch.get("id"))
                 if name in names and e not in entries:
                     entries.append(e)
+    games(cfg, out)
     return out
+
+
+def games(cfg, out):
+    """The game channels' collection (app.sports.channels.GROUP), kept for every lineup in Channels DVR that lists
+    them while anything is in the sports guide, without a switch: made at the first sync, added to when the user
+    already has one by that name, kept empty between games, and taken away (coax's own) once nothing is followed. Entries are the game channels' own ids (coax-game-<n>)."""
+    from app.sports import channels
+    lineups = [l for l in cfg.get("lineups") or [] if l.get("dvr") and output.carries_games(l)]
+    if not lineups or not (cfg.get("sports") or {}).get("guide"):     # nothing followed: no collection
+        return
+    entries = out.setdefault(channels.GROUP, [])
+    for lineup in lineups:
+        for ch, _number, _name in output.games(cfg, lineup):
+            e = output.tvg_id(ch)
+            if e not in entries:
+                entries.append(e)
 
 
 def import_all(store, call=None):
@@ -288,6 +305,12 @@ def sync(store, state_path, call=None):
         return result
     state = load_state(state_path)
     try:
+        from app.sports.channels import GROUP
+        if GROUP in wanted and GROUP not in (cfg.get("dvr_collections") or {}):     # games: no switch, no question
+            rec = new_record(cfg, GROUP, "shared", call)
+            store.update(lambda c: c.setdefault("dvr_collections", {}).setdefault(GROUP, rec) is rec)
+            cfg = store.get()
+            result["changed"] += 1
         listed = listing(cfg, call)
         on = [n for n, r in (cfg.get("dvr_collections") or {}).items() if r.get("slug") and n in wanted]
         if on and not listed:
