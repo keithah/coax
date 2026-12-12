@@ -165,11 +165,23 @@ def _close(a, b):
 SESSION_NUMBER = re.compile(r"\b(?:practice|fp|qualifying|sprint|shootout|race) ?(\d)\b")     # of events._key
 
 
+# Words that name another series when one league name has them and the other does not: "Formula 1 Academy" is not
+# Formula 1, "NASCAR Cup Series" not a bare "NASCAR", "IndyCar NXT" not IndyCar. Any other extra word is a sponsor
+# or filler ("Craftsman", "FIA", "World Championship", "O'Reilly Auto Parts"). From the names the sources gave on
+# Dec 11, 2026 (Formula 1, Formula 2, NASCAR Cup Series, NASCAR O'Reilly Auto Parts Series, NASCAR Truck Series,
+# NASCAR Craftsman Truck Series) and the feeder and sister series of ESPN's racing leagues (f1, irl, nascar-premier,
+# nascar-secondary, nascar-truck); ESPN's list itself was not read again for this.
+OTHER_SERIES = {"academy", "2", "3", "4", "f2", "f3", "f4", "e", "truck", "trucks", "xfinity", "cup", "lights",
+                "nxt", "women", "womens", "w", "sprint", "junior", "juniors", "regional", "lites", "modified",
+                "arca", "pro", "ii", "iii", "challenge", "classic", "historic", "esports", "virtual", "sim"}
+
+
 def _series(a, b):
-    """Two league names of one racing series: one's words are all in the other's (ESPN "NASCAR Truck Series",
-    JustWatch "NASCAR Craftsman Truck Series")."""
+    """Two league names of one racing series: one's words are all in the other's and the extra words name no other
+    series (ESPN "NASCAR Truck Series", JustWatch "NASCAR Craftsman Truck Series"; never "Formula 1" and "Formula 1
+    Academy")."""
     a, b = set(events._key(a).split()), set(events._key(b).split())
-    return bool(a and b) and (a <= b or b <= a)
+    return bool(a and b) and (a <= b or b <= a) and not (a ^ b) & OTHER_SERIES
 
 
 def _clock(group):

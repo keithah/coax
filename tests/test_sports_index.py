@@ -525,6 +525,26 @@ class TeamlessTest(unittest.TestCase):
         self.assertFalse(apart("SpeedyCash.com 250", "NASCAR Craftsman Truck Series at Texas SpeedyCash.com 250",
                                league="NASCAR Craftsman Truck Series", source="justwatch", espn="NASCAR Truck Series"))
 
+    def test_a_series_is_not_its_sister_series(self):
+        same = (("NASCAR Truck Series", "NASCAR Craftsman Truck Series"), ("Formula 1", "FIA Formula 1 World Championship"),
+                ("Formula 2", "FIA Formula 2 Championship"), ("Formula 1", "Formula 1"),
+                ("NASCAR O'Reilly Auto Parts Series", "NASCAR O'Reilly Series"), ("IndyCar", "NTT IndyCar Series"))
+        other = (("Formula 1", "Formula 1 Academy"), ("Formula 1", "Formula 2"), ("Formula E", "Formula"),
+                 ("NASCAR", "NASCAR Cup Series"), ("NASCAR Series", "NASCAR Truck Series"),
+                 ("NASCAR Series", "NASCAR Xfinity Series"), ("IndyCar", "IndyCar NXT"), ("Indy", "Indy Lights"),
+                 ("World Rally Championship", "World Rally Championship 2"), ("Formula 3", "FIA Formula 3 Women"),
+                 ("W Series", "Series"), ("Supercars", "Supercars Sprint"), ("Formula 4", "Formula 4 Junior"),
+                 ("", "Formula 1"))
+        for a, b in same:
+            self.assertTrue(index._series(a, b) and index._series(b, a), (a, b))
+        for a, b in other:
+            self.assertFalse(index._series(a, b) or index._series(b, a), (a, b))
+        # the same session, the same minute: only the league name keeps the Academy's race out of Formula 1's
+        f1 = [session("espn", "1", "Miami Grand Prix Race", FP3)]
+        for title, league, n in (("Miami race", "Formula 1 Academy", 2), ("Miami race", "Formula 1", 1)):
+            self.assertEqual(len(built(f1, [session("justwatch", "2", title, FP3 + 600, league)])), n, league)
+            self.assertEqual(len(built([session("justwatch", "2", title, FP3 + 600, league)], f1)), n, league)
+
     def test_a_fight_card_of_two_sources_is_one_game_by_its_title(self):
         tsdb = sportsdb("sportsdb-eventsday-2026-12-12-fighting.json")
         espn = dict(session("espn", "600", "UFC 335: Oliveira vs. Lopes", tsdb[2]["start"],
