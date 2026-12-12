@@ -301,6 +301,8 @@ class SportsGuideApiTest(SportsBase):
         self.assertTrue(all(t["pinned"] == (t["key"] == self.ARSENAL) for lg in browse for t in lg["teams"]))
         self.assertTrue(self.get("/api/sports/league", key=self.EPL)["pinned"])
         self.assertTrue(self.get("/api/sports/team", key=self.ARSENAL)["pinned"])
+        self.assertEqual({t["key"]: t["pinned"] for t in self.get("/api/sports/league", key=self.EPL)["teams"]}[self.ARSENAL], True)
+        self.assertTrue(self.get("/api/sports/search", q="arsenal")["teams"][0]["pinned"])
         self.assertEqual(self.post("/api/sports/pin", {"kind": "team", "key": "nope/x", "pinned": True})[0], 400)
         self.assertEqual(self.post("/api/sports/pin", {"kind": "sport", "key": SOCCER, "pinned": True})[0], 400)
         # a key that became another's is unpinned with it

@@ -279,6 +279,8 @@ export const api = {
   // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}
   sportsBrowse: (sport) => get(routes.sportsBrowse(sport)),
   sportsPin: (sport, pinned) => post(routes.sportsPin(), { sport, pinned }),
+  // a league or team pinned first on the Sports page (page only): 200 {favorites: [{kind, key}]}
+  sportsFavorite: (kind, key, pinned) => post(routes.sportsPin(), { kind, key, pinned }),
   // 200 {guide, counter}; 409 {error, window, count} when a 24-hour window would pass the limit
   // sessions: for a motorsport league, those of practice, sprint, qualifying, race it is followed for
   sportsGuide: (kind, key, on, sessions) => post(routes.sportsGuide(), sessions ? { kind, key, on, sessions } : { kind, key, on }),

@@ -1341,7 +1341,7 @@ div.sp-pop { padding-left: 12px; }
 @media (max-width: 900px) {   /* the sports list becomes a row of chips over the view */
   .sp-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .sp-sports { position: static; flex-direction: row; overflow-x: auto; gap: 6px; padding: 0 0 4px; border-right: 0; scrollbar-width: thin; }
-  .sp-label { display: none; }
+  .sp-sports .sp-label { display: none; }
   .sp-sport { flex: none; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-3); }
   .sp-sport.on { border-color: var(--accent); }
   .sp-sport-name { padding: 4px 2px 4px 12px; font-size: 12.5px; white-space: nowrap; }

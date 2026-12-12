@@ -90,6 +90,7 @@ function onClick(e) {
   else if (d.tab) go(d.tab === "browse" ? "#/sports/browse" : "#/sports");
   else if (d.date) pickDay(d.date);
   else if (d.pin) pin(d.pin, t.getAttribute("aria-pressed") !== "true");
+  else if (d.fav) favorite(d.fav, d.key, t.getAttribute("aria-pressed") !== "true");
   else if (d.sport) pickSport(d.sport);
   else if (d.team) openTeam(d.team);
   else if (d.league) openLeague(d.league);
@@ -190,6 +191,11 @@ export async function pin(sport, on) {
   draw();
 }
 
+// Pin a league or club (page only): it shows first on the day and in Browse.
+export async function favorite(kind, key, on) {
+  try { await api.sportsFavorite(kind, key, on); await reload(); } catch (e) { toastError(`Could not pin the ${kind === "team" ? "club" : "league"}`, e); }
+}
+
 // A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
 // sessions: the sessions a motorsport league is followed for, when one of its boxes was the change.
 export async function setGuide(kind, key, on, input, sessions) {
@@ -282,7 +288,7 @@ export function bodyHtml() {
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
   const view = st.view === "focus" ? focusHtml(st.focus) : st.view === "browse" ? browseHtml(st.browse) : scheduleHtml(st.day);
   return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
-  <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
+  <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport, a league or a club at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
   <div class="sp-view">${st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
 }
@@ -331,9 +337,14 @@ export function scheduleHtml(d) {
   const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
     return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
-  // each league closed until opened (st.open keeps it across a redraw); its name opens it alone
-  const body = ls.length ? ls.map((l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
-    gamesHtml(l.games), ` data-row="${esc(l.key)}"`, "sp-league")).join("")
+  // each league and club closed until opened (st.open keeps it across a redraw); its name opens it alone
+  const league = (l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+    gamesHtml(l.games), ` data-row="${esc(l.key)}"`, "sp-league");
+  const club = (c) => node(`k:${c.key}`, `<span class="sp-name">${logo(c.logo, c.name, "logo-sm")} <button type="button" class="sp-link" data-team="${esc(c.key)}"><b>${esc(c.name)}</b></button></span><span class="sp-end">${favHtml("team", c)}${count(c.games.length)}${guideSwitch("team", c.key, c.in_guide)}</span>`,
+    gamesHtml(c.games, false, true), "", "sp-league");
+  // pinned clubs and leagues first, under Favorites
+  const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
+  const body = favs || rest ? (favs ? `<div class="sp-label">Favorites</div>${favs}${rest ? '<div class="sp-label">Leagues</div>' : ""}` : "") + rest
     : `<p class="faint small sp-pad">No ${esc(d.sport || "")} games on this day.</p>`;
   return `<div class="sp-days">${strip}</div>${body}`;
 }
@@ -492,21 +503,29 @@ export function browseHtml(b) {
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
-  const team = (t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
+  const team = (t, at = "t") => node(`${at}:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
     st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
   const kids = (l) => {
     const got = st.leagues[l.key];
     if (!got) return '<p class="faint small sp-pad">Loading...</p>';
-    const clubs = (l.teams || []).map(team).join("");
+    const clubs = (l.teams || []).map((t) => team(t)).join("");
     return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
   };
-  const countries = cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
-    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}"><button type="button" class="sp-link" data-league="${esc(l.key)}">${esc(l.name)}</button></span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
-      kids(l), ` data-row="${esc(l.key)}" data-fill-league="${esc(l.key)}"`)).join(""))).join("");
+  const league = (l, at = "l") => node(`${at}:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}"><button type="button" class="sp-link" data-league="${esc(l.key)}">${esc(l.name)}</button></span><span class="sp-end">${favHtml("league", l)}${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+    kids(l), `${at === "l" ? ` data-row="${esc(l.key)}"` : ""} data-fill-league="${esc(l.key)}"`);
+  // pinned leagues and clubs first, under Favorites (a club once, though it plays in several leagues)
+  const all = cs.flatMap((c) => c.leagues || []), clubs = new Map();
+  all.forEach((l) => (l.teams || []).forEach((t) => { if (t.pinned) clubs.set(t.key, t); }));
+  const favs = [...all.filter((l) => l.pinned).map((l) => league(l, "fl")), ...[...clubs.values()].map((t) => team(t, "ft"))].join("");
+  const countries = (favs ? node("favorites", '<span class="sp-name">Favorites</span>', favs) : "")
+    + cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
+      (c.leagues || []).map((l) => league(l)).join(""))).join("");
   return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
     <div class="sp-kids">${countries || `<p class="faint small sp-pad">No ${esc(b.sport || "")} games in the next 14 days.</p>`}</div></details></div>`;
 }
 
+// The pin of a league or club: it shows first, under Favorites.
+export const favHtml = (kind, x) => `<button type="button" class="sp-pin" data-fav="${kind}" data-key="${esc(x.key)}" aria-pressed="${!!x.pinned}" aria-label="${x.pinned ? "Unpin" : "Pin"} ${esc(x.name)}" title="${x.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.sport)}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? "Unpin" : "Pin"} ${esc(s.sport)}" title="${s.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 
 // A team opened in Browse: its games, fetched once and kept until the next switch.
@@ -524,7 +543,7 @@ export async function fillLeague(key) {
 }
 
 function teamRowHtml(t, where = "") {
-  return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
+  return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
 }
 
 // One league or club alone: Browse (back to its sport's tree), its name, the switch, its games and a league's clubs.
@@ -533,7 +552,7 @@ export function focusHtml(f) {
   if (!x) return '<p class="faint small sp-pad">Loading...</p>';
   const league = f.kind === "league", d = f.data;
   const where = [x.sport, x.country || "International"].filter(Boolean).join(" · ");
-  const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
+  const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${favHtml(f.kind, { ...x, pinned: d.pinned })}${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
   const clubs = league && (d.teams || []).length ? `<div class="sp-label">Clubs</div>${d.teams.map((t) => teamRowHtml(t)).join("")}` : "";
   return `${head}${gamesHtml(d.games, true, !league)}${clubs}`;
 }
@@ -542,7 +561,7 @@ export function focusHtml(f) {
 export function resultsHtml(f) {
   if (!f) return '<p class="faint small sp-pad">Searching...</p>';
   if (f.error) return `<p class="faint small sp-pad">${esc(f.error)}</p>`;
-  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
+  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${favHtml("league", l)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
   const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "))).join("");
   if (!ls && !ts) return '<p class="faint small sp-pad">No team or league matches.</p>';
   return `<div class="card sp-results">${ls ? `<div class="sp-label">Leagues</div>${ls}` : ""}${ts ? `<div class="sp-label">Teams</div>${ts}` : ""}</div>`;

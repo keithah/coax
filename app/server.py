@@ -3256,8 +3256,10 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         plan = self._sports_plan(cfg, time.time())[0]
         follows = lazy("app.sports.guide").follows(cfg)
-        return {**found, "in_guide": found["league"]["key"] in follows[0],
-                "pinned": found["league"]["key"] in self._sports_favorites(cfg)[0],
+        favs = self._sports_favorites(cfg)
+        for t in found["teams"]:
+            t["in_guide"], t["pinned"] = t["key"] in follows[1], t["key"] in favs[1]
+        return {**found, "in_guide": found["league"]["key"] in follows[0], "pinned": found["league"]["key"] in favs[0],
                 "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
 
     def h_sports_team(self):
@@ -3282,10 +3284,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_sports_search(self):
         found = lazy("app.sports.index").search(self.query.get("q") or "", offseason=self._sports_offseason())
-        leagues, teams = lazy("app.sports.guide").follows(self.app.store.get())
-        for kind, keys in (("leagues", leagues), ("teams", teams)):
+        cfg = self.app.store.get()
+        follows, favs = lazy("app.sports.guide").follows(cfg), self._sports_favorites(cfg)
+        for i, kind in enumerate(("leagues", "teams")):
             for row in found[kind]:
-                row["in_guide"] = row["key"] in keys
+                row["in_guide"], row["pinned"] = row["key"] in follows[i], row["key"] in favs[i]
         return found
 
     def _sports_sport(self, cfg, counts, window):

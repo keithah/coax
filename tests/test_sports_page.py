@@ -529,8 +529,8 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
         # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
         self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship"><button type="button" class="sp-link" data-league="l:efl">EFL Championship</button></span><span class="sp-end">'
-                                 r'<span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
-        self.assertRegex(opened, r'<span class="sp-name" title="Leeds"><button type="button" class="sp-link" data-team="t:lee">Leeds</button></span><span class="sp-end"><span[^>]*>3 games</span>'
+                                 r'<button type="button" class="sp-pin" data-fav="league" data-key="l:efl" aria-pressed="false" aria-label="Pin EFL Championship"[^>]*>.*?</button><span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
+        self.assertRegex(opened, r'<span class="sp-name" title="Leeds"><button type="button" class="sp-link" data-team="t:lee">Leeds</button></span><span class="sp-end"><button type="button" class="sp-pin" data-fav="team"[^>]*>.*?</button><span[^>]*>3 games</span>'
                                  r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
@@ -558,6 +558,29 @@ return { loading, html: bodyHtml(), g, asked };""".replace("BROWSE_EFL", json.du
         self.assertLess(efl.index('data-game="g2"'), efl.index("Clubs"))   # games first, then its clubs
         self.assertIn('data-fill="t:lee"', efl)
         self.assertIn('data-league="l:wwe">WWE</button>', html)     # a name opens it alone
+
+    def test_pinned_leagues_and_clubs_come_first(self):
+        got = self.run_js("""const d = ROUTES["GET /api/sports/day"];
+d.leagues = [{ ...d.leagues[0], key: "l:one", name: "League One", pinned: false }, { ...d.leagues[0], pinned: true }];
+d.clubs = [{ key: "t:lee", name: "Leeds", logo: "", pinned: true, in_guide: false, games: [GAME_NONE] }];
+await pickDay(undefined); const day = bodyHtml();
+const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+b.countries[1].leagues[0].pinned = true; b.countries[1].leagues[0].teams[0].pinned = true;
+await showView("browse"); const browse = bodyHtml();
+await favorite("team", "t:sun", true);
+return { day, browse, asked };""".replace("GAME_NONE", json.dumps(GAME_NONE)))
+        day = got["day"]
+        at = [day.index(x) for x in ("Favorites", 'data-id="k:t:lee"', 'data-id="s:l:efl"', ">Leagues<", 'data-id="s:l:one"')]
+        self.assertEqual(at, sorted(at))                             # pinned clubs and leagues, then the rest
+        self.assertIn('data-fav="league" data-key="l:efl" aria-pressed="true" aria-label="Unpin EFL Championship"', day)
+        self.assertIn('data-fav="league" data-key="l:one" aria-pressed="false"', day)
+        browse = got["browse"]
+        fav = browse.split('data-id="favorites"')[1].split('data-id="c:International"')[0]
+        self.assertIn('data-id="fl:l:efl"', fav)
+        self.assertIn('data-id="ft:t:lee"', fav)
+        self.assertLess(browse.index('data-id="favorites"'), browse.index('data-id="c:International"'))
+        self.assertIn('POST /api/sports/pin {"kind":"team","key":"t:sun","pinned":true}', got["asked"])
+        self.assertEqual(got["asked"][-1], "GET /api/sports/browse?sport=Unamerican%20Football")   # shown again
 
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load
