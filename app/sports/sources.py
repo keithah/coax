@@ -348,7 +348,8 @@ def _sportsdb_game(e):
     return {"source": "thesportsdb", "id": str(e["idEvent"]), "sport": label,
             # shortcut: strCountry is the event's country, which is the league's except for a game played abroad;
             # the league's own country is one lookupleague.php request per league, if the tree needs it exact.
-            "country": "" if kind == "international" else e.get("strCountry") or "",
+            "country": "" if kind == "international" else taxonomy.SPORTSDB_COUNTRY.get(str(e.get("idLeague") or ""))
+            or e.get("strCountry") or "",
             "league": league, "league_id": str(e.get("idLeague") or ""), "kind": kind, "start": start,
             "stop": None, "title": e.get("strEvent") or "", "teams": teams if away and home else [],
             "broadcasts": [], **({"timed": False} if untimed else {})}
