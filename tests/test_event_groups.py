@@ -407,8 +407,7 @@ class SlotM3uTests(unittest.TestCase):
     def test_slot_reading_failure_does_not_reach_the_playlist(self):
         # The playlist no longer reads a slot's name or game: a failure there changes nothing in it.
         cfg, streams = slot_config(["PPV 01: NO EVENT", "PPV 02: 8pm Fight B"])
-        with mock.patch.object(events, "parse", side_effect=RuntimeError("boom")), \
-                mock.patch.object(events, "slot_game", side_effect=RuntimeError("boom")):
+        with mock.patch.object(events, "parse", side_effect=RuntimeError("boom")):
             text = self.m3u(cfg, streams)
         self.assertIn('tvg-id="coax-99"', text)
         self.assertNotIn('tvg-id="coax-2"', text)

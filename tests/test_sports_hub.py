@@ -1,4 +1,4 @@
-"""Game channels in the hub: tuned by their uuid, played and failed over in their stored order, nothing borrowed,
+"""Game channels in the hub: tuned by their uuid, played and failed over in their stored order,
 never in config, and a game that ends never cuts a stream that is playing."""
 
 import json
@@ -81,16 +81,6 @@ class GameChannelHubTest(Pool):
         self.assertFalse([p.pattern for p, _ in hubmod.PROBLEMS if p.search(line)]
                          + [r[0].pattern for r in hubmod.EVENT_RULES if r[0].search(line)])
 
-    def test_game_channel_borrows_nothing(self):
-        self.store()
-        h = make(self.cfg)
-        with mock.patch("app.guide.events.borrowed", side_effect=AssertionError("asked")):
-            s, _ = h.tune("game-6000", "ip", "ua")
-            self.addCleanup(s.close)
-            self.assertEqual(len(h.backup_urls(GAME)), 2)
-            h.status()
-            h.check_lent(s)
-
     def test_switch_moves_a_game_channel_to_another_of_its_streams(self):
         self.store()
         h = make(self.cfg)
@@ -123,7 +113,6 @@ class GameChannelHubTest(Pool):
         self.assertEqual(st[0]["game"]["league"]["name"], "EFL Championship")
         self.assertEqual(st[0]["feeds"], [])
         self.assertEqual(h.backup_urls(GAME), [])
-        h.check_lent(s)
         self.assertFalse(s.closed)
         self.assertEqual(h.tune("game-6000", "ip", "ua"), (None, False))   # the next tune fails
 

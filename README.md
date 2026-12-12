@@ -3460,8 +3460,8 @@ Actions by commit SHA.
   - a slot label and number with nothing after it (`EVENT 26`, `PPV 07`) and `24/7` mean nothing is on;
   - a stream is matched to a real fixture from a schedule (ESPN, TheSportsDB) before it gets the game's details.
 
-  How a slot name is looked up (Gracenote first, then ESPN), one listing per game across team and event
-  channels, and borrowing the other channels' streams as backups are coax's own.
+  How a slot name is looked up (Gracenote first, then ESPN) and one listing per game across team and event
+  channels are coax's own.
 - coax's Plex server (`app/plexserver/`) adapts the design of
   [WonkVOD](https://github.com/WonkWorks/wonkvod) by Evan Cash / WonkWorks (MIT): a virtual Plex server whose identity,
   certificate and access checks come from a small claimed Plex Media Server beside it, with two control
