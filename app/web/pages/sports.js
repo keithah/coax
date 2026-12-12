@@ -393,7 +393,7 @@ export function scheduleHtml(d) {
   // each league and club closed until opened (st.open keeps it across a redraw); its name opens it alone
   const league = (l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
     gamesHtml(l.games), ` data-row="${esc(l.key)}"`, "sp-league");
-  const club = (c) => node(`k:${c.key}`, `<span class="sp-name">${logo(c.logo, c.name, "logo-sm")} <button type="button" class="sp-link" data-team="${esc(c.key)}"><b>${esc(c.name)}</b></button></span><span class="sp-end">${favHtml("team", c)}${count(c.games.length)}${guideSwitch("team", c.key, c.in_guide)}</span>`,
+  const club = (c) => node(`k:${c.key}`, `${logo(c.logo, c.name, "logo-sm")}<span class="sp-name"><button type="button" class="sp-link" data-team="${esc(c.key)}"><b>${esc(c.name)}</b></button></span><span class="sp-end">${favHtml("team", c)}${count(c.games.length)}${guideSwitch("team", c.key, c.in_guide)}</span>`,
     gamesHtml(c.games, false, true), "", "sp-league");
   // pinned clubs and leagues first, under Favorites
   const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
