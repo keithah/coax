@@ -8,7 +8,7 @@ refreshed at most hourly. When ESPN does not answer, the cached copy is used wha
 day (or that league's team list) is not asked again for FAIL_SECONDS.
 
 TheSportsDB (optional, only with config["thesportsdb_key"]) is a second source. Its v1 API (the key is part of the
-URL path; v2 is premium and not used). Confirmed 2026-12-03 against the published free test key:
+URL path; v2 is premium and not used: a premium key answers every v1 call with larger lists). Confirmed 2026-12-03 against the published free test key:
     league list   https://www.thesportsdb.com/api/v1/json/{key}/all_leagues.php
                   -> {"leagues": [{"idLeague", "strLeague", "strSport"}]}
     events by day https://www.thesportsdb.com/api/v1/json/{key}/eventsday.php?d=YYYY-MM-DD&l=<idLeague>
@@ -97,7 +97,12 @@ SPORTSDB_TIMEOUT = 5    # the Settings league list is asked for by a person wait
 # then 429 for about 100 s (measured Dec 12, 2026); requests 2.1 s apart all pass. After a 429 nobody asks again
 # until SPORTSDB_COOL has passed, so one caller's burst no longer fails every other caller's reads.
 SPORTSDB_GAP = 2.1
+# A premium key may ask 100 requests a minute (thesportsdb.com/documentation, "Rate Limits"; free 30, business 120):
+# 0.7 s apart leaves room under it. The gap is read from the key in a v1 URL.
+SPORTSDB_PREMIUM_GAP = 0.7
+SPORTSDB_FREE = ("123", "3")    # the published free keys
 SPORTSDB_COOL = 120
+_SPORTSDB_KEY = re.compile(r"/api/v1/json/([^/?]+)/")
 _sportsdb_gate = threading.Lock()
 _sportsdb_next = 0.0    # time.monotonic() before which no request is sent
 _sportsdb_cool = 0.0    # time.monotonic() before which every request is refused (after a 429)
@@ -189,7 +194,8 @@ class SportsdbBusy(Exception):
 
 
 def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
-    """One request through the gate: spaced SPORTSDB_GAP apart, refused during the cool-down after a 429."""
+    """One request through the gate: spaced SPORTSDB_GAP apart (SPORTSDB_PREMIUM_GAP with a premium key), refused
+    during the cool-down after a 429."""
     global _sportsdb_next, _sportsdb_cool
     with _sportsdb_gate:
         if now() < _sportsdb_cool:
@@ -204,7 +210,14 @@ def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
                 _sportsdb_cool = now() + SPORTSDB_COOL
             raise
         finally:
-            _sportsdb_next = now() + SPORTSDB_GAP
+            _sportsdb_next = now() + _sportsdb_gap(url)
+
+
+def _sportsdb_gap(url):
+    """SPORTSDB_PREMIUM_GAP after a request with a key that is not a free one, else SPORTSDB_GAP."""
+    found = _SPORTSDB_KEY.search(url)
+    return SPORTSDB_PREMIUM_GAP if found and urllib.parse.unquote(found.group(1)) not in SPORTSDB_FREE \
+        else SPORTSDB_GAP
 
 
 def _sportsdb_fetch(get_json):
