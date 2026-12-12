@@ -39,7 +39,7 @@ log = logging.getLogger("coax.sports.channels")
 FILE = "sports-channels.json"
 GROUP = "Sports"
 FIRST_ID = 900000000    # far above any config channel id
-OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change more than %d game channels would start "
+OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change there would be more than %d game channels "
             "in 24 hours, and the games placed first keep theirs.")
 _lock = threading.Lock()
 

@@ -5,9 +5,11 @@ A game is chosen when its league is in config["sports"]["guide"] or one of its t
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
 
-The 50 cap: at most LIMIT chosen games (a card once) start in any 24 hours, with or without a source (a game without one still
-holds its channel, showing it as upcoming). The counter and the cap check count the same way. When the schedule
-changes and a window goes over, the games placed last lose (over_limit, no channel): a game already in its 24-hour
+The 50 cap: at most LIMIT game channels at any moment, each counted from 24 hours before its start to its end (a card
+once), with or without a source (a game without one still holds its channel, showing it as upcoming). Said from any
+moment on: the games under way then plus those starting in the next 24 hours. The counter and the cap check count the
+same way. (Counting only the starts in 24 hours let 50 games under way sit beside 50 starting within a day: 100
+channels.) When the schedule changes and a moment goes over, the games placed last lose (over_limit, no channel): a game already in its 24-hour
 window keeps its place, then a team follow beats a league follow, then the earlier start, then provider priority.
 
 Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
@@ -119,17 +121,18 @@ def _units(picked):
     return out
 
 
-def _count(starts, t):
-    """How many of the sorted starts fall in [t, t + WINDOW)."""
-    return bisect.bisect_left(starts, t + WINDOW) - bisect.bisect_left(starts, t)
+def _count(starts, ends, t):
+    """How many game channels there are at t, from the games' sorted starts and sorted ends: a channel is there from
+    AHEAD before its start to its end."""
+    return bisect.bisect_right(starts, t + AHEAD) - bisect.bisect_right(ends, t)
 
 
-def _worst(starts, start):
-    """The fullest window holding start, as (window start, count). Only a window beginning at a start can be the
-    fullest: moving a window's beginning up to the next start loses no game."""
-    lo = bisect.bisect_left(starts, start - WINDOW + 1)
-    return max(((s, _count(starts, s)) for s in starts[lo:bisect.bisect_right(starts, start)]),
-               key=lambda x: x[1], default=(start, 0))
+def _worst(starts, ends, start, stop):
+    """The fullest moment of the life of a game channel listed in starts and ends, as (moment, count). Only a moment
+    a channel appears at can be the fullest: until the next one, channels only end."""
+    return max(((s - AHEAD, _count(starts, ends, s - AHEAD))
+                for s in starts[bisect.bisect_left(starts, start):bisect.bisect_left(starts, stop + AHEAD)]),
+               key=lambda x: x[1], default=(start - AHEAD, 0))
 
 
 def plan(games, config, now, held=None):
@@ -148,7 +151,7 @@ def plan(games, config, now, held=None):
         return (mine(parts) is None, g["start"] - AHEAD > now, b != "team", g["start"], order.get(str(first), len(order)),
                 g["key"])
 
-    placed, starts, out = [], [], {}
+    placed, starts, ends, out = [], [], [], {}
 
     def put(g, b, parts, state, number):
         for k in parts:
@@ -157,10 +160,13 @@ def plan(games, config, now, held=None):
                 out[k]["card"] = g["key"]
 
     for g, b, parts in sorted(_units(chosen(games, config, now)), key=priority):
-        if mine(parts) is None and _worst(sorted(starts + [g["start"]]), g["start"])[1] > LIMIT:
+        bisect.insort(starts, g["start"])
+        bisect.insort(ends, end(g))
+        if mine(parts) is None and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
+            starts.remove(g["start"])
+            ends.remove(end(g))
             put(g, b, parts, "over_limit", None)
             continue
-        bisect.insort(starts, g["start"])
         placed.append((g, b, parts))
     taken = []      # (from, end, number)
     for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
@@ -184,13 +190,13 @@ def counter(games, planned, now):
 
 
 def check(games, old_config, new_config, now):
-    """The fullest 24-hour window holding a game the new follows add, as (start, stop, count) when it has more than
-    LIMIT games, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
+    """The fullest moment of a game channel the new follows add, as (moment, 24 hours later, count: the games under
+    way then plus those starting in between) when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
     without a source; a change that adds no game is never refused."""
     old, new = chosen(games, old_config, now), _units(chosen(games, new_config, now))
-    starts = sorted(g["start"] for g, _, _ in new)
-    worst = max((_worst(starts, g["start"]) for g, _, parts in new if set(parts) - old.keys()), key=lambda x: x[1],
-                default=None)
+    starts, ends = sorted(g["start"] for g, _, _ in new), sorted(end(g) for g, _, _ in new)
+    worst = max((_worst(starts, ends, g["start"], end(g)) for g, _, parts in new if set(parts) - old.keys()),
+                key=lambda x: x[1], default=None)
     return (worst[0], worst[0] + WINDOW, worst[1]) if worst and worst[1] > LIMIT else None
 
 

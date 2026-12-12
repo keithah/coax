@@ -84,9 +84,10 @@ class GuideTest(unittest.TestCase):
         old = cfg(("league", "l/epl"))
         self.assertIsNone(guide.check(games, old, cfg(("league", "l/epl"), ("team", "t/b")), NOW))
         window = guide.check(games, old, cfg(("league", "l/epl"), ("league", "l/cup")), NOW)
-        self.assertEqual(window, (sat, sat + 24 * H, 51))
+        # the 51st channel appears 24 h before c3 starts, with every league game still to play
+        self.assertEqual(window, (sat - 18 * H, sat + 6 * H, 51))
         self.assertEqual(guide.message(window, zoneinfo.ZoneInfo("UTC"))[:59],
-                         "Saturday 12:00 to Sunday 12:00 would have 51 game channels.")
+                         "Friday 18:00 to Saturday 18:00 would have 51 game channels.")
         # a window already over (a reschedule) never blocks a follow elsewhere, or one that adds nothing
         over = cfg(("league", "l/epl"), ("league", "l/cup"))
         self.assertIsNone(guide.check(games, over, cfg(("league", "l/epl"), ("league", "l/cup"),
@@ -96,6 +97,19 @@ class GuideTest(unittest.TestCase):
         # no source counts too
         bare = [dict(g, sources=[]) for g in games]
         self.assertEqual(guide.check(bare, old, cfg(("league", "l/epl"), ("league", "l/cup")), NOW)[2], 51)
+
+    def test_the_cap_counts_games_under_way_beside_those_about_to_start(self):
+        # 30 games under way and 30 starting in 23 h: no 24 hours hold more than 30 starts, but 60 channels at once
+        live = [game("a%02d" % i, NOW - H + i, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(30)]
+        soon = [game("b%02d" % i, NOW + 23 * H + i, league="l/cup", teams=("t/p%d" % i, "t/q%d" % i)) for i in range(30)]
+        both = cfg(("league", "l/epl"), ("league", "l/cup"))
+        self.assertEqual(guide.check(live + soon, cfg(("league", "l/epl")), both, NOW),
+                         (NOW - H + 29, NOW + 23 * H + 29, 60))
+        plan = guide.plan(live + soon, both, NOW)
+        self.assertEqual(sorted(k for k, v in plan.items() if v["state"] == "over_limit"), ["b%02d" % i for i in range(20, 30)])
+        self.assertEqual(guide.counter(live + soon, plan, NOW), {"used": 50, "limit": 50})
+        # once the games under way are over, the same 30 are no trouble
+        self.assertIsNone(guide.check(live + soon, cfg(("league", "l/epl")), both, NOW + 2 * H + 30))
 
     def test_held_numbers_never_move(self):
         # late holds 6000 (stored); a team follow brings in an earlier game already in its window: it takes 6001

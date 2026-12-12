@@ -180,7 +180,7 @@ class ChannelsTest(unittest.TestCase):
         kind, name, text = bell.notes[0]
         self.assertEqual((kind, name), ("overflow", "Y50 v X50"))
         self.assertIn("Y50 v X50 (", text)
-        self.assertIn("more than 50 game channels would start in 24 hours", text)
+        self.assertIn("there would be more than 50 game channels in 24 hours", text)
         channels.plan(cfg(("league", "l/epl")), NOW + 60, bell, games=many)
         self.assertEqual(len(bell.notes), 1)                       # never again for the same game
         self.assertIn("l50", self.stored()["notified"])

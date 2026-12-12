@@ -268,7 +268,8 @@ class SportsGuideApiTest(SportsBase):
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": key, "on": True})
         self.assertEqual(status, 409, out)
         self.assertEqual(out["count"], 51)
-        self.assertEqual(out["window"], {"start": start, "stop": start + 24 * H})
+        first = start + 50 * 60 - 24 * H       # the 51st channel appears 24 h before the last game starts
+        self.assertEqual(out["window"], {"start": first, "stop": first + 24 * H})
         self.assertIn("would have 51 game channels. coax allows 50 in any 24 hours: Channels DVR lists only",
                       out["error"])
         self.assertEqual(self.store.get()["sports"]["guide"], [])
