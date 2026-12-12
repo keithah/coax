@@ -1712,11 +1712,7 @@ class Handler(BaseHTTPRequestHandler):
             if tzname and not lazy("app.tz").valid(tzname):
                 raise bad_request("unknown time zone %s (use a name like America/New_York)" % tzname)
             body["timezone"] = tzname
-        if "events" in body:
-            events_body = body.get("events")
-            if not isinstance(events_body, dict) or events_body.get("prefer") not in configmod.EVENT_PREFER:
-                raise bad_request("events.prefer must be one of: %s" % ", ".join(configmod.EVENT_PREFER))
-            body["events"] = {"prefer": events_body["prefer"]}
+        body.pop("events", None)   # the old "Games on team and event channels" choice: read by nothing, never saved
         body.pop("timezone_effective", None)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save

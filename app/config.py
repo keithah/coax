@@ -65,7 +65,6 @@ def language_codes():
     return tuple(x["code"] for x in languages()["languages"])
 
 
-EVENT_PREFER = ("team", "event", "both")
 
 
 def default_config():
@@ -103,9 +102,6 @@ def default_config():
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
-        # A game on a team channel and on an event (slot) channel is listed once: "team" (the first team channel in
-        # lineup order), "event" (the first slot) or "both" (one of each). The others become its backups.
-        "events": {"prefer": "team"},
         # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
         # {"kind": "league" or "team", "key": the sports index key}. A whole sport is never followed. A motorsport
         # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
@@ -338,10 +334,6 @@ def fill_defaults(cfg):
         cfg["backups"] = {}
     if not isinstance(cfg.get("thesportsdb_key"), str):
         cfg["thesportsdb_key"] = ""
-    if not isinstance(cfg.get("events"), dict):
-        cfg["events"] = {}
-    if cfg["events"].get("prefer") not in EVENT_PREFER:
-        cfg["events"]["prefer"] = EVENT_PREFER[0]
     cfg["sports"] = normalize_sports(cfg.get("sports"))
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
