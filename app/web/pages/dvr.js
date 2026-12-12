@@ -72,7 +72,9 @@ async function load() {
   $("#dvrDevices", root).innerHTML = topList(s.top_devices, (x) => `${brandIcon(x.brand)}<span class="ellip">${esc(x.name)}</span>`);
   $("#dvrChannels", root).innerHTML = topList(s.top_channels, (x) => `<span class="ellip">${esc(x.name)}</span>`);
   const sel = $("#dvrDev", root);
-  const opts = `<option value="">All devices</option>` + (d.devices || []).map((x) => `<option value="${esc(x.name)}"${x.name === view.device ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  // The chosen device stays listed in a range where it watched nothing, so the select shows the filter in force.
+  const devs = (d.devices || []).some((x) => x.name === view.device) || !view.device ? (d.devices || []) : [...(d.devices || []), { name: view.device }];
+  const opts = `<option value="">All devices</option>` + devs.map((x) => `<option value="${esc(x.name)}"${x.name === view.device ? " selected" : ""}>${esc(x.name)}</option>`).join("");
   if (sel._html !== opts) { sel.innerHTML = opts; sel._html = opts; }
   drawTable(d.sessions || [], d.total || 0);
 }

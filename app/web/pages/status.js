@@ -512,7 +512,12 @@ function drawDvrSessions(list) {
     // The head (images) is redrawn only when it changes; position, pause and the buttons every read.
     const head = dvrHead(x), dyn = dvrDyn(x);
     if (card._head !== head) { card.innerHTML = `${head}<div class="dvr-dyn"></div>`; card._head = head; card._dyn = null; }
-    if (card._dyn !== dyn) { card.querySelector(".dvr-dyn").innerHTML = dyn; card._dyn = dyn; }
+    if (card._dyn !== dyn) {
+      // A keyboard user on Stop keeps focus when the position under it is redrawn.
+      const had = card.querySelector(".dvr-dyn").contains(document.activeElement) && document.activeElement.hasAttribute("data-dvr-stop");
+      card.querySelector(".dvr-dyn").innerHTML = dyn; card._dyn = dyn;
+      if (had) card.querySelector(".dvr-dyn [data-dvr-stop]")?.focus({ preventScroll: true });
+    }
   }
   for (const card of [...el.querySelectorAll(".dvr-card")]) if (!keep.has(card.dataset.key)) card.remove();
 }
