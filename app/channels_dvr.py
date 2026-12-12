@@ -40,7 +40,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 # The tuner count every coax source gives Channels DVR. coax holds each provider to its own line limits itself and
 # plays a stream limit message when a tune finds every line taken (server.STREAM_LIMIT_CLIP).
 TUNERS = "6"
-TICK_SECONDS = 300        # the syncer looks again this often with no config change (event slots come and go)
+TICK_SECONDS = 300        # the syncer looks again this often with no config change (game channels come and go, a dated stream name ages out)
 GAME_CHECK_DELAY = 60     # a new game channel's programs are looked for in Channels DVR this long after its download
 GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
 
@@ -208,7 +208,7 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
         _call(cfg, "PUT", "/dvr/lineups/%s" % dvr_lineup, timeout=REFRESH_TIMEOUT)
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
         # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
-        # Not for a change of event slots only (stations=False). A failure fails the sync, so it is tried again.
+        # Not for a change of game channels only (stations=False). A failure fails the sync, so it is tried again.
         if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
             _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
@@ -353,9 +353,6 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
-_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
-
-
 def _snapshot(cfg, lineup_id, m3u_func):
     """What the DVR cares about for one lineup: playlist text, member channels (listed, and no slot or team
     channel: output.source_only), and their guide fields."""
@@ -365,35 +362,10 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # Only channels that are in the playlist: adding a disabled channel (auto-add) changes nothing for the DVR,
     # and switching a lineup or provider back on downloads the guide for the channels it brings back.
     off = output.off_providers(cfg)
-    # A slot or team channel (output.source_only) is in no output, so it is no member here either: nothing below
-    # (visibility, the collapse, the event entries of a group) has anything of an event group left to act on.
+    # A slot or team channel (output.source_only) is in no output, so it is no member here either.
     members = [] if lineup.get("enabled", True) is False else [
         cid for cid in lineup.get("channels") or []
         if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
-    from app.guide import events
-    visible = set()
-    memo = {}   # team schedules, asked once per league and day
-    for cid in members:
-        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
-        try:
-            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
-            _visible_failing.discard(cid)
-        except Exception:  # noqa: BLE001 - visibility never stops the syncer
-            shown = True
-            if cid not in _visible_failing:
-                _visible_failing.add(cid)
-                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
-                              cid, lineup_id)
-        if shown:
-            visible.add(cid)
-    # A game on several channels is listed once, as the M3U does (same order, same setting), so switching the
-    # setting, or the kept channel ending first, shows the other channel as coming back and its guide is fetched.
-    try:
-        order = [ch for ch in output.listing(cfg, lineup) if ch.get("id") in visible]
-        visible -= events.collapse([(ch.get("id"), events.channel_game(cfg, ch, memo=memo)) for ch in order],
-                                   events.prefer(cfg))
-    except Exception:  # noqa: BLE001 - as the M3U: a failure here lists every channel
-        log.exception("could not collapse the event channels of lineup %s", lineup_id)
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -405,7 +377,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
         text, built = "error: %s" % exc, False
     try:
         from app.guide import events
-        event_entries = [e for e in events.fingerprint(cfg, lineup_id) if not _in_event_group(e)]
+        event_entries = events.fingerprint(cfg, lineup_id)
     except Exception:  # noqa: BLE001 - event entries never stop the syncer
         log.exception("could not read the event channels of lineup %s", lineup_id)
         event_entries = []
@@ -418,14 +390,9 @@ def _snapshot(cfg, lineup_id, m3u_func):
     games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name)
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
-    return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
+    return {"m3u": text, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "games": games,
             "numbers": numbers}    # None: unknown, the caller keeps the last
-
-
-def _in_event_group(entry):
-    """Whether an events.fingerprint entry belongs to a channel in an event group (its last field)."""
-    return len(entry) > 5 and bool(entry[5])
 
 
 def _default_m3u(cfg, lineup_id):
@@ -556,8 +523,7 @@ class Syncer:
     def sync_all(self, tick=False):
         """Compare every DVR lineup with its last synced state and push what changed, then the Channel collections.
         Never raises. tick: the five-minute pass with no config change, which never starts a full guide rebuild for
-        untagged channels. It still runs the collections, so an event slot shown or hidden by the clock joins or
-        leaves its collection in the same pass that reloads the source."""
+        an event entry that only moved with the clock. It still runs the collections."""
         with self._state_lock:
             self._running += 1
         try:
@@ -738,28 +704,21 @@ class Syncer:
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
                 playlist_changed = force or old.get("m3u") != new["m3u"] or old.get("numbers") != new["numbers"]
-                # Event entries that differ. Only a channel in an event group can be rewritten by the events-only
-                # rebuild; an untagged event channel (or one untagged since) needs the full rebuild.
-                changed_events = set(old.get("events", [])) ^ set(new["events"])
-                untagged_event = any(not _in_event_group(e) for e in changed_events)
+                # An event entry that differs (a channel with no guide whose stream name is an event) is written by
+                # the full rebuild alone. The events-only rebuild rewrites the game channels' entries.
+                changed_events = set(old.get("events", [])) != set(new["events"])
                 full_guide = (force or settings_changed or bool(new["listed"] - old.get("listed", set()))
-                              or old.get("guide_fields") != new["guide_fields"] or untagged_event)
-                # A slot got a new event, or came on or went off the playlist: only event entries differ. Visibility
-                # counts only for channels listed before and after; a removed or disabled channel is a source
-                # refresh alone.
-                listed_both = old.get("listed", set()) & new["listed"]
-                shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
+                              or old.get("guide_fields") != new["guide_fields"] or changed_events)
                 games_changed = old.get("games", ()) != new["games"]
-                events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden) or games_changed)
+                events_only = not full_guide and games_changed
                 guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed or old_limit):
                     return None
-                if tick and untagged_event and not (
+                if tick and changed_events and not (
                         settings_changed or old_limit or playlist_changed
                         or bool(new["listed"] - old.get("listed", set()))
-                        or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden or games_changed
-                        or any(_in_event_group(e) for e in changed_events)):
-                    # Only an untagged channel's event entry moved with the clock (a dated name aging out): a full
+                        or old.get("guide_fields") != new["guide_fields"] or games_changed):
+                    # Only a channel's event entry moved with the clock (a dated name aging out): a full
                     # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
                     # the tick existed. The baseline stays, so that change still sees the difference.
                     return None

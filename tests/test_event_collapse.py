@@ -109,21 +109,11 @@ class DvrSnapshotTests(unittest.TestCase):
         from app import channels_dvr
         with mock.patch.object(events, "event_group", in_group), \
                 mock.patch.object(events, "fingerprint", lambda cfg, lineup: []):
-            for prefer in ("team", "event", "both"):
-                snap = channels_dvr._snapshot(lineup_config(prefer), "main", output.m3u)
-                self.assertEqual((snap["channels"], snap["listed"]), ({3}, {3}))
-                self.assertEqual([f[0] for f in snap["guide_fields"]], [3])
-                self.assertNotIn("coax-1", snap["m3u"])
-                self.assertNotIn("coax-2", snap["m3u"])
-
-    def test_snapshot_drops_the_event_entries_of_a_group(self):
-        # An entry of a channel in an event group (last field) never reaches the snapshot; an untagged one does.
-        from app import channels_dvr
-        grouped = (2, "event", "abc", "2026-10-30", True, True, "", "")
-        untagged = (3, "event", "def", "2026-10-30", True, False, "", "")
-        with mock.patch.object(events, "event_group", in_group), \
-                mock.patch.object(events, "fingerprint", lambda cfg, lineup: [grouped, untagged]):
-            self.assertEqual(channels_dvr._snapshot(lineup_config(), "main", output.m3u)["events"], [untagged])
+            snap = channels_dvr._snapshot(lineup_config(), "main", output.m3u)
+            self.assertEqual(snap["listed"], {3})
+            self.assertEqual([f[0] for f in snap["guide_fields"]], [3])
+            self.assertNotIn("coax-1", snap["m3u"])
+            self.assertNotIn("coax-2", snap["m3u"])
 
 
 class LentMovedTests(unittest.TestCase):

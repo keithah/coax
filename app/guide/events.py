@@ -2467,29 +2467,15 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
 
 
 def fingerprint(config, lineup_id):
-    """What the lineup's event entries say, without the filler around them, and whether each slot or team channel
-    is listed: the DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a
-    slot came on or went off the M3U, a team's game was found or ended). The last field says whether the channel is
-    in an event group: only those entries can be rewritten by xmltv.refresh_events, an untagged event channel needs
-    a full refresh. A slot with no time (or a name that cannot be read) adds the text its guide entry is titled
-    with: it has no key or start, and its M3U name is the slot label, so a new title shows nowhere else."""
+    """What the lineup's event entries say, without the filler around them: the DVR sync rebuilds the guide when it
+    changes (a catalog refresh gave a channel with no guide a new event name). Slot and team channels are in no
+    output (output.source_only), so they have no entry here. An untimed name adds the text its guide entry is
+    titled with: it has no key or start."""
     out = []
     for ch, p, state, team in _lineup_events(config, lineup_id):
-        if team is not None:
-            g = team["game"] or {}
-            out.append((ch.get("id"), "team:" + team["status"], g.get("id") or "",
-                        g["start"].isoformat() if g.get("start") else "", team["visible"], True))
-            continue
-        text = ""
-        if p is not None and p.get("kind") == "untimed":
-            text = p.get("event") or ""
-        elif p is None and state is not None:
-            text = state.get("name") or ""
-        p = p or {}
-        game = (state or {}).get("resolved") or {}
-        out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
-                    state["visible"] if state is not None else True, state is not None, text,
-                    game.get("game_id") or ("%s:%s" % (game["source"], game["id"]) if game else "")))
+        if team is None and state is None:
+            out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
+                        (p.get("event") or "") if p.get("kind") == "untimed" else ""))
     return out
 
 

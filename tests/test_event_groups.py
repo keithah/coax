@@ -501,24 +501,14 @@ class SlotGuideTests(unittest.TestCase):
         self.assertEqual(parsed["start"], datetime.datetime(2026, 12, 2, 23, tzinfo=NY))
         self.assertEqual(parsed, state["parsed"])
 
-    def test_fingerprint_follows_visibility(self):
+    def test_fingerprint_has_no_slot_or_team_channel(self):
+        # In no output (output.source_only), so nothing of theirs is in what the DVR sync compares.
         cfg, streams = slot_config(["NFL 02: 8am Ravens at Bills"])
-        with finder(streams):
-            with at_ny(3, 9):
-                on = events.fingerprint(cfg, "L")
-            with at_ny(3, 13):
-                off = events.fingerprint(cfg, "L")
-        self.assertNotEqual(on, off)
-        self.assertTrue(on[0][5] and off[0][5])     # in an event group: the events-only rebuild covers it
-
-    def test_fingerprint_follows_untimed_title(self):
-        # Same slot, no time either way: only the text the guide shows changes.
-        prints = []
-        for name in ("NFL Game Pass 03: MNF Field Pass", "NFL Game Pass 03: College GameDay"):
-            cfg, streams = slot_config([name])
-            with finder(streams), at_ny(3, 9):
-                prints.append(events.fingerprint(cfg, "L"))
-        self.assertNotEqual(prints[0], prints[1])
+        with finder(streams), at_ny(3, 9):
+            self.assertEqual(events.fingerprint(cfg, "L"), [])
+        cfg, streams = team_config(["Arsenal"])
+        with finder(streams), boards(), at_ny(3, 12):
+            self.assertEqual(events.fingerprint(cfg, "L"), [])
 
 
 UTC = datetime.timezone.utc
@@ -813,17 +803,6 @@ class TeamTests(unittest.TestCase):
             for c in cfg["channels"]:
                 events.team_state(cfg, c, memo=memo)
         self.assertEqual(fake.call_count, 3)    # yesterday, today and tomorrow, once each
-
-    def test_fingerprint_follows_team_visibility(self):
-        cfg, streams = team_config(["Arsenal"])
-        with finder(streams), boards():
-            with at_ny(3, 12):
-                on = events.fingerprint(cfg, "L")
-            with at_ny(3, 18):
-                off = events.fingerprint(cfg, "L")
-        self.assertNotEqual(on, off)
-        self.assertIn("g1", on[0])
-        self.assertTrue(on[0][5])
 
 
 if __name__ == "__main__":

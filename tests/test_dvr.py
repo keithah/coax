@@ -896,7 +896,7 @@ class SyncerTests(DvrTestCase):
         self.xmltv_calls.clear()
         # An untagged event channel (a no-guide channel named like an event): only a full rebuild writes it.
         with mock.patch.object(events, "fingerprint",
-                               lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", True, False)]):
+                               lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", "")]):
             self.syncer.on_change(None, None)     # what a provider refresh does
             self.wait_idle()
         calls = self.fake.calls()
@@ -904,33 +904,6 @@ class SyncerTests(DvrTestCase):
         self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-M3U"), calls)          # a full rebuild: the stations' programs too
         self.assertEqual(len(self.xmltv_calls), 1)   # one rebuild for both lineups
-        self.assertEqual(self.events_calls, [])
-
-    def test_new_event_on_a_tagged_slot_changes_nothing(self):
-        # A slot or team channel is in no output, so its events are no part of the snapshot: nothing to rebuild.
-        def second_lineup(cfg):
-            cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]})
-        self.store.update(second_lineup)
-        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
-        self.wait_idle()
-        self.fake.requests.clear()
-        self.xmltv_calls.clear()
-        with mock.patch.object(events, "fingerprint",
-                               lambda cfg, lineup_id: [(1, "event", "abc", "2026-10-30", True, True)]):
-            self.syncer.on_change(None, None)
-            self.wait_idle()
-        self.assertEqual(self.fake.calls(), [])
-        self.assertEqual(self.events_calls, [])
-        self.assertEqual(self.xmltv_calls, [])
-
-    def test_channel_untagged_since_last_sync_gets_full_rebuild(self):
-        entry = [(1, "event", "abc", "2026-10-30", True, True)]
-        with mock.patch.object(events, "fingerprint", lambda cfg, lineup_id: entry):
-            self.syncer.mark_synced("cable")
-        entry = [(1, "event", "abc", "2026-10-30", True, False)]
-        with mock.patch.object(events, "fingerprint", lambda cfg, lineup_id: entry):
-            self.syncer.sync_all()
-        self.assertEqual(len(self.xmltv_calls), 1)
         self.assertEqual(self.events_calls, [])
 
     def test_unrelated_change_does_nothing(self):
@@ -972,43 +945,28 @@ class SyncerTests(DvrTestCase):
 
 
 class TickTests(DvrTestCase):
-    """Event slots come and go with the clock: the tick pushes that with an events-only guide rebuild."""
+    """The five-minute pass with no config change: quiet when nothing moved, and never a full rebuild for an event
+    entry that only moved with the clock. (The game channels' events-only rebuild: tests/test_sports_outputs.py.)"""
 
     REFRESH = ("POST", "/providers/m3u/sources/coaxcable/refresh")
 
     def setUp(self):
         super().setUp()
-        self.hidden = set()       # channel ids the fake visibility hides
-        dvr._visible_failing.clear()                  # failures logged once per channel: start each test fresh
-        self.addCleanup(dvr._visible_failing.clear)
+        self.entries = [(1, "event", "k", "", "")]     # what the fake fingerprint says of the lineups
         self.xmltv_calls, self.events_calls = [], []
 
-        def add_slot(cfg):
+        def add_lineup(cfg):
             cfg["lineups"][0]["channels"].append(2)
             cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1, 2]})
-        self.store.update(add_slot)
-        self.patches = [
-            mock.patch.object(events, "visible", lambda cfg, ch, now=None, memo=None: ch.get("id") not in self.hidden),
-            mock.patch.object(events, "fingerprint", lambda cfg, lid: [(2, "event", "k", "", 2 not in self.hidden, True)]),
-        ]
-        for p in self.patches:
-            p.start()
+        self.store.update(add_lineup)
+        patch = mock.patch.object(events, "fingerprint", lambda cfg, lid: list(self.entries))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append,
                                  events_refresh=self.events_calls.append, start=False)
         self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.syncer.add("sports", {"guide": "gracenote_xmltv"})
         self.fake.requests.clear()
-
-    def tearDown(self):
-        for p in self.patches:
-            p.stop()
-        super().tearDown()
-
-    def test_tick_pushes_when_event_ends(self):
-        self.hidden.add(2)
-        self.syncer.sync_all()
-        self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
 
     def test_slot_names_are_looked_up_only_on_a_change_pass(self):
         resolved = []
@@ -1020,56 +978,14 @@ class TickTests(DvrTestCase):
 
     def test_slot_names_are_looked_up_after_the_push(self):
         seen = []
-        self.syncer.resolve = lambda cfg: seen.append(len(self.events_calls))
-        self.hidden.add(2)
+        self.syncer.resolve = lambda cfg: seen.append(len(self.xmltv_calls))
+        self.entries = [(1, "event", "new", "", "")]
         self.syncer.sync_all()
         self.assertEqual(seen, [1])             # the change reached Channels DVR before the lookup
 
     def test_tick_quiet_when_nothing_changed(self):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])
-        self.assertEqual(self.events_calls + self.xmltv_calls, [])
-
-    def test_visibility_change_uses_events_refresh_not_full(self):
-        self.hidden.add(2)
-        self.syncer.sync_all()
-        self.assertEqual(self.xmltv_calls, [])
-        self.assertEqual(len(self.events_calls), 1)
-
-    def test_hidden_slot_shown_again_uses_events_refresh(self):
-        self.hidden.add(2)
-        self.syncer.sync_all()
-        self.fake.requests.clear()
-        self.events_calls.clear()
-        self.hidden.discard(2)
-        self.syncer.sync_all()
-        self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
-        self.assertEqual(len(self.events_calls), 1)
-        self.assertEqual(self.xmltv_calls, [])
-
-    def test_removing_ordinary_channel_is_not_an_events_change(self):
-        # Removing a channel changes the lineup's guide fields, so it gets the full rebuild it had before event
-        # groups; its leaving the visible set is not read as a slot coming or going.
-        def remove(cfg):
-            cfg["lineups"][0]["channels"].remove(1)
-        self.store.update(remove)
-        self.syncer.sync_all()
-        self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertEqual(len(self.xmltv_calls), 1)
-        self.assertEqual(self.events_calls, [])
-
-    def test_visibility_counts_only_channels_listed_before_and_after(self):
-        def remove(cfg):
-            cfg["lineups"][0]["channels"].remove(1)
-        self.store.update(remove)
-        new = dvr._snapshot(self.store.get(), "cable", self.syncer.m3u_func)
-        new["guide_fields"] = self.syncer.baseline["cable"]["guide_fields"]   # only the visible set differs
-        with mock.patch.object(dvr, "_snapshot", lambda cfg, lid, m3u: new if lid == "cable" else
-                               self.syncer.baseline[lid]):
-            self.syncer.sync_all()
-        self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertNotIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
         self.assertEqual(self.events_calls + self.xmltv_calls, [])
 
     def test_guide_field_change_still_full_refresh(self):
@@ -1080,68 +996,26 @@ class TickTests(DvrTestCase):
         self.assertEqual(len(self.xmltv_calls), 1)
         self.assertEqual(self.events_calls, [])
 
-    def test_full_refresh_also_covers_events_only_lineup(self):
-        self.hidden.add(2)
-        self.syncer.baseline["cable"]["guide_fields"] = []     # cable looks like a guide change, sports does not
-        self.syncer.sync_all()
-        self.assertEqual(len(self.xmltv_calls), 1)
-        self.assertEqual(self.events_calls, [])
-
-    def test_two_lineups_one_events_rebuild(self):
-        self.hidden.add(2)
-        self.syncer.sync_all()
-        calls = self.fake.calls()
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), calls)
-        self.assertIn(("PUT", "/dvr/lineups/X-coaxsports"), calls)
-        self.assertEqual(len(self.events_calls), 1)
-
-    def test_tick_leaves_an_untagged_event_change_for_the_next_config_change(self):
-        # An untagged channel's dated name aged out: the tick does not start a full rebuild (it downloads every
-        # provider's XMLTV); the next config-change sync still sees the difference and does.
-        aged = [(2, "event", "k", "", True, True), (1, "event", "old", "", True, False)]
-        with mock.patch.object(events, "fingerprint", lambda cfg, lid: aged):
-            self.syncer.baseline = {lid: dvr._snapshot(self.store.get(), lid, self.syncer.m3u_func)
-                                    for lid in ("cable", "sports")}
+    def test_tick_leaves_an_event_change_for_the_next_config_change(self):
+        # A channel's dated name aged out: the tick does not start a full rebuild (it downloads every provider's
+        # XMLTV); the next config-change sync still sees the difference and does.
+        self.entries = [(1, "event", "old", "", "")]
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [])
         self.assertEqual(self.xmltv_calls + self.events_calls, [])
         self.syncer.sync_all()
         self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertEqual(len(self.xmltv_calls), 1)
-
-    def test_tick_still_pushes_a_tagged_change_beside_an_untagged_one(self):
-        aged = [(2, "event", "k", "", True, True), (1, "event", "old", "", True, False)]
-        with mock.patch.object(events, "fingerprint", lambda cfg, lid: aged):
-            self.syncer.baseline = {lid: dvr._snapshot(self.store.get(), lid, self.syncer.m3u_func)
-                                    for lid in ("cable", "sports")}
-        self.hidden.add(2)
-        self.syncer.sync_all(tick=True)
-        self.assertIn(self.REFRESH, self.fake.calls())
-        self.assertEqual(len(self.xmltv_calls), 1)     # the untagged change needs the full rebuild, done once
-
-    def test_visibility_failure_does_not_raise(self):
-        with mock.patch.object(events, "visible", side_effect=ZeroDivisionError):
-            self.syncer.sync_all()    # no exception; members count as visible
-
-    def test_one_failing_channel_does_not_show_the_hidden_ones(self):
-        self.hidden.add(2)
-
-        def visible(cfg, ch, now=None, memo=None):
-            if ch.get("id") == 1:
-                raise ZeroDivisionError
-            return ch.get("id") not in self.hidden
-        with mock.patch.object(events, "visible", visible), self.assertLogs("coax.dvr", "ERROR") as logs:
-            snap = dvr._snapshot(self.store.get(), "sports", self.syncer.m3u_func)
-            dvr._snapshot(self.store.get(), "sports", self.syncer.m3u_func)    # logged once, not every pass
-        self.assertEqual(snap["channels"], {1})        # the failing one counts as listed; slot 2 stays hidden
-        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(len(self.xmltv_calls), 1)      # one full rebuild for both lineups
+        self.assertEqual(self.events_calls, [])
 
     def test_run_ticks_without_a_wake(self):
-        self.hidden.add(2)
+        def rename(cfg):
+            cfg["channels"][0]["name"] = "CNN HD"       # a playlist change no wake announced
         with mock.patch.object(dvr, "TICK_SECONDS", 0.05):
             syncer = dvr.Syncer(self.store, debounce=0.2, xmltv_refresh=self.xmltv_calls.append,
                                 events_refresh=self.events_calls.append, start=False)
             syncer.baseline = self.syncer.baseline
+            self.store.update(rename)
             thread = threading.Thread(target=syncer._run, daemon=True)
             thread.start()
             time.sleep(0.5)
