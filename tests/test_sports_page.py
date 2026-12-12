@@ -226,6 +226,74 @@ return { onLoad, shown, html, checked, afterClick, afterEsc, afterDraw, noAnchor
         self.assertEqual(got["noAnchor"], 0)
         self.assertEqual(got["listeners"], [])
 
+    # The panel lives in a modal outside the page: a fake openModal keeps its change listener and body, and a fake
+    # server marks the day's games after a guide POST, as the real one does.
+    PANEL = """const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+let modal = null;
+openModal = ({ title, body, onClose }) => { const h = {};
+  modal = { title, closed: false, el: { classList: { add() {} }, addEventListener: (k, f) => { h[k] = f; } }, body: { innerHTML: body },
+            change: (t) => h.change({ target: { closest: () => t } }), close() { this.closed = true; onClose(); } };
+  return modal; };
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const r = await real(url, opts);
+  if (url === "/api/sports/guide" && r.ok) {
+    const b = JSON.parse(opts.body);
+    for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
+      for (const g of d.leagues.flatMap((l) => l.games)) {
+        if (b.kind === "league" && g.league.key === b.key) g.league = { ...g.league, in_guide: b.on };
+        if (b.kind === "team") g.teams = g.teams.map((t) => t.key === b.key ? { ...t, in_guide: b.on } : t);
+      } }
+  return r; };
+// a switch in the panel: the input the change event comes from, inside its label
+const sw = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 300, right: 160, bottom: 324, width: 120, height: 24 }) };
+const flip = (kind, key, checked) => ({ dataset: { guide: kind, key }, checked, closest: () => sw });
+await pickDay(undefined); openGame("g2");
+"""
+
+    def test_panel_switches_save_and_draw_the_panel_again(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
+await modal.change(flip("league", "l:efl", true)); const league = modal.body.innerHTML;
+await modal.change(flip("team", "t:lee", true)); const team = modal.body.innerHTML;
+await modal.change(flip("team", "t:lee", false));
+return { title: modal.title, before, league, team, off: modal.body.innerHTML, posts: asked.slice(n).filter((a) => a.startsWith("POST")),
+         gets: asked.slice(n).filter((a) => a.startsWith("GET")).length, popups: added.length };""")
+        self.assertEqual(got["title"], "Sunderland v Leeds")
+        self.assertRegex(got["before"], r'<input type="checkbox"\s+data-guide="league" data-key="l:efl"')
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:efl","on":true}',
+                                        'POST /api/sports/guide {"kind":"team","key":"t:lee","on":true}',
+                                        'POST /api/sports/guide {"kind":"team","key":"t:lee","on":false}'])
+        self.assertGreaterEqual(got["gets"], 3)                    # each switch fetches the day again
+        self.assertRegex(got["league"], r'checked data-guide="league" data-key="l:efl"><span class="track"></span><span>In guide<')
+        self.assertRegex(got["league"], r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
+        self.assertRegex(got["team"], r'checked data-guide="league" data-key="l:efl"')
+        self.assertRegex(got["team"], r'checked data-guide="team" data-key="t:lee"><span class="track"></span><span>In guide<')
+        self.assertRegex(got["team"], r'<input type="checkbox"\s+data-guide="team" data-key="t:sun"')   # the other side alone
+        self.assertRegex(got["off"], r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"><span class="track"></span><span>Add to guide<')
+        self.assertEqual(got["popups"], 0)
+
+    def test_refused_switch_in_the_panel_flips_back_and_pops_by_it(self):
+        got = self.run_js(self.PANEL + """const before = modal.body.innerHTML; globalThis.full = true;
+const input = flip("league", "l:efl", true); await modal.change(input);
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, top: x.style.top }));
+const after = modal.body.innerHTML, checked = input.checked, open = !modal.closed;
+on.click(); return { shown, same: after === before, checked, open, left: added.length, asked };""")
+        self.assertIn('POST /api/sports/guide {"kind":"league","key":"l:efl","on":true}', got["asked"])
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0]["html"])
+        self.assertEqual(got["shown"][0]["role"], "alert")
+        self.assertEqual(got["shown"][0]["top"], "334px")          # under the panel's switch
+        self.assertFalse(got["checked"])                           # flipped back
+        self.assertTrue(got["same"])                               # the panel is not drawn again
+        self.assertTrue(got["open"])                               # and stays open
+        self.assertEqual(got["left"], 0)                           # the next click closes the message
+
     def test_pin_moves_a_sport(self):
         got = self.run_js("""await pickDay(undefined);
 await pin("Cricket", true); const pinned = sportsListHtml(st.day.sports, st.sport);
