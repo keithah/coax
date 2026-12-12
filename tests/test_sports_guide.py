@@ -52,6 +52,12 @@ class GuideTest(unittest.TestCase):
                           "g4": ("in_guide", 6000)})
         self.assertEqual(guide.counter(games, plan, NOW), {"used": 2, "limit": 50})
 
+    def test_counter_counts_games_under_way_and_starting_within_24_hours(self):
+        games = [game("live", NOW - H), game("soon", NOW + 23 * H), game("later", NOW + 25 * H),
+                 game("ended", NOW - 4 * H)]
+        plan = guide.plan(games, cfg(("league", "l/epl")), NOW)
+        self.assertEqual(guide.counter(games, plan, NOW), {"used": 2, "limit": 50})
+
     def test_overflow_team_then_start_then_provider(self):
         # 51 games tomorrow: 50 fit. A held game (in its window) keeps its place, then team before league.
         games = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i),

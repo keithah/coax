@@ -176,9 +176,11 @@ def plan(games, config, now, held=None):
 
 
 def counter(games, planned, now):
-    """{"used": the game channels of games starting in the next 24 hours (a card once), "limit": LIMIT}."""
+    """{"used": the game channels there are in the next 24 hours, a card once: those of games under way (planned
+    holds no game that is over) and of games starting within 24 hours, "limit": LIMIT}. games must hold the stored
+    game channels' games too (channels.with_stored), or a game the index dropped mid-game is not counted."""
     return {"used": len({p.get("card") or g["key"] for g in games for p in [planned.get(g["key"]) or {}]
-                         if p.get("channel") and now <= g["start"] < now + WINDOW}), "limit": LIMIT}
+                         if p.get("channel") and g["start"] - AHEAD <= now}), "limit": LIMIT}
 
 
 def check(games, old_config, new_config, now):

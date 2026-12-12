@@ -243,6 +243,11 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": chelsea, "on": False})[0], 200)
         self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6001"])
 
+    def test_counter_counts_a_game_channel_the_index_no_longer_lists(self):
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
+        with mock.patch.object(index, "followed", return_value=[]):     # dropped three hours after its start
+            self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"], {"used": 1, "limit": 50})
+
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})
         self.assertEqual((status, out), (200, {"pinned": ["Hockey"]}))
