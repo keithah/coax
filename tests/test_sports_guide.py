@@ -21,6 +21,28 @@ def cfg(*entries, providers=("p1", "p2")):
             "providers": [{"id": p} for p in providers]}
 
 
+class SessionTest(unittest.TestCase):
+    def test_session_from_real_titles(self):
+        for title, want in (
+                ("FP1", "practice"), ("Free Practice 2", "practice"), ("Practice 3", "practice"),
+                ("Spanish Grand Prix Practice 3", "practice"), ("Crypto.com Miami Grand Prix Practice 1", "practice"),
+                ("Indianapolis 500 Warm-up", "practice"), ("Warm Up", "practice"),
+                ("Sprint Shootout", "sprint"), ("Sprint Qualifying", "sprint"), ("Sprint", "sprint"),
+                ("Abu Dhabi Sprint Race", "sprint"), ("Crypto.com Miami Grand Prix Sprint Shootout", "sprint"),
+                ("Qualifying", "qualifying"), ("Spanish Grand Prix Qualifying", "qualifying"),
+                ("Cup Series Qualifying", "qualifying"), ("Daytona 500 Qual", "qualifying"),
+                ("Race", "race"), ("Grand Prix", "race"), ("Abu Dhabi Grand Prix", "race"),
+                ("Etihad Airways Abu Dhabi Grand Prix Race", "race"), ("Daytona 500", "race"),
+                ("Motul Hungarian Round Race 1", "race"), ("Quality Stores 200", "race"),
+                ("Knoxville Nationals Sprint Cars", "race")):
+            self.assertEqual(guide.session(dict(game("g", 0, sport="Motorsport", teams=()), title=title)), want, title)
+
+    def test_none_for_another_sport_or_no_title(self):
+        self.assertIsNone(guide.session(dict(game("g", 0), title="Sprint Qualifying")))
+        self.assertIsNone(guide.session(dict(game("g", 0, sport="Motorsport"), title="")))
+        self.assertIsNone(guide.session({"sport": "Motorsport"}))
+
+
 class GuideTest(unittest.TestCase):
     def test_league_and_team_follows(self):
         games = [game("g1", NOW + 2 * H), game("g2", NOW + 3 * H, league="l/cup", teams=("t/a", "t/c")),

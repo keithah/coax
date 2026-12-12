@@ -52,6 +52,24 @@ def end(game):
     return int(game.get("stop") or game["start"] + hours(game) * 3600) + OVERTIME
 
 
+# A motorsport game's session, from its title. TheSportsDB lists each session as its own event ("Spanish Grand Prix
+# Practice 3", "... Qualifying", "... Sprint Shootout"; the race has the weekend's bare name), ESPN's F1 sessions
+# are titled by app.sports.sources.SESSION, and ESPN's NASCAR and IndyCar list only the race. A sprint weekend's
+# own qualifying (sprint qualifying, sprint shootout) goes with the sprint. "Sprint cars" are a kind of car.
+_SESSION = (("sprint", re.compile(r"\bsprint\b(?! cars?\b)")),
+            ("practice", re.compile(r"\b(?:practice|fp ?\d|warm ?up)\b")),
+            ("qualifying", re.compile(r"\bqual(?:i|ifying|ification)?\b")))
+
+
+def session(game):
+    """'practice', 'sprint', 'qualifying' or 'race' for a Motorsport game with a title (a title that names no other
+    session is the race); None for any other game, which no session filter ever leaves out."""
+    text = events._key(game.get("title"))
+    if game.get("sport") != "Motorsport" or not text:
+        return None
+    return next((name for name, words in _SESSION if words.search(text)), "race")
+
+
 def follows(config):
     """(league keys, team keys) in the guide."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
