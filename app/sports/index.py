@@ -274,7 +274,7 @@ def _days(now, zone):
 def _default_sources():
     """The real source functions; a module not built yet is left out (its source is skipped)."""
     from . import sources
-    found = {"espn": sources.espn_day, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
+    found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
     try:
         from . import justwatch
         found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries
@@ -393,7 +393,12 @@ def _refresh(config, now, fns, sleep):
 
     def publish(last):
         nonlocal matched
-        built = _build(raw, now, kept)
+        try:
+            known = fns["espn_leagues"]() if "espn_leagues" in fns else None
+        except Exception:  # noqa: BLE001 - the leagues with games are listed all the same
+            log.exception("ESPN league list not read for the index")
+            known = None
+        built = _build(raw, now, kept, known or ())
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -480,7 +485,14 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
-def _build(raw, now, kept=None):
+def _league_key(sport, country, name):
+    return "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
+
+
+def _build(raw, now, kept=None, known=()):
+    """known: ESPN's league list (sources.espn_leagues), each league filed as a league with no games when no game
+    files it, under the key its first game will have, so a league in its off-season (the WNBA in December) can be
+    found, pinned and followed now."""
     source_games, tv = _merged_raw(raw)
     # ESPN's golf endDate is the last day's 00:00 Eastern (Nov 15 05:00Z for a final round at 03:00Z): to its end
     source_games = [dict(g, stop=g["stop"] + 86400) if g["source"] == "espn" and g.get("sport") == "Golf"
@@ -517,7 +529,7 @@ def _build(raw, now, kept=None):
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
         name = g.get("league") or sport
-        key = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
+        key = _league_key(sport, country, name)
         lg = leagues.setdefault(key, {"key": key, "sport": sport, "country": country, "name": name,
                                       "kind": g.get("kind") or "league", "logo": "", "sources": []})
         ref = {"source": g["source"], "id": str(g.get("league_id") or "")}
@@ -626,6 +638,16 @@ def _build(raw, now, kept=None):
     aliases.update({("key", old, "league"): merged(new)
                     for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
     aliases.update({("key", old, "team"): new for old, new in moved_teams.items() if old not in teams})
+    for lg in known or ():      # as _espn_game and named() file a game of it
+        sport = taxonomy.sport_of("espn", lg.get("sport"))
+        g = {"source": "espn", "sport": sport, "league": lg.get("name") or "", "kind": lg.get("kind") or "league",
+             "country": "" if lg.get("kind") == "international" else lg.get("country") or ""}
+        g = g if g["country"] or not sport else named(g)
+        key = _league_key(sport or "", g.get("country") or "", g["league"] or sport or "")
+        if sport and g["league"] and key not in leagues and ("key", key, "league") not in aliases:
+            leagues[key] = {"key": key, "sport": sport, "country": g.get("country") or "", "name": g["league"],
+                            "kind": g.get("kind") or "league", "logo": "",
+                            "sources": [{"source": "espn", "id": "%s/%s" % (lg.get("sport"), lg.get("slug") or "")}]}
 
     games = []
     for group in groups:
