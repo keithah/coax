@@ -756,14 +756,16 @@ def games(start, stop, league=None, team=None):
     return _read(lambda con: _games(con, where, tuple(args)), [])
 
 
-def followed(leagues, teams):
-    """Every game of these league keys and of these team keys (in any competition), by start."""
-    leagues, teams = list(leagues), list(teams)
-    if not leagues and not teams:
+def followed(leagues, teams, games=()):
+    """Every game of these league keys, of these team keys (in any competition) and with these game keys, by
+    start."""
+    leagues, teams, games = list(leagues), list(teams), list(games)
+    if not leagues and not teams and not games:
         return []
-    where = "g.league_key IN (%s) OR g.key IN (SELECT game_key FROM game_team WHERE team_key IN (%s))" % (
-        ",".join("?" * len(leagues)) or "NULL", ",".join("?" * len(teams)) or "NULL")
-    return _read(lambda con: _games(con, where, tuple(leagues + teams)), [])
+    where = ("g.league_key IN (%s) OR g.key IN (SELECT game_key FROM game_team WHERE team_key IN (%s)) "
+             "OR g.key IN (%s)") % (",".join("?" * len(leagues)) or "NULL", ",".join("?" * len(teams)) or "NULL",
+                                    ",".join("?" * len(games)) or "NULL")
+    return _read(lambda con: _games(con, where, tuple(leagues + teams + games)), [])
 
 
 def starting(start, stop, sport):

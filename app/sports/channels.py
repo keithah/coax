@@ -162,7 +162,7 @@ def _plan(config, now, health, games):
     stored = _renamed(state["channels"])
     if games is None:
         from . import index
-        games = index.followed(*guide.follows(config))
+        games = index.followed(*guide.follows(config), guide.picks(config))
     games = with_stored(games, stored)
     hold = {p["key"]: int(n) for n, a in stored.items() for p in a.get("parts") or []}
     owner = {p["key"]: a["game_key"] for a in stored.values() for p in a.get("parts") or []}

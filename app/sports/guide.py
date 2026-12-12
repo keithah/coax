@@ -21,6 +21,9 @@ Sessions (D6): a motorsport league may be followed for some of practice, sprint,
 entry's "sessions"; all four by default). A game of a session not picked is not chosen: no channel, not in the cap
 or the counter, and a stored channel goes at the next plan like an unfollowed game's. A team follow is never filtered.
 
+One game (kind "game", app.sports.record): a game the user pressed Record on is chosen on its own, "by" "game",
+placed after team and league follows when the cap is tight; a game also followed by its team or league is by those.
+
 A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
 once in the cap; each part keeps its own key and program. cards() groups them.
 
@@ -100,6 +103,14 @@ def follows(config):
     return leagues | set(_now(leagues).values()), {e["key"] for e in entries if e.get("kind") == "team"}
 
 
+def picks(config):
+    """The game keys in the guide one by one (entries of kind "game", made by Record), and for a game a better
+    source's copy took over (index.renamed) its key now too."""
+    from . import index     # here: the index imports this module
+    keys = {e["key"] for e in ((config or {}).get("sports") or {}).get("guide") or [] if e.get("kind") == "game"}
+    return keys | set(index.renamed(keys).values()) if keys else keys
+
+
 def sessions(config):
     """{league key: the sessions it is followed for} of every league in the guide (the same keys as follows): all
     four unless its entry stores a list (app.config.sports_sessions). Only a motorsport game has a session, so only
@@ -110,24 +121,29 @@ def sessions(config):
     return {**{new: out[old] for old, new in _now(out).items()}, **out}
 
 
-def by(game, leagues, teams):
-    """'team' when one of the game's teams is followed, 'league' when its league is, else None."""
+def by(game, leagues, teams, picks=()):
+    """'team' when one of the game's teams is followed, 'league' when its league is, 'game' when only the game
+    itself is in the guide (picks: picks()), else None."""
     if any(t.get("key") in teams for t in game.get("teams") or []):
         return "team"
-    return "league" if game.get("league_key") in leagues else None
+    if game.get("league_key") in leagues:
+        return "league"
+    return "game" if game.get("key") in picks else None
 
 
 def _followed(games, config):
     """[(game, by)] of the followed games, without the sessions a league is not followed for."""
     leagues, teams = follows(config)
-    picked = sessions(config)
+    picked, chosen_games = sessions(config), picks(config)
     out = []
     for g in games:
-        b = by(g, leagues, teams)
+        b = by(g, leagues, teams, chosen_games)
         # a league followed for some sessions only (D6): its other sessions are not chosen; a team follow is whole
         kind = session(g) if b == "league" else None
         if b and (kind is None or kind in picked.get(g.get("league_key"), ())):
             out.append((g, b))
+        elif g.get("key") in chosen_games:     # a session the league is not followed for, recorded on its own
+            out.append((g, "game"))
     return out
 
 
@@ -210,7 +226,7 @@ def plan(games, config, now, held=None):
     def priority(item):
         g, b, parts = item
         first = (g.get("sources") or [{}])[0].get("provider")
-        return (mine(parts) is None, g["start"] - AHEAD > now, b != "team", g["start"], order.get(str(first), len(order)),
+        return (mine(parts) is None, g["start"] - AHEAD > now, ("team", "league", "game").index(b), g["start"], order.get(str(first), len(order)),
                 g["key"])
 
     placed, starts, ends, out = [], [], [], {}

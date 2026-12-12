@@ -3237,7 +3237,7 @@ class Handler(BaseHTTPRequestHandler):
         index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
         channels = lazy("app.sports.channels")
         # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
-        games = channels.with_stored(index.followed(*sguide.follows(cfg)))
+        games = channels.with_stored(index.followed(*sguide.follows(cfg), sguide.picks(cfg)))
         plan = sguide.plan(games, cfg, now, held=channels.held())
         return plan, sguide.counter(games, plan, now)
 
@@ -3413,7 +3413,7 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["sports"]["guide"] = [e for e in entries if e is not was] + ([entry] if on else [])
             if on:
                 leagues, teams = sguide.follows(cfg)
-                over = sguide.check(index.followed(leagues, teams), old, cfg, now)
+                over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
                 if over:
                     zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
                     raise ApiError(409, sguide.message(over, zone),
