@@ -5,19 +5,22 @@ A game is chosen when its league is in config["sports"]["guide"] or one of its t
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
 
-The 50 cap: at most LIMIT chosen games start in any 24 hours, with or without a source (a game without one still
+The 50 cap: at most LIMIT chosen games (a card once) start in any 24 hours, with or without a source (a game without one still
 holds its channel, showing it as upcoming). The counter and the cap check count the same way. When the schedule
 changes and a window goes over, the games placed last lose (over_limit, no channel): a game already in its 24-hour
 window keeps its place, then a team follow beats a league follow, then the earlier start, then provider priority.
 
-Numbers: the lowest number from FIRST not held by another placed game whose channel overlaps, in order of "from".
-shortcut: numbers are planned from the follows on every read, never stored, so a follow added for a game already in
-its window can move later-entered games to another number; store numbers when game channels reach the playlist.
+Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
+take the lowest number from FIRST not held by another placed game whose channel overlaps, in order of "from".
+
+A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
+once in the cap; each part keeps its own key and program. cards() groups them.
 
 Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config.
 """
 
 import bisect
+import collections
 import datetime
 import re
 
@@ -72,6 +75,48 @@ def chosen(games, config, now):
     return out
 
 
+def _stem(game):
+    """A combat game's title without its card part words: "UFC 334: Prelims" and "UFC 334 Main Card" agree."""
+    return events._key(events._CARD_PART.sub(" ", game.get("title") or ""))
+
+
+def cards(games):
+    """{game key: card key} of the combat games that are parts of one card: one league, starting within 12 hours of
+    the card's first part, each running into the part before or sharing its event name. The card key is its first
+    part's. Other games are left out."""
+    out, card = {}, None
+    for g in sorted((g for g in games if g.get("sport") == "Combat"),
+                    key=lambda g: (g.get("league_key") or "", g["start"], g["key"])):
+        if (card and card["league"] == g.get("league_key") and g["start"] - card["start"] < WINDOW // 2
+                and (g["start"] < card["end"] or _stem(g) in card["stems"])):
+            card["end"], card["stems"] = max(card["end"], end(g)), card["stems"] | {_stem(g)}
+        else:
+            card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": end(g),
+                    "stems": {_stem(g)}}
+        out[g["key"]] = card["key"]
+    size = collections.Counter(out.values())
+    return {k: c for k, c in out.items() if size[c] > 1}
+
+
+def _units(picked):
+    """[(game, by, part keys)]: each chosen game, and each card as one game running from its first part's start to
+    its last part's end, with every part's sources, followed by team when any part is."""
+    lead = cards([g for g, _ in picked.values()])
+    groups = {}
+    for g, b in picked.values():
+        groups.setdefault(lead.get(g["key"], g["key"]), []).append((g, b))
+    out = []
+    for k, members in groups.items():
+        if len(members) == 1:
+            out.append((members[0][0], members[0][1], [k]))
+            continue
+        parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
+        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - OVERTIME,
+                    sources=[s for g in parts for s in g.get("sources") or []])
+        out.append((unit, "team" if any(b == "team" for _, b in members) else "league", [g["key"] for g in parts]))
+    return out
+
+
 def _count(starts, t):
     """How many of the sorted starts fall in [t, t + WINDOW)."""
     return bisect.bisect_left(starts, t + WINDOW) - bisect.bisect_left(starts, t)
@@ -85,48 +130,62 @@ def _worst(starts, start):
                key=lambda x: x[1], default=(start, 0))
 
 
-def plan(games, config, now):
+def plan(games, config, now, held=None):
     """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
-    every followed game not over yet."""
-    picked = chosen(games, config, now)
+    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
+    of the stored game channels (a card is held when any of its parts is)."""
+    held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
 
+    def mine(parts):
+        return next((held[k] for k in parts if k in held), None)
+
     def priority(item):
-        g, b = item
+        g, b, parts = item
         first = (g.get("sources") or [{}])[0].get("provider")
-        return (g["start"] - AHEAD > now, b != "team", g["start"], order.get(str(first), len(order)), g["key"])
+        return (mine(parts) is None, g["start"] - AHEAD > now, b != "team", g["start"], order.get(str(first), len(order)),
+                g["key"])
 
     placed, starts, out = [], [], {}
-    for g, b in sorted(picked.values(), key=priority):
-        if _worst(sorted(starts + [g["start"]]), g["start"])[1] > LIMIT:
-            out[g["key"]] = {"state": "over_limit", "channel": None, "from": g["start"] - AHEAD, "by": b}
+
+    def put(g, b, parts, state, number):
+        for k in parts:
+            out[k] = {"state": state, "channel": number, "from": g["start"] - AHEAD, "by": b}
+            if len(parts) > 1:
+                out[k]["card"] = g["key"]
+
+    for g, b, parts in sorted(_units(chosen(games, config, now)), key=priority):
+        if mine(parts) is None and _worst(sorted(starts + [g["start"]]), g["start"])[1] > LIMIT:
+            put(g, b, parts, "over_limit", None)
             continue
         bisect.insort(starts, g["start"])
-        placed.append((g, b))
-    held = []      # (from, end, number)
-    for g, b in sorted(placed, key=lambda x: (x[0]["start"], x[0]["key"])):
+        placed.append((g, b, parts))
+    taken = []      # (from, end, number)
+    for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
         lo, hi = g["start"] - AHEAD, end(g)
-        taken = {n for f, e, n in held if f <= hi and lo <= e}
-        number = next((n for n in range(FIRST, LAST + 1) if n not in taken), None)
-        held.append((lo, hi, number))
-        state = "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide"
-        out[g["key"]] = {"state": state, "channel": number, "from": lo, "by": b}
+        number = mine(parts)
+        if number is None:
+            busy = {n for f, e, n in taken if f <= hi and lo <= e}
+            number = next((n for n in range(FIRST, LAST + 1) if n not in busy), None)
+        taken.append((lo, hi, number))
+        put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
+            number)
     return out
 
 
 def counter(games, planned, now):
-    """{"used": the game channels of games starting in the next 24 hours, "limit": LIMIT}."""
-    return {"used": sum(1 for g in games if (planned.get(g["key"]) or {}).get("channel")
-                        and now <= g["start"] < now + WINDOW), "limit": LIMIT}
+    """{"used": the game channels of games starting in the next 24 hours (a card once), "limit": LIMIT}."""
+    return {"used": len({p.get("card") or g["key"] for g in games for p in [planned.get(g["key"]) or {}]
+                         if p.get("channel") and now <= g["start"] < now + WINDOW}), "limit": LIMIT}
 
 
 def check(games, old_config, new_config, now):
     """The fullest 24-hour window holding a game the new follows add, as (start, stop, count) when it has more than
     LIMIT games, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
     without a source; a change that adds no game is never refused."""
-    old, new = chosen(games, old_config, now), chosen(games, new_config, now)
-    starts = sorted(g["start"] for g, _ in new.values())
-    worst = max((_worst(starts, new[k][0]["start"]) for k in new.keys() - old.keys()), key=lambda x: x[1],
+    old, new = chosen(games, old_config, now), _units(chosen(games, new_config, now))
+    starts = sorted(g["start"] for g, _, _ in new)
+    worst = max((_worst(starts, g["start"]) for g, _, parts in new if set(parts) - old.keys()), key=lambda x: x[1],
                 default=None)
     return (worst[0], worst[0] + WINDOW, worst[1]) if worst and worst[1] > LIMIT else None
 

@@ -91,6 +91,39 @@ class GuideTest(unittest.TestCase):
         bare = [dict(g, sources=[]) for g in games]
         self.assertEqual(guide.check(bare, old, cfg(("league", "l/epl"), ("league", "l/cup")), NOW)[2], 51)
 
+    def test_held_numbers_never_move(self):
+        # late holds 6000 (stored); a team follow brings in an earlier game already in its window: it takes 6001
+        games = [game("late", NOW + 10 * H), game("early", NOW + 2 * H, league="l/cup", teams=("t/a", "t/z"))]
+        follows = cfg(("league", "l/epl"), ("team", "t/a"))
+        self.assertEqual(guide.plan(games, follows, NOW)["early"]["channel"], 6000)     # unheld: by start
+        plan = guide.plan(games, follows, NOW, held={"late": 6000})
+        self.assertEqual((plan["late"]["channel"], plan["early"]["channel"]), (6000, 6001))
+
+    def test_held_game_is_never_over_the_cap(self):
+        games = [game("l%02d" % i, NOW + 2 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        plan = guide.plan(games, cfg(("league", "l/epl")), NOW, held={"l50": 6123})
+        self.assertEqual(plan["l50"], {"state": "in_guide", "channel": 6123, "from": NOW - 22 * H + 50 * 60,
+                                       "by": "league"})
+        self.assertEqual([k for k, v in plan.items() if v["state"] == "over_limit"], ["l49"])
+
+    def test_fight_card_is_one_channel_counted_once(self):
+        card = [dict(game(k, NOW + h * H, league="l/ufc", teams=(), sport="Combat", sources=(k == "main")),
+                     title="UFC 334: %s" % part)
+                for k, h, part in (("early", 2, "Early Prelims"), ("prelims", 4, "Prelims"), ("main", 6, "Main Card"))]
+        other = dict(game("other", NOW + 30 * H, league="l/ufc", teams=(), sport="Combat"), title="UFC 335")
+        self.assertEqual(guide.cards(card + [other]), {"early": "early", "prelims": "early", "main": "early"})
+        plan = guide.plan(card + [other], cfg(("league", "l/ufc")), NOW)
+        self.assertEqual({k: (v["state"], v["channel"], v.get("card")) for k, v in plan.items()},
+                         {"early": ("in_guide", 6000, "early"), "prelims": ("in_guide", 6000, "early"),
+                          "main": ("in_guide", 6000, "early"), "other": ("in_guide", 6001, None)})
+        self.assertEqual(guide.counter(card + [other], plan, NOW)["used"], 1)
+        # held by any part: the card keeps that number
+        self.assertEqual(guide.plan(card, cfg(("league", "l/ufc")), NOW, held={"main": 6007})["early"]["channel"], 6007)
+        # 49 games and the card's three parts are 50 game channels: not over the cap
+        many = [game("l%02d" % i, NOW + 3 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(49)]
+        self.assertIsNone(guide.check(many + card, cfg(("league", "l/epl")),
+                                      cfg(("league", "l/epl"), ("league", "l/ufc")), NOW))
+
 
 if __name__ == "__main__":
     unittest.main()
