@@ -432,20 +432,65 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual([(g["title"], g["league"], g["start"]) for g in tsdb], [
             ("Abu Dhabi Grand Prix Practice 3", "Formula 1", FP3),
             ("Abu Dhabi Grand Prix Qualifying", "Formula 1", QUALI),
-            ("Abu Dhabi Sprint Race", "Formula 2", FP3 - 10 * H - 30 * 60)])       # no time given: midnight
+            ("Abu Dhabi Sprint Race", "Formula 2", FP3 + 90 * 60)])       # no time given: its date's noon
+        self.assertEqual([g.get("timed") for g in tsdb], [None, None, False])
         tsdb.append(dict(tsdb[0], id="2408226", title="Abu Dhabi Grand Prix", start=RACE))  # the race: the bare name
         espn = [session("espn", "1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", FP3),
                 session("espn", "2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", QUALI),
                 session("espn", "3", "Etihad Airways Abu Dhabi Grand Prix Race", RACE + 300)]
         both = ["espn", "thesportsdb"]
         self.assertEqual(built(espn, tsdb), [
-            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
             ("espn:1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", both),
+            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
             ("espn:2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", both),
             ("espn:3", "Etihad Airways Abu Dhabi Grand Prix Race", both)])
         raw = {("espn", "", "20261205"): (FRIDAY, espn), ("thesportsdb", "", "20261205"): (FRIDAY, tsdb)}
         leagues = index._build(raw, FRIDAY)["leagues"]      # and so one Formula 1, not one per race's country
         self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/united-arab-emirates/formula-1"])
+
+    def test_an_untimed_session_takes_the_timed_copys_start(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]      # "Abu Dhabi Sprint Race", no time
+        noon = FP3 + 90 * 60
+
+        def got(*timed):
+            raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2), ("justwatch", "US", "20261205"): (FRIDAY, list(timed))}
+            return [(g["key"], g["start"], g["timed"], len(g["sources_of"])) for g in index._build(raw, FRIDAY)["games"]]
+
+        def jw(gid, title, start, league="Formula 2"):
+            return session("justwatch", gid, title, start, league)
+        alone = [("thesportsdb:2409307", noon, False, 1)]
+        self.assertEqual(got(), alone)
+        self.assertEqual(got(jw("s", "Abu Dhabi Grand Prix 2026 sprint", noon + 3 * H)),
+                         [("justwatch:s", noon + 3 * H, True, 2)])
+        # its date may be the venue's: a session late on Dec 4 or early on Dec 6 in UTC is still that day somewhere
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon - 14 * H)), [("justwatch:s", noon - 14 * H, True, 2)])
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon + 23 * H)), [("justwatch:s", noon + 23 * H, True, 2)])
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 25 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon - 27 * H))), 2)
+        # the one on its UTC date wins over one a day off; two on its date (sprint qualifying, sprint) join nothing
+        self.assertEqual(got(jw("q", "Abu Dhabi sprint", noon - 14 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H)),
+                         [("justwatch:q", noon - 14 * H, True, 1), ("justwatch:s", noon + 2 * H, True, 2)])
+        self.assertEqual(len(got(jw("q", "Abu Dhabi sprint", noon - 4 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H))), 3)
+        # never another series, session or number
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 2 * H, "Formula 1"))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi Grand Prix race", noon + 2 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint 2", noon + 2 * H))), 2)
+
+    def test_an_untimed_game_stays_on_its_date_without_a_clock(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]
+        noon = FP3 + 90 * 60
+        raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2)}
+        self.assertEqual(len(index._build(raw, noon + 24 * H)["games"]), 1)     # not gone 3 h after "its start"
+        self.assertEqual(index._build(raw, noon + 24 * H + 1)["games"], [])
+        folder, old = tempfile.mkdtemp(), guide.CACHE_DIR
+        guide.CACHE_DIR = folder
+        try:
+            index._write({}, {}, {}, {}, index._build(raw, FRIDAY))
+            self.assertEqual([(g["start"], g["timed"]) for g in index.starting(noon - 12 * H, noon + 12 * H,
+                                                                               "Motorsport")], [(noon, False)])
+        finally:
+            guide.CACHE_DIR = old
+            shutil.rmtree(folder)
 
     def test_other_sessions_stay_apart(self):
         def apart(a, b, league="Formula 1", source="thesportsdb", gap=20 * 60, espn="Formula 1"):

@@ -160,7 +160,7 @@ def _plan(config, now, health, games):
     units = {}
     for g in games:
         p = planned.get(g["key"])
-        if p:
+        if p and p["state"] != "no_time":       # an untimed game: no channel, and no bell (nothing was left out)
             units.setdefault(p.get("card") or g["key"], []).append((g, p))
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     for key, members in units.items():

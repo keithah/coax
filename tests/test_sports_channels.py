@@ -137,6 +137,14 @@ class ChannelsTest(unittest.TestCase):
             out = channels.plan(c, NOW + 60, games=games)
             self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6001": "race"})
 
+    def test_an_untimed_game_never_gets_a_channel_or_a_bell_note(self):
+        f2 = dict(game("f2", NOW + 2 * H, league="l/f2", teams=(), sport="Motorsport", title="Sprint Race"),
+                  timed=False)
+        bell = Bell()
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW, bell, games=[f2]), {})
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW + 2 * H, bell, games=[f2]), {})
+        self.assertEqual(bell.notes, [])
+
     def test_kept_when_the_index_drops_the_game_mid_window(self):
         nfl = game("nfl", NOW - 3.5 * H, sport="American Football", sources=[("p1", "7", "NFL")])
         channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])

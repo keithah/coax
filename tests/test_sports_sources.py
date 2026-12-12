@@ -224,9 +224,24 @@ class SportsDbTest(unittest.TestCase):
                                                                            "NCAA Division 1 Football"))
         self.assertEqual([t["name"] for t in army["teams"]], ["Navy", "Army"])
         self.assertEqual(army["start"], int(datetime.datetime(2026, 12, 12, 20, tzinfo=datetime.timezone.utc).timestamp()))
+        self.assertNotIn("timed", army)
         self.assertEqual(sources.sportsdb_day("123", "20261212", lambda url: {"events": None}), [])
         self.assertIsNone(sources.sportsdb_day("123", "20261212", Fake(fail=("https://*",))))
         self.assertIsNone(sources.sportsdb_day("", "20261212", fetch))
+
+    def test_a_date_without_a_time_is_untimed(self):
+        noon = int(datetime.datetime(2026, 12, 5, 12, tzinfo=datetime.timezone.utc).timestamp())
+        events = load("sportsdb-eventsday-2026-12-05-motorsport.json")["events"]
+        f2 = sources._sportsdb_game(events[2])      # strTime "00:00:00", as answered on Dec 11, 2026
+        self.assertEqual((f2["title"], f2["start"], f2["timed"]), ("Abu Dhabi Sprint Race", noon, False))
+        self.assertNotIn("timed", sources._sportsdb_game(events[0]))
+        bare = sources._sportsdb_game(dict(events[2], strTime=None, strTimestamp=None))
+        self.assertEqual((bare["start"], bare["timed"]), (noon, False))
+        # midnight UTC is 19:00 Eastern: a game with two sides and a time given is at midnight
+        nba = dict(events[2], strSport="Basketball", strHomeTeam="Knicks", strAwayTeam="Bulls")
+        self.assertEqual(sources._sportsdb_game(nba)["start"], noon - 12 * 3600)
+        self.assertNotIn("timed", sources._sportsdb_game(nba))
+        self.assertIs(sources._sportsdb_game(dict(nba, strTime=""))["timed"], False)
 
     def test_http_status_is_logged_without_the_key_and_429_backs_off(self):
         asked = []

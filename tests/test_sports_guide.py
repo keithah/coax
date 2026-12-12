@@ -93,6 +93,23 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.check(f1, races, every, NOW)[2], 60)      # picking practice again is a change that adds
         self.assertIsNone(guide.check(f1, every, races, NOW))
 
+    def test_an_untimed_game_gets_no_channel_and_says_why(self):
+        noon = NOW + 18 * H     # Dec 12, 12:00 UTC: a date without a time
+        f2 = dict(game("f2", noon, league="l/f2", teams=(), sport="Motorsport"), title="Sprint Race", timed=False)
+        race = dict(game("race", noon + 26 * H, league="l/f2", teams=(), sport="Motorsport"), title="Feature Race",
+                    timed=True)
+        c = cfg(("league", "l/f2"))
+        plan = guide.plan([f2, race], c, NOW)
+        self.assertEqual(plan["f2"], {"state": "no_time", "channel": None, "from": None, "by": "league"})
+        self.assertEqual(plan["race"]["channel"], 6000)
+        self.assertEqual(guide.counter([f2, race], plan, noon), {"used": 0, "limit": 50})
+        self.assertEqual(guide.counter([f2, race], plan, noon + 3 * H), {"used": 1, "limit": 50})   # the race alone
+        self.assertNotIn("f2", guide.chosen([f2, race], c, NOW))
+        self.assertIn("f2", guide.plan([f2], c, noon + 24 * H - 1))
+        self.assertEqual(guide.plan([f2], c, noon + 24 * H), {})
+        c["sports"]["guide"][0]["sessions"] = ["race"]      # a session not picked is not listed at all
+        self.assertEqual(set(guide.plan([f2, race], c, NOW)), {"race"})
+
     def test_lengths(self):
         self.assertEqual(guide.end(game("g", 0)), 3 * H)                                   # 2 h + overtime
         self.assertEqual(guide.end(game("g", 0, sport="American Football")), int(4.5 * H))

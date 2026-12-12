@@ -33,6 +33,11 @@ three sources gave the same minute for all 9 sessions compared (Miami and Abu Dh
 nearest two sessions of one kind and number were 4 h 25 min apart (a NASCAR qualifying and its race; an F1 sprint
 qualifying and sprint 19 h 30 min), so 30 minutes joins a session and never two.
 
+A game a source gives a date but no time ("timed": False, see app.sports.sources) has no clock to compare. An
+untimed motorsport session joins the one timed session of its series, kind and number on its date (_join_untimed)
+and takes its start. One that joins nothing stays listed on its date, "timed" False, until the date is over
+everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
+
 Stream URLs and credentials never enter the index.
 """
 
@@ -58,6 +63,7 @@ log = logging.getLogger("coax.sports.index")
 
 DAYS = 14                   # today and the next 13 days
 KEEP_BEFORE = 3 * 3600      # a game without a stop stays this long after its start
+UNTIMED_KEEP = 24 * 3600    # an untimed game (start: 12:00 UTC of its date) stays until its date is over everywhere
 NEAR_DAYS = 2               # today and tomorrow are read again every hour, later days less often
 NEAR_AGE = 50 * 60
 FAR_AGE = 6 * 3600 - 10 * 60
@@ -76,7 +82,8 @@ CREATE TABLE fetched (source TEXT, scope TEXT, day TEXT, at INTEGER, PRIMARY KEY
 CREATE TABLE league (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, kind TEXT, logo TEXT, sources TEXT);
 CREATE TABLE team (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, logo TEXT, sources TEXT);
 CREATE TABLE alias (source TEXT, source_id TEXT, kind TEXT, key TEXT, PRIMARY KEY (source, source_id, kind));
-CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT);
+CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT,
+                   timed INTEGER);
 CREATE INDEX game_start ON game (start);
 CREATE INDEX game_league ON game (league_key);
 CREATE TABLE game_team (game_key TEXT, team_key TEXT, side INTEGER);
@@ -162,6 +169,32 @@ def _series(a, b):
     JustWatch "NASCAR Craftsman Truck Series")."""
     a, b = set(events._key(a).split()), set(events._key(b).split())
     return bool(a and b) and (a <= b or b <= a)
+
+
+def _clock(group):
+    """The start of a group's first member with a real time, None when every member is untimed."""
+    return next((m[0]["start"] for m in group["members"] if m[0].get("timed", True)), None)
+
+
+def _join_untimed(groups):
+    """Each untimed motorsport session joins the timed session of another source with its series, kind and number
+    on its date, when there is exactly one: first among those starting on that date in UTC, then among those within
+    that date anywhere. TheSportsDB's untimed rows carry a date alone, and a calendar copied by hand may give the
+    venue's own date: that day starts up to 14 h before the UTC day (UTC+14) and ends up to 12 h after it (UTC-12).
+    Two candidates (a sprint weekend's sprint qualifying and sprint are both "sprint") join nothing."""
+    for g in [x for x in groups if x["heat"] and _clock(x) is None]:
+        day = g["start"] - g["start"] % 86400
+        mine = {m[0]["source"] for m in g["members"]}
+        near = [x for x in groups if x["heat"] == g["heat"] and _clock(x) is not None
+                and not mine & {m[0]["source"] for m in x["members"]}
+                and _series(g["members"][0][0].get("league"), x["members"][0][0].get("league"))]
+        for lo, hi in ((day, day + 86400), (day - 14 * 3600, day + 36 * 3600)):
+            found = [x for x in near if lo <= _clock(x) < hi]
+            if found:
+                if len(found) == 1:
+                    found[0]["members"] += g["members"]
+                    groups.remove(g)
+                break
 
 
 def _days(now, zone):
@@ -371,7 +404,8 @@ def _merged_raw(raw):
 def _build(raw, now):
     source_games, tv = _merged_raw(raw)
     source_games = [g for g in source_games
-                    if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now]
+                    if g.get("sport") and (g.get("stop") or g["start"] + (
+                        KEEP_BEFORE if g.get("timed", True) else UNTIMED_KEEP)) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
@@ -450,12 +484,13 @@ def _build(raw, now):
                                    and all(m[0]["source"] != g["source"] for m in x["members"])
                                    and _series(g.get("league"), x["members"][0][0].get("league"))), None)
         if group is None:
-            group = {"start": g["start"], "members": []}
+            group = {"start": g["start"], "members": [], "heat": heat if kind else None}
             groups.append(group)
         for k in (bucket, heat) if kind else (bucket,):     # found under its title or its session by the next source
             if group not in buckets.setdefault(k, []):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
+    _join_untimed(groups)
 
     # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post
     # Season", TheSportsDB "NCAA Division 1 Football"): a league is the better source's league when two thirds of
@@ -504,7 +539,9 @@ def _build(raw, now):
         stop = next((m["stop"] for m, _, _ in members if m.get("stop")), None)
         games.append({"key": key, "sport": g["sport"], "league_key": lkey,
                       "league": {"key": lkey, "name": leagues[lkey]["name"]},
-                      "start": g["start"], "stop": stop, "title": g.get("title") or "",
+                      # the first source with a real time gives the start; an untimed game keeps its date's noon
+                      "start": g["start"] if _clock(group) is None else _clock(group),
+                      "timed": _clock(group) is not None, "stop": stop, "title": g.get("title") or "",
                       "teams": [{"key": k, "name": teams[k]["name"], "logo": teams[k]["logo"]} for k in tkeys],
                       "broadcasts": casts,
                       "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
@@ -532,8 +569,9 @@ def _write(raw, fetched, meta, matched, built):
             for x in built["teams"].values()])
         con.executemany("INSERT INTO alias VALUES (?, ?, ?, ?)", [k + (v,) for k, v in built["aliases"].items()])
         for g in built["games"]:
-            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?)",
-                        (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"])))
+            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"]),
+                         int(g["timed"])))
             con.executemany("INSERT INTO game_team VALUES (?, ?, ?)",
                             [(g["key"], t["key"], i) for i, t in enumerate(g["teams"])])
             con.executemany("INSERT INTO broadcast VALUES (?, ?, ?, ?, ?)",
@@ -560,7 +598,7 @@ def _open():
 
 
 def _games(con, where="1", args=()):
-    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title FROM game g "
+    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title, g.timed FROM game g "
                        "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
     sub = "SELECT g.key FROM game g WHERE %s" % where
     teams, casts, found = {}, {}, {}
@@ -575,9 +613,10 @@ def _games(con, where="1", args=()):
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
     return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "sport": sport, "start": start,
-             "stop": stop, "title": title, "teams": teams.get(k, []), "broadcasts": casts.get(k, []),
-             "sources": found.get(k, ([], None))[0], "badge": found.get(k, ([], None))[1]}
-            for k, lk, ln, sport, start, stop, title in rows]
+             "stop": stop, "timed": bool(timed), "title": title, "teams": teams.get(k, []),
+             "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
+             "badge": found.get(k, ([], None))[1]}
+            for k, lk, ln, sport, start, stop, title, timed in rows]
 
 
 def _read(fn, default=None):

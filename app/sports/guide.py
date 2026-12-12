@@ -22,6 +22,10 @@ or the counter, and a stored channel goes at the next plan like an unfollowed ga
 A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
 once in the cap; each part keeps its own key and program. cards() groups them.
 
+An untimed game (the index's "timed" False: a date, no clock, and no timed copy from another source) is never
+chosen: its start is only its date's noon, and a channel for the whole day is not wanted. plan() lists it with
+the state "no_time" and no channel, outside the cap and the counter, so the page can say why.
+
 Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config.
 """
 
@@ -98,18 +102,24 @@ def by(game, leagues, teams):
     return "league" if game.get("league_key") in leagues else None
 
 
-def chosen(games, config, now):
-    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for."""
+def _followed(games, config):
+    """[(game, by)] of the followed games, without the sessions a league is not followed for."""
     leagues, teams = follows(config)
     picked = sessions(config)
-    out = {}
+    out = []
     for g in games:
         b = by(g, leagues, teams)
         # a league followed for some sessions only (D6): its other sessions are not chosen; a team follow is whole
         kind = session(g) if b == "league" else None
-        if b and end(g) > now and (kind is None or kind in picked.get(g.get("league_key"), ())):
-            out[g["key"]] = (g, b)
+        if b and (kind is None or kind in picked.get(g.get("league_key"), ())):
+            out.append((g, b))
     return out
+
+
+def chosen(games, config, now):
+    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for
+    and without the untimed games (no clock time: no channel)."""
+    return {g["key"]: (g, b) for g, b in _followed(games, config) if g.get("timed", True) and end(g) > now}
 
 
 def _stem(game):
@@ -173,7 +183,8 @@ def _worst(starts, ends, start, stop):
 def plan(games, config, now, held=None):
     """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
     every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
-    of the stored game channels (a card is held when any of its parts is)."""
+    of the stored game channels (a card is held when any of its parts is). A followed untimed game is
+    {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
     held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
 
@@ -213,6 +224,9 @@ def plan(games, config, now, held=None):
         taken.append((lo, hi, number))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
             number)
+    for g, b in _followed(games, config):
+        if not g.get("timed", True) and g["start"] + AHEAD > now:      # its start is 12:00 UTC of its date
+            out[g["key"]] = {"state": "no_time", "channel": None, "from": None, "by": b}
     return out
 
 
