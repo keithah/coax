@@ -85,6 +85,31 @@ class TaxonomyTest(unittest.TestCase):
         self.assertEqual(taxonomy.league_kind("English League Championship"), "league")
         self.assertEqual(taxonomy.league_kind(""), "league")
 
+    def test_espn_league_country_from_its_slug(self):
+        # every soccer slug prefix in ESPN's league list of Dec 11, 2026 resolves: a country, or "" for international
+        prefixes = ("eng esp usa ger ita fra ned sco aus por tur mex rus bel aut gre jpn swe den nor arg bra chi uru "
+                    "col per par ecu ven bol crc gua slv rsa ksa chn hon ind can kor fifa uefa conmebol concacaf afc "
+                    "caf aff global club friendly nonfifa campeones").split()
+        for p in prefixes:
+            self.assertIsNotNone(taxonomy.espn_country("soccer/%s.1" % p), p)
+        self.assertEqual(taxonomy.espn_country("soccer/kor.1"), "South Korea")
+        self.assertEqual(taxonomy.espn_country("soccer/jpn.1"), "Japan")
+        self.assertEqual(taxonomy.espn_country("soccer/eng.2"), "England")
+        self.assertEqual(taxonomy.espn_country("soccer/usa.1"), "United States")
+        self.assertEqual(taxonomy.espn_country("soccer/usa.nwsl"), "United States")   # ESPN's detail says "USA"
+        for intl in ("uefa.champions", "fifa.world", "conmebol.libertadores", "afc.champions", "global.finalissima"):
+            self.assertEqual(taxonomy.espn_country("soccer/" + intl), "", intl)
+        self.assertEqual(taxonomy.espn_country("basketball/nba-summer-las-vegas"), "United States")
+        self.assertEqual(taxonomy.espn_country("baseball/dominican-winter-league"), "Dominican Republic")
+        self.assertIsNone(taxonomy.espn_country("soccer/xyz.1"))
+        self.assertIsNone(taxonomy.espn_country("cricket/8044"))
+        self.assertIsNone(taxonomy.espn_country(""))
+        mls = sources._league("soccer", {"slug": "usa.1", "id": "770", "name": "MLS"})
+        self.assertEqual((mls["country"], mls["kind"]), ("United States", "league"))
+        kings = sources._league("soccer", {"slug": "ksa.kings.cup", "name": "Saudi King's Cup",
+                                           "country": {"name": "Saudi Arabia"}})
+        self.assertEqual((kings["country"], kings["kind"]), ("Saudi Arabia", "cup"))
+
 
 class EspnLeaguesTest(Base):
     def test_enumerates_and_caches(self):

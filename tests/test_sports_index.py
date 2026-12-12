@@ -122,6 +122,24 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(teams, ["american-football/united-states/bears", "american-football/united-states/packers"])
         self.assertEqual(index.team("unamerican-football/england/wrexham")["team"]["name"], "Wrexham")
 
+    def test_national_leagues_are_not_international(self):
+        # an ESPN answer kept from before the slug table (country "", international), and a league only JustWatch has
+        mls = game("espn", "40", "MLS", "soccer/usa.1", NOW + 6 * H, ("Austin FC", "41"), ("LAFC", "42"),
+                   kind="international", country="")
+        ucl = game("espn", "50", "UEFA Champions League", "soccer/uefa.champions", NOW + 7 * H, ("Inter", "51"),
+                   ("Ajax", "52"), kind="international", country="")
+        kl = game("justwatch", "jw-60", "K-League 1", "scn-foo-1", NOW + 8 * H, ("Ulsan HD", ""), ("Jeonbuk", ""),
+                  country="")
+        self.fakes.espn["20261211"] = [ONE, PREM, mls, ucl]
+        self.refresh(NOW + H)
+        index.refresh({}, now=NOW + H, sleep=lambda s: None,
+                      sources={"justwatch": lambda c, d: [kl] if d == "20261211" else [],
+                               "justwatch_countries": lambda: ["US"]})
+        where = {l["name"]: (c["country"], l["kind"]) for c in index.tree()[0]["countries"] for l in c["leagues"]}
+        self.assertEqual(where["MLS"], ("United States", "league"))
+        self.assertEqual(where["K-League 1"], ("South Korea", "league"))
+        self.assertEqual(where["UEFA Champions League"], ("International", "international"))
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,

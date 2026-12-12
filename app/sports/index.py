@@ -85,6 +85,14 @@ def _slug(text):
     return events._key(text).replace(" ", "-")
 
 
+def _espn_country(g):
+    """An ESPN game with the country (and so the kind) its league id gives, when the id gives one."""
+    country = taxonomy.espn_country(g.get("league_id"))
+    if country is None or country == g.get("country"):
+        return g
+    return dict(g, country=country, kind=taxonomy.league_kind(g.get("league"), True) if country else "international")
+
+
 def _bucket_keys(name):
     """Every key under which a team that events._same_team (levels 0 and 1) could match this name is filed: its
     words, and each run of 2 or 3 initials of words next to each other ("KC" in Kansas City). Two names that match
@@ -274,9 +282,12 @@ def _build(raw, now):
     source_games, tv = _merged_raw(raw)
     source_games = [g for g in source_games
                     if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now]
+    # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
+    source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
-    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))), ""))
+    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))))
+                         or taxonomy.NAMED_COUNTRY.get(events._key(g.get("league")), ""))
                     if not g.get("country") and g.get("kind") != "international" else g for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
