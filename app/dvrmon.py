@@ -197,8 +197,14 @@ def match_client(name, ip, clients):
         by_name[c.get("hostname")] = c
     if name in by_name:
         return by_name[name]
-    at = [c for c in by_name.values() if ip and ip in (c.get("local_ip"), c.get("remote_ip"))]
+    at = [c for c in by_name.values() if ip and ip in (lan_ip(c), c.get("remote_ip"))]
     return at[0] if len(at) == 1 else {}
+
+
+def lan_ip(client):
+    """The client's address on the DVR's own network. A client away from home also reports a local_ip, but that is
+    an address on its own home network: only seen_from "local" makes it one coax may contact."""
+    return client.get("local_ip") if client.get("seen_from") == "local" else None
 
 
 def current_airing(guide_now, channel, now):
@@ -415,12 +421,14 @@ class Monitor:
             raise MonitorError("Channels DVR has no such job", 404)
         series, now = bool(job.get("RuleID")), self.clock()
         start = job.get("Time") or 0
-        running = start <= now < start + (job.get("Duration") or 0)
+        # The activity says what records now (a job runs through its padding); the airing window is the fallback.
+        busy = getattr(self, "_busy_jobs", None)
+        running = job_id in busy if busy is not None else start <= now < start + (job.get("Duration") or 0)
         if op == "stop" and not running:
             raise MonitorError("that recording is not running", 409)
         if op in ("skip", "unskip") and not series:
             raise MonitorError("only a series pass episode can be skipped; cancel a one-time recording", 409)
-        if op == "cancel" and (series or start <= now):
+        if op == "cancel" and (series or running or start <= now):
             raise MonitorError("a series pass episode is skipped, not canceled" if series
                                else "that recording has started; stop it instead", 409)
         method, path = ("DELETE", "/dvr/jobs/" + job_id) if op in ("stop", "cancel") else \
@@ -515,7 +523,7 @@ class Monitor:
             a.update(client=c.get("hostname") or a["client"], device=c.get("device") or "",
                      platform=c.get("platform") or "", brand=brand(c.get("device"), c.get("platform"),
                                                                    c.get("machine_id")))
-            a["ip"] = a["ip"] or c.get("local_ip") or c.get("remote_ip") or ""
+            a["ip"] = a["ip"] or lan_ip(c) or c.get("remote_ip") or ""
         a["channel"] = str(stream.get("channel") or a["channel"])
         if a["channel"]:
             a["channel_name"] = (channels.get(a["channel"]) or {}).get("Name") or a["channel_name"]
@@ -610,6 +618,7 @@ class Monitor:
                 row["start"] = row["start"] or _int(a["job_id"].split("-")[0])
                 recording.append(row)
         busy = {r["id"] for r in recording}
+        self._busy_jobs = busy   # recording now by the DVR's own activity, padding and extensions included
         upcoming = [dict(job_row(jid, j), skipped=bool(j.get("skipped"))) for jid, j in jobs.items()
                     if jid not in busy and now < (j.get("start_time") or 0) <= now + UPCOMING]
         recording.sort(key=lambda r: r["start"] or 0)
@@ -621,7 +630,7 @@ class Monitor:
         sources = [{"id": d.get("DeviceID"), "name": d.get("FriendlyName") or d.get("DeviceID"),
                     "total": _int(d.get("TunerCount")) or 0} for d in self._read("devices", now) or []
                    if not d.get("Disabled") and "VIRTUAL" not in (d.get("DeviceID"), d.get("Provider"))
-                   and (_int(d.get("TunerCount")) or 0) > 0]
+                   and (_int(d.get("TunerCount")) or 0) > 0 and d.get("Channels")]   # a source with no channels tunes nothing
         for src in sources:
             src["in_use"] = sum(1 for dev, _ in used if dev == src["id"])
             del src["id"]

@@ -32,6 +32,14 @@
   ]
  },
  {
+  "Provider": null,
+  "DeviceID": "E7A12AEB",
+  "TunerCount": 10,
+  "FriendlyName": "",
+  "Disabled": false,
+  "Channels": []
+ },
+ {
   "Provider": "VIRTUAL",
   "DeviceID": "VIRTUAL",
   "TunerCount": 0,

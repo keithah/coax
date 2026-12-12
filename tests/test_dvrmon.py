@@ -350,6 +350,27 @@ class ActionTests(Base):
         self.assertEqual(cm.exception.status, 502)
         self.assertEqual(len(self.fake.posts), 1)
         self.assertNotIn("203.0.113.9", [ip for ip, _ in self.fake.device_calls])
+        # Den Streamer is away from home: its local_ip is on its own network and is never contacted.
+        self.assertNotIn("192.168.1.99", [ip for ip, _ in self.fake.device_calls])
+
+    def test_running_follows_activity_through_padding(self):
+        # 1797121800-ch63 airs at NOW+7800; at NOW+7500 the DVR's start padding is already recording it.
+        self.fake.data["/dvr"]["activity"]["0-job-1797121800-ch63"] = "Recording ch63 for Raccoon Network Late Show"
+        self.fake.data["/dvr/jobs"][1]["RuleID"] = ""
+        self.fake.now = NOW + 7500
+        self.mon.poll()
+        snap = self.mon.snapshot()
+        self.assertIn("1797121800-ch63", [r["id"] for r in snap["recording"]])
+        self.assertNotIn("1797121800-ch63", [r["id"] for r in snap["upcoming"]])
+        with self.assertRaises(dvrmon.MonitorError) as cm:
+            self.mon.job_action("1797121800-ch63", "cancel")
+        self.assertEqual(cm.exception.status, 409)
+        self.mon.job_action("1797121800-ch63", "stop")
+        self.assertEqual(self.fake.calls[-1], ("DELETE", "/dvr/jobs/1797121800-ch63"))
+
+    def test_nameless_source_without_channels_is_no_tuner(self):
+        self.mon.poll()
+        self.assertEqual(self.mon.snapshot()["tuners"]["total"], 10)
 
 
 if __name__ == "__main__":

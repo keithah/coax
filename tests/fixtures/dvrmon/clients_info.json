@@ -8,7 +8,9 @@
   "app_version": "4.10.0",
   "machine_id": "71f70a5ce600c6eb",
   "remote_ip": "203.0.113.9",
-  "seen_at": 1797114000
+  "seen_at": 1797114000,
+  "seen_from": "remote",
+  "local_ip": "192.168.1.99"
  },
  {
   "id": "a2",
@@ -18,8 +20,10 @@
   "connected": true,
   "app_version": "7.1.2",
   "machine_id": "72592CB8-DC7E-444B-BAC1-7C6AD0D36A39",
-  "remote_ip": "192.168.1.40",
-  "seen_at": 1797114000
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797114000,
+  "seen_from": "local",
+  "local_ip": "192.168.1.40"
  },
  {
   "id": "a3",
@@ -29,8 +33,10 @@
   "connected": true,
   "app_version": "4.9.4",
   "machine_id": "063ef359154328e1",
-  "remote_ip": "192.168.1.41",
-  "seen_at": 1797114000
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797114000,
+  "seen_from": "local",
+  "local_ip": "192.168.1.41"
  },
  {
   "id": "a4",
@@ -40,8 +46,10 @@
   "connected": false,
   "app_version": "7.1.2",
   "machine_id": "9b2f3c4d-1e2f-5a6b-8c7d-0e1f2a3b4c5d",
-  "remote_ip": "192.168.1.50",
-  "seen_at": 1797113100
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797113100,
+  "seen_from": "local",
+  "local_ip": "192.168.1.50"
  },
  {
   "id": "a5",
@@ -51,7 +59,9 @@
   "connected": false,
   "app_version": "4.9.4",
   "machine_id": "aa11bb22cc33dd44",
-  "remote_ip": "192.168.1.60",
-  "seen_at": 1797110400
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797110400,
+  "seen_from": "local",
+  "local_ip": "192.168.1.60"
  }
 ]
