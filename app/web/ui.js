@@ -22,6 +22,7 @@ const P = {
   status: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
   play: '<path d="M7 5l12 7-12 7z"/>',
+  dvr: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="3.2"/><path d="M12 8.6V10l1 .8"/>',
   logs: '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',

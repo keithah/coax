@@ -209,6 +209,7 @@ export const api = {
   dvrMonitor: () => get("/api/dvr/monitor", { timeout: 10000 }),
   dvrStopPlayback: (key) => post("/api/dvr/monitor/stop", { key }),
   dvrJob: (op, id) => post(`/api/dvr/jobs/${op}`, { id }),
+  dvrHistory: (p) => get(`/api/dvr/history?${new URLSearchParams(p)}`),
   deleteChannel: (id) => del(routes.channel(id)),
   setChannelStreams: (id, streams, mode = "replace") => post(routes.channelStreams(id), { streams, mode }),
   bulkAdd: (body) => post(routes.channelsBulkAdd(), body),

@@ -1,0 +1,112 @@
+// DVR: what Channels DVR played, from coax's viewing history (app.dvrmon): totals, hours per day, top devices and
+// channels, and every session, filtered by range, device and text.
+import { api } from "../api.js";
+import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt, debounce } from "../ui.js";
+
+let root, turn = 0;
+const view = { days: 7, device: "", q: "", offset: 0 };
+const LIMIT = 50;
+const RANGES = [[1, "24 h"], [7, "7 d"], [30, "30 d"], [365, "1 y"]];
+const KIND = { recording: "Recording", video: "Video", web: "Web player" };
+
+export async function mount(el) {
+  root = el;
+  let cfg = null;
+  try { cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }
+  if (!root.isConnected) return;
+  if (cfg && !(cfg.channels_dvr?.url || "").trim()) {
+    root.innerHTML = `<div class="card">${emptyState({ art: "tv", title: "Channels DVR is not set up", text: "Add your Channels DVR address in Settings and coax keeps a history of what it plays here.", actions: `<a class="btn btn-primary" href="#/settings/outputs">Open Settings</a>` })}</div>`;
+    return;
+  }
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Channels DVR</div><h1>DVR</h1>
+    <p class="sub">What Channels DVR played on every device, kept for a year.</p></div>
+    <div class="page-actions"><div class="seg" role="group" aria-label="Range">${RANGES.map(([d, l]) => `<button type="button" data-days="${d}" aria-pressed="${d === view.days}">${l}</button>`).join("")}</div></div></div>
+  <div id="dvrErr"></div>
+  <div class="kpis" id="dvrKpis"></div>
+  <section class="card" style="margin-bottom:18px"><div class="card-head"><h2>Hours per day</h2><span class="faint small" id="dvrRange"></span></div><div class="card-body"><div class="dvr-chart" id="dvrChart"></div></div></section>
+  <div class="grid grid-2" style="margin-bottom:18px">
+    <section class="card"><div class="card-head"><h2>Top devices</h2></div><div class="card-body" id="dvrDevices"></div></section>
+    <section class="card"><div class="card-head"><h2>Top channels</h2></div><div class="card-body" id="dvrChannels"></div></section>
+  </div>
+  <section class="card">
+    <div class="toolbar">
+      <label class="search"><span class="sr-only">Search history</span>${icon("search")}<input class="input input-sm" id="dvrQ" placeholder="Search title, channel or device"></label>
+      <select class="input input-sm" id="dvrDev" style="width:auto"><option value="">All devices</option></select>
+      <span class="faint small num" id="dvrCount"></span>
+    </div>
+    <div class="table-wrap" id="dvrTable"></div>
+    <div class="pager" id="dvrPager"></div>
+  </section>`;
+  root.addEventListener("click", (e) => {
+    const r = e.target.closest("[data-days]");
+    if (r) { view.days = +r.dataset.days; view.offset = 0; for (const b of root.querySelectorAll("[data-days]")) b.setAttribute("aria-pressed", String(b === r)); load(); }
+    const p = e.target.closest("[data-page]");
+    if (p && !p.disabled) { view.offset = Math.max(0, view.offset + +p.dataset.page * LIMIT); load(); }
+  });
+  $("#dvrQ", root).value = view.q;
+  $("#dvrQ", root).addEventListener("input", debounce((e) => { view.q = e.target.value.trim(); view.offset = 0; load(); }, 250));
+  $("#dvrDev", root).addEventListener("change", (e) => { view.device = e.target.value; view.offset = 0; load(); });
+  await load();
+}
+
+export function unmount() { turn++; }
+
+async function load() {
+  const t = ++turn;
+  let d;
+  try {
+    d = await api.dvrHistory({ days: view.days, device: view.device, q: view.q, offset: view.offset, limit: LIMIT });
+  } catch (e) {
+    if (t === turn && root.isConnected) $("#dvrErr", root).innerHTML = `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div>The viewing history could not be read: ${esc(e.message || "error")}</div></div>`;
+    return;
+  }
+  if (t !== turn || !root.isConnected) return;
+  $("#dvrErr", root).innerHTML = "";
+  const s = d.stats || {};
+  const kpi = (label, value, ic, sub = "") => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value ellip">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
+  $("#dvrKpis", root).innerHTML = kpi("Sessions", fmtInt(s.sessions || 0), "play")
+    + kpi("Hours watched", hours(s.hours), "clock")
+    + kpi("Devices", fmtInt(s.devices || 0), "users")
+    + kpi("Top channel", esc(s.top_channel || "None"), "channels");
+  drawChart(s.per_day || []);
+  $("#dvrDevices", root).innerHTML = topList(s.top_devices, (x) => `${brandIcon(x.brand)}<span class="ellip">${esc(x.name)}</span>`);
+  $("#dvrChannels", root).innerHTML = topList(s.top_channels, (x) => `<span class="ellip">${esc(x.name)}</span>`);
+  const sel = $("#dvrDev", root);
+  const opts = `<option value="">All devices</option>` + (d.devices || []).map((x) => `<option value="${esc(x.name)}"${x.name === view.device ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  if (sel._html !== opts) { sel.innerHTML = opts; sel._html = opts; }
+  drawTable(d.sessions || [], d.total || 0);
+}
+
+const hours = (h) => { h = Number(h) || 0; return h >= 10 ? fmtInt(Math.round(h)) : h.toFixed(1); };
+const dayLabel = (day) => { const [y, m, dd] = day.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+
+function drawChart(days) {
+  const max = Math.max(...days.map((x) => x.hours), 0);
+  $("#dvrRange", root).textContent = days.length ? `${dayLabel(days[0].day)} to ${dayLabel(days[days.length - 1].day)}` : "";
+  $("#dvrChart", root).innerHTML = `<div class="dvr-bars${days.length > 60 ? " dense" : ""}">${days.map((x) => `<span title="${esc(dayLabel(x.day))}: ${hours(x.hours)} h"><i style="height:${max ? Math.max(x.hours ? 2 : 0, (x.hours / max) * 100) : 0}%"></i></span>`).join("")}</div>
+    <div class="dvr-axis faint small"><span>${days.length ? esc(dayLabel(days[0].day)) : ""}</span><span>${max ? `peak ${hours(max)} h` : "nothing watched"}</span><span>${days.length > 1 ? esc(dayLabel(days[days.length - 1].day)) : ""}</span></div>`;
+}
+
+function topList(list, name) {
+  if (!list?.length) return `<p class="faint small">Nothing watched in this range.</p>`;
+  const max = list[0].hours || 1;
+  return `<div class="dvr-top">${list.slice(0, 6).map((x) => `<div class="dvr-top-row"><div class="dvr-dev">${name(x)}<span class="faint small num" style="margin-left:auto;flex:none">${hours(x.hours)} h · ${fmtInt(x.sessions)}</span></div>
+    <div class="meter fill"><span style="width:${Math.max(2, (x.hours / max) * 100)}%"></span></div></div>`).join("")}</div>`;
+}
+
+function drawTable(rows, total) {
+  $("#dvrCount", root).textContent = `${fmtInt(total)} session${total === 1 ? "" : "s"}`;
+  $("#dvrTable", root).innerHTML = rows.length ? `<table class="table dvr-hist"><thead><tr><th>When</th><th>Device</th><th>What</th><th>Channel</th><th>Watched</th></tr></thead><tbody>${rows.map((r) => {
+    const when = new Date((r.started || 0) * 1000);
+    const ep = [r.season != null && r.episode != null ? `S${r.season} E${r.episode}` : "", r.episode_title && r.episode_title !== r.title ? r.episode_title : ""].filter(Boolean).join(" · ");
+    return `<tr><td class="num nowrap">${esc(when.toLocaleDateString(undefined, { month: "short", day: "numeric" }))} ${esc(when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}</td>
+      <td><div class="dvr-dev">${brandIcon(r.brand)}<span class="ellip">${esc(r.client || "Unknown device")}</span></div></td>
+      <td><div class="ellip"><b>${esc(r.show || r.title || "Untitled")}</b>${KIND[r.kind] ? ` <span class="faint small">${KIND[r.kind]}</span>` : ""}</div>${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}</td>
+      <td class="ellip">${esc(r.channel_name || r.channel || "")}</td>
+      <td class="num nowrap">${fmtDuration(r.watched_s)}</td></tr>`;
+  }).join("")}</tbody></table>` : `<p class="faint small" style="padding:16px">No sessions match.</p>`;
+  const end = Math.min(view.offset + LIMIT, total);
+  $("#dvrPager", root).innerHTML = total > LIMIT ? `<span class="num">${fmtInt(view.offset + 1)} to ${fmtInt(end)} of ${fmtInt(total)}</span>
+    <span style="margin-left:auto"></span><button type="button" class="btn btn-sm" data-page="-1"${view.offset ? "" : " disabled"}>Previous</button><button type="button" class="btn btn-sm" data-page="1"${end < total ? "" : " disabled"}>Next</button>` : "";
+  $("#dvrPager", root).hidden = total <= LIMIT;
+}

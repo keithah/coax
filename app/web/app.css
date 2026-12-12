@@ -983,6 +983,18 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .dvr-meters { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .dvr-meters > div { display: flex; flex-direction: column; gap: 6px; }
 
+/* DVR page: hours per day as plain bars, top lists */
+.dvr-bars { display: flex; align-items: flex-end; gap: 3px; height: 140px; }
+.dvr-bars.dense { gap: 0; }
+.dvr-bars span { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.dvr-bars i { display: block; width: 100%; background: var(--accent); border-radius: 3px 3px 0 0; opacity: .85; }
+.dvr-bars.dense i { border-radius: 0; }
+.dvr-bars span:hover i { opacity: 1; }
+.dvr-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.dvr-top { display: flex; flex-direction: column; gap: 12px; }
+.dvr-top-row { display: flex; flex-direction: column; gap: 6px; }
+.dvr-hist td { max-width: 260px; }
+
 /* ---------- Guide page ---------- */
 .gd-card { overflow: hidden; --gd-channel: 236px; --gd-head: 36px; }
 .gd-time select { width: auto; min-width: 118px; }
