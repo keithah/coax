@@ -251,7 +251,8 @@ def plan(games, config, now, held=None):
         lo, hi = g["start"] - AHEAD, end(g)
         number = mine(parts)
         if number is None:
-            busy = {n for f, e, n in taken if f <= hi and lo <= e}
+            # a held number is never given to another game, even one that ends before it (a postponed game)
+            busy = {n for f, e, n in taken if f <= hi and lo <= e} | set(held.values())
             number = next((n for n in range(FIRST, LAST + 1) if n not in busy), None)
         taken.append((lo, hi, number))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",

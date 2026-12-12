@@ -106,6 +106,13 @@ class ChannelsTest(unittest.TestCase):
             channels.plan(follows, NOW + 6 * H + 120, games=[game("g2", NOW + 7 * H)])  # done: no more
             self.assertEqual(refresh.call_count, 4)
 
+    def test_a_postponed_game_keeps_its_number_and_never_shares_it(self):
+        follows = cfg(("league", "l/epl"))
+        channels.plan(follows, NOW, games=[game("a", NOW + 2 * H)])
+        # a moves three days on; b, due now, ends before a's new window opens
+        out = channels.plan(follows, NOW + 60, games=[game("a", NOW + 72 * H), game("b", NOW + 3 * H)])
+        self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6000": "a", "6001": "b"})
+
     def test_a_follow_added_mid_window_never_moves_a_numbered_game(self):
         late = game("late", NOW + 10 * H)
         channels.plan(cfg(("league", "l/epl")), NOW, games=[late])
