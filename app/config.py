@@ -107,7 +107,9 @@ def default_config():
         # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
         # A "game" entry is one game, added by Record on the Sports page (app/sports/record.py) and removed with it.
         # "favorites": leagues and teams pinned on the Sports page (page only), each {"kind": "league" or "team", "key"}.
-        "sports": {"pinned": [], "guide": [], "favorites": []},
+        # "filter": what the page lists, per dimension (SPORTS_FILTER): {"mode": "all", "only" or "never", "items": [sport
+        # labels, region names, country names, league keys or team keys]}. Page only: never the guide.
+        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -151,6 +153,20 @@ def default_provider():
 
 
 SPORTS_GUIDE_KINDS = ("league", "team", "game")
+SPORTS_FILTER = ("sports", "regions", "countries", "leagues", "teams")
+SPORTS_FILTER_MODES = ("all", "only", "never")
+
+
+def sports_filter(value):
+    """The Sports page's filter with every dimension: a known mode (else "all") and its items, strings, each once."""
+    value = value if isinstance(value, dict) else {}
+    out = {}
+    for dim in SPORTS_FILTER:
+        d = value.get(dim) if isinstance(value.get(dim), dict) else {}
+        items = d.get("items") if isinstance(d.get("items"), list) else []
+        out[dim] = {"mode": d.get("mode") if d.get("mode") in SPORTS_FILTER_MODES else "all",
+                    "items": list(dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()))}
+    return out
 
 
 def normalize_sports(value):
@@ -175,7 +191,8 @@ def normalize_sports(value):
         if isinstance(e, dict) and e.get("kind") in ("league", "team") and isinstance(e.get("key"), str) \
                 and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
             favorites.append({"kind": e["kind"], "key": e["key"].strip()})
-    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites}
+    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites,
+            "filter": sports_filter(value.get("filter"))}
 
 
 def sports_sessions(value):
