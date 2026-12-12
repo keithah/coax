@@ -247,9 +247,9 @@ ROUND = re.compile(r"(?: (?:first|second|third|fourth|final) round| round \d)+$"
 def _join_rounds(groups):
     """A golf day of one source joins the tournament of another that spans it, when exactly one fits. ESPN lists a
     tournament as one event from its first day to its last ("DP World Tour Championship", stop the last day's
-    00:00 Eastern); TheSportsDB lists each round ("DP WORLD TOUR CHAMPIONSHIP DUBAI Final Round", often untimed).
-    They fit when the words of one title, its round words left out, are all in the other's, and the day starts
-    from the tournament's start to a day after its stop. Measured with the premium key on Nov 15 and Dec 13, 2026."""
+    00:00 Eastern, moved to the end of that day in _build); TheSportsDB lists each round ("DP WORLD TOUR
+    CHAMPIONSHIP DUBAI Final Round", often untimed). They fit when the words of one title, its round words left
+    out, are all in the other's, and the day starts between the tournament's start and stop. Measured with the premium key on Nov 15 and Dec 13, 2026."""
     def first(x):
         return x["members"][0][0]
 
@@ -260,7 +260,7 @@ def _join_rounds(groups):
     for g in [x for x in golf if x not in spans]:
         mine = words(g)
         found = [x for x in spans if first(x)["source"] != first(g)["source"] and mine and words(x)
-                 and (mine <= words(x) or words(x) <= mine) and first(x)["start"] <= g["start"] < first(x)["stop"] + 86400]
+                 and (mine <= words(x) or words(x) <= mine) and first(x)["start"] <= g["start"] < first(x)["stop"]]
         if len(found) == 1:
             found[0]["members"] += g["members"]
             groups.remove(g)
@@ -472,6 +472,10 @@ def _merged_raw(raw):
 
 def _build(raw, now):
     source_games, tv = _merged_raw(raw)
+    # ESPN's golf endDate is the last day's 00:00 Eastern (Nov 15 05:00Z for a final round at 03:00Z): to its end
+    source_games = [dict(g, stop=g["stop"] + 86400) if g["source"] == "espn" and g.get("sport") == "Golf"
+                    and g.get("stop") else g for g in source_games]
+
     def last(g):
         if g.get("timed") is False:
             return g["start"] + UNTIMED_KEEP

@@ -538,6 +538,13 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual(got["espn:401822709"], ["401822709", "2360241"])         # "... DUBAI Final Round"
         self.assertEqual(got["espn:401921634"], ["401921634", "2607599"])         # "...  Final Round", untimed
         self.assertEqual(len(got), 5)       # the Japan, Sunshine and Asian tour rounds stay on their own
+        # still one game on the final day, to its end (ESPN's endDate is that day's 00:00 Eastern)
+        for now, key, round_id in ((1794729600, "espn:401822709", "2360241"),      # Nov 15 08:00Z
+                                   (1797163200, "espn:401921634", "2607599")):     # Dec 13 12:00Z
+            games = {g["key"]: g for g in index._build(raw, now)["games"]}
+            self.assertEqual([m["id"] for m in games[key]["sources_of"]], [key[5:], round_id])
+            self.assertNotIn("thesportsdb:" + round_id, games)
+        self.assertEqual(games["espn:401921634"]["stop"], 1797138000 + D)
         # two tournaments that fit join nothing
         raw[("espn", "", "20261112")] = (0, [dubai, dict(dubai, id="2", title="DP World Tour Championship Dubai")])
         got = {g["key"]: len(g["sources_of"]) for g in index._build(raw, 1794459600)["games"]}
