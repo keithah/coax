@@ -1,6 +1,7 @@
 // Sports: a day's games of one sport (Schedule), every league and team of a sport (Browse), a team's games, and search.
 // Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
 // sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
+// A motorsport league in the guide also has its sessions (practice, sprint, qualifying, race): only those picked get channels.
 import { api } from "../api.js";
 import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
@@ -8,6 +9,7 @@ export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", ipt
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
 const LIVE_FOR = 3 * 3600;
+const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying", "Qualifying"], ["race", "Race"]];
 
 // view: schedule, browse or team; back: the view a team was opened from
 export const st = {};
@@ -38,10 +40,7 @@ export async function mount(el) {
     if (!id) return;
     if (n.open) { st.open.add(id); if (n.dataset.fill) fillTeam(n.dataset.fill); } else st.open.delete(id);
   }, true);
-  root.addEventListener("change", (e) => {
-    const i = e.target.closest("input[data-guide]");
-    if (i) setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
-  });
+  root.addEventListener("change", onChange);
   await loadDay();
 }
 
@@ -164,17 +163,27 @@ export async function pin(sport, on) {
 }
 
 // A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
-export async function setGuide(kind, key, on, input) {
+// sessions: the sessions a motorsport league is followed for, when one of its boxes was the change.
+export async function setGuide(kind, key, on, input, sessions) {
   try {
-    const r = await api.sportsGuide(kind, key, on);
+    const r = await api.sportsGuide(kind, key, on, sessions);
     if (r?.counter) st.counter = r.counter;
     await reload();
     return true;
   } catch (e) {
-    if (input) input.checked = !on;
-    showRefused(input?.closest(".switch"), e.message);
+    if (input) input.checked = !input.checked;
+    showRefused(input?.closest(".switch, .sp-session"), e.message);
     return false;
   }
+}
+
+// A change of a guide switch or of a session box, saved: null for any other change, else whether it was saved.
+export function onChange(e) {
+  const i = e.target.closest("input[data-guide], input[data-session]");
+  if (!i) return null;
+  if (i.dataset.guide) return setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
+  const picked = [...i.closest(".sp-sessions").querySelectorAll("input:checked")].map((x) => x.dataset.session);
+  return setGuide("league", i.dataset.key, true, i, picked);
 }
 
 // The refused message: one at a time, in coax's popover look, gone on the next click, Esc, a redraw or after 8 s.
@@ -274,6 +283,13 @@ export function guideSwitch(kind, key, on) {
   return switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"`).replace('class="switch"', 'class="switch sp-switch"');
 }
 
+// Under a motorsport league that is in the guide: the sessions it is followed for. sessions is the picked list, and
+// not a list for every other league (another sport, or not in the guide), which shows nothing.
+export function sessionsHtml(key, sessions) {
+  if (!Array.isArray(sessions)) return "";
+  return `<div class="sp-sessions" role="group" aria-label="Sessions in the guide">${SESSIONS.map(([v, text]) => `<label class="sp-session"><span class="check"><input type="checkbox" data-session="${v}" data-key="${esc(key)}"${sessions.includes(v) ? " checked" : ""}></span>${text}</label>`).join("")}</div>`;
+}
+
 const dayDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const weekday = (d) => d.toLocaleDateString([], { weekday: "short" });
 const monthDay = (d) => d.toLocaleDateString([], { month: "short", day: "numeric" });
@@ -285,7 +301,7 @@ export function scheduleHtml(d) {
   const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
     return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
-  const body = ls.length ? ls.map((l) => `<section class="sp-league" data-row="${esc(l.key)}"><div class="sp-row sp-lhead"><span class="sp-name"><b>${esc(l.name)}</b> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span>${guideSwitch("league", l.key, l.in_guide)}</div>${gamesHtml(l.games)}</section>`).join("")
+  const body = ls.length ? ls.map((l) => `<section class="sp-league" data-row="${esc(l.key)}"><div class="sp-row sp-lhead"><span class="sp-name"><b>${esc(l.name)}</b> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span>${guideSwitch("league", l.key, l.in_guide)}${sessionsHtml(l.key, l.sessions)}</div>${gamesHtml(l.games)}</section>`).join("")
     : `<p class="faint small sp-pad">No ${esc(d.sport || "")} games on this day.</p>`;
   return `<div class="sp-days">${strip}</div>${body}`;
 }
@@ -336,9 +352,7 @@ export function openGame(key) {
   m.el.classList.add("sp-modal");
   // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
   m.el.addEventListener("change", async (e) => {
-    const i = e.target.closest("input[data-guide]");
-    if (!i) return;
-    if (!await setGuide(i.dataset.guide, i.dataset.key, i.checked, i)) return;   // refused: the switch flipped back
+    if (!await onChange(e)) return;   // not a switch, or refused: the switch flipped back
     const fresh = findGame(key);
     if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh);
   });
@@ -361,7 +375,7 @@ export function panelHtml(g) {
   const srcs = (g.sources || []).length
     ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
     : '<p class="faint small">None of your sources carries this game yet.</p>';
-  const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>`,
+  const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
   return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
     <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${follow}</div></div>`;
@@ -404,7 +418,7 @@ export function browseHtml(b) {
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
   const countries = cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
-    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}">${esc(l.name)}</span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>`,
+    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}">${esc(l.name)}</span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
       (l.teams || []).map((t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}">${esc(t.name)}</span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
         st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`)).join("") || '<p class="faint small sp-pad">No teams listed.</p>',
       ` data-row="${esc(l.key)}"`)).join(""))).join("");

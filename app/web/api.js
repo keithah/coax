@@ -279,7 +279,8 @@ export const api = {
   sportsBrowse: (sport) => get(routes.sportsBrowse(sport)),
   sportsPin: (sport, pinned) => post(routes.sportsPin(), { sport, pinned }),
   // 200 {guide, counter}; 409 {error, window, count} when a 24-hour window would pass the limit
-  sportsGuide: (kind, key, on) => post(routes.sportsGuide(), { kind, key, on }),
+  // sessions: for a motorsport league, those of practice, sprint, qualifying, race it is followed for
+  sportsGuide: (kind, key, on, sessions) => post(routes.sportsGuide(), sessions ? { kind, key, on, sessions } : { kind, key, on }),
   guideAirings: (p) => get(routes.guideAirings(p)),
   // {row, start, title, subtitle, ...filters, q}: one of guideAirings' items, or a program of the grid; 404 when gone
   guideAiring: (p) => get(routes.guideAiring(p)),

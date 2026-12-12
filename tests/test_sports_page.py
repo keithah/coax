@@ -294,6 +294,76 @@ on.click(); return { shown, same: after === before, checked, open, left: added.l
         self.assertTrue(got["open"])                               # and stays open
         self.assertEqual(got["left"], 0)                           # the next click closes the message
 
+    # A motorsport league in the guide shows its four session boxes: Schedule, Browse and the game panel.
+    F1 = """const game = { key: "f1", start: %d, stop: null, title: "Miami Grand Prix Qualifying", session: "qualifying", teams: [], badge: null, sources: [],
+  guide: null, league: { key: "l:f1", name: "Formula 1", in_guide: true, sessions: ["qualifying", "race"] } };
+const league = (more) => ({ key: "l:f1", name: "Formula 1", country: "", kind: "league", logo: "", games: [game], teams: [], ...more });
+const boxes = (html) => [...html.matchAll(/data-session="(\\w+)" data-key="l:f1"( checked)?>/g)].map((m) => m[1] + (m[2] ? "+" : ""));
+""" % (NOW + 7200)
+
+    def test_session_boxes_only_under_a_motorsport_league_in_the_guide(self):
+        got = self.run_js(self.F1 + """const on = league({ in_guide: true, sessions: ["qualifying", "race"] });
+const day = (l) => scheduleHtml({ date: "2026-12-06", sport: "Motorsport", days: [], leagues: [l] });
+const tree = (l) => browseHtml({ sport: "Motorsport", countries: [{ country: "International", leagues: [l] }] });
+return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(tree(on)), panel: boxes(panelHtml(game)),
+  all: boxes(day(league({ in_guide: true, sessions: ["practice", "sprint", "qualifying", "race"] }))),
+  off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
+        day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
+        panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
+  lhead: /class="sp-row sp-lhead">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><ul class="sp-games">/s.test(day(on)),
+  summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
+        picked = ["practice", "sprint", "qualifying+", "race+"]
+        self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
+        self.assertEqual(got["all"], ["practice+", "sprint+", "qualifying+", "race+"])
+        self.assertEqual(got["off"], [False] * 7)       # not in the guide, another sport, no list
+        self.assertTrue(got["lhead"])                   # inside the league header's row, over its games
+        self.assertTrue(got["summary"])                 # and in the Browse row itself, seen without opening it
+        self.assertIn('role="group" aria-label="Sessions in the guide"', got["html"])
+        self.assertIn('<label class="sp-session"><span class="check"><input type="checkbox" data-session="practice" '
+                      'data-key="l:f1"></span>Practice</label>', got["html"])
+        self.assertIn('data-session="race" data-key="l:f1" checked></span>Race</label>', got["html"])
+
+    SESSION_BOX = """const added = [], on = {};
+const el = () => ({ attrs: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+  setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 80 }),
+  remove() { added.splice(added.indexOf(this), 1); } });
+Object.assign(globalThis, { innerWidth: 390, innerHeight: 844, scrollX: 0, scrollY: 0 });
+globalThis.document = { createElement: el, body: { appendChild: (x) => added.push(x) },
+  addEventListener: (k, f) => { on[k] = f; }, removeEventListener: (k, f) => { if (on[k] === f) delete on[k]; } };
+// the four boxes of one league: Practice was just unticked, or Sprint just ticked
+const label = { isConnected: true, getBoundingClientRect: () => ({ left: 40, top: 200, right: 120, bottom: 218, width: 80, height: 18 }) };
+const group = { boxes: [], querySelectorAll(q) { return q === "input:checked" ? this.boxes.filter((b) => b.checked) : []; } };
+const box = (session, checked) => { const b = { dataset: { session, key: "l:f1" }, checked,
+  closest: (q) => q === ".sp-sessions" ? group : q.includes(".sp-session") ? label : b }; group.boxes.push(b); return b; };
+const [practice, sprint] = [box("practice", false), box("sprint", true)]; box("qualifying", true); box("race", true);
+await pickDay(undefined); const n = asked.length;
+"""
+
+    def test_a_session_box_saves_the_leagues_picked_sessions(self):
+        got = self.run_js(self.SESSION_BOX + """const saved = await onChange({ target: practice });
+const other = onChange({ target: { closest: () => null } });
+return { saved, other, posts: asked.slice(n).filter((a) => a.startsWith("POST")), gets: asked.slice(n).filter((a) => a.startsWith("GET")).length, popups: added.length };""")
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:f1","on":true,'
+                                        '"sessions":["sprint","qualifying","race"]}'])
+        self.assertTrue(got["saved"])
+        self.assertIsNone(got["other"])                 # a change of anything else is not the page's
+        self.assertGreaterEqual(got["gets"], 1)         # the day is read again: the counter and each game's note
+        self.assertEqual(got["popups"], 0)
+
+    def test_a_refused_session_box_flips_back_and_pops_the_servers_message_by_it(self):
+        got = self.run_js(self.SESSION_BOX + """globalThis.full = true;
+const saved = await onChange({ target: sprint });
+const shown = added.map((x) => ({ html: x.innerHTML, role: x.attrs.role, top: x.style.top }));
+on.click(); return { saved, shown, sprint: sprint.checked, practice: practice.checked, left: added.length, posts: asked.slice(n).filter((a) => a.startsWith("POST")) };""")
+        self.assertEqual(got["posts"], ['POST /api/sports/guide {"kind":"league","key":"l:f1","on":true,'
+                                        '"sessions":["sprint","qualifying","race"]}'])
+        self.assertFalse(got["saved"])
+        self.assertEqual((got["sprint"], got["practice"]), (False, False))      # only the clicked box flips back
+        self.assertEqual(len(got["shown"]), 1)
+        self.assertIn("would have 63 game channels", got["shown"][0]["html"])
+        self.assertEqual((got["shown"][0]["role"], got["shown"][0]["top"]), ("alert", "228px"))     # under the box
+        self.assertEqual(got["left"], 0)
+
     def test_pin_moves_a_sport(self):
         got = self.run_js("""await pickDay(undefined);
 await pin("Cricket", true); const pinned = sportsListHtml(st.day.sports, st.sport);

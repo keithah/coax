@@ -1250,6 +1250,11 @@ body.watch-only .shell { padding-left: 0; }
 .sp-switch span:last-child { font-size: 13px; color: var(--text-2); min-width: 84px; }
 .sp-switch input:checked + .track { background: var(--ok); }
 .sp-switch input:checked ~ span:last-child { color: var(--ok); }
+.sp-sessions { display: flex; flex-wrap: wrap; gap: 6px 16px; flex-basis: 100%; font-size: 13px; color: var(--text-2); }
+.sp-session { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.sp-node > summary:has(.sp-sessions) { flex-wrap: wrap; }
+.sp-node > summary .sp-sessions { padding-left: 22px; }
+.sp-follow .sp-sessions { padding-bottom: 6px; }
 .sp-err { flex-basis: 100%; color: var(--bad); line-height: 1.45; }
 .popover.sp-refused { position: absolute; max-width: min(360px, calc(100vw - 16px)); }
 .popover.sp-refused.measuring { transform: none; }  /* measured at its open size */
@@ -1337,6 +1342,7 @@ div.sp-pop { padding-left: 12px; }
   .sp-node > summary .sp-end .sp-switch span:last-child { min-width: 0; }
   .sp-node > summary .sp-end .sp-count { margin-left: 0; }
   .sp-node > summary .sp-end .sp-switch { margin-left: auto; }
+  .sp-node > summary .sp-sessions { padding-left: 0; }
   .sp-where { padding-left: 0; }
   .sp-pop { left: auto; right: 0; max-width: 80vw; }
 }
