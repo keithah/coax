@@ -311,6 +311,53 @@ class SportsGuideApiTest(SportsBase):
             out = self.post("/api/sports/pin", {"kind": "team", "key": self.ARSENAL, "pinned": False})[1]
         self.assertEqual(out, {"favorites": [{"kind": "league", "key": self.EPL}]})
 
+    def test_filter(self):
+        def save(dim, mode, items):
+            status, out = self.post("/api/sports/filter", {"dimension": dim, "mode": mode, "items": items})
+            self.assertEqual(status, 200, out)
+            return out["filter"]
+
+        got = self.get("/api/sports/filter")
+        self.assertEqual(got["filter"]["regions"], {"mode": "all", "items": []})
+        self.assertIn({"country": "England", "region": "Europe"}, got["countries"])
+        self.assertIn("Middle East", got["regions"])
+        self.assertEqual(self.post("/api/sports/filter", {"dimension": "kinds", "mode": "all", "items": []})[0], 400)
+        self.assertEqual(self.post("/api/sports/filter", {"dimension": "regions", "mode": "maybe", "items": []})[0], 400)
+
+        # Never show Europe: nothing of England on the day, in Browse, in the counts or in search
+        self.assertEqual(save("regions", "never", ["Europe"])["regions"], {"mode": "never", "items": ["Europe"]})
+        day = self.get("/api/sports/day", date=self.date)
+        self.assertEqual((day["leagues"], day["sports"]), ([], []))
+        self.assertEqual(self.get("/api/sports/browse", sport=SOCCER)["countries"], [])
+        self.assertEqual(self.get("/api/sports/search", q="arsenal")["teams"], [])
+        self.assertEqual(len(self.get("/api/sports/search", q="arsenal", all="1")["teams"]), 1)   # the pickers find it
+        save("regions", "all", ["Europe"])        # the mode decides: show all again, the items kept for later
+
+        # Only show Arsenal: just its games, in any league; the guide is never filtered
+        save("teams", "only", [self.ARSENAL])
+        self.assertEqual(self.get("/api/sports/filter")["names"][self.ARSENAL]["name"], "Arsenal")
+        day = self.get("/api/sports/day", date=self.date)
+        self.assertEqual(sorted(lg["name"] for lg in day["leagues"]), ["English FA Cup", "English Premier League"])
+        browse = self.get("/api/sports/browse", sport=SOCCER)["countries"][0]["leagues"]
+        self.assertTrue(all([t["key"] for t in lg["teams"]] == [self.ARSENAL] for lg in browse))
+        save("teams", "never", [self.ARSENAL])
+        self.assertEqual(self.get("/api/sports/day", date=self.date)["leagues"], [])   # both games have Arsenal
+        self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
+        self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"]["used"], 1)
+        save("teams", "all", [])
+
+        save("sports", "never", [SOCCER])
+        self.assertEqual(self.get("/api/sports/day", date=self.date)["sports"], [])
+        save("sports", "only", ["Hockey"])
+        self.assertEqual([x["sport"] for x in self.get("/api/sports/day", date=self.date, offseason="1")["sports"]],
+                         ["Hockey"])
+        save("sports", "all", [])
+        save("leagues", "never", [self.EPL])
+        self.assertEqual([lg["key"] for lg in self.get("/api/sports/day", date=self.date)["leagues"]],
+                         ["unamerican-football/england/english-fa-cup"])
+        save("countries", "only", ["Spain"])
+        self.assertEqual(self.get("/api/sports/day", date=self.date)["leagues"], [])
+
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})
         self.assertEqual((status, out), (200, {"pinned": ["Hockey"]}))

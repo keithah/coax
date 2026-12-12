@@ -895,6 +895,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/sports/search", "h_sports_search"),
         ("GET", r"/api/sports/day", "h_sports_day"),
         ("GET", r"/api/sports/browse", "h_sports_browse"),
+        ("GET", r"/api/sports/filter", "h_sports_filter"),
+        ("POST", r"/api/sports/filter", "h_sports_filter_save"),
         ("POST", r"/api/sports/pin", "h_sports_pin"),
         ("POST", r"/api/sports/guide", "h_sports_guide"),
     ("POST", r"/api/sports/record", "h_sports_record"),
@@ -3283,8 +3285,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.query.get("offseason") == "1"
 
     def h_sports_search(self):
+        """Leagues and teams by name or country (index.search), through the page's filter unless all=1 (the filter's
+        own pickers, which must find what it hides)."""
         found = lazy("app.sports.index").search(self.query.get("q") or "", offseason=self._sports_offseason())
         cfg = self.app.store.get()
+        if self.query.get("all") != "1":
+            f = lazy("app.sports.pagefilter").Filter(cfg)
+            found["leagues"] = [x for x in found["leagues"] if f.league(x["sport"], x["country"], x["key"])]
+            found["teams"] = [x for x in found["teams"] if f.team(x["sport"], x["country"], x["key"])]
         follows, favs = lazy("app.sports.guide").follows(cfg), self._sports_favorites(cfg)
         for i, kind in enumerate(("leagues", "teams")):
             for row in found[kind]:
@@ -3308,7 +3316,8 @@ class Handler(BaseHTTPRequestHandler):
         """One day of one sport (days in coax's time zone): its games by league (pinned leagues first), the games of
         each pinned club that day ("clubs"), the next 14 days' counts, each
         sport's count that day, the game channel counter and the index's refresh status. The sports listed are the
-        pinned ones with games in the 14 days, then the others with games that day; every sport with offseason=1."""
+        pinned ones with games in the 14 days, then the others with games that day; every sport with offseason=1.
+        Everything goes through the page's filter (sports.filter, app.sports.pagefilter)."""
         index, taxonomy = lazy("app.sports.index"), lazy("app.sports.taxonomy")
         cfg, now = self.app.store.get(), time.time()
         zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
@@ -3326,7 +3335,10 @@ class Handler(BaseHTTPRequestHandler):
         dates = [today + datetime.timedelta(days=i) for i in range(index.DAYS)]
         lo, hi = bounds(date)
         by_sport, by_day = {}, {}
-        for sport, start in index.starts():
+        f = lazy("app.sports.pagefilter").Filter(cfg)
+        for sport, country, lk, start, tks in index.listing():
+            if not f.game(sport, country, lk, tks):
+                continue
             if lo <= start < hi:
                 by_sport[sport] = by_sport.get(sport, 0) + 1
             by_day[(sport, datetime.datetime.fromtimestamp(start, zone).date())] = by_day.get(
@@ -3338,6 +3350,8 @@ class Handler(BaseHTTPRequestHandler):
         followed, (fav_leagues, fav_teams) = follows[0], self._sports_favorites(cfg)
         games = index.starting(lo, hi, sport)
         info = index.leagues_of({g["league_key"] for g in games})
+        games = [g for g in games if f.game(sport, (info.get(g["league_key"]) or {}).get("country", ""),
+                                            g["league_key"], [t["key"] for t in g["teams"]])]
         record = lazy("app.sports.record")
         held = record.requests(now)
         leagues, clubs = {}, {}
@@ -3359,7 +3373,8 @@ class Handler(BaseHTTPRequestHandler):
         pinned, every = cfg["sports"]["pinned"], self._sports_offseason()
         sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
                   for s in [s for s in pinned if every or s in window]
-                  + [s for s in taxonomy.SPORTS if s not in pinned and (every or by_sport.get(s))]]
+                  + [s for s in taxonomy.SPORTS if s not in pinned and (every or by_sport.get(s))]
+                  if f.ok("sports", s)]
         return {"date": date.isoformat(), "sport": sport,
                 "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
                 "leagues": sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
@@ -3372,13 +3387,24 @@ class Handler(BaseHTTPRequestHandler):
         motorsport league's "sessions": those picked, None when not in the guide)."""
         index = lazy("app.sports.index")
         cfg = self.app.store.get()
-        counts = {}
-        for s, _ in index.starts():
-            counts[s] = counts.get(s, 0) + 1
+        counts, f = {}, lazy("app.sports.pagefilter").Filter(cfg)
+        for s, country, lk, _, tks in index.listing():
+            if f.game(s, country, lk, tks):
+                counts[s] = counts.get(s, 0) + 1
         sport = self._sports_sport(cfg, counts, set(counts))
         leagues, teams = lazy("app.sports.guide").follows(cfg)
         picked = lazy("app.sports.guide").sessions(cfg)
-        countries = index.browse(sport, self._sports_offseason())
+        countries = []
+        for c in index.browse(sport, self._sports_offseason()):      # through the page's filter
+            country = "" if c["country"] == "International" else c["country"]
+            kept = []
+            for lg in c["leagues"]:
+                if f.league(sport, country, lg["key"]):
+                    lg["teams"] = [t for t in lg["teams"] if f.ok("teams", t["key"])]
+                    if lg["teams"] or not f.only_teams():
+                        kept.append(lg)
+            if kept:
+                countries.append(dict(c, leagues=kept))
         fav_leagues, fav_teams = self._sports_favorites(cfg)
         for c in countries:
             for lg in c["leagues"]:
@@ -3388,6 +3414,34 @@ class Handler(BaseHTTPRequestHandler):
                 for t in lg["teams"]:
                     t["in_guide"], t["pinned"] = t["key"] in teams, t["key"] in fav_teams
         return {"sport": sport, "countries": countries}
+
+    def h_sports_filter(self):
+        """The page's filter as saved, with what it can pick: every sport, region and country (with its region), and
+        the names of the leagues and teams picked."""
+        index, regions = lazy("app.sports.index"), lazy("app.sports.regions")
+        cfg = self.app.store.get()
+        f = cfg["sports"]["filter"]
+        names = {**index.leagues_of(f["leagues"]["items"]), **index.teams_of(f["teams"]["items"])}
+        return {"filter": f, "names": names, "sports": list(lazy("app.sports.taxonomy").SPORTS),
+                "regions": list(regions.REGIONS),
+                "countries": [{"country": c, "region": regions.region(c)} for c in index.countries()]}
+
+    def h_sports_filter_save(self):
+        """Save one dimension of the page's filter: {dimension, mode: all|only|never, items: [...]}."""
+        body = self._body_object()
+        dim, mode, items = body.get("dimension"), body.get("mode"), body.get("items")
+        configmod = lazy("app.config")
+        if dim not in configmod.SPORTS_FILTER:
+            raise bad_request("dimension must be one of %s" % ", ".join(configmod.SPORTS_FILTER))
+        if mode not in configmod.SPORTS_FILTER_MODES:
+            raise bad_request("mode must be all, only or never")
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise bad_request("items must be a list of strings")
+
+        def mutate(cfg):
+            cfg["sports"]["filter"] = dict(cfg["sports"]["filter"], **{dim: {"mode": mode, "items": items}})
+        self.app.store.update(mutate)
+        return {"filter": self.app.store.get()["sports"]["filter"]}
 
     def h_sports_pin(self):
         """Pin a sport ({sport, pinned}: answers {pinned: sports}) or a league or team ({kind, key, pinned}: answers

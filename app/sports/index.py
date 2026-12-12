@@ -858,6 +858,29 @@ def starts():
         "SELECT l.sport, g.start FROM game g JOIN league l ON l.key = g.league_key").fetchall(), [])
 
 
+def listing():
+    """[(sport, league country, league key, start, [team keys])] of every game, for the page's filter and counts."""
+    return [(sport, country, lk, start, tk.split("\t") if tk else []) for sport, country, lk, start, tk in _read(
+        lambda con: con.execute(
+            "SELECT l.sport, l.country, g.league_key, g.start, (SELECT group_concat(team_key, char(9)) FROM game_team "
+            "WHERE game_key = g.key) FROM game g JOIN league l ON l.key = g.league_key").fetchall(), [])]
+
+
+def countries():
+    """Every country a league or team is filed under, by name."""
+    return _read(lambda con: [r[0] for r in con.execute(
+        "SELECT country FROM league WHERE country != '' UNION SELECT country FROM team WHERE country != '' "
+        "ORDER BY 1")], [])
+
+
+def teams_of(keys):
+    """{key: {key, name, sport, country, logo}} of these team keys."""
+    keys = list(keys)
+    return _read(lambda con: {r[0]: dict(zip(("key", "name", "sport", "country", "logo"), r)) for r in
+                              con.execute("SELECT key, name, sport, country, logo FROM team WHERE key IN (%s)"
+                                          % ",".join("?" * len(keys)), keys)}, {}) if keys else {}
+
+
 def leagues_of(keys):
     """{key: {key, name, sport, country, kind, logo}} of these league keys."""
     keys = list(keys)
