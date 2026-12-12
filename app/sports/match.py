@@ -240,7 +240,8 @@ def find(config, games, guide=None, catalogs=None, now=None):
                          if _same(rec["sides"], teams) and _when_agrees(rec["parsed"], start) is not False]
         if len(teams) == 2:
             seen = set()
-            for w in set(_words(teams[0])) - VAGUE:
+            # either side's words: a row can name one side by its initials ("PSG"), which _same accepts
+            for w in set(_words(teams[0]) + _words(teams[1])) - VAGUE:
                 seen |= streams.row_words.get(w, set())
             for i in sorted(seen):
                 rec, sides, parsed = streams.rows[i]
