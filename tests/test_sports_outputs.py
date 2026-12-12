@@ -186,5 +186,56 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(text.count('channel="coax-game-6000"'), 2)
 
 
+class GameDvrSync(unittest.TestCase):
+    """A game channel coming or going reloads the DVR source and downloads the lineup's rewritten guide, the tick
+    included, and never asks for a whole-guide refresh."""
+
+    REFRESH = ("POST", "/providers/m3u/sources/coaxcable/refresh")
+    FORCE = ("PUT", "/dvr/guide?force=true")
+    DOWNLOAD = ("PUT", "/dvr/lineups/X-coaxcable")
+
+    def setUp(self):
+        from app import channels_dvr as dvr
+        from tests.test_dvr import FakeDvr, make_config
+        self.fake = FakeDvr()
+        self.addCleanup(self.fake.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for patch in (mock.patch.object(configmod, "DATA_DIR", tmp.name), mock.patch.object(dvr, "LOOKUP_DELAY", 0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
+        cfg = make_config(self.fake.url)
+        cfg["lineups"][0]["dvr"] = {"numbering": "ignore", "start_number": "1"}   # place numbers move: still no refresh
+        configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
+        self.store.load()
+        self.events_calls = []
+        self.syncer = dvr.Syncer(self.store, xmltv_refresh=lambda c: None, events_refresh=self.events_calls.append,
+                                 start=False, resolve=lambda c: None, collections_sync=lambda s: {"ok": True})
+        GameOutputs.store(self, n6000=assignment("espn:1", start=NOW + H), n6001=assignment("espn:2", start=NOW + 2 * H))
+        self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.fake.requests.clear()
+
+    def test_a_game_channel_ending_on_the_tick(self):
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.fake.calls(), [])        # nothing changed
+        with mock.patch("app.sports.channels.time.time", return_value=NOW + 4 * H + 1):   # 6000 ended, no plan run
+            self.syncer.sync_all(tick=True)
+        calls = self.fake.calls()
+        self.assertIn(self.REFRESH, calls)
+        self.assertIn(self.DOWNLOAD, calls)
+        self.assertNotIn(self.FORCE, calls)
+        self.assertEqual(len(self.events_calls), 1)
+
+    def test_a_game_channel_coming(self):
+        GameOutputs.store(self, n6000=assignment("espn:1", start=NOW + H), n6001=assignment("espn:2", start=NOW + 2 * H),
+                          n6002=assignment("espn:3", start=NOW + 3 * H))
+        self.syncer.sync_all(tick=True)
+        calls = self.fake.calls()
+        self.assertIn(self.REFRESH, calls)
+        self.assertIn(self.DOWNLOAD, calls)
+        self.assertNotIn(self.FORCE, calls)
+
+
 if __name__ == "__main__":
     unittest.main()

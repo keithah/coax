@@ -376,9 +376,15 @@ def _snapshot(cfg, lineup_id, m3u_func):
     dvr = lineup.get("dvr") or {}
     first = str(dvr.get("start_number") or "")
     start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
+    # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
+    # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
+    # XMLTV programs are healed by the lineup's own guide download.
+    games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name)
+                  for ch, _n, name in output.games(cfg, lineup))
+    numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
-            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
-            "numbers": _numbers(text, start) if built else None}    # None: unknown, the caller keeps the last
+            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "games": games,
+            "numbers": numbers}    # None: unknown, the caller keeps the last
 
 
 def _in_event_group(entry):
@@ -673,14 +679,15 @@ class Syncer:
                 # refresh alone.
                 listed_both = old.get("listed", set()) & new["listed"]
                 shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
-                events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
+                games_changed = old.get("games", ()) != new["games"]
+                events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden) or games_changed)
                 guide_changed = full_guide or events_only
                 if not (settings_changed or playlist_changed or guide_changed or old_limit):
                     return None
                 if tick and untagged_event and not (
                         settings_changed or old_limit or playlist_changed
                         or bool(new["listed"] - old.get("listed", set()))
-                        or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden
+                        or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden or games_changed
                         or any(_in_event_group(e) for e in changed_events)):
                     # Only an untagged channel's event entry moved with the clock (a dated name aging out): a full
                     # rebuild downloads every provider's XMLTV, so it waits for the next config change, as before
