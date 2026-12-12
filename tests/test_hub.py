@@ -141,6 +141,30 @@ class HubTests(unittest.TestCase):
         finally:
             hubmod.BACKOFF_MAX = old_max
 
+    def test_null_packets_fill_the_restart_wait_before_any_video(self):
+        """Before a tune's first video the engines send null packets; the hub's wait between them must too,
+        or a long backoff is silence past the DVR's watchdog."""
+        hubmod.RESTART_DELAY, old_max = 2.5, hubmod.BACKOFF_MAX
+        hubmod.BACKOFF_MAX = 2.5
+        try:
+            h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]), "--nulls-only", "--exit-after", "0.3")
+            s = h.open("uuid-1", "ip", "ua")
+            times = []
+
+            def read():
+                for data in s.iter_bytes():
+                    times.append((time.monotonic(), data))
+            threading.Thread(target=read, daemon=True).start()
+            self.assertTrue(wait_for(lambda: eng.count() >= 2, 10))
+            time.sleep(0.5)
+            s.close()
+            self.assertFalse(s.had_video)
+            gaps = [b[0] - a[0] for a, b in zip(times, times[1:])]
+            self.assertLess(max(gaps), 1.5)
+            self.assertTrue(all(len(d) % 188 == 0 and d[0] == 0x47 for _, d in times))
+        finally:
+            hubmod.BACKOFF_MAX = old_max
+
     def test_frozen_engine_is_restarted(self):
         old = hubmod.STALL_TIMEOUT
         hubmod.STALL_TIMEOUT = 0.6

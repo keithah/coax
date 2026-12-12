@@ -482,10 +482,12 @@ class Session:
         self.restarts.append(now)
         return min(RESTART_DELAY * 2 ** (len(self.restarts) - 1), BACKOFF_MAX)
 
-    def _keepalive(self):
+    def _keepalive(self, gap=False):
         """Null packets for the DVR while no engine output is coming (only on a packet boundary, and
-        only once video has flowed, so a fresh tune starts exactly as the engine sends it)."""
-        if self._pos or not self.had_video:
+        only once video has flowed, so a fresh tune starts exactly as the engine sends it). In the wait
+        between engines (gap) always: before video the engines send null packets too, and a silent
+        backoff of up to BACKOFF_MAX would pass the DVR's watchdog."""
+        if self._pos or not (self.had_video or gap):
             return b""
         return NUL_PKT * 7
 
@@ -607,7 +609,7 @@ class Session:
                 pad = b"\xff" * (188 - self._pos)
                 self._pos = 0
                 yield pad
-            ka = self._keepalive()
+            ka = self._keepalive(gap=True)
             if ka:
                 yield ka
             end = time.monotonic() + (0 if hand else self._backoff())
@@ -618,7 +620,7 @@ class Session:
                 time.sleep(min(1.0, left))
                 if self._dvr_left():
                     return
-                ka = self._keepalive() if left >= 1.0 and not self.closed else b""
+                ka = self._keepalive(gap=True) if left >= 1.0 and not self.closed else b""
                 if ka:
                     yield ka
 
