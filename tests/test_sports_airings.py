@@ -14,7 +14,7 @@ from app.sports import airings, channels, plugins
 
 NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
 H = 3600
-DVR = {"channels_dvr": {"url": "http://dvr:8089"}}
+DVR = {"channels_dvr": {"url": "http://dvr:8089"}, "gracenote": {"guide": "channels_dvr"}}
 
 
 def game(key="espn:1", start=NOW + 2 * H, teams=("Buffalo Bills", "Kansas City Chiefs")):
@@ -63,13 +63,14 @@ class GracenoteAiringsTest(unittest.TestCase):
             "desc": "From Arrowhead Stadium.", "image": "http://gracenote/nfl.jpg", "program_id": "EP3",
             "guide": "dvr"}})
 
-    def test_off_without_a_channels_dvr(self):
+    def test_off_unless_a_gracenote_guide_is_selected(self):
         self.write(self.airings())
-        self.assertFalse(plugins.Gracenote().enabled({}))
-        self.assertEqual(plugins.enrich({}, [game()]), {})
+        off = dict(DVR, gracenote={"guide": ""})
+        self.assertFalse(plugins.Gracenote().enabled(off))
+        self.assertEqual(plugins.enrich(off, [game()]), {})
 
     def test_another_servers_copy_is_not_read(self):
-        self.write(self.airings(), config={"channels_dvr": {"url": "http://other:8089"}})
+        self.write(self.airings(), config=dict(DVR, channels_dvr={"url": "http://other:8089"}))
         self.assertEqual(airings.find(DVR, [game()]), {})
 
     def test_plan_stores_it_and_the_guide_shows_it_once(self):

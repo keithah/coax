@@ -65,6 +65,7 @@ export async function mount(el) {
     audio_language: cfg.audio_language || "",
     xmltv_sources: JSON.parse(JSON.stringify(cfg.xmltv_sources || [])),
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
+    gracenote_guide: cfg.gracenote?.guide || "",
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
     plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
@@ -174,6 +175,19 @@ function plexGuideHtml(s, on) {
     <div class="card-body stack" style="gap:10px">
       <label class="switch"><input type="checkbox" data-plexguide ${on ? "checked" : ""}><span class="track"></span><span>Fill channels without programs from Plex's guide</span></label>
       ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}
+    </div>`;
+}
+// gracenote.guide: which Gracenote guide coax reads for the details it adds itself (app.guide.airings.BACKENDS).
+const GRACENOTE_GUIDES = [["", "Off"], ["channels_dvr", "Channels DVR"], ["plex", "Plex"]];
+function gracenoteHtml(d) {
+  const g = d.gracenote_guide || "";
+  let note = "";
+  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.`;
+  if (g === "plex" && !(d.xmltv_sources || []).some((s) => s.plex)) note = "No Plex lineup is set up as a guide source yet. Add one under Standalone XMLTV sources below (the Plex guide data switch on the Outputs tab is not read here).";
+  return `<div class="card-head"><div><h2>Gracenote details</h2><p class="faint small">Which of your Gracenote guides coax reads for details it adds itself, such as the description and picture of a game channel from the Sports page. Nothing extra is downloaded: coax reads the copy of that guide it already keeps.</p></div></div>
+    <div class="card-body stack" style="gap:10px">
+      <div class="field"><label for="gnGuide">Gracenote guide</label><select id="gnGuide" data-gnguide>${GRACENOTE_GUIDES.map(([v, label]) => `<option value="${v}" ${v === g ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+      ${note ? `<p class="small" style="margin:0;overflow-wrap:anywhere">${note}</p>` : ""}
     </div>`;
 }
 function drawGuide() {
@@ -355,6 +369,7 @@ function render() {
     <section class="card" data-tab="guide" id="gSummary"></section>
     <section class="card" data-tab="guide" id="gSources"></section>
     <section class="card" data-tab="guide" id="gPlayers"></section>
+    <section class="card" data-tab="guide" id="gGracenote">${gracenoteHtml(d)}</section>
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -1011,6 +1026,10 @@ function wire() {
       draft.plex_guide = t.checked;
       const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
       if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
+    } else if (t.matches("[data-gnguide]")) {
+      draft.gracenote_guide = t.value;
+      const card = $("#gGracenote", root);   // the note under the choice follows it; the choice keeps the focus
+      if (card) { card.innerHTML = gracenoteHtml(draft); $("[data-gnguide]", card)?.focus(); }
     } else if (t.matches("[data-dvron]")) {
       draft.dvr_on = t.checked;
     } else if (t.matches("[data-tcd]")) {
@@ -1174,7 +1193,7 @@ async function save() {
       audio_language: d.audio_language || "",
       xmltv_sources: sources,
       timezone: (d.timezone || "").trim(),
-      gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
+      gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
