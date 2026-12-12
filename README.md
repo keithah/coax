@@ -2485,7 +2485,7 @@ not save the group without one.
   team and a time (`NFL 04: Seahawks 8pm`) matches that team's game within 30 minutes of it. A match gives the
   slot the game's real title, matchup, venue, kickoff in your time zone, start and picture. A team channel's game
   is built the same way.
-- **Answers are kept.** An answer is kept, so a name is asked about once;
+- **Answers are kept.** A name is asked about once;
   a name nothing matched is asked again at the next refresh at least 2 hours later, and a renamed slot at once. A scoreboard day read in the
   last 2 hours is read from disk. Parts of a fight card (early prelims, prelims, main card) and a multiview are
   separate programs, so a recording of one never stands in for another. A UFC slot's description says who is
