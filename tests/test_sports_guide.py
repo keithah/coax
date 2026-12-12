@@ -117,6 +117,12 @@ class GuideTest(unittest.TestCase):
                          {"early": ("in_guide", 6000, "early"), "prelims": ("in_guide", 6000, "early"),
                           "main": ("in_guide", 6000, "early"), "other": ("in_guide", 6001, None)})
         self.assertEqual(guide.counter(card + [other], plan, NOW)["used"], 1)
+        # two boxing nights of one league, 2 h apart, are two channels: overlap alone never makes a card
+        nights = [dict(game(k, NOW + h * H, league="l/box", teams=(), sport="Combat"), title=t)
+                  for k, h, t in (("b1", 2, "Canelo vs Crawford"), ("b2", 4, "Joshua vs Fury"))]
+        self.assertEqual(guide.cards(nights), {})
+        self.assertEqual({v["channel"] for v in guide.plan(nights, cfg(("league", "l/box")), NOW).values()},
+                         {6000, 6001})
         # held by any part: the card keeps that number
         self.assertEqual(guide.plan(card, cfg(("league", "l/ufc")), NOW, held={"main": 6007})["early"]["channel"], 6007)
         # 49 games and the card's three parts are 50 game channels: not over the cap
