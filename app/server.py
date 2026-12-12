@@ -746,6 +746,7 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
         more = {"session": lazy("app.sports.guide").session(g)}
         league = {"sessions": (picked or {}).get(g["league"].get("key"))}
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
+            "timed": g.get("timed", True), "final": bool(g.get("final")),
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
             "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
@@ -3402,6 +3403,10 @@ class Handler(BaseHTTPRequestHandler):
             old = copy.deepcopy(cfg)
             entries = cfg["sports"]["guide"]
             was = next((e for e in entries if (e["kind"], e["key"]) == (kind, key)), None)
+            if not on and kind == "league":     # also the entries stored under a key that merged into this one
+                moved = index.canonical("league", [e["key"] for e in entries if e["kind"] == "league"])
+                entries = cfg["sports"]["guide"] = [e for e in entries if not (
+                    e["kind"] == "league" and moved.get(e["key"]) == key)]
             entry = {"kind": kind, "key": key}
             picked = (was or {}).get("sessions") if sessions is None else lazy("app.config").sports_sessions(sessions)
             if picked is not None:

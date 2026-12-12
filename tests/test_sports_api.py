@@ -117,7 +117,7 @@ class SportsApiCase(SportsBase):
         self.assertEqual(data["league"]["name"], "English Premier League")
         self.assertEqual(sorted(t["name"] for t in data["teams"]), ["Arsenal", "Bournemouth"])
         g = data["games"][0]
-        self.assertEqual(set(g), {"key", "start", "stop", "title", "league", "teams", "badge", "sources", "guide", "watch"})
+        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "sources", "guide", "watch"})
         # the Guide page's row of the stream and its feed, for the watch page
         self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")
@@ -223,6 +223,14 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "nope", "on": True})[0], 400)
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "nope", "on": False})[0], 200)
         self.assertEqual(self.post("/api/sports/guide", {"kind": "sport", "key": SOCCER, "on": True})[0], 400)
+
+    def test_taking_out_a_league_also_drops_its_entry_under_a_key_that_merged_into_it(self):
+        old = "unamerican-football/intl/premier-league"
+        self.store.update(lambda cfg: cfg["sports"].update(guide=[{"kind": "league", "key": old}]))
+        merged = lambda kind, keys: {k: self.EPL for k in keys if k == old}
+        with mock.patch("app.sports.index.canonical", side_effect=merged):
+            status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": False})
+        self.assertEqual((status, out["guide"]), (200, []))
 
     def test_a_follow_plans_the_game_channels(self):
         from app.sports import channels
