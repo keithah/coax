@@ -232,6 +232,14 @@ class SportsGuideApiTest(SportsBase):
             status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": False})
         self.assertEqual((status, out["guide"]), (200, []))
 
+    def test_taking_out_a_team_also_drops_its_entry_under_a_key_that_merged_into_it(self):
+        old = "unamerican-football/intl/arsenal"
+        self.store.update(lambda cfg: cfg["sports"].update(guide=[{"kind": "team", "key": old}]))
+        merged = lambda kind, keys: {k: self.ARSENAL for k in keys if kind == "team" and k == old}
+        with mock.patch("app.sports.index.canonical", side_effect=merged):
+            status, out = self.post("/api/sports/guide", {"kind": "team", "key": self.ARSENAL, "on": False})
+        self.assertEqual((status, out["guide"]), (200, []))
+
     def test_a_follow_plans_the_game_channels(self):
         from app.sports import channels
         chelsea = "unamerican-football/england/chelsea"
