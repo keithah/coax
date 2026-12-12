@@ -265,8 +265,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   XMLTV, HDHomeRun, Xtream Codes, channel collections, the DVR sync), whatever its event is doing, and keeps its
   number reserved so no other channel moves. It stays in config and on the Channels page (*Source only*), and a tune
   of its address still plays. A game appears only as a game channel (6000 to 6299) when its league or team is in the
-  guide. Settings > Sports schedules > *Games on team and event channels* no longer applies; the collapse and the
-  lending of streams between slot and team channels are dead code until removed.
+  guide. Settings > Sports schedules > *Games on team and event channels* and the collapse behind it are removed
+  (an old config's `events.prefer` is ignored); the lending of streams between slot and team channels stays, reached
+  only by a tune of such a channel's own address.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s

@@ -318,33 +318,14 @@ class ResolveTests(Base):
         game = events._find(p, p["sides"], guide_, NOW)
         self.assertEqual(game["stop"] - game["start"], datetime.timedelta(hours=events.LEAGUES["NFL"][2]))
 
-    def test_fingerprint_follows_espns_id_arriving(self):
-        slot("NFL 03: 49ers vs Seahawks")
-        cfg = config("http://dvr.test:8089")
-        g_json, _ = dvr([AIRING])
-
-        def down(url):
-            raise OSError("timed out")
-        with at(NOW), self.assertLogs("coax.guide.events", "WARNING"):
-            events.resolve(cfg, now=NOW, guide=events.Guide(cfg, get_json=g_json, now=NOW,
-                                                            espn=events.Espn(get_json=down, fresh=events.RESOLVE_RETRY)))
-        with at(NOW):
-            before = events.fingerprint(cfg, "main")
-        later = NOW + datetime.timedelta(hours=3)
-        self.run_resolve(later, dvr_airings=[AIRING])
-        with at(later):
-            self.assertNotEqual(events.fingerprint(cfg, "main"), before)
-
     def test_guide_entry_uses_the_resolved_game(self):
         slot("NFL 03: 49ers vs Seahawks")
         cfg = config()
         with at(NOW):
-            before = events.fingerprint(cfg, "main")
             _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, espn=events.Espn(offline=True)))
             self.assertEqual(progs[0].findtext("title"), "49ers vs Seahawks")     # the name alone, today
         self.run_resolve()
         with at(NOW):
-            self.assertNotEqual(events.fingerprint(cfg, "main"), before)        # the sync rewrites the guide
             _chans, progs = events.entries(cfg, "main", NOW, guide=events.Guide(cfg, espn=events.Espn(offline=True)))
         game = [p for p in progs if p.findtext("sub-title")]
         self.assertEqual(len(game), 1)

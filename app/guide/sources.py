@@ -6,7 +6,7 @@ from app import guide
 from app.guide import dvrguide, index, output, xmltv
 
 # A better source beats a worse one when a channel is in more than one lineup.
-_RANK = {"own": 3, "fastchannels": 2, "events": 1, "none": 0}
+_RANK = {"own": 3, "fastchannels": 2, "none": 0}
 
 
 def _wanted_by_channel(needs):
@@ -19,7 +19,7 @@ def _wanted_by_channel(needs):
     return out
 
 
-def _kinds(config, wanted, ch, carries):
+def _kinds(wanted, ch, carries):
     """(best kind, {provider id of an own XMLTV id: whether it carries it}, {provider id of a FastChannels station
     pair}) of one channel, from the plan xmltv.build_plan made (as _wanted_by_channel lists it). Only a pair
     carries(pid, xmltv id) can give the kind; every source named is still returned."""
@@ -35,8 +35,6 @@ def _kinds(config, wanted, ch, carries):
             own[pid] = own.get(pid, False) or carries(pid, xid)
         if _RANK[found] > _RANK[kind] and carries(pid, xid):
             kind = found
-    if kind == "none" and xmltv._is_event_channel(config, ch):
-        kind = "events"
     return kind, own, station
 
 
@@ -115,11 +113,11 @@ def summary(config, now=None):
     usable = {pid for pid, (_name, _kind, off, url, _spec) in known.items() if not off and url}
     fc_on = any(kind == "fastchannels" and not off for _name, kind, off, _url, _spec in known.values())
     carries = _carrier(usable, now)
-    counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "events": 0, "none": 0, "no_guide": 0}
+    counts = {"own": {}, "missing": {}, "station": {}, "fastchannels": 0, "none": 0, "no_guide": 0}
     used = {}       # source -> the XMLTV ids its listed channels use, for its days ahead
     for key, ch in best.items():
         try:
-            kind, own, station = _kinds(config, wanted, ch, carries)
+            kind, own, station = _kinds(wanted, ch, carries)
             for pid, xid in wanted.get(int(ch["id"]), ()):
                 used.setdefault(pid, set()).add(xid)
         except (TypeError, ValueError):
@@ -160,7 +158,6 @@ def summary(config, now=None):
         "dvr": {"configured": configured, "stations": len(sent)},
         "own": rows,
         "fastchannels": {"channels": counts["fastchannels"]} if fc_on else None,
-        "events": counts["events"],
         "no_guide": counts["no_guide"],
         "xmltv_none": counts["none"],
         "lineups": [{"id": str(lu.get("id")), "name": str(lu.get("name") or lu.get("id")),

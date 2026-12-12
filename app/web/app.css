@@ -335,6 +335,21 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .ch-table .cell-btn { flex-wrap: wrap; max-width: 210px; }
 .selection-bar > svg { width: 16px; height: 16px; flex: none; color: var(--copper); }
 .ch-table .cell-name .meta { flex-wrap: nowrap; white-space: nowrap; }
+.cell-name .name-row { flex-wrap: nowrap; }
+.src-only { flex: none; font-family: inherit; cursor: pointer; }
+.ch-table .cell-name .src-note { white-space: normal; max-width: 260px; }
+@media (max-width: 900px) {
+  /* A phone shows under 90 px of the name cell without swiping: the tag goes on its own line under the name,
+     a little smaller, and its note is a card across the bottom of the screen. */
+  .cell-name .name-row:has(.src-only) { flex-wrap: wrap; }
+  .cell-name .name-row:has(.src-only)::after { content: ""; flex-basis: 100%; order: 1; }
+  .src-only { order: 2; height: 20px; padding: 0 5px; margin-left: -3px; font-size: 10.5px; }
+  .ch-table .cell-name .src-note { position: fixed; z-index: 900; left: 12px; right: 12px; bottom: 16px; max-width: none; margin: 0;
+    padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-3); color: var(--text); font-size: 13px; }
+  .ch-table .cell-name .src-note[hidden] { display: none; }
+}
+}
 .bchips { flex-wrap: wrap; max-width: 250px; }
 .bchips .bchip .prov { max-width: 70px; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .bchip .ellip { min-width: 0; }

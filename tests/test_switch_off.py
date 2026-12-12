@@ -35,11 +35,11 @@ class PlaylistTests(unittest.TestCase):
     def test_dvr_snapshot_follows_the_switches(self):
         cfg = lineup_config()
         snap = lambda: channels_dvr._snapshot(cfg, "main", output.m3u)  # noqa: E731
-        self.assertEqual(snap()["channels"], {1, 2, 4, 5})
+        self.assertEqual(snap()["listed"], {1, 2, 4, 5})
         cfg["providers"][1]["enabled"] = False
-        self.assertEqual(snap()["channels"], {1, 2})
+        self.assertEqual(snap()["listed"], {1, 2})
         cfg["lineups"][0]["enabled"] = False
-        self.assertEqual((snap()["channels"], snap()["m3u"]), (set(), "#EXTM3U\n"))
+        self.assertEqual((snap()["listed"], snap()["m3u"]), (set(), "#EXTM3U\n"))
 
 
 class XmltvTests(XmltvTestBase):
