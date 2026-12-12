@@ -15,6 +15,11 @@ What was measured:
 - The events are the same in every country; only the offers differ. Competitions name no country, so a game's
   country is "" (the index can take it from another source's league). Names are asked in English everywhere.
 - The countries are the site's hreflang links (26 on Dec 11); "uk" in a path is GB.
+- There is no horizon on the date: days 12 and 13 ahead (Dec 23 and 24) answered HTTP 200 with games on Dec 11.
+  The first production build was refused those two days in every country (HTTPError, status not logged then)
+  after about 600 requests in 14 minutes, which points to a limit on requests (an inference: it was not provoked
+  again to read the status). A failure is logged with its HTTP status, and after HTTP 429 JustWatch is not asked
+  again for schedule.FAIL_SECONDS.
 """
 
 import datetime
@@ -149,7 +154,7 @@ def day(country, day, post_json=None):
     country = str(country or "").upper()
     key = ("sports", "justwatch", country, day)
     now = events.clock()
-    if not country or schedule._backing_off(key, now):
+    if not country or schedule._backing_off(key, now) or sources.busy("justwatch"):
         return None
     post = post_json or _post_json
     lo, hi = sources._day_bounds(day)
@@ -178,8 +183,7 @@ def day(country, day, post_json=None):
                     seen.add(g["id"])
                     games.append(g)
     except Exception as exc:  # noqa: BLE001 - an unofficial API never breaks the index
-        log.warning("JustWatch %s day %s not read (%s)", country, day, exc if isinstance(exc, ValueError)
-                    else type(exc).__name__)
+        log.warning("JustWatch %s day %s not read (%s)", country, day, sources._failed("justwatch", exc))
         schedule._failed[key] = now
         return None
     schedule._failed.pop(key, None)

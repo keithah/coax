@@ -206,6 +206,36 @@ class SportsDbTest(unittest.TestCase):
         self.assertIsNone(sources.sportsdb_day("123", "20261212", Fake(fail=("https://*",))))
         self.assertIsNone(sources.sportsdb_day("", "20261212", fetch))
 
+    def test_http_status_is_logged_without_the_key_and_429_backs_off(self):
+        asked = []
+
+        def refuse(code):
+            def fetch(url, headers=None):
+                asked.append(url)
+                raise urllib.error.HTTPError(url, code, "refused", {}, None)
+            return fetch
+        patches = [mock.patch.dict(schedule._failed, clear=True), mock.patch.object(events, "clock", lambda: NOW)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with self.assertLogs("coax.sports.sources", "WARNING") as logs:
+            self.assertIsNone(sources.sportsdb_day("secretkey", "20261225", refuse(500)))
+        self.assertIn("day 20261225 not read (HTTP 500)", logs.output[0])
+        self.assertNotIn("secretkey", logs.output[0])
+        with self.assertLogs("coax.sports.sources", "WARNING") as logs:
+            self.assertIsNone(sources.sportsdb_day("secretkey", "20261225", refuse(429)))
+        self.assertIn("HTTP 429", logs.output[0])
+        self.assertNotIn("secretkey", logs.output[0])
+        self.assertEqual(sources.why["thesportsdb"], "HTTP 429")
+        del asked[:]
+        self.assertIsNone(sources.sportsdb_day("secretkey", "20261212", refuse(429)))     # not asked: backing off
+        self.assertIsNone(sources.sportsdb_tv("secretkey", "20261212", refuse(429)))
+        self.assertEqual(asked, [])
+        later = NOW + datetime.timedelta(seconds=schedule.FAIL_SECONDS)
+        with mock.patch.object(events, "clock", lambda: later):
+            self.assertTrue(sources.sportsdb_day("secretkey", "20261212",
+                                                 lambda url: load("sportsdb-eventsday-2026-12-12.json")))
+
     def test_tv(self):
         seen = []
 
