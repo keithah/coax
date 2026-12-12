@@ -243,8 +243,9 @@ promised:
 
 ### Record (built Dec 12, phase 4)
 
-- **One game in the guide.** *Record* on a game no league or team follow covers adds a guide entry of kind `game`
-  (`config.sports.guide`, `app.sports.guide.picks`): chosen like any follow, "by" `game`, counted in the 50 cap
+- **One game in the guide.** *Record* always adds a guide entry of kind `game` (`config.sports.guide`,
+  `app.sports.guide.picks`), even beside a league or team follow, so taking that follow out keeps the channel the
+  recording is on (the pool would give the number to another game): chosen like any follow, "by" `game`, counted in the 50 cap
   and refused with the 409 like a switch, ranked after team and league follows in an overflow, followed under a
   better source's key (`index.renamed`). A motorsport session a league is not followed for still records.
 - **Held requests** live in `<data>/sports-record.json` (never config): per game key `state` (`held`,

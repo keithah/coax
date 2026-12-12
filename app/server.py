@@ -3432,7 +3432,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_sports_record(self):
         """Record one game, or cancel it. on: a game that has not started is held until Channels DVR has the
-        recording (app.sports.record); a game no follow puts in the guide goes in on its own (kind game), refused
+        recording (app.sports.record) and gets its own guide entry (kind game), even when a follow covers it; refused
         (409) like any follow over the 50 cap. off: the request goes, with the Channels DVR job coax made (502 when
         Channels DVR cannot be reached; the request stays) and the guide entry Record added."""
         index, sguide, record = lazy("app.sports.index"), lazy("app.sports.guide"), lazy("app.sports.record")
@@ -3447,10 +3447,13 @@ class Handler(BaseHTTPRequestHandler):
             game = next((g for g in index.followed((), (), [key]) if g["key"] == key), None)
             if game is None:
                 raise bad_request("unknown game %s" % key)
-            if game["start"] <= now:
+            # an untimed game's start is 12:00 UTC of its date: it can be recorded until that day is over everywhere
+            if (game["start"] if game.get("timed", True) else game["start"] + sguide.AHEAD) <= now:
                 raise bad_request("the game has started: Record is for a game that has not")
             cfg = self.app.store.get()
-            added = key not in sguide.chosen([game], cfg, now)
+            # always the game's own entry, even beside a league or team follow: taking that follow out later must not
+            # take away the channel the recording is on
+            added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])
 
             def mutate(cfg):
                 old = copy.deepcopy(cfg)

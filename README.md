@@ -2349,8 +2349,9 @@ league and teams. A game on now with a source has *Watch*, which plays it in the
 
 **Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
 
-- It puts that one game in the guide, if no league or team switch already does. It gets a game channel like any
-  other and counts toward the 50 below.
+- It puts that one game in the guide on its own, even when a league or team switch already brings it, so switching
+  that off later keeps the recording's channel. It gets a game channel like any other and counts toward the 50
+  below.
 - It holds the request until the game's channel is in Channels DVR's guide (from 24 hours before the start). Then it
   schedules that one game in Channels DVR, the same way Channels DVR's own web page records a program, with your
   default padding. If Channels DVR already has a recording of that program (from a pass, for example), coax leaves
@@ -2358,8 +2359,8 @@ league and teams. A game on now with a source has *Watch*, which plays it in the
 
 The panel and the game's row show where the request stands: a ring while it waits, a filled dot once it is scheduled,
 or a dashed ring and, in the panel, the reason in red when Channels DVR refused it. *Cancel recording* takes the
-request back. It also removes the recording coax made in Channels DVR, and the game's channel when *Record* added
-it. A request ends with its game. Held requests are kept in coax's data folder and survive a restart. coax schedules
+request back. It also removes the recording coax made in Channels DVR, and the game's own place in the guide (a league
+or team switch that brings it stays). A request ends with its game. Held requests are kept in coax's data folder and survive a restart. coax schedules
 a recording only when you press *Record*: *Add to guide* never records, but a Channels DVR pass can catch game
 channels.
 

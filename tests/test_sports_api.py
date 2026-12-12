@@ -432,11 +432,18 @@ class SportsRecordApiTest(SportsGuideApiTest):
         self.assertEqual(channels.channels(), [])
         self.assertIsNone(self.games()["Arsenal at Bournemouth"]["record"])
 
-    def test_a_game_its_league_follows_adds_no_entry_and_cancel_keeps_the_follow(self):
+    def test_a_game_its_league_follows_still_gets_its_own_entry_so_the_follow_can_go(self):
+        from app.sports import channels
         self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
         key = self.games()["Arsenal at Bournemouth"]["key"]
         self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 200)
-        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.EPL}])
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.EPL},
+                                                               {"kind": "game", "key": key}])
+        self.assertEqual(self.games()["Arsenal at Bournemouth"]["guide"]["by"], "league")
+        # the league goes: the recorded game keeps its channel
+        self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": False})
+        self.assertEqual([c["name"] for c in channels.channels()], ["Bournemouth v Arsenal"])
+        self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
         self.assertEqual(self.post("/api/sports/record", {"key": key, "on": False})[0], 200)
         self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.EPL}])
 
