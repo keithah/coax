@@ -1,0 +1,47 @@
+{
+ "events": [
+  {
+   "id": "202602150001",
+   "uid": "s:2000~l:2021~e:202602150001",
+   "date": "2026-02-15T18:30Z",
+   "name": "Daytona 500",
+   "shortName": "Daytona 500",
+   "competitions": [
+    {
+     "id": "202602150001",
+     "date": "2026-02-15T18:30Z",
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Fox"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "669",
+       "type": "athlete",
+       "order": null
+      },
+      {
+       "id": "4615",
+       "type": "athlete",
+       "order": null
+      },
+      {
+       "id": "5588",
+       "type": "athlete",
+       "order": null
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

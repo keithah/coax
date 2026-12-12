@@ -25,7 +25,8 @@ ESPN, probed live on Dec 11, 2026 (public API, no credentials):
   league only by id, in uid "s:600~l:<id>~e:<id>", looked up in the league list.
 - Cricket comes from site.web.api.espn.com/apis/v2/scoreboard/header?sport=cricket&dates= (all leagues, one
   request; it lists matches running on the day, multi-day tests included, and has no broadcasts).
-- Every other sport is one scoreboard per league and day, WORKERS at a time.
+- Every other sport is one scoreboard per league and day, WORKERS at a time. A racing weekend with typed
+  competitions (F1) is one game per session (_espn_games).
 Broadcasts are ESPN's US listings: competitions[].geoBroadcasts (type STREAMING or TV), then
 competitions[].broadcasts[].names not already listed.
 
@@ -230,6 +231,25 @@ def _espn_game(e, sport, lg):
             "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp)}
 
 
+# ESPN's racing competition types (F1), as the words a session is told by (app.sports.guide.session)
+SESSION = {"FP1": "Practice 1", "FP2": "Practice 2", "FP3": "Practice 3", "Qual": "Qualifying",
+           "SS": "Sprint Shootout", "SR": "Sprint", "Race": "Race"}
+
+
+def _espn_games(e, sport, lg):
+    """The normalized games of a scoreboard event: one, or one per session for a racing weekend whose competitions
+    name their type. Probed live on Dec 11, 2026: an F1 weekend is one event with five competitions (type
+    abbreviation FP1, FP2, FP3, SS, SR, Qual, Race), each with its own id, date and broadcasts; NASCAR and IndyCar
+    events are the race alone, one competition without a type."""
+    comps = [c for c in e.get("competitions") or [] if (c.get("type") or {}).get("abbreviation")] \
+        if sport == "racing" else []
+    parts = [dict(e, id=c.get("id"), date=c.get("date"), endDate=None, competitions=[c],
+                  name="%s %s" % (e.get("name") or "", SESSION.get(c["type"]["abbreviation"],
+                                                                   c["type"]["abbreviation"])))
+             for c in comps] or [e]
+    return [g for g in (_espn_game(x, sport, lg) for x in parts) if g]
+
+
 def _league_id(e):
     for part in str(e.get("uid") or "").split("~"):
         if part.startswith("l:"):
@@ -269,8 +289,8 @@ def espn_day(day, get_json=None):
                             games.append(g)
             return games
         data = fetch(SCOREBOARD % ("%s/%s" % (sport, "all" if how == "all" else lg["slug"]), day)) or {}
-        return [g for g in (_espn_game(e, sport, lg or by_id.get((sport, _league_id(e))))
-                            for e in data.get("events") or []) if g]
+        return [g for e in data.get("events") or []
+                for g in _espn_games(e, sport, lg or by_id.get((sport, _league_id(e))))]
 
     results = _pool(jobs, run)
     failed = [job for job, r in results if isinstance(r, Exception)]

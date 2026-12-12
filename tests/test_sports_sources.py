@@ -111,6 +111,28 @@ class TaxonomyTest(unittest.TestCase):
         self.assertEqual((kings["country"], kings["kind"]), ("Saudi Arabia", "cup"))
 
 
+class RacingTest(unittest.TestCase):
+    F1 = {"sport": "racing", "slug": "f1", "id": "2030", "name": "Formula 1", "country": "", "kind": "league"}
+
+    def test_f1_weekend_is_one_game_per_session(self):
+        event = load("racing-f1-20260501.json")["events"][0]
+        games = sources._espn_games(event, "racing", self.F1)
+        self.assertEqual([(g["id"], g["title"], g["start"], g["stop"]) for g in games], [
+            ("401839053", "Crypto.com Miami Grand Prix Practice 1", 1777651200, None),
+            ("401839054", "Crypto.com Miami Grand Prix Sprint Shootout", 1777667400, None),
+            ("401839055", "Crypto.com Miami Grand Prix Sprint", 1777737600, None),
+            ("401839056", "Crypto.com Miami Grand Prix Qualifying", 1777752000, None),
+            ("401839057", "Crypto.com Miami Grand Prix Race", 1777827600, None)])
+        self.assertEqual({(g["sport"], g["league_id"], tuple(g["teams"])) for g in games},
+                         {("Motorsport", "racing/f1", ())})
+        self.assertEqual(games[0]["broadcasts"], [{"country": "US", "name": "Apple TV", "kind": "tv"}])
+
+    def test_a_race_without_typed_sessions_is_one_game(self):
+        event = load("racing-nascar-20260215.json")["events"][0]
+        games = sources._espn_games(event, "racing", dict(self.F1, slug="nascar-premier", name="NASCAR Cup Series"))
+        self.assertEqual([(g["id"], g["title"]) for g in games], [("202602150001", "Daytona 500")])
+
+
 class EspnLeaguesTest(Base):
     def test_enumerates_and_caches(self):
         fake = Fake()
