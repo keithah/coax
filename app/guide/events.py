@@ -1634,13 +1634,13 @@ DEFAULT_SLOT_ZONE = "America/New_York"
 
 
 def slot_state(config, ch, now=None):
-    """Whether a slot channel is listed in the M3U right now, and its M3U name. None for a channel that is not
-    in a slot event group (ordinary and team channels).
+    """What a slot channel has on right now ("visible": something is; the channel itself is in no output,
+    output.source_only). None for a channel that is not in a slot event group (ordinary and team channels).
 
     {"visible", "label", "parsed", "end", "name"}: name is the stream's catalog name; label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
     channel's own name; parsed is parse's answer (None for no name or a name it rejects); end is an event's end.
-    Listed: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
-    parser rejects. Not listed: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
+    Visible: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
+    parser rejects. Not visible: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
     tag, stream = _event_stream(config, ch)
     if tag is None or tag.get("kind") != "slots":
         return None
@@ -1835,19 +1835,20 @@ def _team(config, ch, tag, stream, now, memo):
 
 
 def slot_game(state):
-    """("event", game key) for a listed slot carrying a resolved game, else None."""
+    """("event", game key) for a visible slot carrying a resolved game, else None."""
     return ("event", state["game"]) if state and state["visible"] and state.get("game") else None
 
 
 def team_game(team):
-    """("team", game key) for a listed team channel with its game today, else None."""
+    """("team", game key) for a visible team channel with its game today, else None."""
     if not team or not team["visible"] or team["status"] != "game" or not team.get("game"):
         return None
     return "team", game_key(team_game_id(team["game"]))
 
 
 def channel_game(config, ch, now=None, memo=None):
-    """(kind, game key) of an event channel listed right now with a real game, else None. memo as in team_state."""
+    """(kind, game key) of a slot or team channel with a real game on right now, else None: what borrowed and
+    lent_moved go by. memo as in team_state."""
     now = now or clock()
     return slot_game(slot_state(config, ch, now)) or team_game(team_state(config, ch, now, memo))
 
