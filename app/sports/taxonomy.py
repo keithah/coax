@@ -13,6 +13,8 @@ SPORTS = (
     "Handball", "Volleyball", "Kabaddi", "Multi-sport",
 )
 
+SESSIONS = ("practice", "sprint", "qualifying", "race")     # a motorsport league follow's session filter (D6)
+
 _ESPN = {   # ESPN sport slug (sports.core.api.espn.com/v2/sports) -> label
     "football": "American Football", "soccer": "Unamerican Football", "basketball": "Basketball",
     "hockey": "Hockey", "baseball": "Baseball", "cricket": "Cricket", "rugby-league": "Rugby League",

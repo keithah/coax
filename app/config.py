@@ -107,7 +107,8 @@ def default_config():
         # lineup order), "event" (the first slot) or "both" (one of each). The others become its backups.
         "events": {"prefer": "team"},
         # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
-        # {"kind": "league" or "team", "key": the sports index key}. A whole sport is never followed.
+        # {"kind": "league" or "team", "key": the sports index key}. A whole sport is never followed. A motorsport
+        # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
         "sports": {"pinned": [], "guide": []},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
@@ -156,7 +157,7 @@ SPORTS_GUIDE_KINDS = ("league", "team")
 
 def normalize_sports(value):
     """The sports block with only what can be used: pins that are sport labels, guide entries of a league or a team
-    with a key, each once. Anything else is dropped, never refused, so one stale entry cannot block a save."""
+    with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
     from app.sports import taxonomy
     value = value if isinstance(value, dict) else {}
     pinned = [p for p in value.get("pinned") or [] if isinstance(p, str) and p in taxonomy.SPORTS] \
@@ -166,9 +167,22 @@ def normalize_sports(value):
         if (isinstance(e, dict) and e.get("kind") in SPORTS_GUIDE_KINDS and isinstance(e.get("key"), str)
                 and e["key"].strip()):
             entry = {"kind": e["kind"], "key": e["key"].strip()}
-            if entry not in guide:
+            picked = sports_sessions(e.get("sessions")) if e["kind"] == "league" else None
+            if picked is not None:
+                entry["sessions"] = picked
+            if not any((x["kind"], x["key"]) == (entry["kind"], entry["key"]) for x in guide):
                 guide.append(entry)
     return {"pinned": list(dict.fromkeys(pinned)), "guide": guide}
+
+
+def sports_sessions(value):
+    """A league follow's session filter (motorsport, D6) as stored: the sessions picked, in taxonomy.SESSIONS order,
+    unknown values left out; None (nothing stored: every session) for all four or anything that is not a list."""
+    from app.sports import taxonomy
+    if not isinstance(value, list):
+        return None
+    picked = [s for s in taxonomy.SESSIONS if s in value]
+    return None if len(picked) == len(taxonomy.SESSIONS) else picked
 
 
 def normalize_event_groups(value):

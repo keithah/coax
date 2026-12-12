@@ -28,6 +28,24 @@ class SportsConfigTest(unittest.TestCase):
         for junk in (None, [], "x", {"pinned": "Hockey", "guide": {}}):
             self.assertEqual(configmod.fill_defaults({"sports": junk})["sports"], {"pinned": [], "guide": []})
 
+    def test_league_sessions_cleaned_not_refused(self):
+        def entry(**more):
+            return dict({"kind": "league", "key": "motorsport/intl/formula-1"}, **more)
+
+        def clean(e):
+            cfg = configmod.fill_defaults({"sports": {"guide": [e]}})
+            configmod.validate(cfg)
+            return cfg["sports"]["guide"]
+
+        self.assertEqual(clean(entry(sessions=["race", "warmup", "qualifying", "race", 3])),
+                         [entry(sessions=["qualifying", "race"])])
+        self.assertEqual(clean(entry(sessions=[])), [entry(sessions=[])])
+        for all_of_them in (["race", "sprint", "qualifying", "practice"], None, "race", {"race": True}):
+            self.assertEqual(clean(entry(sessions=all_of_them)), [entry()])
+        self.assertEqual(clean({"kind": "team", "key": "a/b/c", "sessions": ["race"]}), [{"kind": "team", "key": "a/b/c"}])
+        both = configmod.fill_defaults({"sports": {"guide": [entry(sessions=["race"]), entry()]}})
+        self.assertEqual(both["sports"]["guide"], [entry(sessions=["race"])])     # one entry per league
+
     def test_saved_through_update(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = configmod.ConfigStore(os.path.join(tmp, "config.json"))
