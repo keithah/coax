@@ -1614,25 +1614,27 @@ class Library:
     def _same_dvr(self, cfg, st, picks, provider=None):
         """True when Channels DVR still holds items coax made that are not hand-picks (an Add all title, checked by
         its own path, not just its id: another DVR has items with the same ids): then picks it has never heard of were
-        really deleted (and the trash emptied). Two matches are required: one stray file coax made on this DVR long
-        ago must not defeat the another-DVR guard for picks made elsewhere. (Dec 2026 review)"""
+        really deleted (and the trash emptied). Two matches are required when two or more non-pick files exist
+        to check (one stray file coax made on this DVR long ago must not defeat the another-DVR guard for picks
+        made elsewhere); with only one candidate, its match is the evidence there is. (Dec 2026 review)"""
         where = st.get("where") or {}
         spots = [w for w in (where.get(k) for k in picks) if w]
-        tried, found = 0, 0
-        for rel, fid in (st.get("files") or {}).items():
-            if tried >= 5:
-                break
-            if any(rel == w or (w.endswith("/") and rel.startswith(w)) for w in spots):
-                continue   # a hand-pick: that is what is being judged
-            tried += 1
+        candidates = [(rel, fid) for rel, fid in (st.get("files") or {}).items()
+                      if not any(rel == w or (w.endswith("/") and rel.startswith(w)) for w in spots)]
+        # Two matches when two or more non-pick files exist to check (Dec 2026 review): one stray file coax
+        # made on this DVR long ago must not defeat the another-DVR guard when a whole library could speak.
+        # With only one candidate there is nothing stronger to require: it is the same-DVR evidence available.
+        need = 2 if len(candidates) >= 2 else 1
+        found = 0
+        for rel, fid in candidates[:5]:
             try:
                 item = self._call(cfg, "GET", "/dvr/files/%s" % fid)
             except Exception:  # noqa: BLE001 - not known (or not reachable): try the next one
                 continue
             if isinstance(item, dict) and not item.get("Deleted") and item.get("Path") == rel.split("/", 1)[-1]:
                 found += 1
-                if found >= 2:
-                    return True   # two of our own non-picks live here: this is the same DVR
+                if found >= need:
+                    return True   # our own non-picks live here: this is the same DVR
         return False   # only hand-picks, all unknown: keep them (it may be another Channels DVR)
 
     def _respect_deletions(self, cfg, provider):
