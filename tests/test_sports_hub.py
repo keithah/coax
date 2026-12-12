@@ -14,7 +14,7 @@ from app.sports import channels as games
 from tests.fixtures.hub.support import EngineCommand, channel, config, fake_stream_url, provider
 
 H = 3600
-GAME = "game:espn:401"
+GAME = "900000005"
 
 
 def make(cfg):
@@ -35,13 +35,13 @@ class Pool(unittest.TestCase):
 
     def store(self, streams=(("p1", "a"), ("p2", "b")), end=None):
         now = time.time()
-        a = {"game_key": "espn:401", "from": now - H, "end": now + H if end is None else end, "by": "league",
+        a = {"game_key": "espn:401", "channel_id": int(GAME), "from": now - H, "end": now + H if end is None else end, "by": "league",
              "name": "Wrexham v Bolton", "logo": "", "league": {"key": "l/efl", "name": "EFL Championship"},
              "sport": "Soccer", "teams": [{"key": "t/b", "name": "Bolton"}, {"key": "t/w", "name": "Wrexham"}],
              "start": now - 600, "stop": None, "parts": [{"key": "espn:401", "title": "", "start": now - 600}],
              "streams": [{"provider": p, "stream_id": s} for p, s in streams]}
         with open(os.path.join(configmod.DATA_DIR, games.FILE), "w", encoding="utf-8") as f:
-            json.dump({"channels": {"6000": a}, "notified": {}}, f)
+            json.dump({"channels": {"6000": a}, "notified": {}, "next_id": int(GAME) + 1}, f)
 
 
 class GameChannelHubTest(Pool):
@@ -112,8 +112,10 @@ class GameChannelHubTest(Pool):
             s = h.open("uuid-1", "ip", "ua")
             self.addCleanup(s.close)
             h.status()
-            self.assertIsNone(hubmod.channel_of(self.cfg, uuid="uuid-9"))
-            self.assertIsNone(hubmod.channel_of(self.cfg, id=7))
+            self.assertEqual(hubmod.channel_of(self.cfg, id=1)["uuid"], "uuid-1")
+        self.assertIsNone(hubmod.channel_of(self.cfg, uuid="uuid-9"))
+        self.assertIsNone(hubmod.channel_of(self.cfg, id=7))
+        self.assertEqual(hubmod.channel_of(self.cfg, id=int(GAME))["uuid"], "game-6000")
 
 
 class Writes:
@@ -142,7 +144,7 @@ class GameChannelStandbyTest(Pool):
         now = time.time()
         health.problem(GAME, ("p1", "a"), "placeholder", now=now)
         self.assertTrue(health.is_blocked(GAME, ("p1", "a"), now))
-        self.assertFalse(health.is_blocked("game:espn:402", ("p1", "a"), now))
+        self.assertFalse(health.is_blocked("900000006", ("p1", "a"), now))
         note = health.list()["items"][0]
         self.assertEqual((note["channel_id"], note["kind"], note["undo"]), (GAME, "blocked", None))
         self.assertEqual(note["channel"], "Wrexham v Bolton")
@@ -193,7 +195,7 @@ class GameChannelRoutesTest(Pool):
         for path in ("/api/channels/game:espn:401/switch", "/api/channels/game%3Aespn%3A401/unblock"):
             status, data, _ = self.api.request("POST", path, body)
             self.assertEqual(status, 200, data)
-        self.assertEqual(self.calls, [("switch", GAME, 0, "p1", "a"), ("unblock", GAME, "p1", "a")])
+        self.assertEqual(self.calls, [("switch", "game:espn:401", 0, "p1", "a"), ("unblock", "game:espn:401", "p1", "a")])
         status, _, _ = self.api.request("POST", "/api/channels/7/switch", body)
         self.assertEqual((status, self.calls[-1][1]), (200, 7))
 

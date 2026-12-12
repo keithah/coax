@@ -211,11 +211,11 @@ def _int(value, default=0):
 
 def channel_of(cfg, uuid=None, id=None):
     """The channel with this uuid or id: from config, else the live game channel (app/sports/channels.py; never in
-    config). Only a game uuid (game-<n>) or id (game:<key>) reads the game channel file. None when neither has it."""
+    config). Only a uuid or id config does not have reads the game channel file. None when neither has it."""
     field, value = ("uuid", uuid) if uuid is not None else ("id", id)
     value = str(value)
     ch = next((c for c in cfg.get("channels") or [] if str(c.get(field)) == value), None)
-    if ch is None and value.startswith("game-" if field == "uuid" else "game:"):
+    if ch is None:
         try:
             from app.sports import channels as games
             ch = games.find(cfg, **{field: value})

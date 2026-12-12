@@ -80,11 +80,6 @@ def _save(path, data):
         log.warning("could not save %s: %s", path, exc)
 
 
-def _game(ch):
-    """A game channel's id (app/sports/channels.py): its streams live in the game channel file, never in config."""
-    return str(ch).startswith("game:")
-
-
 def _key(stream):
     return (str(stream.get("provider")), str(stream.get("stream_id")))
 
@@ -279,8 +274,8 @@ class FeedHealth:
     def _try_promote(self, ch, now):
         """After trouble, the stream coax switched to moves ahead of the troubled one, once it is proven
         (passed the sync check or played 10 minutes cleanly). Nothing else ever moves it back. Never a game channel:
-        its streams are not in config, so there is nothing to reorder."""
-        if _game(ch):
+        its streams are not in config, so there is nothing to reorder (and no config write)."""
+        if self._channel(self.store.get(), ch) is None:
             self.pending.pop(str(ch), None)
             return
         p = self.pending.get(str(ch))
@@ -395,7 +390,7 @@ class FeedHealth:
     def _block(self, ch, key, kind, detail, now):
         try:
             chan = self._channel(self.store.get(), ch)
-            if chan is None and _game(ch):
+            if chan is None:    # a game channel (app/sports/channels.py): its streams live there, never in config
                 from app.sports import channels as games
                 chan = games.find(self.store.get(), id=str(ch))
             # Blocking only moves playback to another stream, so a channel with one enabled stream is left alone.
@@ -408,7 +403,7 @@ class FeedHealth:
             prior = sum(1 for b in rec["blocks"] if now - b[0] < WEEK and (b[2] == "desync") == (kind == "desync"))
             dur = ladder[min(prior, len(ladder) - 1)]
             rec["blocks"].append([now, now + dur, kind])
-            if _game(ch):
+            if chan.get("game"):
                 # Not in config: the block alone moves playback; no reorder, so no Undo.
                 text = "Blocked %s for %s because %s." % (_name(self.store, key), _hours(dur), TEXT.get(kind, kind))
                 text = text[0].upper() + text[1:]
