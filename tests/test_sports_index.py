@@ -147,6 +147,48 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(where["K-League 1"], ("South Korea", "league"))
         self.assertEqual(where["UEFA Champions League"], ("International", "international"))
 
+    def test_a_league_without_a_country_takes_the_one_its_name_says(self):
+        def g(gid, sport, league, kind="league", source="espn"):
+            return dict(game(source, gid, league, "", NOW + 6 * H, ("Side A " + gid, ""), ("Side B " + gid, ""),
+                             kind=kind, country=""), sport=sport)
+        self.fakes.espn["20261211"] = [
+            g("c1", "Cricket", "Big Bash League"), g("c2", "Cricket", "International League T20", "international"),
+            g("c3", "Cricket", "New Zealand Cricket Women's One Day Competition"),
+            g("c4", "Cricket", "India Women tour of South Africa 2026/27", "international"),
+            g("c5", "Cricket", "Logan Cup", "cup"), g("r1", "Rugby Union", "Japan Rugby League One"),
+            g("r2", "Rugby Union", "Indian Premier League")]      # the cricket table is cricket's
+        self.refresh(NOW + H)
+        rows = {lg["name"]: (c["country"], lg["kind"]) for s in index.tree() for c in s["countries"]
+                for lg in c["leagues"] if s["sport"] != SOCCER}
+        self.assertEqual(rows, {
+            "Big Bash League": ("Australia", "league"), "International League T20": ("United Arab Emirates", "league"),
+            "New Zealand Cricket Women's One Day Competition": ("New Zealand", "league"),
+            "India Women tour of South Africa 2026/27": ("International", "international"),
+            "Logan Cup": ("Zimbabwe", "cup"), "Japan Rugby League One": ("Japan", "league"),
+            "Indian Premier League": ("India", "league")})
+        # a follow saved while the league sat under International finds it
+        self.assertEqual(index.canonical("league", ["cricket/intl/big-bash-league", "cricket/intl/logan-cup"]),
+                         {"cricket/intl/big-bash-league": "cricket/australia/big-bash-league",
+                          "cricket/intl/logan-cup": "cricket/zimbabwe/logan-cup"})
+
+    def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
+        nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
+                        country="United States"), sport="American Football")
+        self.fakes.espn["20261211"] = [ONE, dict(PREM, final=True), nfl]
+        self.refresh(NOW + H)
+        self.assertEqual({g["key"]: g["final"] for g in index.games(NOW, NOW + D)},
+                         {"espn:1": False, "espn:2": True, "espn:7": False})
+        raw = {("espn", "", "20261211"): (NOW, [nfl, dict(PREM, final=True)])}
+
+        def listed(after):
+            return [g["key"] for g in index._build(raw, NOW + after * H)["games"]]
+        # the NFL game (from NOW + 1 h): 3.5 h and the overtime, so "final" is still read; the football game
+        # (from NOW + 3 h, final): 3 h after its start, as before
+        self.assertEqual(listed(5.5), ["espn:7", "espn:2"])
+        self.assertEqual(listed(5.6), ["espn:2"])
+        self.assertEqual(listed(6), ["espn:2"])
+        self.assertEqual(listed(6.1), [])
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
@@ -267,6 +309,14 @@ class SportsIndexTest(unittest.TestCase):
             ("NCAA Women's Basketball", "basketball/united-states/ncaa-women-s-basketball", 1)])
         bowl = index.games(NOW + 20 * H, NOW + 20 * H + 1)[0]
         self.assertEqual((bowl["key"], bowl["league"]["name"]), ("justwatch:se-afb-3", "NCAA - Football"))
+        # every key that merged away still leads to the league it is now; a key that is a league leads nowhere
+        ncaa = "american-football/united-states/ncaa-football"
+        gone = ["american-football/united-states/ncaa-regular-season",
+                "american-football/united-states/ncaa-division-i-fbs-post-season",
+                "american-football/united-states/ncaa-division-1-football"]
+        self.assertEqual(index.canonical("league", gone + [ncaa, "nope"]), dict.fromkeys(gone, ncaa))
+        self.assertEqual(index.canonical("team", gone), {})
+        self.assertEqual(index.canonical("league", []), {})
 
     def test_status_names_the_days_not_answered(self):
         """The first production build: JustWatch refused days 12 and 13 ahead in every country, and TheSportsDB
@@ -432,20 +482,85 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual([(g["title"], g["league"], g["start"]) for g in tsdb], [
             ("Abu Dhabi Grand Prix Practice 3", "Formula 1", FP3),
             ("Abu Dhabi Grand Prix Qualifying", "Formula 1", QUALI),
-            ("Abu Dhabi Sprint Race", "Formula 2", FP3 - 10 * H - 30 * 60)])       # no time given: midnight
+            ("Abu Dhabi Sprint Race", "Formula 2", FP3 + 90 * 60)])       # no time given: its date's noon
+        self.assertEqual([g.get("timed") for g in tsdb], [None, None, False])
         tsdb.append(dict(tsdb[0], id="2408226", title="Abu Dhabi Grand Prix", start=RACE))  # the race: the bare name
         espn = [session("espn", "1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", FP3),
                 session("espn", "2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", QUALI),
                 session("espn", "3", "Etihad Airways Abu Dhabi Grand Prix Race", RACE + 300)]
         both = ["espn", "thesportsdb"]
         self.assertEqual(built(espn, tsdb), [
-            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
             ("espn:1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", both),
+            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
             ("espn:2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", both),
             ("espn:3", "Etihad Airways Abu Dhabi Grand Prix Race", both)])
         raw = {("espn", "", "20261205"): (FRIDAY, espn), ("thesportsdb", "", "20261205"): (FRIDAY, tsdb)}
         leagues = index._build(raw, FRIDAY)["leagues"]      # and so one Formula 1, not one per race's country
         self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/united-arab-emirates/formula-1"])
+
+    def test_an_untimed_session_takes_the_timed_copys_start(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]      # "Abu Dhabi Sprint Race", no time
+        noon = FP3 + 90 * 60
+
+        def got(*timed):
+            raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2), ("justwatch", "US", "20261205"): (FRIDAY, list(timed))}
+            return [(g["key"], g["start"], g["timed"], len(g["sources_of"])) for g in index._build(raw, FRIDAY)["games"]]
+
+        def jw(gid, title, start, league="Formula 2"):
+            return session("justwatch", gid, title, start, league)
+        alone = [("thesportsdb:2409307", noon, False, 1)]
+        self.assertEqual(got(), alone)
+        self.assertEqual(got(jw("s", "Abu Dhabi Grand Prix 2026 sprint", noon + 3 * H)),
+                         [("justwatch:s", noon + 3 * H, True, 2)])
+        # its date may be the venue's: a session late on Dec 4 or early on Dec 6 in UTC is still that day somewhere
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon - 14 * H)), [("justwatch:s", noon - 14 * H, True, 2)])
+        self.assertEqual(got(jw("s", "Abu Dhabi sprint", noon + 23 * H)), [("justwatch:s", noon + 23 * H, True, 2)])
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 25 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon - 27 * H))), 2)
+        # the one on its UTC date wins over one a day off; two on its date (sprint qualifying, sprint) join nothing
+        self.assertEqual(got(jw("q", "Abu Dhabi sprint", noon - 14 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H)),
+                         [("justwatch:q", noon - 14 * H, True, 1), ("justwatch:s", noon + 2 * H, True, 2)])
+        self.assertEqual(len(got(jw("q", "Abu Dhabi sprint", noon - 4 * H), jw("s", "Abu Dhabi sprint", noon + 2 * H))), 3)
+        # never another series, session or number
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint", noon + 2 * H, "Formula 1"))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi Grand Prix race", noon + 2 * H))), 2)
+        self.assertEqual(len(got(jw("s", "Abu Dhabi sprint 2", noon + 2 * H))), 2)
+
+    def test_an_untimed_game_stays_on_its_date_without_a_clock(self):
+        f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]
+        noon = FP3 + 90 * 60
+        raw = {("thesportsdb", "", "20261205"): (FRIDAY, f2)}
+        self.assertEqual(len(index._build(raw, noon + 24 * H)["games"]), 1)     # not gone 3 h after "its start"
+        self.assertEqual(index._build(raw, noon + 24 * H + 1)["games"], [])
+        folder, old = tempfile.mkdtemp(), guide.CACHE_DIR
+        guide.CACHE_DIR = folder
+        try:
+            index._write({}, {}, {}, {}, index._build(raw, FRIDAY))
+            self.assertEqual([(g["start"], g["timed"]) for g in index.starting(noon - 12 * H, noon + 12 * H,
+                                                                               "Motorsport")], [(noon, False)])
+        finally:
+            guide.CACHE_DIR = old
+            shutil.rmtree(folder)
+
+    def test_a_numbered_and_an_unnumbered_session_are_one_game_when_nothing_else_fits(self):
+        def got(*jw):
+            espn = [session("espn", "1", "Monaco Grand Prix Practice 1", FP3, "Formula 2"),
+                    session("espn", "2", "Monaco Grand Prix Practice 2", FP3 + 4 * H, "Formula 2")]
+            return [(key, sources) for key, _, sources in built(espn, list(jw))]
+
+        def jw(gid, title, gap, league="Formula 2"):
+            return session("justwatch", gid, title, FP3 + gap, league)
+        both = ["espn", "justwatch"]
+        self.assertEqual(got(jw("p", "Monaco practice", 600)), [("espn:1", both), ("espn:2", ["espn"])])
+        self.assertEqual(got(jw("p", "Monaco practice", 4 * H)), [("espn:1", ["espn"]), ("espn:2", both)])
+        self.assertEqual(len(got(jw("p", "Monaco practice", 2 * H))), 3)                   # near neither
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600, "Formula 3"))), 3)        # another series
+        self.assertEqual(len(got(jw("p", "Monaco qualifying", 600))), 3)                   # another session
+        # ambiguous: two unnumbered practices near practice 1, or one near two numbered ones
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600), jw("q", "Monaco free practice", -600))), 4)
+        two = [session("espn", "1", "Monaco Practice 1", FP3, "Formula 2"),
+               session("espn", "2", "Monaco Practice 2", FP3 + 1200, "Formula 2")]
+        self.assertEqual(len(built(two, [jw("p", "Monaco practice", 600)])), 3)
 
     def test_other_sessions_stay_apart(self):
         def apart(a, b, league="Formula 1", source="thesportsdb", gap=20 * 60, espn="Formula 1"):
@@ -459,6 +574,26 @@ class TeamlessTest(unittest.TestCase):
         # ESPN's and JustWatch's real names of one series
         self.assertFalse(apart("SpeedyCash.com 250", "NASCAR Craftsman Truck Series at Texas SpeedyCash.com 250",
                                league="NASCAR Craftsman Truck Series", source="justwatch", espn="NASCAR Truck Series"))
+
+    def test_a_series_is_not_its_sister_series(self):
+        same = (("NASCAR Truck Series", "NASCAR Craftsman Truck Series"), ("Formula 1", "FIA Formula 1 World Championship"),
+                ("Formula 2", "FIA Formula 2 Championship"), ("Formula 1", "Formula 1"),
+                ("NASCAR O'Reilly Auto Parts Series", "NASCAR O'Reilly Series"), ("IndyCar", "NTT IndyCar Series"))
+        other = (("Formula 1", "Formula 1 Academy"), ("Formula 1", "Formula 2"), ("Formula E", "Formula"),
+                 ("NASCAR", "NASCAR Cup Series"), ("NASCAR Series", "NASCAR Truck Series"),
+                 ("NASCAR Series", "NASCAR Xfinity Series"), ("IndyCar", "IndyCar NXT"), ("Indy", "Indy Lights"),
+                 ("World Rally Championship", "World Rally Championship 2"), ("Formula 3", "FIA Formula 3 Women"),
+                 ("W Series", "Series"), ("Supercars", "Supercars Sprint"), ("Formula 4", "Formula 4 Junior"),
+                 ("", "Formula 1"))
+        for a, b in same:
+            self.assertTrue(index._series(a, b) and index._series(b, a), (a, b))
+        for a, b in other:
+            self.assertFalse(index._series(a, b) or index._series(b, a), (a, b))
+        # the same session, the same minute: only the league name keeps the Academy's race out of Formula 1's
+        f1 = [session("espn", "1", "Miami Grand Prix Race", FP3)]
+        for title, league, n in (("Miami race", "Formula 1 Academy", 2), ("Miami race", "Formula 1", 1)):
+            self.assertEqual(len(built(f1, [session("justwatch", "2", title, FP3 + 600, league)])), n, league)
+            self.assertEqual(len(built([session("justwatch", "2", title, FP3 + 600, league)], f1)), n, league)
 
     def test_a_fight_card_of_two_sources_is_one_game_by_its_title(self):
         tsdb = sportsdb("sportsdb-eventsday-2026-12-12-fighting.json")

@@ -28,10 +28,23 @@ within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a clu
 Motorsport sessions carry each source's own title ("Crypto.com Miami Grand Prix Sprint" on ESPN, "Miami Grand Prix
 2026 Sprint" on JustWatch, the race as the bare "Abu Dhabi Grand Prix" on TheSportsDB), so two sources' teamless
 motorsport games are also one game when their series agree (_series), they are the same session (guide.session)
-with the same number (practice 1 is never practice 2) and start within CLOCK_NEAR. Measured on Dec 11, 2026: the
+with the same number (practice 1 is never practice 2; a numbered and an unnumbered one only when each is the
+other's only match, _join_numbers) and start within CLOCK_NEAR. Measured on Dec 11, 2026: the
 three sources gave the same minute for all 9 sessions compared (Miami and Abu Dhabi F1, a NASCAR race), and the
 nearest two sessions of one kind and number were 4 h 25 min apart (a NASCAR qualifying and its race; an F1 sprint
 qualifying and sprint 19 h 30 min), so 30 minutes joins a session and never two.
+
+A game a source gives a date but no time ("timed": False, see app.sports.sources) has no clock to compare. An
+untimed motorsport session joins the one timed session of its series, kind and number on its date (_join_untimed)
+and takes its start. One that joins nothing stays listed on its date, "timed" False, until the date is over
+everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
+
+A league key can stop being a league: when leagues of two sources become one row the better source's key wins
+(the merge needs a shared game, so it can appear days after a follow was saved), and a league whose country was
+found from its name leaves '<sport>/intl/...'. The alias table keeps each such key (source "key", kind "league")
+with the key it is filed under now; canonical() reads it and app.sports.guide.follows resolves every stored follow
+through it, so config is never rewritten. Team keys never merge after the fact (a team is matched when it is first
+seen), so they have no such alias.
 
 Stream URLs and credentials never enter the index.
 """
@@ -51,13 +64,15 @@ from app import guide
 from app.guide import events
 
 from . import taxonomy
-from .guide import session
+from .guide import end, session
 from .match import SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
 
 DAYS = 14                   # today and the next 13 days
-KEEP_BEFORE = 3 * 3600      # a game without a stop stays this long after its start
+KEEP_BEFORE = 3 * 3600      # a game without a stop stays at least this long after its start, and to its expected
+                            # end with overtime (guide.end), so ESPN's "final" is still read for a long game
+UNTIMED_KEEP = 24 * 3600    # an untimed game (start: 12:00 UTC of its date) stays until its date is over everywhere
 NEAR_DAYS = 2               # today and tomorrow are read again every hour, later days less often
 NEAR_AGE = 50 * 60
 FAR_AGE = 6 * 3600 - 10 * 60
@@ -76,7 +91,8 @@ CREATE TABLE fetched (source TEXT, scope TEXT, day TEXT, at INTEGER, PRIMARY KEY
 CREATE TABLE league (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, kind TEXT, logo TEXT, sources TEXT);
 CREATE TABLE team (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, logo TEXT, sources TEXT);
 CREATE TABLE alias (source TEXT, source_id TEXT, kind TEXT, key TEXT, PRIMARY KEY (source, source_id, kind));
-CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT);
+CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT,
+                   timed INTEGER, final INTEGER);
 CREATE INDEX game_start ON game (start);
 CREATE INDEX game_league ON game (league_key);
 CREATE TABLE game_team (game_key TEXT, team_key TEXT, side INTEGER);
@@ -157,11 +173,67 @@ def _close(a, b):
 SESSION_NUMBER = re.compile(r"\b(?:practice|fp|qualifying|sprint|shootout|race) ?(\d)\b")     # of events._key
 
 
+# Words that name another series when one league name has them and the other does not: "Formula 1 Academy" is not
+# Formula 1, "NASCAR Cup Series" not a bare "NASCAR", "IndyCar NXT" not IndyCar. Any other extra word is a sponsor
+# or filler ("Craftsman", "FIA", "World Championship", "O'Reilly Auto Parts"). From the names the sources gave on
+# Dec 11, 2026 (Formula 1, Formula 2, NASCAR Cup Series, NASCAR O'Reilly Auto Parts Series, NASCAR Truck Series,
+# NASCAR Craftsman Truck Series) and the feeder and sister series of ESPN's racing leagues (f1, irl, nascar-premier,
+# nascar-secondary, nascar-truck); ESPN's list itself was not read again for this.
+OTHER_SERIES = {"academy", "2", "3", "4", "f2", "f3", "f4", "e", "truck", "trucks", "xfinity", "cup", "lights",
+                "nxt", "women", "womens", "w", "sprint", "junior", "juniors", "regional", "lites", "modified",
+                "arca", "pro", "ii", "iii", "challenge", "classic", "historic", "esports", "virtual", "sim"}
+
+
 def _series(a, b):
-    """Two league names of one racing series: one's words are all in the other's (ESPN "NASCAR Truck Series",
-    JustWatch "NASCAR Craftsman Truck Series")."""
+    """Two league names of one racing series: one's words are all in the other's and the extra words name no other
+    series (ESPN "NASCAR Truck Series", JustWatch "NASCAR Craftsman Truck Series"; never "Formula 1" and "Formula 1
+    Academy")."""
     a, b = set(events._key(a).split()), set(events._key(b).split())
-    return bool(a and b) and (a <= b or b <= a)
+    return bool(a and b) and (a <= b or b <= a) and not (a ^ b) & OTHER_SERIES
+
+
+def _clock(group):
+    """The start of a group's first member with a real time, None when every member is untimed."""
+    return next((m[0]["start"] for m in group["members"] if m[0].get("timed", True)), None)
+
+
+def _kin(a, b):
+    """Two groups that may be one session: no source in both, and their series agree."""
+    return (not {m[0]["source"] for m in a["members"]} & {m[0]["source"] for m in b["members"]}
+            and _series(a["members"][0][0].get("league"), b["members"][0][0].get("league")))
+
+
+def _join_numbers(groups):
+    """A session one source numbers and another does not ("Practice 1", "Practice": a weekend with one practice) is
+    one game when, in one series and kind, exactly one unnumbered session starts within CLOCK_NEAR of exactly one
+    numbered session. Two of either near each other join nothing."""
+    def near(a):
+        return [x for x in groups if x["heat"] and x["heat"][:3] == a["heat"][:3]
+                and bool(x["heat"][3]) != bool(a["heat"][3]) and _clock(x) is not None
+                and abs(_clock(x) - _clock(a)) <= NEAR and _kin(a, x)]
+    for g in [x for x in groups if x["heat"] and not x["heat"][3] and _clock(x) is not None]:
+        found = near(g)
+        if len(found) == 1 and near(found[0]) == [g]:
+            found[0]["members"] += g["members"]
+            groups.remove(g)
+
+
+def _join_untimed(groups):
+    """Each untimed motorsport session joins the timed session of another source with its series, kind and number
+    on its date, when there is exactly one: first among those starting on that date in UTC, then among those within
+    that date anywhere. TheSportsDB's untimed rows carry a date alone, and a calendar copied by hand may give the
+    venue's own date: that day starts up to 14 h before the UTC day (UTC+14) and ends up to 12 h after it (UTC-12).
+    Two candidates (a sprint weekend's sprint qualifying and sprint are both "sprint") join nothing."""
+    for g in [x for x in groups if x["heat"] and _clock(x) is None]:
+        day = g["start"] - g["start"] % 86400
+        near = [x for x in groups if x["heat"] == g["heat"] and _clock(x) is not None and _kin(g, x)]
+        for lo, hi in ((day, day + 86400), (day - 14 * 3600, day + 36 * 3600)):
+            found = [x for x in near if lo <= _clock(x) < hi]
+            if found:
+                if len(found) == 1:
+                    found[0]["members"] += g["members"]
+                    groups.remove(g)
+                break
 
 
 def _days(now, zone):
@@ -370,19 +442,32 @@ def _merged_raw(raw):
 
 def _build(raw, now):
     source_games, tv = _merged_raw(raw)
-    source_games = [g for g in source_games
-                    if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now]
+    def last(g):
+        if g.get("timed") is False:
+            return g["start"] + UNTIMED_KEEP
+        return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
+    source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
-    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))))
-                         or taxonomy.NAMED_COUNTRY.get(events._key(g.get("league")), ""))
-                    if not g.get("country") and g.get("kind") != "international" else g for g in source_games]
+    # and a league no source gives a country takes the one its name says (taxonomy): a cricket league by the table,
+    # which wins even over a name that reads as international, any other by the country its name starts with
+    def named(g):
+        key = events._key(g.get("league"))
+        cricket = taxonomy.cricket_country(key) if g["sport"] == "Cricket" else ""
+        if cricket:
+            return dict(g, country=cricket, kind=taxonomy.league_kind(g.get("league"), True), unfiled=True)
+        if g.get("kind") == "international":
+            return g
+        country = (countries.get((g["sport"], key)) or taxonomy.NAMED_COUNTRY.get(key)
+                   or taxonomy.leading_country(key))
+        return dict(g, country=country, unfiled=bool(country))
+    source_games = [g if g.get("country") else named(g) for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
-    leagues, teams, aliases, buckets_of, groups, buckets = {}, {}, {}, {}, [], {}
+    leagues, teams, aliases, buckets_of, groups, buckets, moved = {}, {}, {}, {}, [], {}, {}
 
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
@@ -395,6 +480,8 @@ def _build(raw, now):
             lg["sources"].append(ref)
         if ref["id"]:
             aliases[(g["source"], ref["id"], "league")] = key
+        if g.get("unfiled"):    # its country was found here: a follow saved before that has the key without it
+            moved["%s/intl/%s" % (_slug(sport), _slug(name) or "other")] = key
         return key
 
     def team_of(g, t):
@@ -450,12 +537,14 @@ def _build(raw, now):
                                    and all(m[0]["source"] != g["source"] for m in x["members"])
                                    and _series(g.get("league"), x["members"][0][0].get("league"))), None)
         if group is None:
-            group = {"start": g["start"], "members": []}
+            group = {"start": g["start"], "members": [], "heat": heat if kind else None}
             groups.append(group)
         for k in (bucket, heat) if kind else (bucket,):     # found under its title or its session by the next source
             if group not in buckets.setdefault(k, []):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
+    _join_numbers(groups)
+    _join_untimed(groups)
 
     # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post
     # Season", TheSportsDB "NCAA Division 1 Football"): a league is the better source's league when two thirds of
@@ -485,6 +574,9 @@ def _build(raw, now):
         gone = leagues.pop(other)
         leagues[merged(other)]["sources"] += [r for r in gone["sources"] if r not in leagues[merged(other)]["sources"]]
     aliases.update({k: merged(v) for k, v in aliases.items() if k[2] == "league"})
+    # every key that is no longer a league, with the league it is now (see the module note)
+    aliases.update({("key", old, "league"): merged(new)
+                    for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
 
     games = []
     for group in groups:
@@ -504,7 +596,10 @@ def _build(raw, now):
         stop = next((m["stop"] for m, _, _ in members if m.get("stop")), None)
         games.append({"key": key, "sport": g["sport"], "league_key": lkey,
                       "league": {"key": lkey, "name": leagues[lkey]["name"]},
-                      "start": g["start"], "stop": stop, "title": g.get("title") or "",
+                      # the first source with a real time gives the start; an untimed game keeps its date's noon
+                      "start": g["start"] if _clock(group) is None else _clock(group),
+                      "timed": _clock(group) is not None, "stop": stop, "title": g.get("title") or "",
+                      "final": any(m.get("final") for m, _, _ in members),
                       "teams": [{"key": k, "name": teams[k]["name"], "logo": teams[k]["logo"]} for k in tkeys],
                       "broadcasts": casts,
                       "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
@@ -532,8 +627,9 @@ def _write(raw, fetched, meta, matched, built):
             for x in built["teams"].values()])
         con.executemany("INSERT INTO alias VALUES (?, ?, ?, ?)", [k + (v,) for k, v in built["aliases"].items()])
         for g in built["games"]:
-            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?)",
-                        (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"])))
+            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"]),
+                         int(g["timed"]), int(g["final"])))
             con.executemany("INSERT INTO game_team VALUES (?, ?, ?)",
                             [(g["key"], t["key"], i) for i, t in enumerate(g["teams"])])
             con.executemany("INSERT INTO broadcast VALUES (?, ?, ?, ?, ?)",
@@ -560,7 +656,8 @@ def _open():
 
 
 def _games(con, where="1", args=()):
-    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title FROM game g "
+    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title, g.timed, g.final "
+                       "FROM game g "
                        "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
     sub = "SELECT g.key FROM game g WHERE %s" % where
     teams, casts, found = {}, {}, {}
@@ -575,9 +672,10 @@ def _games(con, where="1", args=()):
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
     return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "sport": sport, "start": start,
-             "stop": stop, "title": title, "teams": teams.get(k, []), "broadcasts": casts.get(k, []),
-             "sources": found.get(k, ([], None))[0], "badge": found.get(k, ([], None))[1]}
-            for k, lk, ln, sport, start, stop, title in rows]
+             "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
+             "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
+             "badge": found.get(k, ([], None))[1]}
+            for k, lk, ln, sport, start, stop, title, timed, final in rows]
 
 
 def _read(fn, default=None):
@@ -686,6 +784,28 @@ def leagues_of(keys):
     return _read(lambda con: {r[0]: dict(zip(("key", "name", "sport", "country", "kind", "logo"), r)) for r in
                               con.execute("SELECT key, name, sport, country, kind, logo FROM league WHERE key IN (%s)"
                                           % ",".join("?" * len(keys)), keys)}, {}) if keys else {}
+
+
+def canonical(kind, keys):
+    """{key: the key it is filed under now} of the league keys among these that became another league's (two
+    sources' leagues merged, or a country found from the name). Other keys are left out."""
+    keys = list(keys)
+    return _read(lambda con: dict(con.execute(
+        "SELECT source_id, key FROM alias WHERE source = 'key' AND kind = ? AND source_id IN (%s)"
+        % ",".join("?" * len(keys)), [kind] + keys)), {}) if keys else {}
+
+
+def renamed(keys):
+    """{game key: the key the same game has now} of the game keys among these that a better source's copy took over
+    (a game is keyed by its first source in SOURCES order, so 'justwatch:<id>' becomes 'espn:<id>' once ESPN lists
+    it). Other keys are left out."""
+    pairs = [(k,) + tuple(k.split(":", 1)) for k in keys if ":" in k]
+
+    def q(con):
+        found = {k: con.execute("SELECT key FROM alias WHERE kind = 'game' AND source = ? AND source_id = ?",
+                                (source, sid)).fetchone() for k, source, sid in pairs}
+        return {k: row[0] for k, row in found.items() if row and row[0] != k}
+    return _read(q, {}) if pairs else {}
 
 
 def exists(kind, key):

@@ -2,11 +2,12 @@
 (docs/superpowers/specs/2026-12-11-sports-design.md, "Game channels", "Where game channels plug in", D5, D7).
 
 plan() runs after every sports index refresh and every change of the guide follows. It keeps each stored game
-channel while its game is still followed and not past its end (a game keeps its number for life), drops it at the
-first plan after, and gives each newly due game (from its start minus 24 hours) the number guide.plan gives it,
+channel while its game is still followed and not past its end (a game keeps its number for life; a game ESPN
+marked final ends without the overtime, guide.end), drops it at the first plan after, and gives each newly due game (from its start minus 24 hours) the number guide.plan gives it,
 planned around the stored ones. A stored game is judged by its own stored league and teams when the index no longer
 lists it (the index drops a game three hours after its start; an unreadable index reads as no games), so a channel
-never goes away mid-game. Streams are read again from the index at each plan: a game with no source keeps its
+never goes away mid-game. A stored game the index now lists under another key (a better source's copy took it over,
+index.renamed) is that game: it keeps its number and channel id under the new key, never a second channel. Streams are read again from the index at each plan: a game with no source keeps its
 channel with no streams.
 
 Stored in <data>/sports-channels.json (data, never config): {"channels": {number: assignment}, "notified": {game
@@ -65,16 +66,28 @@ def _load():
             "next_id": next_id if isinstance(next_id, int) and next_id > FIRST_ID else FIRST_ID}
 
 
+def _renamed(stored):
+    """The stored game channels with every game under the key the index has for it now (index.renamed)."""
+    from . import index
+    now = index.renamed([p["key"] for a in stored.values() for p in a.get("parts") or []])
+    for a in stored.values() if now else ():
+        a["game_key"] = now.get(a.get("game_key"), a.get("game_key"))
+        for p in a.get("parts") or []:
+            p["key"] = now.get(p["key"], p["key"])
+    return stored
+
+
 def held():
     """{game key: number} of every part of every stored game channel, for guide.plan."""
-    return {p["key"]: int(n) for n, a in _load()["channels"].items() for p in a.get("parts") or []}
+    return {p["key"]: int(n) for n, a in _renamed(_load()["channels"]).items() for p in a.get("parts") or []}
 
 
 def _stored_parts(a):
     """A stored game channel's parts as index games, for when the index no longer lists them."""
     league = a.get("league") or {}
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
-             "start": p["start"], "stop": p.get("stop"), "title": p.get("title") or a.get("name") or "",
+             "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
+             "title": p.get("title") or a.get("name") or "",
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
             for i, p in enumerate(a.get("parts") or [])]
 
@@ -82,7 +95,7 @@ def _stored_parts(a):
 def with_stored(games, stored=None):
     """The index games plus the parts of stored game channels the index no longer lists, so the page and the pool
     plan from the same games. stored defaults to the stored game channels."""
-    stored = _load()["channels"] if stored is None else stored
+    stored = _renamed(_load()["channels"]) if stored is None else stored
     known = {g["key"] for g in games}
     return list(games) + [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
 
@@ -146,7 +159,7 @@ def plan(config, now=None, health=None, games=None):
 def _plan(config, now, health, games):
     state = _load()
     old = copy.deepcopy(state)
-    stored = state["channels"]
+    stored = _renamed(state["channels"])
     if games is None:
         from . import index
         games = index.followed(*guide.follows(config))
@@ -160,7 +173,7 @@ def _plan(config, now, health, games):
     units = {}
     for g in games:
         p = planned.get(g["key"])
-        if p:
+        if p and p["state"] != "no_time":       # an untimed game: no channel, and no bell (nothing was left out)
             units.setdefault(p.get("card") or g["key"], []).append((g, p))
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     for key, members in units.items():
@@ -188,8 +201,9 @@ def _plan(config, now, health, games):
             "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
                                                   for t in lead.get("teams") or []],
             "start": parts[0]["start"], "stop": lead.get("stop"),
-            "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop")}
-                      for g in parts],
+            # "final" is stored so the early end holds once the index no longer lists the game
+            "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
+                       **({"final": True} if g.get("final") else {})} for g in parts],
             "streams": _streams(parts, config)}
     state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:

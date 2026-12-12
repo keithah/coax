@@ -137,6 +137,29 @@ class ChannelsTest(unittest.TestCase):
             out = channels.plan(c, NOW + 60, games=games)
             self.assertEqual({n: a["game_key"] for n, a in out.items()}, {"6001": "race"})
 
+    def test_an_untimed_game_never_gets_a_channel_or_a_bell_note(self):
+        f2 = dict(game("f2", NOW + 2 * H, league="l/f2", teams=(), sport="Motorsport", title="Sprint Race"),
+                  timed=False)
+        bell = Bell()
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW, bell, games=[f2]), {})
+        self.assertEqual(channels.plan(cfg(("league", "l/f2")), NOW + 2 * H, bell, games=[f2]), {})
+        self.assertEqual(bell.notes, [])
+
+    def test_a_game_espn_marks_final_ends_at_the_next_plan_never_before_its_expected_end(self):
+        c = cfg(("league", "l/epl"))
+        g1 = game("g1", NOW)                                        # football: expected end NOW + 2 h
+        channels.plan(c, NOW, games=[g1])
+        over = dict(g1, final=True)
+        out = channels.plan(c, NOW + 1.8 * H, games=[over])         # final early: the post-game stays
+        self.assertEqual(out["6000"]["end"], NOW + 2 * H)
+        self.assertEqual(len(channels.channels({}, NOW + 2 * H - 1)), 1)
+        self.assertEqual(channels.channels({}, NOW + 2 * H), [])
+        # the index no longer lists it: still final, never back for the overtime
+        self.assertEqual(channels.plan(c, NOW + 2 * H, games=[]), {})
+        channels.plan(c, NOW, games=[g1])                           # without a status: start + 2 h + overtime
+        self.assertEqual(list(channels.plan(c, NOW + 3 * H - 1, games=[g1])), ["6000"])
+        self.assertEqual(channels.plan(c, NOW + 2.5 * H, games=[over]), {})     # final after the expected end
+
     def test_kept_when_the_index_drops_the_game_mid_window(self):
         nfl = game("nfl", NOW - 3.5 * H, sport="American Football", sources=[("p1", "7", "NFL")])
         channels.plan(cfg(("team", "t/a")), NOW - 4 * H, games=[nfl])

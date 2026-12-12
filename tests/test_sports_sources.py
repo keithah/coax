@@ -111,6 +111,45 @@ class TaxonomyTest(unittest.TestCase):
         self.assertEqual((kings["country"], kings["kind"]), ("Saudi Arabia", "cup"))
 
 
+class NamedCountryTest(unittest.TestCase):
+    """ESPN's cricket leagues still filed under International on Dec 11, 2026, and the rule for every sport."""
+
+    def test_cricket_leagues_by_name(self):
+        for name, country in (
+                ("Big Bash League", "Australia"), ("KFC Big Bash League 2026/27", "Australia"),
+                ("Women's Big Bash League", "Australia"), ("Sheffield Shield", "Australia"),
+                ("Marsh One-Day Cup", "Australia"), ("Metro Bank One-Day Cup", "England"),
+                ("CSA One-Day Cup", "South Africa"),
+                ("CSA 3-Day Series Division 2", "South Africa"), ("CSA 4-Day Series Division 1", "South Africa"),
+                ("CSA Women Pro50 Series", "South Africa"), ("SA20", "South Africa"), ("Logan Cup", "Zimbabwe"),
+                ("New Zealand Cricket Women's One Day Competition", "New Zealand"), ("Super Smash", "New Zealand"),
+                ("Plunket Shield", "New Zealand"), ("Hong Kong Women's All Stars T20 Series", "Hong Kong"),
+                ("Indian Street Premier League", "India"), ("Indian Premier League", "India"), ("IPL", "India"),
+                ("Women's Premier League", "India"), ("Ranji Trophy", "India"), ("Vijay Hazare Trophy", "India"),
+                ("Syed Mushtaq Ali Trophy", "India"), ("Duleep Trophy", "India"),
+                ("Prime Minister Cup Women's National Cricket Tournament", "Nepal"),
+                ("International League T20", "United Arab Emirates"), ("County Championship Division One", "England"),
+                ("The Hundred Men's Competition", "England"), ("Vitality Blast", "England"), ("T20 Blast", "England"),
+                ("Pakistan Super League", "Pakistan"), ("Bangladesh Premier League", "Bangladesh"),
+                ("Caribbean Premier League", "West Indies"),
+                ("India Women tour of South Africa 2026/27", ""), ("ICC Men's T20 World Cup", ""),
+                ("Diplomatic Cup", "")):
+            self.assertEqual(taxonomy.cricket_country(events._key(name)), country, name)
+
+    def test_a_name_that_starts_with_a_country_is_that_countrys(self):
+        for name, country in (
+                ("New Zealand Cricket Women's One Day Competition", "New Zealand"),
+                ("Indian Street Premier League", "India"), ("Hong Kong Women's All Stars T20 Series", "Hong Kong"),
+                ("Japan Rugby League One", "Japan"), ("French Top 14", "France"), ("Dutch Darts Masters", "Netherlands"),
+                ("South African Open", "South Africa"), ("Sri Lankan Premier League", "Sri Lanka"),
+                # national teams, or no country in front
+                ("New Zealand tour of Australia 2026/27", ""), ("India Women tour of South Africa 2026/27", ""),
+                ("New Zealand in Australia 2026-27", ""), ("England v Australia", ""),
+                ("Australia A vs India A", ""), ("Afghanistan Tri-Series", ""), ("Chinese Taipei League", "Taiwan"),
+                ("Premier League", ""), ("Asian Tour", ""), ("Georgia Open", ""), ("", "")):
+            self.assertEqual(taxonomy.leading_country(events._key(name)), country, name)
+
+
 class RacingTest(unittest.TestCase):
     F1 = {"sport": "racing", "slug": "f1", "id": "2030", "name": "Formula 1", "country": "", "kind": "league"}
 
@@ -189,6 +228,20 @@ class EspnDayTest(Base):
             self.assertEqual(set(g), {"source", "id", "sport", "country", "league", "league_id", "kind", "start",
                                       "stop", "title", "teams", "broadcasts"})
 
+    def test_final_is_read_from_the_status(self):
+        nfl = load("football-nfl-20261213.json")["events"][0]
+        self.assertNotIn("final", sources._espn_game(nfl, "football", None))        # STATUS_SCHEDULED
+        done = {"type": {"completed": True, "name": "STATUS_FINAL", "state": "post"}}
+        over = dict(nfl, status=done, competitions=[dict(nfl["competitions"][0], status=done)])
+        self.assertIs(sources._espn_game(over, "football", None)["final"], True)
+        live = {"type": {"completed": False, "name": "STATUS_IN_PROGRESS", "state": "in"}}
+        self.assertNotIn("final", sources._espn_game(
+            dict(nfl, status=live, competitions=[dict(nfl["competitions"][0], status=live)]), "football", None))
+        # the header's cricket events: "status" is text beside a fullStatus object
+        cricket = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]
+        self.assertNotIn("final", sources._espn_game(cricket, "cricket", None))     # stumps: state "in"
+        self.assertIs(sources._espn_game(dict(cricket, status="post"), "cricket", None)["final"], True)
+
     def test_header_status_as_text(self):
         # ESPN's header gives a cricket event "status": "post" (text) beside a fullStatus object
         event = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]
@@ -224,9 +277,24 @@ class SportsDbTest(unittest.TestCase):
                                                                            "NCAA Division 1 Football"))
         self.assertEqual([t["name"] for t in army["teams"]], ["Navy", "Army"])
         self.assertEqual(army["start"], int(datetime.datetime(2026, 12, 12, 20, tzinfo=datetime.timezone.utc).timestamp()))
+        self.assertNotIn("timed", army)
         self.assertEqual(sources.sportsdb_day("123", "20261212", lambda url: {"events": None}), [])
         self.assertIsNone(sources.sportsdb_day("123", "20261212", Fake(fail=("https://*",))))
         self.assertIsNone(sources.sportsdb_day("", "20261212", fetch))
+
+    def test_a_date_without_a_time_is_untimed(self):
+        noon = int(datetime.datetime(2026, 12, 5, 12, tzinfo=datetime.timezone.utc).timestamp())
+        events = load("sportsdb-eventsday-2026-12-05-motorsport.json")["events"]
+        f2 = sources._sportsdb_game(events[2])      # strTime "00:00:00", as answered on Dec 11, 2026
+        self.assertEqual((f2["title"], f2["start"], f2["timed"]), ("Abu Dhabi Sprint Race", noon, False))
+        self.assertNotIn("timed", sources._sportsdb_game(events[0]))
+        bare = sources._sportsdb_game(dict(events[2], strTime=None, strTimestamp=None))
+        self.assertEqual((bare["start"], bare["timed"]), (noon, False))
+        # midnight UTC is 19:00 Eastern: a game with two sides and a time given is at midnight
+        nba = dict(events[2], strSport="Basketball", strHomeTeam="Knicks", strAwayTeam="Bulls")
+        self.assertEqual(sources._sportsdb_game(nba)["start"], noon - 12 * 3600)
+        self.assertNotIn("timed", sources._sportsdb_game(nba))
+        self.assertIs(sources._sportsdb_game(dict(nba, strTime=""))["timed"], False)
 
     def test_http_status_is_logged_without_the_key_and_429_backs_off(self):
         asked = []

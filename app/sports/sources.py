@@ -10,6 +10,9 @@ A game is a dict:
     title       the source's event name
     teams       [away, home] as {"name", "id", "logo"}, or [] for an event without two sides (golf, racing)
     broadcasts  [{"country", "name", "kind": "tv" or "streaming"}]
+    final       True once ESPN says the game is over (status completed, or state "post"); left out otherwise
+    timed       False for a game its source gives a date but no time (start is then 12:00 UTC of that date, so the
+                game stays on its date in nearly every zone); left out when the start is a real time
 Every function returns None when its source does not answer and [] for a day without games.
 
 ESPN, probed live on Dec 11, 2026 (public API, no credentials):
@@ -228,7 +231,10 @@ def _espn_game(e, sport, lg):
             "country": "" if kind == "international" else (lg or {}).get("country", ""),
             "league": name, "league_id": "%s/%s" % (sport, lg["slug"]) if lg and lg["slug"] else "",
             "kind": kind, "start": start, "stop": _unix(e["endDate"]) if e.get("endDate") else None,
-            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp)}
+            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp),
+            # over: the scoreboard's status type, or the header's text status ("post") for cricket
+            **({"final": True} if status.get("completed") or "post" in (status.get("state"), e.get("status"))
+               or status.get("name") == "STATUS_FINAL" else {})}
 
 
 # ESPN's racing competition types (F1), as the words a session is told by (app.sports.guide.session)
@@ -313,11 +319,18 @@ def espn_day(day, get_json=None):
 def _sportsdb_game(e):
     label = taxonomy.sport_of("thesportsdb", e.get("strSport"))
     start = _unix(e.get("strTimestamp"))
+    away, home = e.get("strAwayTeam") or "", e.get("strHomeTeam") or ""
+    # An event with a date but no time is stamped 00:00 (seen Dec 11, 2026: F2 "Abu Dhabi Sprint Race", strTime
+    # "00:00:00"). Midnight UTC is also a real start (19:00 Eastern), so with two sides it is believed unless
+    # strTime is empty; an event without sides (a race session, a card) at exactly 00:00:00 is taken as untimed.
+    untimed = start is None or start % 86400 == 0 and (not e.get("strTime") or not (away and home))
+    if untimed:
+        day = _unix(e.get("dateEvent")) if e.get("dateEvent") else start
+        start = None if day is None else day - day % 86400 + 12 * 3600
     if not label or start is None or not e.get("idEvent") or str(e.get("strPostponed") or "").lower() == "yes":
         return None
     league = e.get("strLeague") or ""
     kind = taxonomy.league_kind(league)
-    away, home = e.get("strAwayTeam") or "", e.get("strHomeTeam") or ""
     teams = [{"name": away, "id": str(e.get("idAwayTeam") or ""), "logo": e.get("strAwayTeamBadge") or ""},
              {"name": home, "id": str(e.get("idHomeTeam") or ""), "logo": e.get("strHomeTeamBadge") or ""}]
     return {"source": "thesportsdb", "id": str(e["idEvent"]), "sport": label,
@@ -326,7 +339,7 @@ def _sportsdb_game(e):
             "country": "" if kind == "international" else e.get("strCountry") or "",
             "league": league, "league_id": str(e.get("idLeague") or ""), "kind": kind, "start": start,
             "stop": None, "title": e.get("strEvent") or "", "teams": teams if away and home else [],
-            "broadcasts": []}
+            "broadcasts": [], **({"timed": False} if untimed else {})}
 
 
 def _date(day):

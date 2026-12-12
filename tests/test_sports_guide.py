@@ -93,6 +93,37 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.check(f1, races, every, NOW)[2], 60)      # picking practice again is a change that adds
         self.assertIsNone(guide.check(f1, every, races, NOW))
 
+    def test_an_untimed_game_gets_no_channel_and_says_why(self):
+        noon = NOW + 18 * H     # Dec 12, 12:00 UTC: a date without a time
+        f2 = dict(game("f2", noon, league="l/f2", teams=(), sport="Motorsport"), title="Sprint Race", timed=False)
+        race = dict(game("race", noon + 26 * H, league="l/f2", teams=(), sport="Motorsport"), title="Feature Race",
+                    timed=True)
+        c = cfg(("league", "l/f2"))
+        plan = guide.plan([f2, race], c, NOW)
+        self.assertEqual(plan["f2"], {"state": "no_time", "channel": None, "from": None, "by": "league"})
+        self.assertEqual(plan["race"]["channel"], 6000)
+        self.assertEqual(guide.counter([f2, race], plan, noon), {"used": 0, "limit": 50})
+        self.assertEqual(guide.counter([f2, race], plan, noon + 3 * H), {"used": 1, "limit": 50})   # the race alone
+        self.assertNotIn("f2", guide.chosen([f2, race], c, NOW))
+        self.assertIn("f2", guide.plan([f2], c, noon + 24 * H - 1))
+        self.assertEqual(guide.plan([f2], c, noon + 24 * H), {})
+        c["sports"]["guide"][0]["sessions"] = ["race"]      # a session not picked is not listed at all
+        self.assertEqual(set(guide.plan([f2, race], c, NOW)), {"race"})
+
+    def test_a_league_followed_under_a_key_that_merged_away(self):
+        from unittest import mock
+        from app.sports import index
+        c = cfg(("league", "l/old"), ("league", "l/gone"))
+        c["sports"]["guide"][0]["sessions"] = ["race"]
+        with mock.patch.object(index, "canonical", lambda kind, keys: {"l/old": "l/f1"} if kind == "league" else {}):
+            self.assertEqual(guide.follows(c), ({"l/old", "l/gone", "l/f1"}, set()))
+            self.assertEqual(guide.sessions(c)["l/f1"], ["race"])
+            games = [dict(game("fp", NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice 1"),
+                     dict(game("race", NOW + 3 * H, league="l/f1", teams=(), sport="Motorsport"), title="Grand Prix")]
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"race"})
+            c["sports"]["guide"].append({"kind": "league", "key": "l/f1"})     # its own entry: every session
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"fp", "race"})
+
     def test_lengths(self):
         self.assertEqual(guide.end(game("g", 0)), 3 * H)                                   # 2 h + overtime
         self.assertEqual(guide.end(game("g", 0, sport="American Football")), int(4.5 * H))
@@ -102,6 +133,21 @@ class GuideTest(unittest.TestCase):
         t20 = dict(game("g", 0, sport="Cricket"), title="India v Australia, 1st T20I")
         self.assertEqual(guide.end(t20), 5 * H)
         self.assertEqual(guide.end(game("g", 0, sport="Cricket")), 9 * H)
+
+    def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
+        g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
+        self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))
+        c = cfg(("league", "l/epl"))
+        self.assertIn("g", guide.plan([g], c, NOW + H - 1))         # final early: kept to the expected end
+        self.assertEqual(guide.plan([g], c, NOW + H), {})           # then gone at the next plan
+        self.assertIn("g", guide.plan([game("g", NOW - H)], c, NOW + 2 * H - 1))    # no status: unchanged
+        self.assertEqual(guide.end(dict(game("g", 0, stop=5 * H), final=True)), 5 * H)
+        # a card ends early only when every part is final
+        ufc = [dict(game(k, s, league="l/ufc", teams=(), sport="Combat"), title=t, final=f) for k, s, t, f in (
+            ("pre", NOW, "UFC 334: Prelims", True), ("main", NOW + 2 * H, "UFC 334: Main Card", False))]
+        self.assertIn("main", guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1))
+        ufc[1]["final"] = True
+        self.assertEqual(guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1), {})
 
     def test_numbers_lowest_free_and_no_source(self):
         games = [game("g1", NOW + 2 * H), game("g2", NOW + 2 * H, sources=False),

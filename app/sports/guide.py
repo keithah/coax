@@ -4,6 +4,8 @@
 A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
+A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
+ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
 The 50 cap: at most LIMIT game channels at any moment, each counted from 24 hours before its start to its end (a card
 once), with or without a source (a game without one still holds its channel, showing it as upcoming). Said from any
@@ -22,7 +24,13 @@ or the counter, and a stored channel goes at the next plan like an unfollowed ga
 A fight card (D7): the parts of one combat card (early prelims, prelims, main card) are one game channel, counted
 once in the cap; each part keeps its own key and program. cards() groups them.
 
-Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config.
+An untimed game (the index's "timed" False: a date, no clock, and no timed copy from another source) is never
+chosen: its start is only its date's noon, and a channel for the whole day is not wanted. plan() lists it with
+the state "no_time" and no channel, outside the cap and the counter, so the page can say why.
+
+Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config, but
+for one read: follows() and sessions() ask the index which league a stored league key is filed under now
+(index.canonical), since two sources' leagues can become one row after a follow was saved.
 """
 
 import bisect
@@ -55,7 +63,9 @@ def hours(game):
 
 
 def end(game):
-    return int(game.get("stop") or game["start"] + hours(game) * 3600) + OVERTIME
+    """When the game's channel ends: its stop, else its start plus its sport's length, plus OVERTIME unless ESPN
+    has marked it final."""
+    return int(game.get("stop") or game["start"] + hours(game) * 3600) + (0 if game.get("final") else OVERTIME)
 
 
 # A motorsport game's session, from its title. TheSportsDB lists each session as its own event ("Spanish Grand Prix
@@ -76,19 +86,28 @@ def session(game):
     return next((name for name, words in _SESSION if words.search(text)), "race")
 
 
+def _now(keys):
+    """{stored league key: the key the index files it under now} of those that moved (index.canonical)."""
+    from . import index     # here: the index imports this module
+    return index.canonical("league", keys)
+
+
 def follows(config):
-    """(league keys, team keys) in the guide."""
+    """(league keys, team keys) in the guide: the keys as stored, and for a league whose key became another
+    league's (index.canonical) that league's key too, so its games are chosen and it reads as in the guide."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
-    return ({e["key"] for e in entries if e.get("kind") == "league"},
-            {e["key"] for e in entries if e.get("kind") == "team"})
+    leagues = {e["key"] for e in entries if e.get("kind") == "league"}
+    return leagues | set(_now(leagues).values()), {e["key"] for e in entries if e.get("kind") == "team"}
 
 
 def sessions(config):
-    """{league key: the sessions it is followed for} of every league in the guide: all four unless its entry stores
-    a list (app.config.sports_sessions). Only a motorsport game has a session, so only its leagues are filtered."""
+    """{league key: the sessions it is followed for} of every league in the guide (the same keys as follows): all
+    four unless its entry stores a list (app.config.sports_sessions). Only a motorsport game has a session, so only
+    its leagues are filtered. A league followed under its own key and an old one keeps its own entry's sessions."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
-    return {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
-            for e in entries if e.get("kind") == "league"}
+    out = {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
+           for e in entries if e.get("kind") == "league"}
+    return {**{new: out[old] for old, new in _now(out).items()}, **out}
 
 
 def by(game, leagues, teams):
@@ -98,18 +117,24 @@ def by(game, leagues, teams):
     return "league" if game.get("league_key") in leagues else None
 
 
-def chosen(games, config, now):
-    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for."""
+def _followed(games, config):
+    """[(game, by)] of the followed games, without the sessions a league is not followed for."""
     leagues, teams = follows(config)
     picked = sessions(config)
-    out = {}
+    out = []
     for g in games:
         b = by(g, leagues, teams)
         # a league followed for some sessions only (D6): its other sessions are not chosen; a team follow is whole
         kind = session(g) if b == "league" else None
-        if b and end(g) > now and (kind is None or kind in picked.get(g.get("league_key"), ())):
-            out[g["key"]] = (g, b)
+        if b and (kind is None or kind in picked.get(g.get("league_key"), ())):
+            out.append((g, b))
     return out
+
+
+def chosen(games, config, now):
+    """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for
+    and without the untimed games (no clock time: no channel)."""
+    return {g["key"]: (g, b) for g, b in _followed(games, config) if g.get("timed", True) and end(g) > now}
 
 
 def _stem(game):
@@ -150,7 +175,8 @@ def _units(picked):
             out.append((members[0][0], members[0][1], [k]))
             continue
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
-        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - OVERTIME,
+        over = all(g.get("final") for g in parts)       # a card is final when its last part is
+        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - (0 if over else OVERTIME), final=over,
                     sources=[s for g in parts for s in g.get("sources") or []])
         out.append((unit, "team" if any(b == "team" for _, b in members) else "league", [g["key"] for g in parts]))
     return out
@@ -173,7 +199,8 @@ def _worst(starts, ends, start, stop):
 def plan(games, config, now, held=None):
     """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
     every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
-    of the stored game channels (a card is held when any of its parts is)."""
+    of the stored game channels (a card is held when any of its parts is). A followed untimed game is
+    {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
     held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
 
@@ -213,6 +240,9 @@ def plan(games, config, now, held=None):
         taken.append((lo, hi, number))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
             number)
+    for g, b in _followed(games, config):
+        if not g.get("timed", True) and g["start"] + AHEAD > now:      # its start is 12:00 UTC of its date
+            out[g["key"]] = {"state": "no_time", "channel": None, "from": None, "by": b}
     return out
 
 
