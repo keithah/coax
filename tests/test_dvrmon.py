@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -240,6 +241,27 @@ class PollTests(Base):
         snap = self.mon.snapshot()
         self.assertEqual(snap["error"], "")
         self.assertEqual(len(snap["now_playing"]), 4)
+
+    def test_thread_survives_a_failing_pass(self):
+        passes = []
+
+        def poll():
+            passes.append(1)
+            if len(passes) == 1:
+                raise OSError("disk full")
+            self.mon.stop()
+        self.mon.poll = poll
+        with mock.patch.object(dvrmon, "POLL", 0.01), self.assertLogs("coax.dvrmon", "ERROR"):
+            self.mon.start().join(2)
+        self.assertEqual(len(passes), 2)
+
+    def test_device_calls_follow_no_redirects(self):
+        with mock.patch("requests.get") as get, mock.patch("requests.post") as post:
+            get.return_value.json.return_value = {}
+            dvrmon._http_get("192.168.1.40", "/api/status", 1)
+            dvrmon._http_post("192.168.1.40", "/api/stop", 1)
+        self.assertIs(get.call_args.kwargs["allow_redirects"], False)
+        self.assertIs(post.call_args.kwargs["allow_redirects"], False)
 
     def test_art_source(self):
         self.mon.touch()
