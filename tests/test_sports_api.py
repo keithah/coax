@@ -35,9 +35,10 @@ class SportsBase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.cache = os.path.join(tmp.name, "cache")
         os.mkdir(self.cache)
-        patch = mock.patch.object(guide, "CACHE_DIR", self.cache)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(guide, "CACHE_DIR", self.cache),
+                      mock.patch.object(configmod, "DATA_DIR", tmp.name)):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.now = int(time.time())
         self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
         self.store.load()
@@ -222,6 +223,24 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "nope", "on": True})[0], 400)
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "nope", "on": False})[0], 200)
         self.assertEqual(self.post("/api/sports/guide", {"kind": "sport", "key": SOCCER, "on": True})[0], 400)
+
+    def test_a_follow_plans_the_game_channels(self):
+        from app.sports import channels
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
+        [ch] = channels.channels()
+        self.assertEqual((ch["uuid"], ch["name"], ch["streams"]),
+                         ("game-6000", "Arsenal v Bournemouth", [{"provider": "p1", "stream_id": "777"}]))
+        with open(channels.path(), encoding="utf-8") as f:
+            self.assertNotIn(SECRET_URL, f.read())
+        # a team follow brings in another game in its window: it takes the next number, the page agrees
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": "unamerican-football/england/chelsea",
+                                                         "on": True})[0], 200)
+        self.assertEqual({c["uuid"]: c["id"] for c in channels.channels()},
+                         {"game-6000": ch["id"], "game-6001": channels.find(uuid="game-6001")["id"]})
+        team = self.get("/api/sports/team", key="unamerican-football/england/chelsea")
+        self.assertEqual(team["games"][0]["guide"]["channel"], 6001)
+        self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": False})[0], 200)
+        self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6001"])
 
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})

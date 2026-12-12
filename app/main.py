@@ -87,13 +87,16 @@ def start_guide(store, prepare=lambda: None):
         return None
 
 
-def start_sports(store, first=60, every=3600):
-    """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request)."""
+def start_sports(store, health=None, first=60, every=3600):
+    """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request), and plan
+    the game channels after each refresh."""
     def run():
         index = importlib.import_module("app.sports.index")
+        channels = importlib.import_module("app.sports.channels")
         time.sleep(first)
         while True:
             index.refresh(store.get())
+            channels.plan(store.get(), health=health)     # never raises
             time.sleep(every)
     try:
         thread = threading.Thread(target=run, name="sports-index", daemon=True)
@@ -213,7 +216,7 @@ def main(argv=None):
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
     app.guide = start_guide(store, lambda: app.browser.prepare())     # the browser is made in the timer's thread
-    app.sports = start_sports(store)
+    app.sports = start_sports(store, app.health)
     try:
         vod = importlib.import_module("app.vod")
         app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()

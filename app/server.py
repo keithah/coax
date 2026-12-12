@@ -3221,7 +3221,7 @@ class Handler(BaseHTTPRequestHandler):
         """The followed games, their game channel plan and the counter."""
         index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
         games = index.followed(*sguide.follows(cfg))
-        plan = sguide.plan(games, cfg, now)
+        plan = sguide.plan(games, cfg, now, held=lazy("app.sports.channels").held())   # the stored numbers first
         return plan, sguide.counter(games, plan, now)
 
     @staticmethod
@@ -3377,6 +3377,7 @@ class Handler(BaseHTTPRequestHandler):
                                    {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
         self.app.store.update(mutate)
         cfg = self.app.store.get()
+        lazy("app.sports.channels").plan(cfg, now, self.app.health)    # never raises
         return {"guide": cfg["sports"]["guide"], "counter": self._sports_plan(cfg, now)[1]}
 
     def h_guide_plex(self):
