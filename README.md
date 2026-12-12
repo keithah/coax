@@ -1811,7 +1811,7 @@ section. Everything is saved in `data/config.json`.
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
-| General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. See [Sports](#sports) and [Event channels](#event-channels). |
+| General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
@@ -2379,7 +2379,12 @@ past the limit reads *Over the 50 limit*.
 
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do
-not cover. When the same game comes from more than one place it is listed once. coax checks for new games on its own
+not cover. Its free key (`123`) answers only a few games a day; a paid (premium) key answers every game of the day,
+over a thousand a day across every sport, and adds TheSportsDB's TV listings by country (for example *DAZN Spain*, *Sky Sports*
+in the United Kingdom), which coax uses to find the channels that carry a game. When the same game comes from more
+than one place it is listed once; a golf tournament, which ESPN lists once for all its days and TheSportsDB round by
+round, is one game with both. Tennis is listed by each source on its own (ESPN lists the tournament, TheSportsDB the
+single matches). coax checks for new games on its own
 every hour, never while you browse, and keeps the last good schedule when a source does not answer.
 
 ## Event channels

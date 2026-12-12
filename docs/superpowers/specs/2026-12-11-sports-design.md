@@ -141,11 +141,14 @@ country. Each source fails soft on its own (`FAIL_SECONDS`). An empty answer nev
 
 1. **ESPN** (free, in use). US leagues, about 200 football competitions, rugby, cricket, F1, tennis, golf.
    Broadcasters are US network short names (`Fox`, `CBS`, `Peacock`, `Paramount+`, `ESPN+`).
-2. **TheSportsDB** (in use as an optional second source with the user's own key). With a paid key (D4), its TV
-   routes by day, country, sport and channel (`/json/filter/tv/day/`, `/json/filter/tv/country/<country>`,
-   `/json/filter/tv/sport/<sport>`). Broadcasters are channel names per country ("ESPN 2 New Zealand",
-   "TNT Sports 2"). This is the main path to IPTV country channels for Australia, India and Europe. Without a
-   paid key coax uses its schedules only, as today.
+2. **TheSportsDB** (in use as an optional second source with the user's own key; the maintainer's key is premium
+   since Dec 12, 2026). Premium (https://www.thesportsdb.com/documentation, /pricing): 100 requests a minute (free
+   30), v1 with larger lists, and v2 (header `X-API-KEY`). Measured Dec 12: `eventsday.php?d=` answers every game of
+   the day in every sport (1229 on Saturday Dec 12, 1212 on Dec 13; cap 1500, free 3), so leagues ESPN does not
+   cover need no per-league schedule request; `eventstv.php?d=` answers the day's TV listings (99 rows on Dec 12;
+   cap 1500) where v2 `filter/tv/day` stops at 100. Broadcasters are channel names per country ("DAZN Spain",
+   "J Sports 2" in Japan). This is the main path to IPTV country channels for Australia, India and Europe. With a
+   free key coax uses its few schedule rows only. The request gate spaces a premium key 0.7 s apart (free 2.1 s).
 3. **JustWatch Sports** (new). sports.justwatch.com per country (`/us`, `/es`, `/au`, `/in`, `/gb`, `/de` ...),
    sport, league and team. Its pages run on `apis.justwatch.com/graphql` (`SportEvent` objects with `startAt`,
    `offers`, `packageId`, `technicalName`, `clearName`). Broadcasters are packages per country (Peacock, Kayo,
@@ -303,9 +306,13 @@ replay words and other squads. What is left, by phase:
 - **Team follows need no discovery step.** Sportarr finds a team's leagues once and misses new cups. coax matches
   games by the team's source ids under its canonical key, so a new cup tie follows with no extra step. Teamless
   sports (motorsport, golf, tennis, combat, cycling, darts) have only league follows.
-- **TV listings for followed games.** TheSportsDB's `filter/tv/day` answers at most 100 rows (`sources.py`), so a
-  busy day is cut short. For followed games without a listing, ask the per-event route (v2 `lookup/event_tv/<id>`;
-  check the route name against TheSportsDB's docs), paced, followed games only.
+- **TV listings for followed games.** Done (Dec 12): the day's listings come from v1 `eventstv.php?d=` (premium
+  cap 1500) instead of v2 `filter/tv/day` (cap 100). If a day is ever cut short, the per-event route is v2
+  `lookup/event_tv/<idEvent>` (documented), paced, followed games only.
+- **Golf and tennis across sources.** Golf: done (Dec 12), a TheSportsDB round joins the ESPN tournament that spans
+  it (`index._join_rounds`). Tennis: ESPN lists the tournament, TheSportsDB untimed single matches under another
+  tournament name, so they are not joined. ESPN's golf `endDate` is the last day's 00:00 Eastern; the index moves
+  it to the end of that day so the final round stays on the tournament.
 
 **Phase 3 (game channels)**
 - **Event rows that name another match are left out**, even when a network or package route would offer them; a

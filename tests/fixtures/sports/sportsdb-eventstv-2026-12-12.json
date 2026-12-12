@@ -1,0 +1,52 @@
+{
+ "tvevents": [
+  {
+   "idEvent": "2647308",
+   "strSport": "Basketball",
+   "strEvent": "Boston Celtics vs San Antonio Spurs",
+   "idChannel": "8729",
+   "strCountry": "United Kingdom",
+   "strEventCountry": "United States",
+   "strChannel": "Amazon Prime Video UK",
+   "strTime": "01:00:00",
+   "dateEvent": "2026-12-12",
+   "strTimeStamp": "2026-12-12 01:00:00"
+  },
+  {
+   "idEvent": "2571824",
+   "strSport": "Basketball",
+   "strEvent": "CB Breogan vs Real Madrid Baloncesto",
+   "idChannel": "8731",
+   "strCountry": "Spain",
+   "strEventCountry": "Spain",
+   "strChannel": "DAZN Spain",
+   "strTime": "20:00:00",
+   "dateEvent": "2026-12-12",
+   "strTimeStamp": "2026-12-12 20:00:00"
+  },
+  {
+   "idEvent": "2603256",
+   "strSport": "Rugby",
+   "strEvent": "Kobelco Kobe Steelers vs Toyota Verblitz",
+   "idChannel": "941",
+   "strCountry": "Japan",
+   "strEventCountry": "Japan",
+   "strChannel": "J Sports 2",
+   "strTime": "03:00:00",
+   "dateEvent": "2026-12-12",
+   "strTimeStamp": "2026-12-12 03:00:00"
+  },
+  {
+   "idEvent": "2647308",
+   "strSport": "Basketball",
+   "strEvent": "Boston Celtics vs San Antonio Spurs",
+   "idChannel": "4894",
+   "strCountry": "USA",
+   "strEventCountry": "United States",
+   "strChannel": "NBA League Pass",
+   "strTime": "01:00:00",
+   "dateEvent": "2026-12-12",
+   "strTimeStamp": "2026-12-12 01:00:00"
+  }
+ ]
+}

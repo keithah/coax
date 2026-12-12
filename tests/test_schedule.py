@@ -446,5 +446,12 @@ class SportsdbGateTest(unittest.TestCase):
             self.t += schedule.SPORTSDB_COOL
             self.assertEqual(self._get("d"), {"ok": "d"})
 
+    def test_premium_key_is_spaced_closer(self):
+        with mock.patch.object(events, "_espn_json", return_value={}):
+            self._get(schedule._sportsdb_url("123", "eventsday.php?d=2026-12-12"))
+            self._get(schedule._sportsdb_url("premium1", "eventsday.php?d=2026-12-12"))
+            self._get(schedule._sportsdb_url("premium1", "eventsday.php?d=2026-12-13"))
+        self.assertEqual(self.slept, [schedule.SPORTSDB_GAP, schedule.SPORTSDB_PREMIUM_GAP])
+
     def test_default_fetch_uses_the_gate(self):
         self.assertIs(schedule._sportsdb_fetch(None), schedule._sportsdb_get)

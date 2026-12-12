@@ -348,24 +348,32 @@ class SportsDbTest(unittest.TestCase):
             self.assertTrue(sources.sportsdb_day("secretkey", "20261212",
                                                  lambda url: load("sportsdb-eventsday-2026-12-12.json")))
 
+    def test_day_at_the_most_one_answer_holds_is_logged(self):
+        row = load("sportsdb-eventsday-2026-12-12.json")["events"][0]
+        full = {"events": [dict(row, idEvent=str(i)) for i in range(sources.SPORTSDB_DAY_MOST)]}
+        with self.assertLogs("coax.sports.sources", "WARNING") as logs:
+            self.assertEqual(len(sources.sportsdb_day("paid", "20261212", lambda url: full)), sources.SPORTSDB_DAY_MOST)
+        self.assertIn("1500 games, the most one answer holds", logs.output[0])
+
     def test_tv(self):
         seen = []
 
-        def fetch(url, headers):
-            seen.append((url, headers))
-            return load("sportsdb-tv-day-2024-06-22.json")
-        tv = sources.sportsdb_tv("paid", "20240622", fetch)
-        self.assertEqual(seen, [("https://www.thesportsdb.com/api/v2/json/filter/tv/day/2024-06-22",
-                                 {"X-API-KEY": "paid"})])
-        self.assertIn({"country": "United Kingdom", "name": "Sky Sports F1 HD", "kind": "tv"}, tv["1963785"])
-        self.assertEqual(sources.sportsdb_tv("123", "20240622", fetch), {})
-        self.assertEqual(sources.sportsdb_tv("3", "20240622", fetch), {})
-        self.assertEqual(sources.sportsdb_tv("", "20240622", fetch), {})
+        def fetch(url):
+            seen.append(url)
+            return load("sportsdb-eventstv-2026-12-12.json")
+        tv = sources.sportsdb_tv("paid", "20261212", fetch)
+        self.assertEqual(seen, ["https://www.thesportsdb.com/api/v1/json/paid/eventstv.php?d=2026-12-12"])
+        self.assertEqual(tv["2647308"], [{"country": "United Kingdom", "name": "Amazon Prime Video UK", "kind": "tv"},
+                                         {"country": "USA", "name": "NBA League Pass", "kind": "tv"}])
+        self.assertEqual(len(tv), 3)
+        self.assertEqual(sources.sportsdb_tv("123", "20261212", fetch), {})
+        self.assertEqual(sources.sportsdb_tv("3", "20261212", fetch), {})
+        self.assertEqual(sources.sportsdb_tv("", "20261212", fetch), {})
         self.assertEqual(len(seen), 1)
 
-        def down(url, headers):
+        def down(url):
             raise urllib.error.URLError("down")
-        self.assertIsNone(sources.sportsdb_tv("paid", "20240622", down))
+        self.assertIsNone(sources.sportsdb_tv("paid", "20261212", down))
 
 
 if __name__ == "__main__":

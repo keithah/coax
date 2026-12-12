@@ -79,6 +79,11 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=[cast("Fox", country="Australia")])], cats)["g1"]
         self.assertEqual([s["stream_id"] for s in got], [2])
 
+    def test_broadcast_country_without_a_code_is_not_us(self):
+        cats = {3: {"streams": [stream(1, "J Sports 2")]}}
+        self.assertEqual(find([game(casts=[cast("J Sports 2", country="Japan")])], cats)["g1"], [])
+        self.assertEqual(len(find([game(casts=[cast("J Sports 2", country="")])], cats)["g1"]), 1)
+
     def test_rank_by_provider_order(self):
         cats = {1: {"streams": [stream("a", "FOX")]}, 2: {"streams": [stream("b", "FOX HD")]},
                 3: {"streams": [stream("c", "US: FOX")]}}
