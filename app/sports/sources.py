@@ -10,6 +10,7 @@ A game is a dict:
     title       the source's event name
     teams       [away, home] as {"name", "id", "logo"}, or [] for an event without two sides (golf, racing)
     broadcasts  [{"country", "name", "kind": "tv" or "streaming"}]
+    final       True once ESPN says the game is over (status completed, or state "post"); left out otherwise
     timed       False for a game its source gives a date but no time (start is then 12:00 UTC of that date, so the
                 game stays on its date in nearly every zone); left out when the start is a real time
 Every function returns None when its source does not answer and [] for a day without games.
@@ -230,7 +231,10 @@ def _espn_game(e, sport, lg):
             "country": "" if kind == "international" else (lg or {}).get("country", ""),
             "league": name, "league_id": "%s/%s" % (sport, lg["slug"]) if lg and lg["slug"] else "",
             "kind": kind, "start": start, "stop": _unix(e["endDate"]) if e.get("endDate") else None,
-            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp)}
+            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp),
+            # over: the scoreboard's status type, or the header's text status ("post") for cricket
+            **({"final": True} if status.get("completed") or "post" in (status.get("state"), e.get("status"))
+               or status.get("name") == "STATUS_FINAL" else {})}
 
 
 # ESPN's racing competition types (F1), as the words a session is told by (app.sports.guide.session)

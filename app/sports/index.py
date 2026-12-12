@@ -64,13 +64,14 @@ from app import guide
 from app.guide import events
 
 from . import taxonomy
-from .guide import session
+from .guide import end, session
 from .match import SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
 
 DAYS = 14                   # today and the next 13 days
-KEEP_BEFORE = 3 * 3600      # a game without a stop stays this long after its start
+KEEP_BEFORE = 3 * 3600      # a game without a stop stays at least this long after its start, and to its expected
+                            # end with overtime (guide.end), so ESPN's "final" is still read for a long game
 UNTIMED_KEEP = 24 * 3600    # an untimed game (start: 12:00 UTC of its date) stays until its date is over everywhere
 NEAR_DAYS = 2               # today and tomorrow are read again every hour, later days less often
 NEAR_AGE = 50 * 60
@@ -91,7 +92,7 @@ CREATE TABLE league (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, 
 CREATE TABLE team (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, logo TEXT, sources TEXT);
 CREATE TABLE alias (source TEXT, source_id TEXT, kind TEXT, key TEXT, PRIMARY KEY (source, source_id, kind));
 CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT,
-                   timed INTEGER);
+                   timed INTEGER, final INTEGER);
 CREATE INDEX game_start ON game (start);
 CREATE INDEX game_league ON game (league_key);
 CREATE TABLE game_team (game_key TEXT, team_key TEXT, side INTEGER);
@@ -441,9 +442,11 @@ def _merged_raw(raw):
 
 def _build(raw, now):
     source_games, tv = _merged_raw(raw)
-    source_games = [g for g in source_games
-                    if g.get("sport") and (g.get("stop") or g["start"] + (
-                        KEEP_BEFORE if g.get("timed", True) else UNTIMED_KEEP)) >= now]
+    def last(g):
+        if g.get("timed") is False:
+            return g["start"] + UNTIMED_KEEP
+        return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
+    source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
@@ -596,6 +599,7 @@ def _build(raw, now):
                       # the first source with a real time gives the start; an untimed game keeps its date's noon
                       "start": g["start"] if _clock(group) is None else _clock(group),
                       "timed": _clock(group) is not None, "stop": stop, "title": g.get("title") or "",
+                      "final": any(m.get("final") for m, _, _ in members),
                       "teams": [{"key": k, "name": teams[k]["name"], "logo": teams[k]["logo"]} for k in tkeys],
                       "broadcasts": casts,
                       "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
@@ -623,9 +627,9 @@ def _write(raw, fetched, meta, matched, built):
             for x in built["teams"].values()])
         con.executemany("INSERT INTO alias VALUES (?, ?, ?, ?)", [k + (v,) for k, v in built["aliases"].items()])
         for g in built["games"]:
-            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?)",
+            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"]),
-                         int(g["timed"])))
+                         int(g["timed"]), int(g["final"])))
             con.executemany("INSERT INTO game_team VALUES (?, ?, ?)",
                             [(g["key"], t["key"], i) for i, t in enumerate(g["teams"])])
             con.executemany("INSERT INTO broadcast VALUES (?, ?, ?, ?, ?)",
@@ -652,7 +656,8 @@ def _open():
 
 
 def _games(con, where="1", args=()):
-    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title, g.timed FROM game g "
+    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title, g.timed, g.final "
+                       "FROM game g "
                        "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
     sub = "SELECT g.key FROM game g WHERE %s" % where
     teams, casts, found = {}, {}, {}
@@ -667,10 +672,10 @@ def _games(con, where="1", args=()):
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
     return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "sport": sport, "start": start,
-             "stop": stop, "timed": bool(timed), "title": title, "teams": teams.get(k, []),
+             "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
              "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
              "badge": found.get(k, ([], None))[1]}
-            for k, lk, ln, sport, start, stop, title, timed in rows]
+            for k, lk, ln, sport, start, stop, title, timed, final in rows]
 
 
 def _read(fn, default=None):

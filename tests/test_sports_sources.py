@@ -228,6 +228,20 @@ class EspnDayTest(Base):
             self.assertEqual(set(g), {"source", "id", "sport", "country", "league", "league_id", "kind", "start",
                                       "stop", "title", "teams", "broadcasts"})
 
+    def test_final_is_read_from_the_status(self):
+        nfl = load("football-nfl-20261213.json")["events"][0]
+        self.assertNotIn("final", sources._espn_game(nfl, "football", None))        # STATUS_SCHEDULED
+        done = {"type": {"completed": True, "name": "STATUS_FINAL", "state": "post"}}
+        over = dict(nfl, status=done, competitions=[dict(nfl["competitions"][0], status=done)])
+        self.assertIs(sources._espn_game(over, "football", None)["final"], True)
+        live = {"type": {"completed": False, "name": "STATUS_IN_PROGRESS", "state": "in"}}
+        self.assertNotIn("final", sources._espn_game(
+            dict(nfl, status=live, competitions=[dict(nfl["competitions"][0], status=live)]), "football", None))
+        # the header's cricket events: "status" is text beside a fullStatus object
+        cricket = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]
+        self.assertNotIn("final", sources._espn_game(cricket, "cricket", None))     # stumps: state "in"
+        self.assertIs(sources._espn_game(dict(cricket, status="post"), "cricket", None)["final"], True)
+
     def test_header_status_as_text(self):
         # ESPN's header gives a cricket event "status": "post" (text) beside a fullStatus object
         event = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]

@@ -171,6 +171,24 @@ class SportsIndexTest(unittest.TestCase):
                          {"cricket/intl/big-bash-league": "cricket/australia/big-bash-league",
                           "cricket/intl/logan-cup": "cricket/zimbabwe/logan-cup"})
 
+    def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
+        nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
+                        country="United States"), sport="American Football")
+        self.fakes.espn["20261211"] = [ONE, dict(PREM, final=True), nfl]
+        self.refresh(NOW + H)
+        self.assertEqual({g["key"]: g["final"] for g in index.games(NOW, NOW + D)},
+                         {"espn:1": False, "espn:2": True, "espn:7": False})
+        raw = {("espn", "", "20261211"): (NOW, [nfl, dict(PREM, final=True)])}
+
+        def listed(after):
+            return [g["key"] for g in index._build(raw, NOW + after * H)["games"]]
+        # the NFL game (from NOW + 1 h): 3.5 h and the overtime, so "final" is still read; the football game
+        # (from NOW + 3 h, final): 3 h after its start, as before
+        self.assertEqual(listed(5.5), ["espn:7", "espn:2"])
+        self.assertEqual(listed(5.6), ["espn:2"])
+        self.assertEqual(listed(6), ["espn:2"])
+        self.assertEqual(listed(6.1), [])
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,

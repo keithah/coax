@@ -4,6 +4,8 @@
 A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus events.OVERTIME.
+A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
+ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
 The 50 cap: at most LIMIT game channels at any moment, each counted from 24 hours before its start to its end (a card
 once), with or without a source (a game without one still holds its channel, showing it as upcoming). Said from any
@@ -61,7 +63,9 @@ def hours(game):
 
 
 def end(game):
-    return int(game.get("stop") or game["start"] + hours(game) * 3600) + OVERTIME
+    """When the game's channel ends: its stop, else its start plus its sport's length, plus OVERTIME unless ESPN
+    has marked it final."""
+    return int(game.get("stop") or game["start"] + hours(game) * 3600) + (0 if game.get("final") else OVERTIME)
 
 
 # A motorsport game's session, from its title. TheSportsDB lists each session as its own event ("Spanish Grand Prix
@@ -171,7 +175,8 @@ def _units(picked):
             out.append((members[0][0], members[0][1], [k]))
             continue
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
-        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - OVERTIME,
+        over = all(g.get("final") for g in parts)       # a card is final when its last part is
+        unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - (0 if over else OVERTIME), final=over,
                     sources=[s for g in parts for s in g.get("sources") or []])
         out.append((unit, "team" if any(b == "team" for _, b in members) else "league", [g["key"] for g in parts]))
     return out

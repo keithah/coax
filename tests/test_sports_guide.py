@@ -134,6 +134,21 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.end(t20), 5 * H)
         self.assertEqual(guide.end(game("g", 0, sport="Cricket")), 9 * H)
 
+    def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
+        g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
+        self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))
+        c = cfg(("league", "l/epl"))
+        self.assertIn("g", guide.plan([g], c, NOW + H - 1))         # final early: kept to the expected end
+        self.assertEqual(guide.plan([g], c, NOW + H), {})           # then gone at the next plan
+        self.assertIn("g", guide.plan([game("g", NOW - H)], c, NOW + 2 * H - 1))    # no status: unchanged
+        self.assertEqual(guide.end(dict(game("g", 0, stop=5 * H), final=True)), 5 * H)
+        # a card ends early only when every part is final
+        ufc = [dict(game(k, s, league="l/ufc", teams=(), sport="Combat"), title=t, final=f) for k, s, t, f in (
+            ("pre", NOW, "UFC 334: Prelims", True), ("main", NOW + 2 * H, "UFC 334: Main Card", False))]
+        self.assertIn("main", guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1))
+        ufc[1]["final"] = True
+        self.assertEqual(guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1), {})
+
     def test_numbers_lowest_free_and_no_source(self):
         games = [game("g1", NOW + 2 * H), game("g2", NOW + 2 * H, sources=False),
                  game("g3", NOW + 28 * H),      # from NOW + 4 h: g1 and g2 still hold theirs

@@ -2,8 +2,8 @@
 (docs/superpowers/specs/2026-12-11-sports-design.md, "Game channels", "Where game channels plug in", D5, D7).
 
 plan() runs after every sports index refresh and every change of the guide follows. It keeps each stored game
-channel while its game is still followed and not past its end (a game keeps its number for life), drops it at the
-first plan after, and gives each newly due game (from its start minus 24 hours) the number guide.plan gives it,
+channel while its game is still followed and not past its end (a game keeps its number for life; a game ESPN
+marked final ends without the overtime, guide.end), drops it at the first plan after, and gives each newly due game (from its start minus 24 hours) the number guide.plan gives it,
 planned around the stored ones. A stored game is judged by its own stored league and teams when the index no longer
 lists it (the index drops a game three hours after its start; an unreadable index reads as no games), so a channel
 never goes away mid-game. A stored game the index now lists under another key (a better source's copy took it over,
@@ -86,7 +86,8 @@ def _stored_parts(a):
     """A stored game channel's parts as index games, for when the index no longer lists them."""
     league = a.get("league") or {}
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
-             "start": p["start"], "stop": p.get("stop"), "title": p.get("title") or a.get("name") or "",
+             "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
+             "title": p.get("title") or a.get("name") or "",
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
             for i, p in enumerate(a.get("parts") or [])]
 
@@ -200,8 +201,9 @@ def _plan(config, now, health, games):
             "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
                                                   for t in lead.get("teams") or []],
             "start": parts[0]["start"], "stop": lead.get("stop"),
-            "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop")}
-                      for g in parts],
+            # "final" is stored so the early end holds once the index no longer lists the game
+            "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
+                       **({"final": True} if g.get("final") else {})} for g in parts],
             "streams": _streams(parts, config)}
     state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:
