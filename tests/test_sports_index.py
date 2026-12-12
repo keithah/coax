@@ -106,6 +106,12 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual([(t["name"], t["games"]) for t in lg["teams"]], [("Leyton Orient", 1), ("Wrexham", 1)])
         self.assertIsNone(index.league("nope"))
 
+    def test_search_carries_crests(self):
+        found = index.search("wrex")
+        self.assertEqual([(t["name"], t["logo"]) for t in found["teams"]], [("Wrexham", "w.png")])
+        self.assertEqual([(l["name"], l["logo"]) for l in index.search("league one")["leagues"]],
+                         [("English League One", "")])     # no league has a logo yet: initials
+
     def test_sources_and_badge(self):
         by_key = {g["key"]: g for g in index.games(NOW, NOW + 3 * D)}
         self.assertEqual(by_key["espn:2"]["badge"], "iptv")

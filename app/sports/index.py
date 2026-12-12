@@ -591,21 +591,22 @@ def browse(sport):
 
 
 def search(text, limit=50):
-    """{"leagues": [{key, name, sport, country, kind, games}], "teams": [{key, name, sport, country, league_names,
-    games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
+    league_names, games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
     needle = events._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
 
     def q(con):
-        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "games": g}
-                   for k, n, s, c, kd, g in con.execute(
-                       "SELECT l.key, l.name, l.sport, l.country, l.kind, COUNT(*) FROM league l "
+        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
+                   for k, n, s, c, kd, lg, g in con.execute(
+                       "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(*) FROM league l "
                        "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
                    if needle in events._key(n)][:limit]
-        teams = [{"key": k, "name": n, "sport": s, "country": c, "league_names": sorted(json.loads(ls)), "games": g}
-                 for k, n, s, c, ls, g in con.execute(
-                     "SELECT t.key, t.name, t.sport, t.country, json_group_array(DISTINCT l.name), "
+        teams = [{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
+                  "games": g}
+                 for k, n, s, c, lg, ls, g in con.execute(
+                     "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
                      "COUNT(DISTINCT g.key) FROM team t "
                      "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
                      "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
