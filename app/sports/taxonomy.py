@@ -10,7 +10,9 @@ import re
 SPORTS = (
     "American Football", "Unamerican Football", "Basketball", "Hockey", "Baseball", "Cricket", "Rugby League",
     "Rugby Union", "Australian Rules", "Tennis", "Golf", "Motorsport", "Combat", "Cycling", "Darts", "Snooker",
-    "Handball", "Volleyball", "Kabaddi", "Lacrosse", "Field Hockey", "Water Polo", "Multi-sport",
+    "Handball", "Volleyball", "Kabaddi", "Lacrosse", "Field Hockey", "Water Polo", "Netball", "Gaelic Games",
+    "Athletics", "Badminton", "Table Tennis", "Winter Sports", "Equestrian", "Gymnastics", "Shooting", "Climbing",
+    "Water Sports", "Weightlifting", "Extreme Sports", "Esports", "Multi-sport",
 )
 
 SESSIONS = ("practice", "sprint", "qualifying", "race")     # a motorsport league follow's session filter (D6)
@@ -30,7 +32,12 @@ _SPORTSDB = {   # TheSportsDB strSport -> label
     "Rugby League": "Rugby League", "Rugby Union": "Rugby Union", "Australian Football": "Australian Rules",
     "Tennis": "Tennis", "Golf": "Golf", "Motorsport": "Motorsport", "Fighting": "Combat", "Cycling": "Cycling",
     "Darts": "Darts", "Snooker": "Snooker", "Handball": "Handball", "Volleyball": "Volleyball",
-    "Kabaddi": "Kabaddi", "Multi Sports": "Multi-sport",
+    "Kabaddi": "Kabaddi", "Multi Sports": "Multi-sport", "Lacrosse": "Lacrosse", "Field Hockey": "Field Hockey",
+    "Netball": "Netball", "Gaelic": "Gaelic Games", "Athletics": "Athletics", "Badminton": "Badminton",
+    "Table Tennis": "Table Tennis", "Skiing": "Winter Sports", "Skating": "Winter Sports",
+    "Wintersports": "Winter Sports", "Equestrian": "Equestrian", "Gymnastics": "Gymnastics", "Shooting": "Shooting",
+    "Climbing": "Climbing", "Watersports": "Water Sports", "Weightlifting": "Weightlifting",
+    "Extreme Sports": "Extreme Sports", "ESports": "Esports",
 }
 
 # ESPN's league detail names a country only for national football leagues; these are the other national ones.

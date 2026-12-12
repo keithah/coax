@@ -321,6 +321,33 @@ class SportsDbTest(unittest.TestCase):
         self.assertIsNone(sources.sportsdb_day("123", "20261212", Fake(fail=("https://*",))))
         self.assertIsNone(sources.sportsdb_day("", "20261212", fetch))
 
+    def test_every_sport_of_thesportsdb_has_a_label(self):
+        # all_sports.php with the premium key, Dec 12, 2026; Gambling is no sport
+        for name in ("Soccer", "Motorsport", "Fighting", "Baseball", "Basketball", "American Football", "Ice Hockey",
+                     "Golf", "Rugby", "Tennis", "Cricket", "Cycling", "Australian Football", "ESports", "Volleyball",
+                     "Netball", "Handball", "Snooker", "Field Hockey", "Darts", "Athletics", "Badminton", "Climbing",
+                     "Equestrian", "Gymnastics", "Shooting", "Extreme Sports", "Table Tennis", "Multi Sports",
+                     "Watersports", "Weightlifting", "Skiing", "Skating", "Wintersports", "Lacrosse", "Gaelic"):
+            self.assertIn(taxonomy.sport_of("thesportsdb", name), taxonomy.SPORTS, name)
+        self.assertIsNone(taxonomy.sport_of("thesportsdb", "Gambling"))
+        for name, label in (("Skiing", "Winter Sports"), ("Skating", "Winter Sports"), ("Wintersports", "Winter Sports"),
+                            ("ESports", "Esports"), ("Gaelic", "Gaelic Games"), ("Watersports", "Water Sports"),
+                            ("Lacrosse", "Lacrosse"), ("Field Hockey", "Field Hockey")):
+            self.assertEqual(taxonomy.sport_of("thesportsdb", name), label)
+
+    def test_new_sports_of_a_real_day(self):
+        # TheSportsDB's skiing, athletics and lacrosse rows of Dec 12 to 19, 2026 (premium key)
+        games = {g["title"]: g for g in map(sources._sportsdb_game, load("sportsdb-eventsday-new-sports.json")["events"])}
+        pursuit = games["Womens 10km Pursuit"]
+        self.assertEqual((pursuit["sport"], pursuit["league"], pursuit["kind"], pursuit["country"], pursuit["teams"]),
+                         ("Winter Sports", "Biathlon World Cup", "international", "", []))
+        self.assertNotIn("timed", pursuit)
+        self.assertIs(games["Mens Sprint Free"]["timed"], False)     # 00:00:00 without sides: a date alone
+        self.assertEqual(games["Mens Sharqiyah International 5km"]["sport"], "Athletics")
+        rock = games["Toronto Rock vs Saskatchewan Rush"]
+        self.assertEqual((rock["sport"], [t["name"] for t in rock["teams"]]),
+                         ("Lacrosse", ["Saskatchewan Rush", "Toronto Rock"]))
+
     def test_a_date_without_a_time_is_untimed(self):
         noon = int(datetime.datetime(2026, 12, 5, 12, tzinfo=datetime.timezone.utc).timestamp())
         events = load("sportsdb-eventsday-2026-12-05-motorsport.json")["events"]
